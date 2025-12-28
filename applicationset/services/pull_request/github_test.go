@@ -211,6 +211,7 @@ func TestGithubList(t *testing.T) {
 	require.NoError(t, err)
 
 	prs, err := svc.List(t.Context())
+	require.NoError(t, err)
 
 	assert.Len(t, prs, 1)
 
@@ -225,7 +226,6 @@ func TestGithubList(t *testing.T) {
 	assert.Equal(t, "octocat", pr.Author)
 	assert.Equal(t, "2011-01-26T19:01:12Z", pr.CreatedAt.Format(time.RFC3339))
 	assert.Equal(t, "2011-01-26T19:01:12Z", pr.UpdatedAt.Format(time.RFC3339))
-
 }
 
 func TestGitHubListReturnsRepositoryNotFoundError(t *testing.T) {
