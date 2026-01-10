@@ -2528,6 +2528,19 @@ func (s *Service) populateHelmAppDetails(ctx context.Context, res *apiclient.Rep
 	if err != nil {
 		return redactPathsInError(err, "", gitRepoPaths, ociRefPaths)
 	}
+
+	// Merge user's inline values into params (overrides chart defaults)
+	if q.Source.Helm != nil && !q.Source.Helm.ValuesIsEmpty() {
+		var raw any
+		if err := yaml.Unmarshal(q.Source.Helm.ValuesYAML(), &raw); err != nil {
+			log.Warnf("failed to parse helm values: %v", err)
+		} else if userVals, ok := raw.(map[string]any); ok {
+			helm.FlattenValues(userVals, params)
+		} else if raw != nil {
+			log.Warnf("helm values is not a map, got %T", raw)
+		}
+	}
+
 	for k, v := range params {
 		res.Helm.Parameters = append(res.Helm.Parameters, &v1alpha1.HelmParameter{
 			Name:  k,

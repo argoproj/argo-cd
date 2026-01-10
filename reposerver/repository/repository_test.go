@@ -7580,3 +7580,78 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
 }
+
+func Test_populateHelmAppDetails_WithInlineValues(t *testing.T) {
+	service := newService(t, ".")
+	emptyTempPaths := utilio.NewRandomizedTempPaths(t.TempDir())
+	appPath := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(appPath, "Chart.yaml"), []byte("apiVersion: v2\nname: my-chart\nversion: 1.0.0\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(appPath, "values.yaml"), []byte("replicaCount: 1\nimage:\n  repository: nginx\n  tag: \"1.0.0\"\n"), 0o644))
+
+	getParams := func(t *testing.T, helm *v1alpha1.ApplicationSourceHelm) map[string]string {
+		t.Helper()
+		res := apiclient.RepoAppDetailsResponse{}
+		q := apiclient.RepoServerAppDetailsQuery{
+			Repo:   &v1alpha1.Repository{},
+			Source: &v1alpha1.ApplicationSource{Helm: helm},
+		}
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "dummy_sha", "main", &q, emptyTempPaths, nil))
+		params := map[string]string{}
+		for _, p := range res.Helm.Parameters {
+			params[p.Name] = p.Value
+		}
+		return params
+	}
+
+	t.Run("chart defaults without inline values", func(t *testing.T) {
+		assert.Equal(t, map[string]string{
+			"replicaCount":     "1",
+			"image.repository": "nginx",
+			"image.tag":        "1.0.0",
+		}, getParams(t, nil))
+	})
+
+	t.Run("inline values replace chart defaults", func(t *testing.T) {
+		params := getParams(t, &v1alpha1.ApplicationSourceHelm{
+			Values: "replicaCount: 5\nimage:\n  tag: \"1.25.0\"\nhosts:\n  - a.local\n",
+		})
+		assert.Equal(t, map[string]string{
+			"replicaCount":     "5",
+			"image.repository": "nginx",
+			"image.tag":        "1.25.0",
+			"hosts[0]":         "a.local",
+		}, params)
+	})
+
+	t.Run("parameter overrides are not merged", func(t *testing.T) {
+		params := getParams(t, &v1alpha1.ApplicationSourceHelm{
+			Values:     "replicaCount: 5",
+			Parameters: []v1alpha1.HelmParameter{{Name: "replicaCount", Value: "10"}},
+		})
+		assert.Equal(t, "5", params["replicaCount"])
+	})
+}
+
+func Test_populateHelmAppDetails_WithInvalidValues(t *testing.T) {
+	service := newService(t, ".")
+	emptyTempPaths := utilio.NewRandomizedTempPaths(t.TempDir())
+	appPath, err := filepath.Abs("./testdata/values-files/")
+	require.NoError(t, err)
+
+	for name, values := range map[string]string{
+		"top-level array": "- item1\n- item2",
+		"scalar":          "just a string",
+		"malformed yaml":  "key: [invalid yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := apiclient.RepoAppDetailsResponse{}
+			q := apiclient.RepoServerAppDetailsQuery{
+				Repo:   &v1alpha1.Repository{},
+				Source: &v1alpha1.ApplicationSource{Helm: &v1alpha1.ApplicationSourceHelm{Values: values}},
+			}
+			require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "dummy_sha", "main", &q, emptyTempPaths, nil))
+			// the chart's own values are still returned
+			assert.Len(t, res.Helm.Parameters, 1)
+		})
+	}
+}

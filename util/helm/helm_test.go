@@ -216,6 +216,23 @@ func Test_flatVals(t *testing.T) {
 	})
 }
 
+func TestFlattenValues(t *testing.T) {
+	output := map[string]string{"foo.bar": "default", "keep": "me"}
+
+	FlattenValues(map[string]any{
+		"foo":  map[string]any{"bar": "baz"},
+		"list": []any{[]any{"a", "b"}, map[string]any{"k": "v"}},
+	}, output)
+
+	assert.Equal(t, map[string]string{
+		"foo.bar":    "baz",
+		"keep":       "me",
+		"list[0][0]": "a",
+		"list[0][1]": "b",
+		"list[1].k":  "v",
+	}, output)
+}
+
 func TestAPIVersions(t *testing.T) {
 	t.Parallel()
 	h, err := NewHelmApp("./testdata/api-versions", nil, false, "", "", "", false, false)
