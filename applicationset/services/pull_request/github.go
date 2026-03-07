@@ -87,8 +87,8 @@ func (g *GithubService) List(ctx context.Context) ([]*PullRequest, error) {
 				HeadSHA:      *pull.Head.SHA,
 				Labels:       labelNames,
 				Author:       *pull.User.Login,
-				CreatedAt:    pull.CreatedAt.Time.UTC(),
-				UpdatedAt:    pull.UpdatedAt.Time.UTC(),
+				CreatedAt:    pull.CreatedAt.UTC(),
+				UpdatedAt:    pull.UpdatedAt.UTC(),
 			})
 		}
 		if resp.NextPage == 0 {
