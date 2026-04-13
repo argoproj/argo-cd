@@ -13963,6 +13963,11 @@ func (m *RepoCreds) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	dAtA[i] = 0x1
 	i--
 	dAtA[i] = 0xea
+	i = encodeVarintGenerated(dAtA, i, uint64(m.Depth))
+	i--
+	dAtA[i] = 0x1
+	i--
+	dAtA[i] = 0xd8
 	i--
 	if m.InsecureOCIForceHttp {
 		dAtA[i] = 1
@@ -20661,6 +20666,7 @@ func (m *RepoCreds) Size() (n int) {
 	l = len(m.BearerToken)
 	n += 2 + l + sovGenerated(uint64(l))
 	n += 3
+	n += 2 + sovGenerated(uint64(m.Depth))
 	l = len(m.AzureServicePrincipalClientId)
 	n += 2 + l + sovGenerated(uint64(l))
 	l = len(m.AzureServicePrincipalClientSecret)
@@ -24147,6 +24153,7 @@ func (this *RepoCreds) String() string {
 		`UseAzureWorkloadIdentity:` + fmt.Sprintf("%v", this.UseAzureWorkloadIdentity) + `,`,
 		`BearerToken:` + fmt.Sprintf("%v", this.BearerToken) + `,`,
 		`InsecureOCIForceHttp:` + fmt.Sprintf("%v", this.InsecureOCIForceHttp) + `,`,
+		`Depth:` + fmt.Sprintf("%v", this.Depth) + `,`,
 		`AzureServicePrincipalClientId:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientId) + `,`,
 		`AzureServicePrincipalClientSecret:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientSecret) + `,`,
 		`AzureServicePrincipalTenantId:` + fmt.Sprintf("%v", this.AzureServicePrincipalTenantId) + `,`,
@@ -50656,6 +50663,25 @@ func (m *RepoCreds) Unmarshal(dAtA []byte) error {
 				}
 			}
 			m.InsecureOCIForceHttp = bool(v != 0)
+		case 27:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Depth", wireType)
+			}
+			m.Depth = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGenerated
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Depth |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		case 29:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field AzureServicePrincipalClientId", wireType)
