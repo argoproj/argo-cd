@@ -7050,6 +7050,7 @@ func TestGetOciFiles(t *testing.T) {
 	})
 }
 
+<<<<<<< HEAD
 // A primary source with a tagPrefix that references its own repository at the same targetRevision must
 // reuse the already-resolved commit: resolving the ref again without the prefix would yield a different
 // commit and trip the same-repository guard.
@@ -7141,16 +7142,48 @@ func TestGenerateManifests_AppliesTrackingLabelToCRDsWhenEnabled(t *testing.T) {
 		AppName:            "crd-tracking",
 		ProjectName:        "something",
 		ProjectSourceRepos: []string{"*"},
+=======
+func TestGenerateManifests_TrackingLabelOnCRDs(t *testing.T) {
+	tests := []struct {
+		name                      string
+		enableTrackingLabelOnCRDs bool
+		shouldHaveLabel           bool
+	}{
+		{
+			name:                      "enable tracking label on CRDs",
+			enableTrackingLabelOnCRDs: true,
+			shouldHaveLabel:           true,
+		},
+		{
+			name:                      "label should not be on CRDs when disabled",
+			enableTrackingLabelOnCRDs: false,
+			shouldHaveLabel:           false,
+		},
+>>>>>>> f534cf169 (fix: address feedback)
 	}
 
-	res, err := GenerateManifests(t.Context(), "./testdata/crd-tracking", "/", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil, WithTrackingLabelsOnCRDs(true))
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := v1alpha1.ApplicationSource{Path: "."}
+			q := apiclient.ManifestRequest{
+				Repo:               &v1alpha1.Repository{},
+				ApplicationSource:  &src,
+				AppLabelKey:        "test",
+				AppName:            "crd-tracking",
+				ProjectName:        "something",
+				ProjectSourceRepos: []string{"*"},
+			}
 
-	obj := unstructured.Unstructured{}
-	err = json.Unmarshal([]byte(res.Manifests[0]), &obj)
-	require.NoError(t, err)
+			res, err := GenerateManifests(t.Context(), "./testdata/crd-tracking", "/", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil, WithTrackingLabelOnCRDs(tt.enableTrackingLabelOnCRDs))
+			require.NoError(t, err)
 
-	annotations := obj.GetAnnotations()
-	_, exists := annotations[common.AnnotationKeyAppInstance]
-	require.True(t, exists, "AnnotationKeyAppInstance must exist in the returned manifest")
+			obj := unstructured.Unstructured{}
+			err = json.Unmarshal([]byte(res.Manifests[0]), &obj)
+			require.NoError(t, err)
+
+			annotations := obj.GetAnnotations()
+			_, exists := annotations[common.AnnotationKeyAppInstance]
+			require.Equal(t, tt.shouldHaveLabel, exists, "AnnotationKeyAppInstance must exist in the returned manifest")
+		})
+	}
 }
