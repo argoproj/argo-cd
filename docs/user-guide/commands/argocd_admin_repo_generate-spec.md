@@ -64,7 +64,7 @@ argocd admin repo generate-spec REPOURL [flags]
       --azure-service-principal-client-secret string        client secret of the Azure Service Principal
       --azure-service-principal-tenant-id string            tenant id of the Azure Service Principal
       --bearer-token string                                 bearer token to the Git BitBucket Data Center repository
-      --depth int                                           Specify a custom depth for git clone operations. Unless specified, a full clone is performed using the depth of 0
+      --depth int                                           Specify a custom depth for git clone operations. A value of 0 performs a full clone. If unset, the depth is inherited from a matching credential template.
       --enable-lfs[=true|false]                             enable git-lfs (Large File Support) on this repository
       --enable-oci[=true|false]                             enable helm-oci (Helm OCI-Based Repository) (only valid for helm type repositories)
       --force-http-basic-auth[=true|false]                  whether to force use of basic auth when connecting repository via HTTP
@@ -90,8 +90,7 @@ argocd admin repo generate-spec REPOURL [flags]
       --type string                                         type of the repository, "git", "oci" or "helm" (default "git")
       --use-azure-workload-identity[=true|false]            whether to use azure workload identity for authentication
       --username string                                     username to the repository
-      --webhook-manifest-cache-warm-disabled[=true|false]   disable manifest cache warming during webhook processing for this repository (recommended for large monorepos with plain YAML manifests)
-```
+      --webhook-manifest-cache-warm-disabled[=true|false]   disable manifest cache warming during webhook processing for this repository (recommended for large monorepos with plain YAML manifests)```
 
 ### Options inherited from parent commands
 

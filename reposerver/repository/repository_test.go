@@ -40,6 +40,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -781,7 +782,7 @@ func TestHelmChartReferencingExternalValues_RefSourceDepthIsHonored(t *testing.T
 	refSources, err := argo.GetRefSources(t.Context(), spec.Sources, spec.Project, func(_ context.Context, _ string, _ string) (*v1alpha1.Repository, error) {
 		return &v1alpha1.Repository{
 			Repo:  "https://git.example.com/test/repo",
-			Depth: refSourceDepth,
+			Depth: ptr.To(refSourceDepth),
 		}, nil
 	}, []string{})
 	require.NoError(t, err)
@@ -6218,7 +6219,7 @@ func TestUpdateRevisionForPaths_ConcurrentColdCache(t *testing.T) {
 				wg.Go(func() {
 					<-start
 					_, errs[i] = s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
-						Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: depth},
+						Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: ptr.To(depth)},
 						Revision:          revision,
 						SyncedRevision:    syncedRevisions[i%len(syncedRevisions)],
 						Paths:             []string{"app"},
@@ -6253,7 +6254,7 @@ func TestUpdateRevisionForPaths_UnfetchableSyncedRevision(t *testing.T) {
 			s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
 
 			res, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
-				Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: depth},
+				Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: ptr.To(depth)},
 				Revision:          revision,
 				SyncedRevision:    syncedRevision,
 				Paths:             []string{"."},

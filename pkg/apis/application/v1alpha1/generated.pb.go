@@ -13963,11 +13963,13 @@ func (m *RepoCreds) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	dAtA[i] = 0x1
 	i--
 	dAtA[i] = 0xea
-	i = encodeVarintGenerated(dAtA, i, uint64(m.Depth))
-	i--
-	dAtA[i] = 0x1
-	i--
-	dAtA[i] = 0xd8
+	if m.Depth != nil {
+		i = encodeVarintGenerated(dAtA, i, uint64(*m.Depth))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xd8
+	}
 	i--
 	if m.InsecureOCIForceHttp {
 		dAtA[i] = 1
@@ -14202,11 +14204,13 @@ func (m *Repository) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	dAtA[i] = 0x1
 	i--
 	dAtA[i] = 0xe0
-	i = encodeVarintGenerated(dAtA, i, uint64(m.Depth))
-	i--
-	dAtA[i] = 0x1
-	i--
-	dAtA[i] = 0xd8
+	if m.Depth != nil {
+		i = encodeVarintGenerated(dAtA, i, uint64(*m.Depth))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xd8
+	}
 	i--
 	if m.InsecureOCIForceHttp {
 		dAtA[i] = 1
@@ -20666,7 +20670,9 @@ func (m *RepoCreds) Size() (n int) {
 	l = len(m.BearerToken)
 	n += 2 + l + sovGenerated(uint64(l))
 	n += 3
-	n += 2 + sovGenerated(uint64(m.Depth))
+	if m.Depth != nil {
+		n += 2 + sovGenerated(uint64(*m.Depth))
+	}
 	l = len(m.AzureServicePrincipalClientId)
 	n += 2 + l + sovGenerated(uint64(l))
 	l = len(m.AzureServicePrincipalClientSecret)
@@ -20743,7 +20749,9 @@ func (m *Repository) Size() (n int) {
 	l = len(m.BearerToken)
 	n += 2 + l + sovGenerated(uint64(l))
 	n += 3
-	n += 2 + sovGenerated(uint64(m.Depth))
+	if m.Depth != nil {
+		n += 2 + sovGenerated(uint64(*m.Depth))
+	}
 	n += 3
 	l = len(m.AzureServicePrincipalClientId)
 	n += 2 + l + sovGenerated(uint64(l))
@@ -24153,7 +24161,7 @@ func (this *RepoCreds) String() string {
 		`UseAzureWorkloadIdentity:` + fmt.Sprintf("%v", this.UseAzureWorkloadIdentity) + `,`,
 		`BearerToken:` + fmt.Sprintf("%v", this.BearerToken) + `,`,
 		`InsecureOCIForceHttp:` + fmt.Sprintf("%v", this.InsecureOCIForceHttp) + `,`,
-		`Depth:` + fmt.Sprintf("%v", this.Depth) + `,`,
+		`Depth:` + valueToStringGenerated(this.Depth) + `,`,
 		`AzureServicePrincipalClientId:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientId) + `,`,
 		`AzureServicePrincipalClientSecret:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientSecret) + `,`,
 		`AzureServicePrincipalTenantId:` + fmt.Sprintf("%v", this.AzureServicePrincipalTenantId) + `,`,
@@ -24209,7 +24217,7 @@ func (this *Repository) String() string {
 		`UseAzureWorkloadIdentity:` + fmt.Sprintf("%v", this.UseAzureWorkloadIdentity) + `,`,
 		`BearerToken:` + fmt.Sprintf("%v", this.BearerToken) + `,`,
 		`InsecureOCIForceHttp:` + fmt.Sprintf("%v", this.InsecureOCIForceHttp) + `,`,
-		`Depth:` + fmt.Sprintf("%v", this.Depth) + `,`,
+		`Depth:` + valueToStringGenerated(this.Depth) + `,`,
 		`WebhookManifestCacheWarmDisabled:` + fmt.Sprintf("%v", this.WebhookManifestCacheWarmDisabled) + `,`,
 		`AzureServicePrincipalClientId:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientId) + `,`,
 		`AzureServicePrincipalClientSecret:` + fmt.Sprintf("%v", this.AzureServicePrincipalClientSecret) + `,`,
@@ -50667,7 +50675,7 @@ func (m *RepoCreds) Unmarshal(dAtA []byte) error {
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Depth", wireType)
 			}
-			m.Depth = 0
+			var v int64
 			for shift := uint(0); ; shift += 7 {
 				if shift >= 64 {
 					return ErrIntOverflowGenerated
@@ -50677,11 +50685,12 @@ func (m *RepoCreds) Unmarshal(dAtA []byte) error {
 				}
 				b := dAtA[iNdEx]
 				iNdEx++
-				m.Depth |= int64(b&0x7F) << shift
+				v |= int64(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}
 			}
+			m.Depth = &v
 		case 29:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field AzureServicePrincipalClientId", wireType)
@@ -51692,7 +51701,7 @@ func (m *Repository) Unmarshal(dAtA []byte) error {
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Depth", wireType)
 			}
-			m.Depth = 0
+			var v int64
 			for shift := uint(0); ; shift += 7 {
 				if shift >= 64 {
 					return ErrIntOverflowGenerated
@@ -51702,11 +51711,12 @@ func (m *Repository) Unmarshal(dAtA []byte) error {
 				}
 				b := dAtA[iNdEx]
 				iNdEx++
-				m.Depth |= int64(b&0x7F) << shift
+				v |= int64(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}
 			}
+			m.Depth = &v
 		case 28:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field WebhookManifestCacheWarmDisabled", wireType)
