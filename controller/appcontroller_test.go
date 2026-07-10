@@ -360,6 +360,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		testEnableEventList,
 		false,
 		statecache.ClusterCacheConfigFromEnv(),
+		false,
 	)
 	db := &dbmocks.ArgoDB{}
 	db.EXPECT().GetApplicationControllerReplicas().Return(1).Maybe()
@@ -4090,6 +4091,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 		statecache.ClusterCacheConfigFromEnv(),
+		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false, false,
 	)
 	require.NoError(t, err)
 
@@ -4155,6 +4157,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 		statecache.ClusterCacheConfigFromEnv(),
+		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false, false,
 	)
 	require.NoError(t, err)
 
@@ -7023,4 +7026,18 @@ func TestNewApplicationController_InvalidClusterCacheConfig(t *testing.T) {
 
 	require.ErrorContains(t, err, "invalid cluster cache configuration")
 	assert.Nil(t, ctrl)
+}
+
+func Test_addApplicationNamespace(t *testing.T) {
+	ctrl := newFakeController(t.Context(), &fakeData{}, nil)
+	ctrl.applicationNamespaces = []string{}
+	ctrl.applicationNamespacesMu = sync.RWMutex{}
+
+	ctrl.addApplicationNamespace("test-ns1")
+	ctrl.addApplicationNamespace("test-ns2")
+	ctrl.addApplicationNamespace("test-ns1")
+
+	assert.Len(t, ctrl.applicationNamespaces, 2)
+	assert.Equal(t, "test-ns1", ctrl.applicationNamespaces[0])
+	assert.Equal(t, "test-ns2", ctrl.applicationNamespaces[1])
 }
