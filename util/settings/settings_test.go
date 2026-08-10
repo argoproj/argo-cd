@@ -1328,19 +1328,14 @@ func TestGetOIDCConfig(t *testing.T) {
 		{
 			name: "disableOfflineAccessScopeInjection",
 			configMapData: map[string]string{
-				"oidc.config": `
-disableOfflineAccessScopeInjection: true
-`,
+				"disableOfflineAccessScopeInjection": "true",
 			},
 			testFunc: func(t *testing.T, settingsManager *SettingsManager) {
 				t.Helper()
 				settings, err := settingsManager.GetSettings()
 				require.NoError(t, err)
 
-				oidcConfig := settings.OIDCConfig()
-				require.NotNil(t, oidcConfig)
-
-				assert.True(t, oidcConfig.DisableOfflineAccessScopeInjection)
+				assert.True(t, settings.DisableOfflineAccessScopeInjection)
 			},
 		},
 		{
