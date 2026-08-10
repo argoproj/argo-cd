@@ -1293,19 +1293,14 @@ func TestGetOIDCConfig(t *testing.T) {
 		{
 			name: "disableOfflineAccessScopeInjection",
 			configMapData: map[string]string{
-				"oidc.config": `
-disableOfflineAccessScopeInjection: true
-`,
+				"disableOfflineAccessScopeInjection": "true",
 			},
 			testFunc: func(t *testing.T, settingsManager *SettingsManager) {
 				t.Helper()
 				settings, err := settingsManager.GetSettings()
 				require.NoError(t, err)
 
-				oidcConfig := settings.OIDCConfig()
-				require.NotNil(t, oidcConfig)
-
-				assert.True(t, oidcConfig.DisableOfflineAccessScopeInjection)
+				assert.True(t, settings.DisableOfflineAccessScopeInjection)
 			},
 		},
 		{
@@ -1379,6 +1374,24 @@ userInfoBaseURL: "://users.example.com"
 			tc.testFunc(t, settingsManager)
 		})
 	}
+}
+
+func TestDisableOfflineAccessScopeInjection(t *testing.T) {
+	settings := &ArgoCDSettings{
+		DisableOfflineAccessScopeInjection: true,
+		OIDCConfigRAW: `
+name: Keycloak
+issuer: https://keycloak.example.com
+clientID: argo-cd
+requestedScopes: ["openid", "profile", "email"]
+enablePKCEAuthentication: true
+`,
+	}
+
+	oidcConfig := settings.OIDCConfig()
+	require.NotNil(t, oidcConfig)
+	assert.True(t, oidcConfig.EnablePKCEAuthentication)
+	assert.True(t, settings.DisableOfflineAccessScopeInjection)
 }
 
 func TestRedirectURL(t *testing.T) {

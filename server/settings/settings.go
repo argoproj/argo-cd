@@ -152,21 +152,21 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 	}
 	if oidcConfig := argoCDSettings.OIDCConfig(); oidcConfig != nil {
 		set.OIDCConfig = &settingspkg.OIDCConfig{
-			Name:                               oidcConfig.Name,
-			Issuer:                             oidcConfig.Issuer,
-			ClientID:                           oidcConfig.ClientID,
-			CLIClientID:                        oidcConfig.CLIClientID,
-			Scopes:                             oidcConfig.RequestedScopes,
-			EnablePKCEAuthentication:           oidcConfig.EnablePKCEAuthentication,
-			DeviceURL:                          oidcConfig.DeviceURL,
-			TokenURL:                           oidcConfig.TokenURL,
+			Name:                     oidcConfig.Name,
+			Issuer:                   oidcConfig.Issuer,
+			ClientID:                 oidcConfig.ClientID,
+			CLIClientID:              oidcConfig.CLIClientID,
+			Scopes:                   oidcConfig.RequestedScopes,
+			EnablePKCEAuthentication: oidcConfig.EnablePKCEAuthentication,
+			DeviceURL:                oidcConfig.DeviceURL,
+			TokenURL:                 oidcConfig.TokenURL,
 		}
-		set.DisableOfflineAccessScopeInjection = oidcConfig.DisableOfflineAccessScopeInjection
 
 		if len(argoCDSettings.OIDCConfig().RequestedIDTokenClaims) > 0 {
 			set.OIDCConfig.IDTokenClaims = argoCDSettings.OIDCConfig().RequestedIDTokenClaims
 		}
 	}
+	set.DisableOfflineAccessScopeInjection = argoCDSettings.DisableOfflineAccessScopeInjection
 	return &set, nil
 }
 
