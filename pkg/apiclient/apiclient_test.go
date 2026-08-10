@@ -8,13 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/argoproj/argo-cd/v3/util/localconfig"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/stretchr/testify/assert"
@@ -25,7 +25,9 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/argoproj/argo-cd/v3/common"
+	settingspkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/settings"
 	settingsserver "github.com/argoproj/argo-cd/v3/server/settings"
+	"github.com/argoproj/argo-cd/v3/util/localconfig"
 	utilsettings "github.com/argoproj/argo-cd/v3/util/settings"
 )
 
@@ -702,7 +704,6 @@ func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
 			name:               "flag on, provider supports offline_access",
 			disableInjection:   true,
 			providerSupportsOA: true,
-			expectOfflineScope: false,
 		},
 		{
 			name: "flag off, provider does not support offline_access",
@@ -713,6 +714,10 @@ func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
 			providerSupportsOA:          true,
 			explicitlyRequestsOfflineOA: true,
 			expectOfflineScope:          true,
+		},
+		{
+			name:             "flag on, provider does not support offline_access",
+			disableInjection: true,
 		},
 	}
 
@@ -738,10 +743,7 @@ func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
 			defer srv.Close()
 
 			issuerURL = srv.URL
-
-			oidcConfigYAML := "issuer: " + issuerURL +
-				"\ndisableOfflineAccessScopeInjection: " +
-				strconv.FormatBool(tt.disableInjection) + "\n"
+			oidcConfigYAML := "issuer: " + issuerURL + "\n"
 
 			if tt.explicitlyRequestsOfflineOA {
 				oidcConfigYAML += "requestedScopes:\n" +
@@ -759,7 +761,8 @@ func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
 						"app.kubernetes.io/part-of": "argocd",
 					},
 					Data: map[string]string{
-						"oidc.config": oidcConfigYAML,
+						"oidc.config":                        oidcConfigYAML,
+						"disableOfflineAccessScopeInjection": strconv.FormatBool(tt.disableInjection),
 					},
 				},
 				&corev1.Secret{
@@ -785,14 +788,70 @@ func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
 			oauth2Conf, _, err := c.OIDCConfig(t.Context(), set)
 			require.NoError(t, err)
 
-			gotOfflineScope := false
-			for _, scope := range oauth2Conf.Scopes {
-				if scope == "offline_access" {
-					gotOfflineScope = true
-					break
+			gotOfflineScope := slices.Contains(oauth2Conf.Scopes, "offline_access")
+			assert.Equal(t, tt.expectOfflineScope, gotOfflineScope)
+		})
+	}
+}
+
+func TestOIDCConfig_DisableOfflineAccessScopeInjection_Dex(t *testing.T) {
+	tests := []struct {
+		name               string
+		disableInjection   bool
+		expectOfflineScope bool
+	}{
+		{
+			name:               "flag off preserves automatic injection",
+			disableInjection:   false,
+			expectOfflineScope: true,
+		},
+		{
+			name:             "flag on prevents automatic injection",
+			disableInjection: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var issuerURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				discoveryDoc := map[string]any{
+					"issuer":                 issuerURL,
+					"authorization_endpoint": issuerURL + "/auth",
+					"token_endpoint":         issuerURL + "/token",
+					"jwks_uri":               issuerURL + "/jwks",
+					"scopes_supported":       []string{"openid", "profile", "email", "offline_access"},
 				}
+				_ = json.NewEncoder(w).Encode(discoveryDoc)
+			}))
+			defer srv.Close()
+
+			issuerURL = srv.URL + common.DexAPIEndpoint
+
+			set := &settingspkg.Settings{
+				URL: srv.URL,
+				DexConfig: &settingspkg.DexConfig{
+					Connectors: []*settingspkg.Connector{
+						{
+							ID:   "test",
+							Name: "Test",
+							Type: "oidc",
+						},
+					},
+				},
+				DisableOfflineAccessScopeInjection: tt.disableInjection,
 			}
 
+			c := &client{
+				ServerAddr: srv.URL[7:],
+				PlainText:  true,
+			}
+
+			oauth2Conf, _, err := c.OIDCConfig(t.Context(), set)
+			require.NoError(t, err)
+
+			gotOfflineScope := slices.Contains(oauth2Conf.Scopes, "offline_access")
 			assert.Equal(t, tt.expectOfflineScope, gotOfflineScope)
 		})
 	}
