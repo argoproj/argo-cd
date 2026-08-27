@@ -34,6 +34,7 @@ type MockKubectlCmd struct {
 	getAPIResourcesFunc            *func(config *rest.Config, preferred bool, resourceFilter kube.ResourceFilter) ([]kube.APIResourceInfo, error)
 	getResourceFunc                *func(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error)
 	openAPISchemaResolverFunc      *func(config *rest.Config) kube.OpenAPISchemaResolver
+	patchResourceFunc              *func(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, patchType types.PatchType, patch []byte, _ ...string) (*unstructured.Unstructured, error)
 	manageServerSideDiffDryRunFunc *func(config *rest.Config) (diff.KubeApplier, func(), error)
 }
 
@@ -58,6 +59,12 @@ func (k *MockKubectlCmd) WithGetResourceFunc(getResourcefunc func(context.Contex
 // WithOpenAPISchemaResolverFunc overrides the default NewOpenAPISchemaResolver behavior.
 func (k *MockKubectlCmd) WithOpenAPISchemaResolverFunc(f func(*rest.Config) kube.OpenAPISchemaResolver) *MockKubectlCmd {
 	k.openAPISchemaResolverFunc = &f
+	return k
+}
+
+// WithPatchResourceFunc overrides the default PatchResource behavior.
+func (k *MockKubectlCmd) WithPatchResourceFunc(patchResourceFunc func(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, patchType types.PatchType, patch []byte, _ ...string) (*unstructured.Unstructured, error)) *MockKubectlCmd {
+	k.patchResourceFunc = &patchResourceFunc
 	return k
 }
 
@@ -86,7 +93,10 @@ func (k *MockKubectlCmd) GetResource(ctx context.Context, config *rest.Config, g
 	return nil, nil
 }
 
-func (k *MockKubectlCmd) PatchResource(_ context.Context, _ *rest.Config, _ schema.GroupVersionKind, _ string, _ string, _ types.PatchType, _ []byte, _ ...string) (*unstructured.Unstructured, error) {
+func (k *MockKubectlCmd) PatchResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, patchType types.PatchType, patch []byte, _ ...string) (*unstructured.Unstructured, error) {
+	if k.patchResourceFunc != nil {
+		return (*k.patchResourceFunc)(ctx, config, gvk, name, namespace, patchType, patch)
+	}
 	return nil, nil
 }
 
