@@ -3334,7 +3334,6 @@ func Test_updateSettingsFromConfigMap_DexAuthConnectorID(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 func TestGetSettings_SSOAutoLogin(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -3356,22 +3355,4 @@ func TestGetSettings_SSOAutoLogin(t *testing.T) {
 			assert.Equal(t, tt.expected, s.SSOAutoLogin)
 		})
 	}
-=======
-func TestGetAppSourceNamespaceKey(t *testing.T) {
-	t.Run("Should get custom sourceNamespaceKey", func(t *testing.T) {
-		_, settingsManager := fixtures(t.Context(), map[string]string{
-			settingsApplicationSourceNamespaceKey: "customLabel",
-		})
-		label, err := settingsManager.GetAppSourceNamespaceKey()
-		require.NoError(t, err)
-		assert.Equal(t, "customLabel", label)
-	})
-
-	t.Run("Should get default sourceNamespaceKey if not defined", func(t *testing.T) {
-		_, settingsManager := fixtures(t.Context(), map[string]string{})
-		label, err := settingsManager.GetAppSourceNamespaceKey()
-		require.NoError(t, err)
-		assert.Equal(t, common.LabelKeySourceNamespace, label)
-	})
->>>>>>> 12b3d9d14 (feat: allow for application source namespaces to be found by label)
 }
