@@ -27,6 +27,8 @@ Also, while technically not necessary, if you use `label` resource tracking, it 
 
 To enable annotation based resource tracking, refer to the documentation about [resource tracking methods](../user-guide/resource_tracking.md).
 
+The tracking method `label` is the default for Argo CD versions before 3.0.
+
 ## Implementation details
 
 ### Overview
@@ -189,8 +191,8 @@ spec:
 ```
 
 As seen in the example above, you can provide it as normal. If the namespaces name also matches a glob in an existing AppProject it will now
-be able to be used with it. In the above example we have a namespace named `some-namespace` where the labels value is `team-a-prod`. Simply adding `some-namespace` to
-`spec.sourceNamespaces` will allow for it to be used.
+be able to be used with it. In the above example we have a namespace named `some-namespace`. Simply adding `some-namespace` to
+`spec.sourceNamespaces` after the label has been added will allow for it to be used.
 
 
 #### Enabling labeled namespaces to automatically be discovered
