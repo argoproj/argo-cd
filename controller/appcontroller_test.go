@@ -4091,8 +4091,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
-		statecache.ClusterCacheConfigFromEnv(),
-		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false, false,
+		statecache.ClusterCacheConfigFromEnv(), false,
 	)
 	require.NoError(t, err)
 
@@ -4157,8 +4156,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
-		statecache.ClusterCacheConfigFromEnv(),
-		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false, false,
+		statecache.ClusterCacheConfigFromEnv(), false,
 	)
 	require.NoError(t, err)
 

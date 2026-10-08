@@ -2061,7 +2061,7 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 
 			h := NewHandler(
 				"argocd",
-				[]string{},
+				security.NewApplicationNamespaceSet([]string{}),
 				10,
 				5,
 				appClientset,

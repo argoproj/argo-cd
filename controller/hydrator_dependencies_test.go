@@ -440,6 +440,7 @@ spec:
 				[]string{},
 				true, // hydratorEnabled
 				statecache.ClusterCacheConfigFromEnv(),
+				false,
 			)
 			require.NoError(t, err)
 			db := &dbmocks.ArgoDB{}
