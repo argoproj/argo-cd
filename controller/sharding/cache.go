@@ -306,10 +306,10 @@ func (sharding *ClusterSharding) GetAppDistribution() map[string]int {
 
 // UpdateShard will update the shard of ClusterSharding when the shard has changed.
 func (sharding *ClusterSharding) UpdateShard(shard int) bool {
+	sharding.lock.Lock()
+	defer sharding.lock.Unlock()
 	if shard != sharding.Shard {
-		sharding.lock.RLock()
 		sharding.Shard = shard
-		sharding.lock.RUnlock()
 		return true
 	}
 	return false

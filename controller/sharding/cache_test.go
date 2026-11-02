@@ -731,3 +731,19 @@ func TestHasShardingUpdates(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterSharding_UpdateShardConcurrentWithReaders(t *testing.T) {
+	t.Parallel()
+	sharding := setupTestSharding(0, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 100 {
+			sharding.UpdateShard(i % 2)
+		}
+	}()
+	for range 100 {
+		sharding.IsManagedCluster(&v1alpha1.Cluster{Server: "https://example.com"})
+	}
+	<-done
+}
