@@ -23,7 +23,7 @@ argocd-repo-server [flags]
       --disable-oci-manifest-max-extracted-size[=true|false]    Disable maximum size of oci manifest archives when extracted
       --disable-tls[=true|false]                                Disable TLS for the repo-server gRPC endpoint
       --enable-builtin-git-config[=true|false]                  Enable builtin git configuration options that are required for correct argocd-repo-server operation. (default true)
-      --enable-tracking-label-on-crds[=true|false]              Enable tracking labels to be inserted into Custom Resource Definition resources
+      --enable-tracking-on-crds[=true|false]                    Enable tracking to be applied to Custom Resource Definition resources managed by applications
       --git-ls-remote-optimized[=true|false]                    Enable native Git protocol v2 ref resolution with server-side HEAD, branch, and tag narrowing.
       --helm-manifest-max-extracted-size string                 Maximum size of helm manifest archives when extracted (default "1G")
       --helm-registry-max-index-size string                     Maximum size of registry index file (default "1G")
