@@ -329,9 +329,9 @@ spec:
       azuredevops:
         # Azure DevOps org to scan. Required.
         organization: myorg
-        # Azure DevOps project name to scan. Required.
+        # Azure DevOps project name to scan. Required. Matched case-insensitively.
         project: myproject
-        # Azure DevOps repo name to scan. Required.
+        # Azure DevOps repo name to scan. Required. Matched case-insensitively.
         repo: myrepository
         # The Azure DevOps API URL to talk to. If blank, use https://dev.azure.com/.
         api: https://dev.azure.com/
