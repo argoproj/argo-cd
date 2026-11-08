@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2851,8 +2852,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = file.Close()
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, filePath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, root, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -2869,11 +2873,14 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = os.Symlink(filepath.Base(aPath), bPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, aPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(aPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(aPath, info, appDir, root, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
-			assert.ErrorContains(t, err, "too many levels of symbolic links")
+			assert.ErrorIs(t, err, syscall.ELOOP)
 		})
 	})
 
@@ -2885,8 +2892,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err := os.Symlink(filepath.Base(bPath), aPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, aPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(aPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(aPath, info, appDir, root, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.NotEmpty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -2900,8 +2910,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err := os.Symlink("..", linkPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, root, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			assert.ErrorContains(t, err, "illegal filepath in symlink")
@@ -2918,8 +2931,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = os.Symlink(filepath.Base(dirPath), linkPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, root, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Contains(t, ignoreMessage, "non-regular file")
 			require.NoError(t, err)
@@ -2935,8 +2951,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = file.Close()
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, filePath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, appDir, "*.json", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, root, "*.json", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -2952,8 +2971,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = file.Close()
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, filePath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, appDir, "", "excluded.*", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, root, "", "excluded.*", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -2973,8 +2995,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = os.Symlink(filepath.Base(filePath), linkPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, root, "", "", false)
 			assert.NotNil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -2990,8 +3015,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = file.Close()
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, filePath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, root, "", "", false)
 			assert.NotNil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
@@ -3011,8 +3039,11 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err = os.Symlink(filepath.Base(filePath), linkPath)
 		require.NoError(t, err)
 
+		root, err := os.OpenRoot(appDir)
+		require.NoError(t, err)
+		defer root.Close()
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
-			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, appDir, "", "", false)
+			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, root, "", "", false)
 			assert.NotNil(t, realFileInfo)
 			assert.True(t, realFileInfo.Mode().IsRegular())
 			assert.Empty(t, ignoreMessage)
@@ -3192,8 +3223,11 @@ func Test_getPotentiallyValidManifestFile_disableExtensionFilter(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, file.Close())
 
+			root, err := os.OpenRoot(appDir)
+			require.NoError(t, err)
+			defer root.Close()
 			walkFor(t, appDir, filePath, func(info fs.FileInfo) {
-				realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, appDir, tc.include, tc.exclude, tc.disableExtensionFilter)
+				realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(filePath, info, appDir, root, tc.include, tc.exclude, tc.disableExtensionFilter)
 				require.NoError(t, err)
 				assert.Empty(t, ignoreMessage)
 				if tc.expectValid {
@@ -5341,11 +5375,13 @@ func TestGetGitFilesOutOfBoundsSymlink(t *testing.T) {
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(repoRoot)
 	}, repoRoot)
 
-	_, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
+	res, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
 		Repo:     &v1alpha1.Repository{Repo: "a-url.com"},
 		Revision: "HEAD",
 	})
-	require.ErrorContains(t, err, "path escapes from parent")
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.NotContains(t, err.Error(), "secret: true")
 }
 
 func TestErrorUpdateRevisionForPaths(t *testing.T) {

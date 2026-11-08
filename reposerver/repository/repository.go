@@ -1713,7 +1713,7 @@ func verifyGlobMatchesWithinRoot(matches []string, effectiveRoot string) error {
 			if os.IsNotExist(err) {
 				return fmt.Errorf("error resolving symlink for glob match %q: %w", match, err)
 			}
-			return fmt.Errorf("glob match %q resolved to outside repository root", match)
+			return fmt.Errorf("glob match %q resolved to outside repository root: %w", match, err)
 		}
 	}
 	return nil
@@ -2028,6 +2028,16 @@ func findManifests(logCtx *log.Entry, appPath string, repoRoot string, env *v1al
 		return nil, fmt.Errorf("failed to get potentially valid manifests: %w", err)
 	}
 
+	// Shared by every jsonnet VM's importer.
+	var jsonnetRoot *os.Root
+	if len(potentiallyValidManifests) > 0 {
+		jsonnetRoot, err = os.OpenRoot(repoRoot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open repository root: %w", err)
+		}
+		defer utilio.Close(jsonnetRoot)
+	}
+
 	var objs []*unstructured.Unstructured
 	for _, potentiallyValidManifest := range potentiallyValidManifests {
 		manifestPath := potentiallyValidManifest.path
@@ -2037,7 +2047,7 @@ func findManifests(logCtx *log.Entry, appPath string, repoRoot string, env *v1al
 			if !discovery.IsManifestGenerationEnabled(v1alpha1.ApplicationSourceTypeDirectory, enabledManifestGeneration) {
 				continue
 			}
-			vm, err := makeJsonnetVM(appPath, repoRoot, directory.Jsonnet, env)
+			vm, err := makeJsonnetVM(appPath, jsonnetRoot, directory.Jsonnet, env)
 			if err != nil {
 				return nil, err
 			}
@@ -2164,7 +2174,7 @@ func splitYAMLOrJSON(reader goio.Reader) ([]*unstructured.Unstructured, error) {
 // be a valid Kubernetes resource. This function tests everything possible without actually reading the file.
 //
 // repoPath must be absolute.
-func getPotentiallyValidManifestFile(path string, f os.FileInfo, appPath, repoRoot, include, exclude string, disableExtensionFilter bool) (realFileInfo os.FileInfo, warning string, err error) {
+func getPotentiallyValidManifestFile(path string, f os.FileInfo, appPath string, repoRoot *os.Root, include, exclude string, disableExtensionFilter bool) (realFileInfo os.FileInfo, warning string, err error) {
 	relPath, err := filepath.Rel(appPath, path)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get relative path of %q: %w", path, err)
@@ -2182,24 +2192,22 @@ func getPotentiallyValidManifestFile(path string, f os.FileInfo, appPath, repoRo
 	realFileInfo = f
 
 	if files.IsSymlink(f) {
-		relToRoot, err := filepath.Rel(repoRoot, path)
+		if repoRoot == nil {
+			return nil, "", fmt.Errorf("illegal filepath in symlink at %q", relPath)
+		}
+		relToRoot, err := filepath.Rel(repoRoot.Name(), path)
 		if err != nil || !filepath.IsLocal(relToRoot) {
 			return nil, "", fmt.Errorf("illegal filepath in symlink at %q", relPath)
 		}
-		root, err := os.OpenRoot(repoRoot)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to open repository root: %w", err)
-		}
-		defer utilio.Close(root)
 		// os.Root follows the symlink and fails if it leaves repoRoot.
-		realFileInfo, err = root.Stat(relToRoot)
+		realFileInfo, err = repoRoot.Stat(relToRoot)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Sprintf("destination of symlink %q is missing", relPath), nil
 			}
 			return nil, "", fmt.Errorf("illegal filepath in symlink at %q: %w", relPath, err)
 		}
-		if target, err := root.Readlink(relToRoot); err == nil {
+		if target, err := repoRoot.Readlink(relToRoot); err == nil {
 			relRealPath = target
 		}
 	}
@@ -2250,8 +2258,15 @@ func getPotentiallyValidManifests(logCtx *log.Entry, appPath string, repoRoot st
 	maxCombinedManifestFileSize := maxCombinedManifestQuantity.Value()
 	currentCombinedManifestFileSize := int64(0)
 
+	// Only consulted for symlinks. If it can't be opened, getPotentiallyValidManifestFile treats every symlink as
+	// illegal, so a bad repoRoot only fails apps that contain symlinks.
+	root, err := os.OpenRoot(repoRoot)
+	if err == nil {
+		defer utilio.Close(root)
+	}
+
 	var potentiallyValidManifests []potentiallyValidManifest
-	err := filepath.Walk(appPath, func(path string, f os.FileInfo, err error) error {
+	err = filepath.Walk(appPath, func(path string, f os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -2263,7 +2278,7 @@ func getPotentiallyValidManifests(logCtx *log.Entry, appPath string, repoRoot st
 			return nil
 		}
 
-		realFileInfo, warning, err := getPotentiallyValidManifestFile(path, f, appPath, repoRoot, include, exclude, disableExtensionFilter)
+		realFileInfo, warning, err := getPotentiallyValidManifestFile(path, f, appPath, root, include, exclude, disableExtensionFilter)
 		if err != nil {
 			return fmt.Errorf("invalid manifest file %q: %w", path, err)
 		}
@@ -2293,7 +2308,7 @@ func getPotentiallyValidManifests(logCtx *log.Entry, appPath string, repoRoot st
 	return potentiallyValidManifests, nil
 }
 
-func makeJsonnetVM(appPath string, repoRoot string, sourceJsonnet v1alpha1.ApplicationSourceJsonnet, env *v1alpha1.Env) (*jsonnet.VM, error) {
+func makeJsonnetVM(appPath string, repoRoot *os.Root, sourceJsonnet v1alpha1.ApplicationSourceJsonnet, env *v1alpha1.Env) (*jsonnet.VM, error) {
 	vm := jsonnet.MakeVM()
 	for i, j := range sourceJsonnet.TLAs {
 		sourceJsonnet.TLAs[i].Value = env.Envsubst(j.Value)
@@ -2320,7 +2335,7 @@ func makeJsonnetVM(appPath string, repoRoot string, sourceJsonnet v1alpha1.Appli
 	jpaths := []string{appPath}
 	for _, p := range sourceJsonnet.Libs {
 		// the jsonnet library path is relative to the repository root, not application path
-		jpath, err := pathutil.ResolveFileOrDirectoryPath(repoRoot, repoRoot, p)
+		jpath, err := pathutil.ResolveFileOrDirectoryPath(repoRoot.Name(), repoRoot.Name(), p)
 		if err != nil {
 			return nil, err
 		}
@@ -2329,7 +2344,7 @@ func makeJsonnetVM(appPath string, repoRoot string, sourceJsonnet v1alpha1.Appli
 
 	vm.Importer(&confinedImporter{
 		FileImporter: &jsonnet.FileImporter{JPaths: jpaths},
-		repoRoot:     repoRoot,
+		root:         repoRoot,
 	})
 
 	return vm, nil
@@ -2348,7 +2363,7 @@ func makeJsonnetVM(appPath string, repoRoot string, sourceJsonnet v1alpha1.Appli
 // repo-server memory before the rejection ever runs.
 type confinedImporter struct {
 	*jsonnet.FileImporter
-	repoRoot string
+	root *os.Root
 }
 
 func (i *confinedImporter) Import(importedFrom, importedPath string) (jsonnet.Contents, string, error) {
@@ -2394,7 +2409,7 @@ func (i *confinedImporter) locate(dir, importedPath string) (string, error) {
 }
 
 func (i *confinedImporter) validate(foundAt, importedPath string) error {
-	absRoot, err := filepath.Abs(i.repoRoot)
+	absRoot, err := filepath.Abs(i.root.Name())
 	if err != nil {
 		return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
 	}
@@ -2406,17 +2421,12 @@ func (i *confinedImporter) validate(foundAt, importedPath string) error {
 	if err != nil || !filepath.IsLocal(relPath) {
 		return fmt.Errorf("jsonnet import %q resolves outside repository root", importedPath)
 	}
-	root, err := os.OpenRoot(absRoot)
-	if err != nil {
-		return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
-	}
-	defer utilio.Close(root)
-	info, err := root.Stat(relPath)
+	info, err := i.root.Stat(relPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
 		}
-		return fmt.Errorf("jsonnet import %q resolves outside repository root", importedPath)
+		return fmt.Errorf("jsonnet import %q resolves outside repository root: %w", importedPath, err)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("jsonnet import %q is not a regular file", importedPath)

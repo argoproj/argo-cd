@@ -48,6 +48,7 @@ import (
 	certutil "github.com/argoproj/argo-cd/v3/util/cert"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	executil "github.com/argoproj/argo-cd/v3/util/exec"
+	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/proxy"
 	"github.com/argoproj/argo-cd/v3/util/versions"
 )
@@ -752,7 +753,7 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 		if err != nil {
 			return nil, err
 		}
-		defer root.Close()
+		defer utilio.Close(root)
 		// searching for the pattern inside the root path
 		allFiles, err := doublestar.FilepathGlob(filepath.Join(m.root, path))
 		if err != nil {

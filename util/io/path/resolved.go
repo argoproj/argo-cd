@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+
+	utilio "github.com/argoproj/argo-cd/v3/util/io"
 )
 
 // ResolvedFilePath represents a resolved file path and is intended to prevent unintentional use of an unverified file
@@ -123,7 +125,7 @@ func resolveFileOrDirectory(appPath string, repoRoot string, fileOrDirectory str
 	}
 
 	relPath, err := filepath.Rel(absRepoPath, path)
-	if err != nil || !filepath.IsLocal(relPath) && relPath != "." {
+	if err != nil || !filepath.IsLocal(relPath) {
 		return "", fmt.Errorf("file '%s' resolved to outside repository root", fileOrDirectory)
 	}
 
@@ -135,7 +137,7 @@ func resolveFileOrDirectory(appPath string, repoRoot string, fileOrDirectory str
 		return "", resolveFailure(repoRoot, err)
 	}
 	if err == nil {
-		defer root.Close()
+		defer utilio.Close(root)
 		info, err := root.Stat(relPath)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Warnf("failed to resolve '%s' within '%s': %v", fileOrDirectory, absRepoPath, err)
