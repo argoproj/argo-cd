@@ -9,44 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func Test_resolveSymlinkRecursive(t *testing.T) {
-	t.Parallel()
-	testsDir, err := filepath.Abs("./testdata")
-	if err != nil {
-		panic(err)
-	}
-	t.Run("Resolve non-symlink", func(t *testing.T) {
-		t.Parallel()
-		r, err := resolveSymbolicLinkRecursive(testsDir+"/foo", 2)
-		require.NoError(t, err)
-		assert.Equal(t, testsDir+"/foo", r)
-	})
-	t.Run("Successfully resolve symlink", func(t *testing.T) {
-		t.Parallel()
-		r, err := resolveSymbolicLinkRecursive(testsDir+"/bar", 2)
-		require.NoError(t, err)
-		assert.Equal(t, testsDir+"/foo", r)
-	})
-	t.Run("Do not allow symlink at all", func(t *testing.T) {
-		t.Parallel()
-		r, err := resolveSymbolicLinkRecursive(testsDir+"/bar", 0)
-		require.Error(t, err)
-		assert.Empty(t, r)
-	})
-	t.Run("Error because too nested symlink", func(t *testing.T) {
-		t.Parallel()
-		r, err := resolveSymbolicLinkRecursive(testsDir+"/bam", 2)
-		require.Error(t, err)
-		assert.Empty(t, r)
-	})
-	t.Run("No such file or directory", func(t *testing.T) {
-		t.Parallel()
-		r, err := resolveSymbolicLinkRecursive(testsDir+"/foobar", 2)
-		require.NoError(t, err)
-		assert.Equal(t, testsDir+"/foobar", r)
-	})
-}
-
 func Test_isURLSchemeAllowed(t *testing.T) {
 	t.Parallel()
 	type testdata struct {
@@ -199,5 +161,31 @@ func Test_resolveFilePath(t *testing.T) {
 		p, err := ResolveFileOrDirectoryPath("/foo", "/foo", "./")
 		require.NoError(t, err)
 		assert.Equal(t, "/foo", string(p))
+	})
+	t.Run("Symlinks", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		repo := filepath.Join(base, "repo")
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, "dir"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "dir", "values.yaml"), nil, 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(base, "secret.yaml"), nil, 0o644))
+		require.NoError(t, os.Symlink("dir/values.yaml", filepath.Join(repo, "inbound.yaml")))
+		require.NoError(t, os.Symlink("../secret.yaml", filepath.Join(repo, "outbound.yaml")))
+		require.NoError(t, os.Symlink("../missing.yaml", filepath.Join(repo, "dangling.yaml")))
+		require.NoError(t, os.Symlink("..", filepath.Join(repo, "parent")))
+		require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
+
+		for _, f := range []string{"inbound.yaml", "missing.yaml"} {
+			p, _, err := ResolveValueFilePathOrUrl(repo, repo, f, nil)
+			require.NoError(t, err, f)
+			assert.Equal(t, filepath.Join(repo, f), string(p))
+		}
+		// parent/secret.yaml is an escape through a directory symlink, which isn't the final path component.
+		for _, f := range []string{"outbound.yaml", "dangling.yaml", "parent/secret.yaml", "parent/missing.yaml"} {
+			_, _, err := ResolveValueFilePathOrUrl(repo, repo, f, nil)
+			require.ErrorContains(t, err, "outside repository root", f)
+		}
+		_, _, err := ResolveValueFilePathOrUrl(repo, repo, "self", nil)
+		require.ErrorContains(t, err, "failed to resolve path")
 	})
 }

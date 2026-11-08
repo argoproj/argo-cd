@@ -380,14 +380,14 @@ func Test_GenerateManifests_NoOutOfBoundsAccess(t *testing.T) {
 
 func TestGenerateManifests_MissingSymlinkDestination(t *testing.T) {
 	repoDir := t.TempDir()
-	err := os.Symlink("/obviously/does/not/exist", path.Join(repoDir, "test.yaml"))
+	err := os.Symlink("obviously/does/not/exist", path.Join(repoDir, "test.yaml"))
 	require.NoError(t, err)
 
 	q := apiclient.ManifestRequest{
 		Repo: &v1alpha1.Repository{}, ApplicationSource: &v1alpha1.ApplicationSource{}, ProjectName: "something",
 		ProjectSourceRepos: []string{"*"},
 	}
-	_, err = GenerateManifests(t.Context(), repoDir, "", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil)
+	_, err = GenerateManifests(t.Context(), repoDir, repoDir, "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil)
 	require.NoError(t, err)
 }
 
@@ -2864,16 +2864,16 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 
 		aPath := filepath.Join(appDir, "a.json")
 		bPath := filepath.Join(appDir, "b.json")
-		err := os.Symlink(bPath, aPath)
+		err := os.Symlink(filepath.Base(bPath), aPath)
 		require.NoError(t, err)
-		err = os.Symlink(aPath, bPath)
+		err = os.Symlink(filepath.Base(aPath), bPath)
 		require.NoError(t, err)
 
 		walkFor(t, appDir, aPath, func(info fs.FileInfo) {
 			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(aPath, info, appDir, appDir, "", "", false)
 			assert.Nil(t, realFileInfo)
 			assert.Empty(t, ignoreMessage)
-			assert.ErrorContains(t, err, "too many links")
+			assert.ErrorContains(t, err, "too many levels of symbolic links")
 		})
 	})
 
@@ -2882,7 +2882,7 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 
 		aPath := filepath.Join(appDir, "a.json")
 		bPath := filepath.Join(appDir, "b.json")
-		err := os.Symlink(bPath, aPath)
+		err := os.Symlink(filepath.Base(bPath), aPath)
 		require.NoError(t, err)
 
 		walkFor(t, appDir, aPath, func(info fs.FileInfo) {
@@ -2915,7 +2915,7 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		err := os.MkdirAll(dirPath, 0o644)
 		require.NoError(t, err)
 		linkPath := filepath.Join(appDir, "test.json")
-		err = os.Symlink(dirPath, linkPath)
+		err = os.Symlink(filepath.Base(dirPath), linkPath)
 		require.NoError(t, err)
 
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
@@ -2970,7 +2970,7 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		require.NoError(t, err)
 
 		linkPath := filepath.Join(appDir, "link.json")
-		err = os.Symlink(filePath, linkPath)
+		err = os.Symlink(filepath.Base(filePath), linkPath)
 		require.NoError(t, err)
 
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
@@ -3008,13 +3008,13 @@ func Test_getPotentiallyValidManifestFile(t *testing.T) {
 		require.NoError(t, err)
 
 		linkPath := filepath.Join(appDir, "link.json")
-		err = os.Symlink(filePath, linkPath)
+		err = os.Symlink(filepath.Base(filePath), linkPath)
 		require.NoError(t, err)
 
 		walkFor(t, appDir, linkPath, func(info fs.FileInfo) {
 			realFileInfo, ignoreMessage, err := getPotentiallyValidManifestFile(linkPath, info, appDir, appDir, "", "", false)
 			assert.NotNil(t, realFileInfo)
-			assert.Equal(t, filepath.Base(filePath), realFileInfo.Name())
+			assert.True(t, realFileInfo.Mode().IsRegular())
 			assert.Empty(t, ignoreMessage)
 			require.NoError(t, err)
 		})
@@ -4859,7 +4859,7 @@ func Test_verifyGlobMatchesWithinRoot(t *testing.T) {
 
 	// Symlink inside repo → file inside repo (safe)
 	inRepoLink := filepath.Join(repoDir, "values", "inrepo-link.yaml")
-	require.NoError(t, os.Symlink(inRepoFile, inRepoLink))
+	require.NoError(t, os.Symlink("real.yaml", inRepoLink))
 
 	// Symlink inside repo → file outside repo (escape)
 	escapeLink := filepath.Join(repoDir, "values", "escape-link.yaml")
@@ -4867,11 +4867,11 @@ func Test_verifyGlobMatchesWithinRoot(t *testing.T) {
 
 	// Two-hop symlink: inside repo → another symlink (still inside) → file inside repo
 	hop1 := filepath.Join(repoDir, "values", "hop1.yaml")
-	require.NoError(t, os.Symlink(inRepoLink, hop1)) // hop1 → inRepoLink → real.yaml
+	require.NoError(t, os.Symlink("inrepo-link.yaml", hop1)) // hop1 → inRepoLink → real.yaml
 
 	// Two-hop symlink: inside repo → another symlink (inside repo) → file outside repo
 	hop2 := filepath.Join(repoDir, "values", "hop2.yaml")
-	require.NoError(t, os.Symlink(escapeLink, hop2)) // hop2 → escape-link → secret.yaml
+	require.NoError(t, os.Symlink("escape-link.yaml", hop2)) // hop2 → escape-link → secret.yaml
 
 	tests := []struct {
 		name        string
@@ -5288,7 +5288,7 @@ func TestGetGitFiles(t *testing.T) {
 		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
-		gitClient.EXPECT().Root().Return(root)
+		gitClient.EXPECT().Root().Return(".")
 		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, mock.Anything).Once().Return(files, nil)
 		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
@@ -5320,6 +5320,32 @@ func TestGetGitFiles(t *testing.T) {
 		ExternalSets: 1,
 		ExternalGets: 2,
 	})
+}
+
+func TestGetGitFilesOutOfBoundsSymlink(t *testing.T) {
+	base := t.TempDir()
+	repoRoot := filepath.Join(base, "repo")
+	require.NoError(t, os.MkdirAll(repoRoot, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(base, "secret.yaml"), []byte("secret: true"), 0o644))
+	require.NoError(t, os.Symlink("..", filepath.Join(repoRoot, "parent")))
+
+	s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
+		gitClient.EXPECT().Root().Return(repoRoot)
+		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, mock.Anything).Return([]string{"parent/secret.yaml"}, nil)
+		paths.EXPECT().GetPath(mock.Anything).Return(repoRoot, nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(repoRoot)
+	}, repoRoot)
+
+	_, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
+		Repo:     &v1alpha1.Repository{Repo: "a-url.com"},
+		Revision: "HEAD",
+	})
+	require.ErrorContains(t, err, "path escapes from parent")
 }
 
 func TestErrorUpdateRevisionForPaths(t *testing.T) {

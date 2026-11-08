@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/mail"
@@ -747,37 +748,31 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 	if enableNewGitFileGlobbing {
 		// This is the new way with safer globbing
 
-		// evaluating the root path for symlinks
-		realRoot, err := filepath.EvalSymlinks(m.root)
+		root, err := os.OpenRoot(m.root)
 		if err != nil {
 			return nil, err
 		}
+		defer root.Close()
 		// searching for the pattern inside the root path
-		allFiles, err := doublestar.FilepathGlob(filepath.Join(realRoot, path))
+		allFiles, err := doublestar.FilepathGlob(filepath.Join(m.root, path))
 		if err != nil {
 			return nil, err
 		}
 		var files []string
 		for _, file := range allFiles {
-			link, err := filepath.EvalSymlinks(file)
+			relativeFile, err := filepath.Rel(m.root, file)
 			if err != nil {
 				return nil, err
 			}
-			absPath, err := filepath.Abs(link)
-			if err != nil {
-				return nil, err
-			}
-
-			if strings.HasPrefix(absPath, realRoot) {
-				// removing the repository root prefix from the file path
-				relativeFile, err := filepath.Rel(realRoot, file)
-				if err != nil {
+			// os.Root rejects any symlink in the path that leads outside the repository.
+			if _, err := root.Stat(relativeFile); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
 					return nil, err
 				}
-				files = append(files, relativeFile)
-			} else {
-				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
+				log.Warnf("Path %s resolves outside of repository, ignoring it: %v", file, err)
+				continue
 			}
+			files = append(files, relativeFile)
 		}
 		return files, nil
 	}

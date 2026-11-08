@@ -1691,39 +1691,28 @@ func isGlobPath(path string) bool {
 	return strings.ContainsAny(path, "*?[")
 }
 
-// verifyGlobMatchesWithinRoot resolves symlinks for each glob match and verifies
-// that the resolved target is within effectiveRoot. It protects against symlinks
-// inside the repository that point to targets outside it.
-//
-// doublestar.FilepathGlob uses os.Lstat, so it returns the path of the symlink
-// itself (which lives inside the repo) rather than the symlink target. If the
-// target is outside the repo, Helm would still follow the link and read the
-// external file. This function catches that case before the paths reach Helm.
-//
-// Both effectiveRoot and each match are canonicalized via filepath.EvalSymlinks
-// so the prefix comparison is correct on systems where the working directory is
-// itself under a symlink chain (e.g. /var -> /private/var on macOS).
+// verifyGlobMatchesWithinRoot verifies that every glob match stays within effectiveRoot.
+// doublestar.FilepathGlob uses os.Lstat, so a symlink inside the repo matches even if its
+// target is outside, and Helm would follow it. os.Root rejects such paths.
 func verifyGlobMatchesWithinRoot(matches []string, effectiveRoot string) error {
 	absRoot, err := filepath.Abs(effectiveRoot)
 	if err != nil {
 		return fmt.Errorf("error resolving repo root: %w", err)
 	}
-	canonicalRoot, err := filepath.EvalSymlinks(absRoot)
+	root, err := os.OpenRoot(absRoot)
 	if err != nil {
-		return fmt.Errorf("error resolving symlinks in repo root: %w", err)
+		return fmt.Errorf("error opening repo root: %w", err)
 	}
-	requiredRootPath := canonicalRoot
-	if !strings.HasSuffix(requiredRootPath, string(os.PathSeparator)) {
-		requiredRootPath += string(os.PathSeparator)
-	}
+	defer utilio.Close(root)
 	for _, match := range matches {
-		realMatch, err := filepath.EvalSymlinks(match)
+		relMatch, err := filepath.Rel(absRoot, match)
 		if err != nil {
-			return fmt.Errorf("error resolving symlink for glob match %q: %w", match, err)
+			return fmt.Errorf("error resolving glob match %q: %w", match, err)
 		}
-		// Allow the match to resolve exactly to the root (realMatch+sep == requiredRootPath)
-		// or to any path beneath it (HasPrefix).
-		if realMatch+string(os.PathSeparator) != requiredRootPath && !strings.HasPrefix(realMatch, requiredRootPath) {
+		if _, err := root.Stat(relMatch); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("error resolving symlink for glob match %q: %w", match, err)
+			}
 			return fmt.Errorf("glob match %q resolved to outside repository root", match)
 		}
 	}
@@ -2193,28 +2182,25 @@ func getPotentiallyValidManifestFile(path string, f os.FileInfo, appPath, repoRo
 	realFileInfo = f
 
 	if files.IsSymlink(f) {
-		realPath, ok, err := files.ResolveInbound(path, repoRoot)
+		relToRoot, err := filepath.Rel(repoRoot, path)
+		if err != nil || !filepath.IsLocal(relToRoot) {
+			return nil, "", fmt.Errorf("illegal filepath in symlink at %q", relPath)
+		}
+		root, err := os.OpenRoot(repoRoot)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to open repository root: %w", err)
+		}
+		defer utilio.Close(root)
+		// os.Root follows the symlink and fails if it leaves repoRoot.
+		realFileInfo, err = root.Stat(relToRoot)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Sprintf("destination of symlink %q is missing", relPath), nil
 			}
-			return nil, "", fmt.Errorf("failed to evaluate symlink at %q: %w", relPath, err)
+			return nil, "", fmt.Errorf("illegal filepath in symlink at %q: %w", relPath, err)
 		}
-		if !ok {
-			return nil, "", fmt.Errorf("illegal filepath in symlink at %q", relPath)
-		}
-		realFileInfo, err = os.Stat(realPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				// This should have been caught by filepath.EvalSymlinks, but check again since that function's docs
-				// don't promise to return this error.
-				return nil, fmt.Sprintf("destination of symlink %q is missing at %q", relPath, realPath), nil
-			}
-			return nil, "", fmt.Errorf("failed to get file info for symlink at %q to %q: %w", relPath, realPath, err)
-		}
-		relRealPath, err = filepath.Rel(repoRoot, realPath)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to get relative path of %q: %w", realPath, err)
+		if target, err := root.Readlink(relToRoot); err == nil {
+			relRealPath = target
 		}
 	}
 
@@ -2350,7 +2336,7 @@ func makeJsonnetVM(appPath string, repoRoot string, sourceJsonnet v1alpha1.Appli
 }
 
 // confinedImporter wraps a jsonnet.FileImporter and rejects any import whose
-// resolved path (after symlink resolution) falls outside repoRoot, or that
+// path, following symlinks via os.Root, falls outside repoRoot, or that
 // isn't a regular file, preventing import/importstr from reading files
 // outside the checked-out repository (e.g. absolute paths like
 // /proc/self/environ, or relative traversal).
@@ -2408,16 +2394,29 @@ func (i *confinedImporter) locate(dir, importedPath string) (string, error) {
 }
 
 func (i *confinedImporter) validate(foundAt, importedPath string) error {
-	resolved, ok, err := files.ResolveInbound(foundAt, i.repoRoot)
+	absRoot, err := filepath.Abs(i.repoRoot)
 	if err != nil {
 		return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
 	}
-	if !ok {
+	absFoundAt, err := filepath.Abs(foundAt)
+	if err != nil {
+		return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
+	}
+	relPath, err := filepath.Rel(absRoot, absFoundAt)
+	if err != nil || !filepath.IsLocal(relPath) {
 		return fmt.Errorf("jsonnet import %q resolves outside repository root", importedPath)
 	}
-	info, err := os.Stat(resolved)
+	root, err := os.OpenRoot(absRoot)
 	if err != nil {
-		return fmt.Errorf("failed to stat jsonnet import %q: %w", importedPath, err)
+		return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
+	}
+	defer utilio.Close(root)
+	info, err := root.Stat(relPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("failed to resolve jsonnet import %q: %w", importedPath, err)
+		}
+		return fmt.Errorf("jsonnet import %q resolves outside repository root", importedPath)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("jsonnet import %q is not a regular file", importedPath)
@@ -3399,9 +3398,16 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 	log.Debugf("listed %d git files from %s under %s", len(gitFiles), repo.Repo, gitPath)
 
+	// ls-files lists tracked symlinks too; reading through os.Root refuses ones that leave the repo.
+	root, err := os.OpenRoot(gitClient.Root())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to open repo %s: %v", repo.Repo, err)
+	}
+	defer utilio.Close(root)
+
 	res := make(map[string][]byte)
 	for _, filePath := range gitFiles {
-		fileContents, err := os.ReadFile(filepath.Join(gitClient.Root(), filePath))
+		fileContents, err := root.ReadFile(filePath)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "unable to read files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
 		}

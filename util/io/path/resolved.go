@@ -3,6 +3,7 @@ package path
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,34 +19,6 @@ type ResolvedFilePath string
 // ResolvedFileOrDirectoryPath represents a resolved file or directory path and is intended to prevent unintentional use
 // of an unverified file or directory path. It is an absolute path.
 type ResolvedFileOrDirectoryPath string
-
-// resolveSymbolicLinkRecursive resolves the symlink path recursively to its
-// canonical path on the file system, with a maximum nesting level of maxDepth.
-// If path is not a symlink, returns the verbatim copy of path and err of nil.
-func resolveSymbolicLinkRecursive(path string, maxDepth int) (string, error) {
-	resolved, err := os.Readlink(path)
-	if err != nil {
-		// path is not a symbolic link
-		if _, ok := errors.AsType[*os.PathError](err); ok {
-			return path, nil
-		}
-		// Other error has occurred
-		return "", err
-	}
-
-	if maxDepth == 0 {
-		return "", errors.New("maximum nesting level reached")
-	}
-
-	// If we resolved to a relative symlink, make sure we use the absolute
-	// path for further resolving
-	if !strings.HasPrefix(resolved, string(os.PathSeparator)) {
-		basePath := filepath.Dir(path)
-		resolved = filepath.Join(basePath, resolved)
-	}
-
-	return resolveSymbolicLinkRecursive(resolved, maxDepth-1)
-}
 
 // isURLSchemeAllowed returns true if the protocol scheme is in the list of
 // allowed URL schemes.
@@ -92,19 +65,17 @@ func ResolveFileOrDirectoryPath(appPath, repoRoot, dir string) (ResolvedFileOrDi
 //
 // valueFile is the path to a value file, relative to appPath. If valueFile is
 // specified as an absolute path (i.e. leading slash), it will be treated as
-// relative to the repoRoot. In case valueFile is a symlink in the extracted
-// chart, it will be resolved recursively and the decision of whether it is in
-// the boundary of repoRoot will be made using the final resolved path.
+// relative to the repoRoot. Symlinks in any component of valueFile are
+// followed, and must not leave repoRoot.
 // valueFile can also be a remote URL with a protocol scheme as prefix,
 // in which case the scheme must be included in the list of allowed schemes
 // specified by allowedURLSchemes.
 //
 // Will return an error if either valueFile is outside the boundaries of the
-// repoRoot, valueFile is an URL with a forbidden protocol scheme or if
-// valueFile is a recursive symlink nested too deep. May return errors for
-// other reasons as well.
+// repoRoot or valueFile is an URL with a forbidden protocol scheme. May return
+// errors for other reasons as well.
 //
-// resolvedPath will hold the absolute, resolved path for valueFile on success
+// resolvedPath will hold the absolute path for valueFile on success
 // or set to the empty string on failure.
 //
 // isRemote will be set to true if valueFile is an URL using an allowed
@@ -151,37 +122,36 @@ func resolveFileOrDirectory(appPath string, repoRoot string, fileOrDirectory str
 		path = filepath.Join(absRepoPath, path)
 	}
 
-	// Ensure any symbolic link is resolved before we evaluate the path
-	delinkedPath, err := resolveSymbolicLinkRecursive(path, 10)
-	if err != nil {
+	relPath, err := filepath.Rel(absRepoPath, path)
+	if err != nil || !filepath.IsLocal(relPath) && relPath != "." {
+		return "", fmt.Errorf("file '%s' resolved to outside repository root", fileOrDirectory)
+	}
+
+	// os.Root follows symlinks in every path component and fails if any of them leaves the root.
+	// A missing root or file has no symlink to escape through, so the lexical check above suffices.
+	resolvedToRoot := relPath == "."
+	root, err := os.OpenRoot(absRepoPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", resolveFailure(repoRoot, err)
 	}
-	path = delinkedPath
-
-	// Resolve the joined path to an absolute path
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return "", resolveFailure(repoRoot, err)
-	}
-
-	// Ensure our root path has a trailing slash, otherwise the following check
-	// would return true if root is /foo and path would be /foo2
-	requiredRootPath := absRepoPath
-	if !strings.HasSuffix(requiredRootPath, string(os.PathSeparator)) {
-		requiredRootPath += string(os.PathSeparator)
-	}
-
-	resolvedToRoot := path+string(os.PathSeparator) == requiredRootPath
-	if resolvedToRoot {
-		if !allowResolveToRoot {
-			return "", resolveFailure(path, errors.New("path resolved to repository root, which is not allowed"))
-		}
-	} else {
-		// Make sure that the resolved path to file is within the repository's root path
-		if !strings.HasPrefix(path, requiredRootPath) {
+	if err == nil {
+		defer root.Close()
+		info, err := root.Stat(relPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Warnf("failed to resolve '%s' within '%s': %v", fileOrDirectory, absRepoPath, err)
 			return "", fmt.Errorf("file '%s' resolved to outside repository root", fileOrDirectory)
 		}
+		if err == nil {
+			rootInfo, err := root.Stat(".")
+			if err != nil {
+				return "", resolveFailure(repoRoot, err)
+			}
+			resolvedToRoot = os.SameFile(info, rootInfo)
+		}
 	}
 
+	if resolvedToRoot && !allowResolveToRoot {
+		return "", resolveFailure(path, errors.New("path resolved to repository root, which is not allowed"))
+	}
 	return path, nil
 }
