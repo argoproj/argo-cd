@@ -132,7 +132,7 @@ func (s *secretsRepositoryBackend) ListRepositories(_ context.Context, repoType 
 }
 
 func (s *secretsRepositoryBackend) UpdateRepository(ctx context.Context, repository *appsv1.Repository) (*appsv1.Repository, error) {
-	repositorySecret, err := s.getRepositorySecret(repository.Repo, repository.Project, false)
+	repositorySecret, err := s.getRepositorySecretWithOptions(repository.Repo, repository.Project, false, true)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return s.CreateRepository(ctx, repository)
@@ -151,7 +151,7 @@ func (s *secretsRepositoryBackend) UpdateRepository(ctx context.Context, reposit
 }
 
 func (s *secretsRepositoryBackend) DeleteRepository(ctx context.Context, repoURL, project string) error {
-	secret, err := s.getRepositorySecret(repoURL, project, false)
+	secret, err := s.getRepositorySecretWithOptions(repoURL, project, false, true)
 	if err != nil {
 		return err
 	}
@@ -163,8 +163,14 @@ func (s *secretsRepositoryBackend) DeleteRepository(ctx context.Context, repoURL
 	return s.db.settingsMgr.ResyncInformers()
 }
 
-func (s *secretsRepositoryBackend) RepositoryExists(_ context.Context, repoURL, project string, allowFallback bool) (bool, error) {
-	secret, err := s.getRepositorySecret(repoURL, project, allowFallback)
+// RepositoryExistsExact reports whether a repository secret with exactly this
+// URL exists. Repository management must not use trailing-slash-tolerant lookup.
+func (s *secretsRepositoryBackend) RepositoryExistsExact(ctx context.Context, repoURL, project string) (bool, error) {
+	return s.repositoryExists(ctx, repoURL, project)
+}
+
+func (s *secretsRepositoryBackend) repositoryExists(_ context.Context, repoURL, project string) (bool, error) {
+	secret, err := s.getRepositorySecretWithOptions(repoURL, project, false, true)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return false, nil
@@ -565,15 +571,53 @@ func (s *secretsRepositoryBackend) repoCredsToSecret(repoCreds *appsv1.RepoCreds
 	return secretCopy
 }
 
+// getRepositorySecret returns the repository secret that best matches repoURL for a read.
+// This is the only repository URL lookup that may ignore a trailing slash; repository
+// management and identity checks use RepositoryExistsExact. An exact URL match is
+// preferred; when none exists, a secret whose URL differs by a single trailing slash is
+// accepted. The exact-match preference is scoped to secrets eligible for the requested
+// project, so an exact match in another project cannot hide a slash-tolerant match in this
+// one. When allowFallback is true, a project-scoped secret is preferred over a global one.
 func (s *secretsRepositoryBackend) getRepositorySecret(repoURL, project string, allowFallback bool) (*corev1.Secret, error) {
+	return s.getRepositorySecretWithOptions(repoURL, project, allowFallback, false)
+}
+
+// getRepositorySecretWithOptions returns the repository secret that best matches repoURL.
+// When exactOnly is true, only an exact URL match is accepted. Otherwise an exact match is
+// preferred and a single-trailing-slash match is used as a fallback.
+func (s *secretsRepositoryBackend) getRepositorySecretWithOptions(repoURL, project string, allowFallback, exactOnly bool) (*corev1.Secret, error) {
 	secrets, err := s.db.listSecretsByType(s.getSecretType())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list repository secrets: %w", err)
 	}
 
+	// Prefer an EXACT URL match first, so that when both a slash and a no-slash
+	// variant of a secret exist the exact one wins deterministically. Only fall back
+	// to the slash-tolerant match (see #9857) when no exact match is present.
+	matches := func(secret *corev1.Secret, exact bool) bool {
+		if exact {
+			return git.SameURL(string(secret.Data["url"]), repoURL)
+		}
+		return git.SameURL(strings.TrimSuffix(string(secret.Data["url"]), "/"), strings.TrimSuffix(repoURL, "/"))
+	}
+
+	hasExact := false
+	for _, secret := range secrets {
+		projectSecret := string(secret.Data["project"])
+		eligible := project == projectSecret || (projectSecret == "" && allowFallback)
+		if eligible && matches(secret, true) {
+			hasExact = true
+			break
+		}
+	}
+
+	if exactOnly && !hasExact {
+		return nil, status.Errorf(codes.NotFound, "repository %q not found", git.SanitizeRepoURL(repoURL))
+	}
+
 	var foundSecret *corev1.Secret
 	for _, secret := range secrets {
-		if !git.SameURL(string(secret.Data["url"]), repoURL) {
+		if !matches(secret, hasExact) {
 			continue
 		}
 

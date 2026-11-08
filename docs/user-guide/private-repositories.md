@@ -319,6 +319,39 @@ $ argocd repo add https://docker-build/repos/example-apps-part-two --username te
 FATA[0000] rpc error: code = Unknown desc = authentication required
 ```
 
+### URL matching and trailing slashes
+
+Argo CD matches **repository secrets** and **credential templates** using different rules:
+
+* A repository secret (`argocd.argoproj.io/secret-type: repository`) is matched against a
+  repository URL after normalization: the URL is lowercased, surrounding whitespace and a
+  trailing `.git` are removed, and SSH URL forms are normalized. Starting with v3.7, a single
+  trailing slash is also ignored when comparing the secret URL with the repository URL, so a
+  secret for `https://github.com/argoproj/argocd-example-apps` is used for an Application that
+  references `https://github.com/argoproj/argocd-example-apps/` (and the reverse). Only a single
+  trailing slash is ignored: `.../argocd-example-apps//` does not match
+  `.../argocd-example-apps`.
+* If both forms are configured as separate repository secrets, the secret whose URL matches
+  exactly is used, regardless of the order in which the secrets are listed.
+* The trailing-slash tolerance applies only when resolving credentials for an Application.
+  Repository management operations and other repository URL comparisons still require the exact
+  configured URL.
+* A credential template (`argocd.argoproj.io/secret-type: repo-creds`) is matched by URL
+  **prefix**. Here the trailing slash is significant because it acts as a path boundary: a
+  template for `https://github.com/argoproj` matches both `.../argocd-example-apps` and
+  `.../argocd-example-apps/`, but a template for `.../argocd-example-apps/` does not match
+  `.../argocd-example-apps`. Configure the template without a trailing slash if it should match
+  both forms. Template selection uses the repository URL requested by the Application, not the URL
+  stored in a matching repository secret.
+
+If a repository secret contains credentials, they take precedence over a credential template.
+As a result, a repository secret stored under the other trailing-slash form that contains
+credentials now supplies them, and the credential template is no longer used for that
+repository. If the matched secret does not contain credentials, credential template matching is
+unchanged and the template still applies. See the
+[v3.6 to v3.7 upgrade notes](../operator-manual/upgrading/3.6-3.7.md#trailing-slashes-in-repository-urls)
+for the impact on existing configurations.
+
 ## Self-signed & Untrusted TLS Certificates
 
 If you are connecting a repository on a HTTPS server using a self-signed certificate, or a certificate signed by a custom Certificate Authority (CA) which are not known to Argo CD, the repository will not be added due to security reasons. This is indicated by an error message such as `x509: certificate signed by unknown authority`.

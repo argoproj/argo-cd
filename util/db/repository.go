@@ -42,7 +42,7 @@ type repositoryBackend interface {
 	ListRepositories(ctx context.Context, repoType *string) ([]*v1alpha1.Repository, error)
 	UpdateRepository(ctx context.Context, r *v1alpha1.Repository) (*v1alpha1.Repository, error)
 	DeleteRepository(ctx context.Context, repoURL, project string) error
-	RepositoryExists(ctx context.Context, repoURL, project string, allowFallback bool) (bool, error)
+	RepositoryExistsExact(ctx context.Context, repoURL, project string) (bool, error)
 
 	CreateRepoCreds(ctx context.Context, r *v1alpha1.RepoCreds) (*v1alpha1.RepoCreds, error)
 	GetRepoCreds(ctx context.Context, repoURL string) (*v1alpha1.RepoCreds, error)
@@ -58,7 +58,7 @@ type repositoryBackend interface {
 func (db *db) CreateRepository(ctx context.Context, r *v1alpha1.Repository) (*v1alpha1.Repository, error) {
 	secretBackend := db.repoBackend()
 
-	secretExists, err := secretBackend.RepositoryExists(ctx, r.Repo, r.Project, false)
+	secretExists, err := secretBackend.RepositoryExistsExact(ctx, r.Repo, r.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (db *db) CreateRepository(ctx context.Context, r *v1alpha1.Repository) (*v1
 
 func (db *db) CreateWriteRepository(ctx context.Context, r *v1alpha1.Repository) (*v1alpha1.Repository, error) {
 	secretBackend := db.repoWriteBackend()
-	secretExists, err := secretBackend.RepositoryExists(ctx, r.Repo, r.Project, false)
+	secretExists, err := secretBackend.RepositoryExistsExact(ctx, r.Repo, r.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (db *db) GetRepository(ctx context.Context, repoURL, project string) (*v1al
 		return repository, fmt.Errorf("unable to get repository %q: %w", git.SanitizeRepoURL(repoURL), err)
 	}
 
-	if err := db.enrichCredsToRepo(ctx, repository); err != nil {
+	if err := db.enrichCredsToRepo(ctx, repository, repoURL); err != nil {
 		return repository, fmt.Errorf("unable to enrich repository %q info with credentials: %w", git.SanitizeRepoURL(repoURL), err)
 	}
 
@@ -103,7 +103,7 @@ func (db *db) GetWriteRepository(ctx context.Context, repoURL, project string) (
 		return repository, fmt.Errorf("unable to get write repository %q: %w", git.SanitizeRepoURL(repoURL), err)
 	}
 
-	if err := db.enrichWriteCredsToRepo(ctx, repository); err != nil {
+	if err := db.enrichWriteCredsToRepo(ctx, repository, repoURL); err != nil {
 		return repository, fmt.Errorf("unable to enrich write repository %q info with credentials: %w", git.SanitizeRepoURL(repoURL), err)
 	}
 
@@ -140,28 +140,20 @@ func (db *db) getRepositories(indexer, project string) ([]*v1alpha1.Repository, 
 
 func (db *db) RepositoryExists(ctx context.Context, repoURL, project string) (bool, error) {
 	secretsBackend := db.repoBackend()
-	return secretsBackend.RepositoryExists(ctx, repoURL, project, true)
+	return secretsBackend.RepositoryExistsExact(ctx, repoURL, project)
 }
 
 func (db *db) WriteRepositoryExists(ctx context.Context, repoURL, project string) (bool, error) {
 	secretsBackend := db.repoWriteBackend()
-	return secretsBackend.RepositoryExists(ctx, repoURL, project, true)
+	return secretsBackend.RepositoryExistsExact(ctx, repoURL, project)
 }
 
 func (db *db) getRepository(ctx context.Context, repoURL, project string) (*v1alpha1.Repository, error) {
-	secretsBackend := db.repoBackend()
-	exists, err := secretsBackend.RepositoryExists(ctx, repoURL, project, true)
+	repository, err := db.repoBackend().GetRepository(ctx, repoURL, project)
 	if err != nil {
-		return nil, fmt.Errorf("unable to check if repository %q exists from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
-	} else if exists {
-		repository, err := secretsBackend.GetRepository(ctx, repoURL, project)
-		if err != nil {
-			return nil, fmt.Errorf("unable to get repository %q from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
-		}
-		return repository, nil
+		return nil, fmt.Errorf("unable to get repository %q from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
 	}
-
-	return &v1alpha1.Repository{Repo: repoURL}, nil
+	return repository, nil
 }
 
 func (db *db) ListRepositories(ctx context.Context) ([]*v1alpha1.Repository, error) {
@@ -206,7 +198,7 @@ func (db *db) ListOCIRepositories(ctx context.Context) ([]*v1alpha1.Repository, 
 // UpdateRepository updates a repository
 func (db *db) UpdateRepository(ctx context.Context, r *v1alpha1.Repository) (*v1alpha1.Repository, error) {
 	secretsBackend := db.repoBackend()
-	exists, err := secretsBackend.RepositoryExists(ctx, r.Repo, r.Project, false)
+	exists, err := secretsBackend.RepositoryExistsExact(ctx, r.Repo, r.Project)
 	if err != nil {
 		return nil, err
 	} else if exists {
@@ -218,7 +210,7 @@ func (db *db) UpdateRepository(ctx context.Context, r *v1alpha1.Repository) (*v1
 
 func (db *db) UpdateWriteRepository(ctx context.Context, r *v1alpha1.Repository) (*v1alpha1.Repository, error) {
 	secretBackend := db.repoWriteBackend()
-	exists, err := secretBackend.RepositoryExists(ctx, r.Repo, r.Project, false)
+	exists, err := secretBackend.RepositoryExistsExact(ctx, r.Repo, r.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +224,7 @@ func (db *db) UpdateWriteRepository(ctx context.Context, r *v1alpha1.Repository)
 
 func (db *db) DeleteRepository(ctx context.Context, repoURL, project string) error {
 	secretsBackend := db.repoBackend()
-	exists, err := secretsBackend.RepositoryExists(ctx, repoURL, project, false)
+	exists, err := secretsBackend.RepositoryExistsExact(ctx, repoURL, project)
 	if err != nil {
 		return err
 	} else if exists {
@@ -244,7 +236,7 @@ func (db *db) DeleteRepository(ctx context.Context, repoURL, project string) err
 
 func (db *db) DeleteWriteRepository(ctx context.Context, repoURL, project string) error {
 	secretsBackend := db.repoWriteBackend()
-	exists, err := secretsBackend.RepositoryExists(ctx, repoURL, project, false)
+	exists, err := secretsBackend.RepositoryExistsExact(ctx, repoURL, project)
 	if err != nil {
 		return err
 	}
@@ -333,7 +325,7 @@ func (db *db) GetAllOCIRepositoryCredentials(ctx context.Context) ([]*v1alpha1.R
 func (db *db) CreateRepositoryCredentials(ctx context.Context, r *v1alpha1.RepoCreds) (*v1alpha1.RepoCreds, error) {
 	secretBackend := db.repoBackend()
 
-	secretExists, err := secretBackend.RepositoryExists(ctx, r.URL, "", false)
+	secretExists, err := secretBackend.RepositoryExistsExact(ctx, r.URL, "")
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +409,7 @@ func (db *db) DeleteWriteRepositoryCredentials(ctx context.Context, name string)
 
 func (db *db) enrichCredsToRepos(ctx context.Context, repositories []*v1alpha1.Repository) error {
 	for _, repository := range repositories {
-		if err := db.enrichCredsToRepo(ctx, repository); err != nil {
+		if err := db.enrichCredsToRepo(ctx, repository, repository.Repo); err != nil {
 			return err
 		}
 	}
@@ -432,11 +424,11 @@ func (db *db) repoWriteBackend() repositoryBackend {
 	return &secretsRepositoryBackend{db: db, writeCreds: true}
 }
 
-func (db *db) enrichCredsToRepo(ctx context.Context, repository *v1alpha1.Repository) error {
+func (db *db) enrichCredsToRepo(ctx context.Context, repository *v1alpha1.Repository, repoURL string) error {
 	if !repository.HasCredentials() {
-		creds, err := db.GetRepositoryCredentials(ctx, repository.Repo)
+		creds, err := db.GetRepositoryCredentials(ctx, repoURL)
 		if err != nil {
-			return fmt.Errorf("failed to get repository credentials for %q: %w", repository.Repo, err)
+			return fmt.Errorf("failed to get repository credentials for %q: %w", repoURL, err)
 		}
 		if creds != nil {
 			repository.CopyCredentialsFrom(creds)
@@ -449,11 +441,11 @@ func (db *db) enrichCredsToRepo(ctx context.Context, repository *v1alpha1.Reposi
 	return nil
 }
 
-func (db *db) enrichWriteCredsToRepo(ctx context.Context, repository *v1alpha1.Repository) error {
+func (db *db) enrichWriteCredsToRepo(ctx context.Context, repository *v1alpha1.Repository, repoURL string) error {
 	if !repository.HasCredentials() {
-		creds, err := db.GetWriteRepositoryCredentials(ctx, repository.Repo)
+		creds, err := db.GetWriteRepositoryCredentials(ctx, repoURL)
 		if err != nil {
-			return fmt.Errorf("failed to get repository credentials for %q: %w", repository.Repo, err)
+			return fmt.Errorf("failed to get repository credentials for %q: %w", repoURL, err)
 		}
 		if creds != nil {
 			repository.CopyCredentialsFrom(creds)

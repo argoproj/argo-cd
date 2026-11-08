@@ -451,6 +451,42 @@ The following keys are valid to refer to credential secrets:
 
 See the [Helm](#helm) section for the properties that apply to Helm repositories and charts sourced from OCI registries.
 
+#### URL matching and trailing slashes
+
+A **repository secret** (`argocd.argoproj.io/secret-type: repository`) is matched against a
+repository URL after normalization: the URL is lowercased, surrounding whitespace and a trailing
+`.git` are removed, and SSH URL forms are normalized. Starting with v3.7, a single trailing slash
+is also ignored when comparing the secret URL with the repository URL, so a secret for
+`https://github.com/argoproj/argocd-example-apps` is used by an Application that references
+`https://github.com/argoproj/argocd-example-apps/`, and the reverse. If both forms are configured
+as separate secrets, the secret whose URL matches exactly wins. Only a single trailing slash is
+ignored: `.../argocd-example-apps//` is not equivalent to `.../argocd-example-apps`. This
+tolerance applies only when resolving credentials for an Application; repository management
+operations and other repository URL comparisons still require the exact configured URL.
+
+A **credential template** (`argocd.argoproj.io/secret-type: repo-creds`) is matched by URL
+**prefix**, where a trailing slash is a significant path boundary. A template for
+`https://github.com/argoproj` matches both `.../argocd-example-apps` and
+`.../argocd-example-apps/`, but a template for `.../argocd-example-apps/` does not match
+`.../argocd-example-apps`. Template selection uses the repository URL requested by the Application,
+not the URL stored in a matching repository secret.
+
+If a repository secret contains credentials, they take precedence over a credential template.
+With trailing-slash-tolerant matching, a repository secret stored under the other trailing-slash
+form that contains credentials now supplies them, and the credential template is no longer used
+for that repository. If the matched secret does not contain credentials, the credential template
+still applies. See the
+[v3.6 to v3.7 upgrade notes](upgrading/3.6-3.7.md#trailing-slashes-in-repository-urls) for the
+impact on existing configurations.
+
+When Argo CD creates a repository secret, its name is generated from a hash of the URL and
+project; updating a secret does not rename it. Declarative manifests can define both
+trailing-slash forms as separate secrets. Repository creation checks for an exact URL match;
+`argocd repo add --upsert` with the other trailing-slash form therefore creates a second secret
+when only one form exists. With both forms present for the same project, `argocd repo add --upsert`
+updates only the exact form you pass. `argocd repo rm` also requires the configured trailing-slash
+form; it resolves the URL with `git.SameURL`.
+
 ### Repositories using self-signed TLS certificates (or are signed by custom CA)
 
 You can manage the TLS certificates used to verify the authenticity of your repository servers in a ConfigMap object named `argocd-tls-certs-cm`. The data section should contain a map, with the repository server's hostname part (not the complete URL) as key, and the certificate(s) in PEM format as data. So, if you connect to a repository with the URL `https://server.example.com/repos/my-repo`, you should use `server.example.com` as key. The certificate data should be either the server's certificate (in case of self-signed certificate) or the certificate of the CA that was used to sign the server's certificate. You can configure multiple certificates for each server, e.g. if you are having a certificate roll-over planned.

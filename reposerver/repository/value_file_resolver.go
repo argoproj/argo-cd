@@ -375,7 +375,14 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 func isSameRepoAndRevision(sourceRepoURL, sourceRevision string, refTarget *v1alpha1.RefTarget) bool {
 	return sourceRepoURL != "" && sourceRevision != "" &&
 		refTarget.TargetRevision == sourceRevision &&
-		git.NormalizeGitURL(refTarget.Repo.Repo) == git.NormalizeGitURL(sourceRepoURL)
+		sameRepoIgnoringTrailingSlash(refTarget.Repo.Repo, sourceRepoURL)
+}
+
+// sameRepoIgnoringTrailingSlash reports whether two repository URLs identify the same git checkout.
+// A single trailing slash is ignored so that this guard matches the repository-secret lookup. Two
+// trailing slashes are not ignored: one slash is the only variant treated as equivalent.
+func sameRepoIgnoringTrailingSlash(left, right string) bool {
+	return git.SameURL(strings.TrimSuffix(left, "/"), strings.TrimSuffix(right, "/"))
 }
 
 type repoRef struct {
@@ -498,7 +505,7 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 		return repoRef{}, nil, fmt.Errorf("failed to get git client for repo %s", refSourceMapping.Repo.Repo)
 	}
 
-	if git.NormalizeGitURL(req.appRepoURL) == req.normalizedRepoURL && req.commitSHA != referencedCommitSHA {
+	if sameRepoIgnoringTrailingSlash(req.appRepoURL, refSourceMapping.Repo.Repo) && req.commitSHA != referencedCommitSHA {
 		return repoRef{}, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", req.refVar, refSourceMapping.TargetRevision, referencedCommitSHA, req.appRevision, req.commitSHA)
 	}
 
