@@ -38532,6 +38532,12 @@ spec:
               key: controller.cluster.cache.events.processing.interval
               name: argocd-cmd-params-cm
               optional: true
+        - name: ARGOCD_APPLICATION_TREE_REFRESH_DELAY
+          valueFrom:
+            configMapKeyRef:
+              key: controller.app.tree.refresh.delay
+              name: argocd-cmd-params-cm
+              optional: true
         - name: ARGOCD_APPLICATION_CONTROLLER_COMMIT_SERVER
           valueFrom:
             configMapKeyRef:

@@ -2344,6 +2344,37 @@ func TestHandleManagedCRDUpdated(t *testing.T) {
 	assert.Equal(t, CompareWithRecent, level)
 }
 
+func TestHandleChildResourceUpdated(t *testing.T) {
+	app := newFakeApp()
+	app.Spec.Destination.Namespace = test.FakeArgoCDNamespace
+	app.Spec.Destination.Server = v1alpha1.KubernetesInternalAPIServerAddr
+	proj := defaultProj.DeepCopy()
+	proj.Spec.SourceNamespaces = []string{test.FakeArgoCDNamespace}
+	pod := corev1.ObjectReference{UID: "test", Kind: kube.PodKind, Name: "test", Namespace: "default"}
+	orig := treeRefreshDelay
+	t.Cleanup(func() { treeRefreshDelay = orig })
+
+	t.Run("batches tree-only refreshes", func(t *testing.T) {
+		treeRefreshDelay = 200 * time.Millisecond
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, proj}}, nil)
+		for range 5 {
+			ctrl.handleObjectUpdated(map[string]bool{app.InstanceName(ctrl.namespace): false}, pod)
+		}
+		isRequested, _ := ctrl.isRefreshRequested(app.QualifiedName())
+		assert.False(t, isRequested, "a tree-only refresh must wait for treeRefreshDelay")
+		assert.Eventually(t, func() bool { return ctrl.appComparisonTypeRefreshQueue.Len() == 1 }, 2*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("zero disables batching", func(t *testing.T) {
+		treeRefreshDelay = 0
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, proj}}, nil)
+		ctrl.handleObjectUpdated(map[string]bool{app.InstanceName(ctrl.namespace): false}, pod)
+		isRequested, level := ctrl.isRefreshRequested(app.QualifiedName())
+		assert.True(t, isRequested)
+		assert.Equal(t, ComparisonWithNothing, level)
+	})
+}
+
 func TestHandleOrphanedResourceUpdated(t *testing.T) {
 	app1 := newFakeApp()
 	app1.Name = "app1"

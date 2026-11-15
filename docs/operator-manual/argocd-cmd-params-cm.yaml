@@ -175,6 +175,9 @@ data:
   # cache lock contention and better handle high-churn clusters. "0" uses the default (default "100ms")
   # Can also be set via ARGOCD_CLUSTER_CACHE_EVENTS_PROCESSING_INTERVAL environment variable
   controller.cluster.cache.events.processing.interval: "100ms"
+  # How long the controller batches resource tree refreshes caused by changes to an app's unmanaged resources, such as
+  # Pods. Managed resource changes refresh the app immediately. 0 refreshes on every change.
+  controller.app.tree.refresh.delay: "1s"
   # QPS (Queries Per Second) limit for K8s API client requests (default "50")
   # Can also be set via ARGOCD_K8S_CLIENT_QPS environment variable
   controller.k8s.client.qps: "50"
