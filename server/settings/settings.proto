@@ -51,7 +51,6 @@ message Settings {
     bool resourceViewEnabled = 31;
     bool ssoAutoLogin = 32;
     bool debugEnabled = 33;
-    repeated string debugImages = 34;
 }
 
 message GoogleAnalyticsConfig {
