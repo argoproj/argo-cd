@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"runtime/debug"
@@ -208,6 +209,10 @@ func (e *watchEngine) sync() (err error) {
 	return nil
 }
 
+// errRestrictedAPI stops processApi when RBAC forbids listing a kind in one of
+// its namespaces: startMissingWatches then skips the kind.
+var errRestrictedAPI = errors.New("not allowed to list the resource")
+
 // startMissingWatches lists supported cluster resources and starts watching for changes unless watch is already running.
 // Caller must hold c.lock.
 func (e *watchEngine) startMissingWatches() error {
@@ -231,11 +236,19 @@ func (e *watchEngine) startMissingWatches() error {
 	if err != nil {
 		return fmt.Errorf("failed to create clientset: %w", err)
 	}
-	namespacedResources := make(map[schema.GroupKind]bool)
+	// Discovery can succeed partially and omit a group whose watch still runs:
+	// start from the running watches so their kinds keep their scope.
+	namespacedResources := make(map[schema.GroupKind]bool, len(c.apisMeta)+len(apis))
+	for gk, meta := range c.apisMeta {
+		namespacedResources[gk] = meta.namespaced
+	}
 	for i := range apis {
 		api := apis[i]
 		namespacedResources[api.GroupKind] = api.Meta.Namespaced
-		if _, ok := c.apisMeta[api.GroupKind]; !ok {
+		if meta, ok := c.apisMeta[api.GroupKind]; ok {
+			// Keep the scope seeded above current for a later partial discovery.
+			meta.namespaced = api.Meta.Namespaced
+		} else {
 			ctx, cancel := context.WithCancel(context.Background())
 			c.apisMeta[api.GroupKind] = &apiMeta{namespaced: api.Meta.Namespaced, watchCancel: cancel}
 
@@ -252,15 +265,24 @@ func (e *watchEngine) startMissingWatches() error {
 					}
 					// if we are not allowed to list the resource, remove it from the watch list
 					if !keep {
-						delete(c.apisMeta, api.GroupKind)
-						delete(namespacedResources, api.GroupKind)
-						return nil
+						return errRestrictedAPI
 					}
 				}
 				go e.watchEvents(ctx, api, resClient, ns, resourceVersion, c.config.Host)
 				return nil
 			})
 			if err != nil {
+				// Stop the watches already started in other namespaces and drop what
+				// they listed: once the entry is gone nothing could cancel them, and
+				// a stale entry would hide the kind from the next attempt and from
+				// the GET fallback of GetManagedLiveObjs.
+				cancel()
+				delete(c.apisMeta, api.GroupKind)
+				c.replaceResourceCache(api.GroupKind, nil, "")
+				if errors.Is(err, errRestrictedAPI) {
+					delete(namespacedResources, api.GroupKind)
+					continue
+				}
 				return err
 			}
 		}
@@ -376,6 +398,11 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 			resourceVersion, err = e.loadInitialState(ctx, api, resClient, ns, true, &appliedRV)
 			if err != nil {
 				return err
+			}
+			// The list replaced the events the previous watch didn't deliver, so
+			// handle the CRDs it may have brought in.
+			if kube.IsCRDGroupVersionKind(api.GroupKind.WithVersion(api.GroupVersionResource.Version)) {
+				c.handleCRDRelist(e)
 			}
 		}
 
