@@ -48,6 +48,7 @@ type ParserOptions struct {
 	Harbor                bool
 	GHCR                  bool
 	DockerHub             bool
+	ACR                   bool
 }
 
 // EnvWebhookAllowUnauthenticated makes providers with no webhook secret
@@ -126,6 +127,9 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 	}
 	if opts.DockerHub {
 		parsers = append(parsers, newDockerHubParser(set.GetWebhookDockerHubSecret()))
+	}
+	if opts.ACR {
+		parsers = append(parsers, newACRParser(set.GetWebhookACRSecret()))
 	}
 
 	if len(rejected) > 0 {

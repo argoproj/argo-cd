@@ -851,6 +851,7 @@ func (server *ArgoCDServer) watchSettings() {
 	prevHarborSecret := server.settings.GetWebhookHarborSecret()
 	prevAzureDevOpsUsername := server.settings.GetWebhookAzureDevOpsUsername()
 	prevAzureDevOpsPassword := server.settings.GetWebhookAzureDevOpsPassword()
+	prevACRSecret := server.settings.GetWebhookACRSecret()
 	prevExtConfig := server.settings.ExtensionConfig
 	var prevCert, prevCertKey string
 	if server.settings.Certificate != nil && !server.Insecure {
@@ -912,6 +913,10 @@ func (server *ArgoCDServer) watchSettings() {
 		}
 		if prevAzureDevOpsUsername != server.settings.GetWebhookAzureDevOpsUsername() || prevAzureDevOpsPassword != server.settings.GetWebhookAzureDevOpsPassword() {
 			log.Infof("azure devops credentials modified. restarting")
+			break
+		}
+		if prevACRSecret != server.settings.GetWebhookACRSecret() {
+			log.Infof("acr secret modified. restarting")
 			break
 		}
 		if !reflect.DeepEqual(prevExtConfig, server.settings.ExtensionConfig) {
