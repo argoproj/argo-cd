@@ -4,18 +4,25 @@ import (
 	"context"
 	"time"
 
+	gocache "github.com/patrickmn/go-cache"
 	log "github.com/sirupsen/logrus"
 )
 
 // NewTwoLevelClient creates cache client that proxies requests to given external cache and tries to minimize
 // number of requests to external client by storing cache entries in local in-memory cache.
 func NewTwoLevelClient(client CacheClient, inMemoryExpiration time.Duration) *twoLevelClient {
-	return &twoLevelClient{inMemoryCache: NewInMemoryCache(inMemoryExpiration), externalCache: client}
+	return &twoLevelClient{
+		inMemoryCache: NewInMemoryCache(inMemoryExpiration),
+		externalCache: client,
+		readThrough:   gocache.New(inMemoryExpiration, time.Minute),
+	}
 }
 
 type twoLevelClient struct {
 	inMemoryCache *InMemoryCache
 	externalCache CacheClient
+	// readThrough holds keys that Get loaded from the external cache and Set has not written since.
+	readThrough *gocache.Cache
 }
 
 func (c *twoLevelClient) Rename(oldKey string, newKey string, expiration time.Duration) error {
@@ -28,9 +35,8 @@ func (c *twoLevelClient) Rename(oldKey string, newKey string, expiration time.Du
 
 // Set stores the given value in both in-memory and external cache.
 // Skip storing the value in external cache if the same value already exists in memory to avoid requesting external
-// cache. The skip only applies while the in-memory entry has used less than half of the item expiration: identical
-// values are periodically written through anyway, so that repeated Sets of a stable value keep refreshing the TTL in
-// both tiers instead of letting the key expire and produce a guaranteed cache miss (see #26710).
+// cache. The skip only applies while the in-memory entry has used less than half of the item expiration, so repeated
+// Sets of a stable value keep refreshing the TTL in both tiers.
 func (c *twoLevelClient) Set(item *Item) error {
 	has, err := c.inMemoryCache.HasSame(item.Key, item.Object)
 	if has && c.isFresh(item) {
@@ -43,17 +49,21 @@ func (c *twoLevelClient) Set(item *Item) error {
 	if err != nil {
 		log.Warnf("Failed to save key '%s' in in-memory cache: %v", item.Key, err)
 	}
+	c.readThrough.Delete(item.Key)
 	return c.externalCache.Set(item)
 }
 
 // isFresh reports whether the in-memory entry for the item's key has used less than half of the item's expiration.
-// Both tiers are stamped together on every write-through, so a fresh in-memory entry implies the external cache
-// entry has at least as much of its TTL left. Items without a per-item expiration give no basis to infer the
-// external TTL, so they are always treated as fresh (the previous skip behavior).
+// Set stamps both tiers on every write-through, so a fresh in-memory entry implies the external cache entry has at
+// least as much of its TTL left. Entries loaded by Get were not stamped by Set and are never fresh. Items without a
+// per-item expiration give no basis to infer the external TTL, so they are always treated as fresh.
 func (c *twoLevelClient) isFresh(item *Item) bool {
 	expiration := item.CacheActionOpts.Expiration
 	if expiration == 0 {
 		return true
+	}
+	if _, found := c.readThrough.Get(item.Key); found {
+		return false
 	}
 	expiresAt, err := c.inMemoryCache.GetExpiration(item.Key)
 	if err != nil || expiresAt.IsZero() {
@@ -73,6 +83,7 @@ func (c *twoLevelClient) Get(key string, obj any) error {
 	err = c.externalCache.Get(key, obj)
 	if err == nil {
 		_ = c.inMemoryCache.Set(&Item{Key: key, Object: obj})
+		c.readThrough.SetDefault(key, struct{}{})
 	}
 	return err
 }
