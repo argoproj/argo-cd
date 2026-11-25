@@ -59,6 +59,10 @@ var (
 var builtinGitConfig = map[string]string{
 	"maintenance.autoDetach": "false",
 	"gc.autoDetach":          "false",
+	// Never treat a directory as a bare repository unless it is named with
+	// --git-dir or GIT_DIR, so a work tree whose .git is broken cannot be used
+	// as a bare repository with its committed config.
+	"safe.bareRepository": "explicit",
 }
 
 // BuiltinGitConfigEnv contains builtin git configuration in the
