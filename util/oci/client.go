@@ -368,10 +368,11 @@ func (c *nativeOCIClient) extract(ctx context.Context, digest string) (string, u
 		// Nothing owns the directory on failure, so drop whatever was already extracted into it.
 		_ = os.RemoveAll(manifestsDir)
 		if manifestsDir != "" {
+			_ = os.RemoveAll(manifestsDir)
 			_ = os.Remove(manifestsDir + helm.ChartDigestSuffix)
 			_ = os.Remove(manifestsDir + helm.ProvenanceSuffix)
 		}
-		return manifestsDir, nil, fmt.Errorf("cannot extract contents of oci image with revision %s: %w", digest, err)
+		return "", nil, fmt.Errorf("cannot extract contents of oci image with revision %s: %w", digest, err)
 	}
 	if isHelmChart {
 		// Push keeps whichever provenance layer oras.Copy pushed first. With several, that choice is
