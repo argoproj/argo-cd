@@ -2740,20 +2740,21 @@ func (ctrl *ApplicationController) refreshAppConditions(ctx context.Context, app
 	return proj, len(errorConditions) > 0
 }
 
-// syncWindowRefConditions reports unresolved SyncWindow refs, whose windows are otherwise silently skipped.
+// syncWindowRefConditions reports unresolved SyncWindow refs, whose windows are otherwise silently
+// skipped, and invalid referenced windows, which block syncs.
 func (ctrl *ApplicationController) syncWindowRefConditions(app *appv1.Application, proj *appv1.AppProject) []appv1.ApplicationCondition {
 	syncWindows := syncwindow.NewResolver(ctrl.syncWindowLister, ctrl.namespace).Resolve(app, proj)
 	var conditions []appv1.ApplicationCondition
 	if syncWindows.ProjectRefsErr != nil {
 		conditions = append(conditions, appv1.ApplicationCondition{
 			Type:    appv1.ApplicationConditionSyncWindowRefWarning,
-			Message: fmt.Sprintf("Project %q has unresolved sync window refs: %v", proj.Name, syncWindows.ProjectRefsErr),
+			Message: fmt.Sprintf("Project %q has unresolved or invalid sync window refs: %v", proj.Name, syncWindows.ProjectRefsErr),
 		})
 	}
 	if syncWindows.AppRefsErr != nil {
 		conditions = append(conditions, appv1.ApplicationCondition{
 			Type:    appv1.ApplicationConditionSyncWindowRefWarning,
-			Message: fmt.Sprintf("Application has unresolved sync window refs: %v", syncWindows.AppRefsErr),
+			Message: fmt.Sprintf("Application has unresolved or invalid sync window refs: %v", syncWindows.AppRefsErr),
 		})
 	}
 	return conditions

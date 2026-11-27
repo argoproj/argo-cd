@@ -150,6 +150,15 @@ namespace, so Tier 2 refs resolve from there and behavior is unchanged.
 > missing window would have blocked are allowed. The Application gets a `SyncWindowRefWarning`
 > condition that names the failing ref. The condition is cleared once the ref resolves.
 
+#### Invalid windows
+
+> [!WARNING]
+> The API server does not check `schedule` or `duration` in a `SyncWindow`. If a referenced window
+> has a value that cannot be parsed, for example `duration: tomorrow`, the window is still applied
+> and blocks every sync it affects, including manual syncs. The Application gets a
+> `SyncWindowRefWarning` condition that names the `SyncWindow` and the index of the invalid window.
+> The condition is cleared once the window is fixed.
+
 ### ApplicationSet
 
 `ApplicationSet` has **no** `syncWindowRefs` field of its own. Put the ref in

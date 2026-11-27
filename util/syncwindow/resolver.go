@@ -48,6 +48,9 @@ func (r *Resolver) ResolveProjectRefs(refs []v1alpha1.SyncWindowProjectRef) (v1a
 			for i := range res.Spec.Windows {
 				def := &res.Spec.Windows[i]
 				sw := definitionToSyncWindow(def)
+				if err := validateDefinition(res, i, sw); err != nil {
+					errs = append(errs, err)
+				}
 				// If the project ref specifies filters, override the ones from the definition
 				if len(ref.Applications) > 0 {
 					sw.Applications = ref.Applications
@@ -89,6 +92,9 @@ func (r *Resolver) ResolveAppRefs(refs []v1alpha1.SyncWindowRef, namespace strin
 			for i := range res.Spec.Windows {
 				def := &res.Spec.Windows[i]
 				sw := definitionToSyncWindow(def)
+				if err := validateDefinition(res, i, sw); err != nil {
+					errs = append(errs, err)
+				}
 				// Clear filters - when referenced from an app, the window applies directly
 				sw.Applications = nil
 				sw.Namespaces = nil
@@ -128,6 +134,16 @@ func (r *Resolver) resolveRef(ref v1alpha1.SyncWindowRef, namespace string) ([]*
 // convertLabelSelector converts a metav1.LabelSelector to a labels.Selector.
 func convertLabelSelector(ls *metav1.LabelSelector) (labels.Selector, error) {
 	return metav1.LabelSelectorAsSelector(ls)
+}
+
+// validateDefinition reports an invalid window. The window is still returned so it keeps blocking syncs.
+func validateDefinition(res *v1alpha1.SyncWindow, index int, sw *v1alpha1.InlineSyncWindow) error {
+	// Validate on a copy because it defaults the time zone in place.
+	candidate := *sw
+	if err := candidate.Validate(); err != nil {
+		return fmt.Errorf("sync window %s/%s windows[%d] is invalid and blocks syncs: %w", res.Namespace, res.Name, index, err)
+	}
+	return nil
 }
 
 // definitionToSyncWindow converts a SyncWindowDefinition from a CRD into the existing InlineSyncWindow type.

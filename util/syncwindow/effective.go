@@ -14,7 +14,8 @@ type EffectiveWindows struct {
 	Project *v1alpha1.SyncWindows
 	// App holds the windows resolved from the app's own refs, which apply unconditionally.
 	App *v1alpha1.SyncWindows
-	// ProjectRefsErr and AppRefsErr report refs that could not be resolved and were skipped.
+	// ProjectRefsErr and AppRefsErr report refs that could not be resolved and were skipped,
+	// and referenced windows that are invalid and therefore block syncs.
 	ProjectRefsErr error
 	AppRefsErr     error
 }
@@ -33,7 +34,7 @@ func NewEffectiveWindows(app *v1alpha1.Application, proj *v1alpha1.AppProject, p
 }
 
 // Resolve resolves the project's and the app's SyncWindow refs and returns the effective windows.
-// Unresolvable refs are skipped and reported in ProjectRefsErr / AppRefsErr.
+// Unresolvable refs are skipped and invalid windows are kept; both are reported in ProjectRefsErr / AppRefsErr.
 func (r *Resolver) Resolve(app *v1alpha1.Application, proj *v1alpha1.AppProject) EffectiveWindows {
 	var projRefWindows, appRefWindows v1alpha1.SyncWindows
 	var projErr, appErr error
@@ -70,7 +71,7 @@ func (ew EffectiveWindows) All() v1alpha1.SyncWindows {
 	return all
 }
 
-// RefsErr returns the combined error of all unresolvable refs, or nil.
+// RefsErr returns the combined error of all unresolvable refs and invalid windows, or nil.
 func (ew EffectiveWindows) RefsErr() error {
 	return errors.Join(ew.ProjectRefsErr, ew.AppRefsErr)
 }

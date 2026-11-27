@@ -263,6 +263,34 @@ func TestResolveAppRefs_BadRefDoesNotDropValidWindows(t *testing.T) {
 	assert.Equal(t, "deny", windows[0].Kind)
 }
 
+func TestResolveRefs_InvalidWindowIsReportedAndKept(t *testing.T) {
+	sw := newSyncWindow("broken", "argocd", nil, []v1alpha1.SyncWindowDefinition{
+		{Kind: "deny", Schedule: "0 22 * * *", Duration: "2h"},
+		{Kind: "deny", Schedule: "0 22 * * *", Duration: "tomorrow"},
+		{Kind: "deny", Schedule: "not a cron", Duration: "1h"},
+	})
+	resolver := NewResolver(newFakeLister(sw), "argocd")
+
+	t.Run("project ref", func(t *testing.T) {
+		windows, err := resolver.ResolveProjectRefs([]v1alpha1.SyncWindowProjectRef{{Ref: v1alpha1.SyncWindowRef{Name: "broken"}}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "argocd/broken windows[1]")
+		assert.Contains(t, err.Error(), "argocd/broken windows[2]")
+		assert.NotContains(t, err.Error(), "windows[0]")
+		// Invalid windows must still be returned so they keep blocking syncs.
+		require.Len(t, windows, 3)
+		assert.Empty(t, windows[1].TimeZone, "validation must not mutate the returned window")
+	})
+
+	t.Run("app ref", func(t *testing.T) {
+		windows, err := resolver.ResolveAppRefs([]v1alpha1.SyncWindowRef{{Name: "broken"}}, "argocd")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "argocd/broken windows[1]")
+		assert.Contains(t, err.Error(), "argocd/broken windows[2]")
+		require.Len(t, windows, 3)
+	})
+}
+
 func TestResolveRef_EmptyRef(t *testing.T) {
 	lister := newFakeLister()
 	resolver := NewResolver(lister, "argocd")

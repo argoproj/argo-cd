@@ -2921,6 +2921,25 @@ func TestRefreshAppConditions(t *testing.T) {
 		assert.Contains(t, strings.Join(messages, "\n"), "missing-app-window")
 	})
 
+	t.Run("InvalidSyncWindowSetsWarning", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "broken-window"}}
+		sw := &v1alpha1.SyncWindow{
+			Name: "broken-window", Namespace: test.FakeArgoCDNamespace,
+			Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{{Kind: "deny", Schedule: "* * * * *", Duration: "tomorrow"}}},
+		}
+
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, &defaultProj}}, nil)
+		require.NoError(t, ctrl.syncWindowInformer.GetIndexer().Add(sw))
+
+		_, hasErrors := ctrl.refreshAppConditions(t.Context(), app)
+		assert.False(t, hasErrors)
+		require.Len(t, app.Status.Conditions, 1)
+		assert.Equal(t, v1alpha1.ApplicationConditionSyncWindowRefWarning, app.Status.Conditions[0].Type)
+		assert.Contains(t, app.Status.Conditions[0].Message, "broken-window windows[0] is invalid")
+		assert.Contains(t, app.Status.Conditions[0].Message, "tomorrow")
+	})
+
 	t.Run("ResolvedSyncWindowRefClearsWarning", func(t *testing.T) {
 		app := newFakeApp()
 		app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "my-window"}}
