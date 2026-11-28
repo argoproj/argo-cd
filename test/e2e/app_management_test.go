@@ -305,6 +305,44 @@ func TestGetAppResource(t *testing.T) {
 		})
 }
 
+func TestAppEvents(t *testing.T) {
+	ctx := Given(t)
+
+	// guestbook-logs runs one replica, so the deployment controller records a ScalingReplicaSet event for the Deployment
+	ctx.
+		Path("guestbook-logs").
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(HealthIs(health.HealthStatusHealthy)).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName())
+				require.NoError(c, err)
+				assert.Contains(c, out, "OperationCompleted")
+				assert.Contains(c, out, "Application/"+ctx.GetName())
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--group", "apps", "--resource-name", "guestbook-ui")
+				require.NoError(c, err)
+				assert.Contains(c, out, "ScalingReplicaSet")
+				assert.Contains(c, out, "Deployment/guestbook-ui")
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			out, err := fixture.RunCli("app", "events", ctx.GetName(), "-o", "json")
+			require.NoError(t, err)
+			assert.Contains(t, out, `"reason": "OperationCompleted"`)
+		}).
+		And(func(_ *Application) {
+			_, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--resource-name", "missing")
+			require.ErrorContains(t, err, "resource Deployment/missing not found in application "+ctx.GetName())
+		})
+}
+
 func TestDeleteAppResource(t *testing.T) {
 	ctx := Given(t)
 
@@ -1031,6 +1069,43 @@ func TestNewStyleResourceActionMixedOk(t *testing.T) {
 			cronJob, err := fixture.KubeClientset.BatchV1().CronJobs(ctx.DeploymentNamespace()).Get(t.Context(), "hello", metav1.GetOptions{})
 			assert.Equal(t, "aValue", cronJob.Labels["aKey"])
 			require.NoError(t, err)
+		})
+}
+
+func TestScaleDeploymentActionWithParam(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		And(func(app *Application) {
+			// Scale to 2 replicas using the --param flag
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=2")
+			require.NoError(t, err)
+
+			deployment, err := fixture.KubeClientset.AppsV1().Deployments(app.Spec.Destination.Namespace).Get(t.Context(), "guestbook-ui", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, *deployment.Spec.Replicas)
+		}).
+		And(func(app *Application) {
+			// Missing --param flag should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment")
+			assert.ErrorContains(t, err, "replicas parameter is required")
+		}).
+		And(func(app *Application) {
+			// Non-numeric values should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=notanumber")
+			assert.ErrorContains(t, err, "invalid number")
+		}).
+		And(func(app *Application) {
+			// Malformed param (no = separator) should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas")
+			assert.ErrorContains(t, err, "invalid parameter format")
 		})
 }
 

@@ -7,7 +7,7 @@ import {RouteComponentProps} from 'react-router';
 import {BehaviorSubject, combineLatest, from, merge, Observable} from 'rxjs';
 import {filter, map, mergeMap, repeat, retry} from 'rxjs/operators';
 
-import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp} from '../../../shared/components';
+import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp, ValidatedLink} from '../../../shared/components';
 import {AppContext, AuthSettingsCtx, Context, ContextApis} from '../../../shared/context';
 import * as appModels from '../../../shared/models';
 import {AppDetailsPreferences, AppsDetailsViewKey, AppsDetailsViewType, services} from '../../../shared/services';
@@ -283,7 +283,10 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     app.metadata.annotations = {};
                 }
                 app.metadata.annotations[appModels.AppDeletionConfirmedAnnotation] = new Date().toISOString();
-                await services.applications.update(app);
+                // Only the annotation needs to be persisted. Validating the spec here would require
+                // regenerating manifests, which fails when the source directory no longer exists
+                // (e.g. after the ApplicationSet stopped generating the Application).
+                await services.applications.update(app, {validate: false});
             }
         },
         [appContext]
@@ -465,14 +468,16 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         <div className='columns small-9'>
                                             {aSource.chart}&nbsp;
                                             {m.home && (
-                                                <a
+                                                <ValidatedLink
+                                                    url={m.home}
+                                                    target='_blank'
+                                                    rel='noopener noreferrer'
                                                     title={m.home}
                                                     onClick={e => {
                                                         e.stopPropagation();
-                                                        window.open(m.home);
                                                     }}>
                                                     <i className='fa fa-external-link-alt' />
-                                                </a>
+                                                </ValidatedLink>
                                             )}
                                         </div>
                                     </div>
