@@ -23,7 +23,7 @@ import {ApplicationsRefreshPanel} from '../applications-refresh-panel/applicatio
 import {FlexTopBar} from '../../../shared/components';
 import {ViewTypeSwitcher} from './view-type-switcher';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
-import {useQuery, useObservableQuery} from '../../../shared/hooks/query';
+import {useLocationSearch, useQuery, useObservableQuery} from '../../../shared/hooks/query';
 import {isInvalidRegex, queryParamsChanged} from '../../../shared/utils';
 
 import './applications-list.scss';
