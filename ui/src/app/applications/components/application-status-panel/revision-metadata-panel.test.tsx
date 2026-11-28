@@ -115,14 +115,12 @@ describe('RevisionMetadataPanel caching', () => {
         expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(1);
     });
 
-    it('does not reload a revision when the panel mounts again', async () => {
+    it('keeps a revision across application updates', async () => {
         const {services} = require('../../../shared/services');
         (services.applications.revisionMetadata as jest.Mock).mockClear();
-        const panel = <RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />;
-        const {findByText, rerender} = render(panel);
+        const {findByText, rerender} = render(<RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />);
         await findByText('Test commit message');
-        rerender(<></>);
-        rerender(panel);
+        rerender(<RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />);
         await findByText('Test commit message');
         expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(1);
     });

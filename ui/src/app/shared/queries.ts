@@ -27,31 +27,22 @@ export const applicationQueries = {
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],
             queryFn: () => services.applications.list(projects, objectListKind, {fields: ['items.metadata.name']}).then(list => list.items)
         }),
-    // Metadata of a synced or deployed revision. Those revisions are resolved (commit SHA, OCI digest, chart version),
-    // so the result is kept until the page reloads; an empty revision means HEAD and is refetched as usual.
     revisionMetadata: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
         queryOptions({
-            queryKey: revisionKey(name, namespace, revision, 'metadata', sourceIndex, versionId),
-            queryFn: () => services.applications.revisionMetadata(name, namespace, revision, sourceIndex, versionId),
-            staleTime: revision ? Infinity : 0
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'metadata', sourceIndex ?? null, versionId ?? null],
+            queryFn: () => services.applications.revisionMetadata(name, namespace, revision, sourceIndex, versionId)
         }),
     ociMetadata: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
         queryOptions({
-            queryKey: revisionKey(name, namespace, revision, 'ocimetadata', sourceIndex, versionId),
-            queryFn: () => services.applications.ociMetadata(name, namespace, revision, sourceIndex, versionId),
-            staleTime: revision ? Infinity : 0
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'ocimetadata', sourceIndex ?? null, versionId ?? null],
+            queryFn: () => services.applications.ociMetadata(name, namespace, revision, sourceIndex, versionId)
         }),
     chartDetails: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
         queryOptions({
-            queryKey: revisionKey(name, namespace, revision, 'chartdetails', sourceIndex, versionId),
-            queryFn: () => services.applications.revisionChartDetails(name, namespace, revision, sourceIndex, versionId),
-            staleTime: revision ? Infinity : 0
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'chartdetails', sourceIndex ?? null, versionId ?? null],
+            queryFn: () => services.applications.revisionChartDetails(name, namespace, revision, sourceIndex, versionId)
         })
 };
-
-function revisionKey(name: string, namespace: string, revision: string, kind: string, sourceIndex: number | null, versionId: number | null) {
-    return ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', kind, sourceIndex ?? null, versionId ?? null] as const;
-}
 
 export const repoQueries = {
     all: ['repos'] as const,

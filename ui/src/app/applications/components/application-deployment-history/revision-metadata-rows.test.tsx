@@ -59,12 +59,13 @@ describe('RevisionMetadataRows', () => {
         expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(2);
     });
 
-    it('does not reload a deployed revision when the history entry is opened again', async () => {
+    it('shows the cached revision at once when the history entry is opened again', async () => {
         jest.mocked(services.applications.revisionMetadata).mockResolvedValue({author: 'Jane'} as any);
         const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
-        renderRows({targetRevision: 'abc123'}, client).unmount();
+        const first = renderRows({targetRevision: 'abc123'}, client);
+        await screen.findByText('Jane');
+        first.unmount();
         renderRows({targetRevision: 'abc123'}, client);
-        expect(await screen.findByText('Jane')).toBeInTheDocument();
-        await waitFor(() => expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(1));
+        expect(screen.getByText('Jane')).toBeInTheDocument();
     });
 });

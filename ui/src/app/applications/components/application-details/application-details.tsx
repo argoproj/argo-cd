@@ -354,7 +354,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <OciRevisionDetails
                             key={indx}
                             application={application}
-                            sources={sources}
+
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -368,7 +368,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <ChartRevisionDetails
                             key={indx}
                             application={application}
-                            sources={sources}
+
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -382,7 +382,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <CommitRevisionDetails
                             key={indx}
                             application={application}
-                            sources={sources}
+
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -400,7 +400,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                     <OciRevisionDetails
                         key={0}
                         application={application}
-                        sources={sources}
+
                         aRevision={revision}
                         aSourceIndex={null}
                         aVersionId={getAppCurrentVersion(application)}
@@ -413,7 +413,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                     <ChartRevisionDetails
                         key={0}
                         application={application}
-                        sources={sources}
+
                         aRevision={revision}
                         aSourceIndex={null}
                         aVersionId={null}
@@ -426,7 +426,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                     <CommitRevisionDetails
                         key={0}
                         application={application}
-                        sources={sources}
+
                         aRevision={revision}
                         aSourceIndex={null}
                         aVersionId={getAppCurrentVersion(application)}
@@ -1463,7 +1463,6 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
 
 interface RevisionDetailsProps {
     application: models.Application;
-    sources: models.ApplicationSource[];
     aRevision: string;
     aSourceIndex: number | null;
     aVersionId: number | null;
@@ -1483,7 +1482,7 @@ const renderCommitMessage = (message: string) =>
         )
     );
 
-const OciRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
+const OciRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
     const query = useQuery(applicationQueries.ociMetadata(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
     const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
         return (
@@ -1536,7 +1535,7 @@ const OciRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVer
                         {aSource.chart}&nbsp;
                         {
                             <a
-                                title={sources[indx].chart}
+                                title={aSource.chart}
                                 onClick={e => {
                                     e.stopPropagation();
                                     window.open(aSource.repoURL);
@@ -1551,7 +1550,7 @@ const OciRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVer
     );
 };
 
-const ChartRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
+const ChartRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
     const query = useQuery(applicationQueries.chartDetails(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
     const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
         return (
@@ -1622,7 +1621,7 @@ const ChartRevisionDetails = ({application, sources, aRevision, aSourceIndex, aV
                         {aSource.chart}&nbsp;
                         {
                             <a
-                                title={sources[indx].chart}
+                                title={aSource.chart}
                                 onClick={e => {
                                     e.stopPropagation();
                                     window.open(aSource.repoURL);
