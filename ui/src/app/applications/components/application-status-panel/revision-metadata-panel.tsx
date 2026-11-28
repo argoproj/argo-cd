@@ -16,7 +16,7 @@ export const RevisionMetadataPanel = (props: {appName: string; appNamespace: str
     }
     if (props.type === 'oci') {
         const m = oci.data;
-        if (oci.isError) {
+        if (oci.isError && m === undefined) {
             return <div />;
         }
         if (m === undefined) {
@@ -61,7 +61,7 @@ export const RevisionMetadataPanel = (props: {appName: string; appNamespace: str
         );
     }
     const m = git.data;
-    if (git.isError) {
+    if (git.isError && m === undefined) {
         return <div />;
     }
     if (m === undefined) {

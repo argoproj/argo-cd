@@ -68,4 +68,19 @@ describe('RevisionMetadataRows', () => {
         renderRows({targetRevision: 'abc123'}, client);
         expect(screen.getByText('Jane')).toBeInTheDocument();
     });
+
+    it('keeps the cached revision when the refetch on reopening fails', async () => {
+        jest.mocked(services.applications.revisionMetadata)
+            .mockResolvedValueOnce({author: 'Jane'} as any)
+            .mockRejectedValue(new Error('boom'));
+        const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+        const first = renderRows({targetRevision: 'abc123'}, client);
+        await screen.findByText('Jane');
+        first.unmount();
+        renderRows({targetRevision: 'abc123'}, client);
+        await waitFor(() => expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(client.getQueryState(['applications', 'detail', 'argocd', 'app', 'revision', 'abc123', 'metadata', 1, 7])?.status).toBe('error'));
+        expect(screen.getByText('Jane')).toBeInTheDocument();
+        expect(screen.queryByText('try again')).toBeNull();
+    });
 });

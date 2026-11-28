@@ -49,7 +49,7 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
     });
     const withAppDetails = (i: number, render: (details: models.RepoAppDetails) => React.ReactNode) => {
         const query = appDetails[expanded.indexOf(i)];
-        if (query.isError) {
+        if (query.isError && query.data === undefined) {
             return getErrorSection(loadFailed(query.refetch));
         }
         return query.data === undefined ? loading : render(query.data);

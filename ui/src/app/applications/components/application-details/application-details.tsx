@@ -354,7 +354,6 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <OciRevisionDetails
                             key={indx}
                             application={application}
-
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -368,7 +367,6 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <ChartRevisionDetails
                             key={indx}
                             application={application}
-
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -382,7 +380,6 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                         <CommitRevisionDetails
                             key={indx}
                             application={application}
-
                             aRevision={rev}
                             aSourceIndex={indx}
                             aVersionId={getAppCurrentVersion(application)}
@@ -400,7 +397,6 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                     <OciRevisionDetails
                         key={0}
                         application={application}
-
                         aRevision={revision}
                         aSourceIndex={null}
                         aVersionId={getAppCurrentVersion(application)}
@@ -409,24 +405,12 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                     />
                 );
             } else if (source.chart) {
-                cont.push(
-                    <ChartRevisionDetails
-                        key={0}
-                        application={application}
-
-                        aRevision={revision}
-                        aSourceIndex={null}
-                        aVersionId={null}
-                        indx={0}
-                        aSource={source}
-                    />
-                );
+                cont.push(<ChartRevisionDetails key={0} application={application} aRevision={revision} aSourceIndex={null} aVersionId={null} indx={0} aSource={source} />);
             } else {
                 cont.push(
                     <CommitRevisionDetails
                         key={0}
                         application={application}
-
                         aRevision={revision}
                         aSourceIndex={null}
                         aVersionId={getAppCurrentVersion(application)}
@@ -1498,7 +1482,7 @@ const OciRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, i
             </>
         );
     };
-    if (query.isError) {
+    if (query.isError && query.data === undefined) {
         return loadFailed(query.refetch);
     }
     if (query.data === undefined) {
@@ -1566,7 +1550,7 @@ const ChartRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId,
             </>
         );
     };
-    if (query.isError) {
+    if (query.isError && query.data === undefined) {
         return loadFailed(query.refetch);
     }
     if (query.data === undefined) {
@@ -1658,7 +1642,7 @@ const CommitRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId
             </>
         );
     };
-    if (query.isError) {
+    if (query.isError && query.data === undefined) {
         return loadFailed(query.refetch);
     }
     if (query.data === undefined) {
