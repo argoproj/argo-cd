@@ -217,6 +217,8 @@ type pausedRollbackApp struct {
 	firstRevision string
 	// badRevision is the revision the application was rolled back from, and the one now recorded.
 	badRevision string
+	// resumeTrailer is the trailer a commit has to carry for automated sync to resume.
+	resumeTrailer string
 	// firstHistoryID identifies the history entry holding firstRevision.
 	firstHistoryID int64
 	// historyLen is the length of the revision history once the rollback has been recorded.
@@ -268,6 +270,8 @@ func givenPausedRollbackAwareApp(t *testing.T, ctx *Context, automated *SyncPoli
 		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, "was rolled back")).
 		And(func(app *Application) {
 			require.Equal(t, paused.badRevision, app.Status.RolledBackRevision)
+			require.Len(t, app.Status.AutoSyncResumeCode, AutoSyncResumeCodeLength)
+			paused.resumeTrailer = resumeTrailer(app)
 			require.NotNil(t, app.Status.OperationState.SyncResult)
 			assert.Equal(t, paused.firstRevision, app.Status.OperationState.SyncResult.Revision, "the rollback deployed the earlier revision")
 			assert.Nil(t, app.Operation, "automated sync must not re-deploy the rolled-back revision")
@@ -276,11 +280,25 @@ func givenPausedRollbackAwareApp(t *testing.T, ctx *Context, automated *SyncPoli
 	return paused
 }
 
+func resumeTrailer(app *Application) string {
+	return AutoSyncResumeTrailerKey + ": " + app.Status.AutoSyncResumeCode
+}
+
+func fixCommitMessage(trailer string) string {
+	return "fix\n\n" + trailer
+}
+
+func desiredRevisionIsNot(revision func() string) Expectation {
+	return Status(func(status ApplicationStatus) (bool, string) {
+		return status.Sync.Revision != revision(), fmt.Sprintf("desired revision to move on from %q, is %q", revision(), status.Sync.Revision)
+	})
+}
+
 func TestAutoSyncRollbackAware(t *testing.T) {
 	ctx := Given(t)
 	paused := givenPausedRollbackAwareApp(t, ctx, &SyncPolicyAutomated{})
 	ctx.When().
-		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`).
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`, fixCommitMessage(paused.resumeTrailer)).
 		Refresh(RefreshTypeNormal).
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
@@ -288,7 +306,57 @@ func TestAutoSyncRollbackAware(t *testing.T) {
 		Expect(NoConditions()).
 		And(func(app *Application) {
 			assert.Empty(t, app.Status.RolledBackRevision)
+			assert.Empty(t, app.Status.AutoSyncResumeCode)
 			assert.NotEqual(t, paused.badRevision, app.Status.Sync.Revision)
+			assert.Equal(t, app.Status.Sync.Revision, app.Status.OperationState.SyncResult.Revision)
+		})
+}
+
+func TestAutoSyncRollbackAwareCommitWithoutTrailerKeepsPause(t *testing.T) {
+	ctx := Given(t)
+	paused := givenPausedRollbackAwareApp(t, ctx, &SyncPolicyAutomated{})
+	var unrelatedRevision string
+	// a commit without the trailer is a new revision, and automated sync still skips it
+	ctx.When().
+		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(desiredRevisionIsNot(func() string { return paused.badRevision })).
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, paused.resumeTrailer)).
+		And(func(app *Application) {
+			unrelatedRevision = app.Status.Sync.Revision
+			require.NotEqual(t, paused.badRevision, unrelatedRevision)
+			assert.Equal(t, paused.badRevision, app.Status.RolledBackRevision, "a commit without the trailer must not clear the record")
+			assert.Equal(t, paused.resumeTrailer, resumeTrailer(app))
+			assert.Len(t, app.Status.History, paused.historyLen, "a commit without the trailer must not be deployed")
+			assert.Nil(t, app.Operation)
+		}).
+		// a wrong code does not resume either
+		When().
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 4}]`, fixCommitMessage(AutoSyncResumeTrailerKey+": not-the-code")).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(desiredRevisionIsNot(func() string { return unrelatedRevision })).
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, paused.resumeTrailer)).
+		And(func(app *Application) {
+			assert.Equal(t, paused.badRevision, app.Status.RolledBackRevision)
+			assert.Len(t, app.Status.History, paused.historyLen)
+		}).
+		// the trailer on an earlier commit of the range is enough: the commits after it need not carry it
+		When().
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 5}]`, fixCommitMessage(paused.resumeTrailer)).
+		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 6}]`).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(NoConditions()).
+		And(func(app *Application) {
+			assert.Empty(t, app.Status.RolledBackRevision)
+			assert.Empty(t, app.Status.AutoSyncResumeCode)
+			assert.NotEqual(t, unrelatedRevision, app.Status.Sync.Revision)
 			assert.Equal(t, app.Status.Sync.Revision, app.Status.OperationState.SyncResult.Revision)
 		})
 }
@@ -307,6 +375,7 @@ func TestAutoSyncRollbackAwareRevertClearsRecord(t *testing.T) {
 			return status.RolledBackRevision == "", fmt.Sprintf("rolled back revision to be cleared, is %q", status.RolledBackRevision)
 		})).
 		And(func(app *Application) {
+			assert.Empty(t, app.Status.AutoSyncResumeCode, "a revert needs no trailer")
 			assert.NotEqual(t, paused.badRevision, app.Status.Sync.Revision, "the revert is a new revision")
 			// Nothing needed applying, so the last operation is still the rollback itself.
 			assert.Equal(t, paused.firstRevision, app.Status.OperationState.SyncResult.Revision)
@@ -346,9 +415,9 @@ func TestAutoSyncRollbackAwarePausesSelfHeal(t *testing.T) {
 			assert.Equal(t, paused.firstRevision, app.Status.OperationState.SyncResult.Revision)
 			assert.Equal(t, int32(0), liveRevisionHistoryLimit(), "the live change must survive while automated sync is paused")
 		}).
-		// once the source moves on, the pause lifts and the drift is corrected along with it
+		// once a commit carries the trailer, the pause lifts and the live change is corrected along with it
 		When().
-		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`).
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`, fixCommitMessage(paused.resumeTrailer)).
 		Refresh(RefreshTypeNormal).
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
@@ -371,6 +440,7 @@ func TestAutoSyncRollbackAwareManualSyncClearsRecord(t *testing.T) {
 		Expect(NoConditions()).
 		And(func(app *Application) {
 			assert.Empty(t, app.Status.RolledBackRevision, "a manual sync clears the record")
+			assert.Empty(t, app.Status.AutoSyncResumeCode, "a manual sync needs no trailer")
 			assert.Equal(t, paused.badRevision, app.Status.Sync.Revision, "the revision that was rolled back from is deployed again")
 			require.NotNil(t, app.Status.OperationState.SyncResult)
 			assert.Equal(t, paused.badRevision, app.Status.OperationState.SyncResult.Revision)
@@ -390,10 +460,10 @@ func TestAutoSyncRollbackAwareManualSyncClearsRecord(t *testing.T) {
 func TestAutoSyncRollbackAwareSecondRollbackReplacesRecord(t *testing.T) {
 	ctx := Given(t)
 	paused := givenPausedRollbackAwareApp(t, ctx, &SyncPolicyAutomated{})
-	var secondBadRevision string
-	// a second commit moves the desired revision, so the first record is cleared and the commit is deployed
+	var secondBadRevision, secondResumeTrailer string
+	// a second commit carries the trailer, so the first record is cleared and the commit is deployed
 	ctx.When().
-		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 4}]`).
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 4}]`, fixCommitMessage(paused.resumeTrailer)).
 		Refresh(RefreshTypeNormal).
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
@@ -402,7 +472,7 @@ func TestAutoSyncRollbackAwareSecondRollbackReplacesRecord(t *testing.T) {
 		And(func(app *Application) {
 			secondBadRevision = app.Status.Sync.Revision
 			require.NotEqual(t, paused.badRevision, secondBadRevision)
-			assert.Empty(t, app.Status.RolledBackRevision, "a new desired revision clears the record")
+			assert.Empty(t, app.Status.RolledBackRevision, "a commit with the trailer clears the record")
 		}).
 		// rolling back again records the second revision in place of the first
 		When().
@@ -416,12 +486,25 @@ func TestAutoSyncRollbackAwareSecondRollbackReplacesRecord(t *testing.T) {
 			assert.Equal(t, secondBadRevision, app.Status.RolledBackRevision, "only the most recent rollback is remembered")
 			assert.NotEqual(t, paused.badRevision, app.Status.RolledBackRevision, "the first rollback must not still be recorded")
 			assert.Empty(t, app.Status.RolledBackRevisions, "a single-source application must not use the plural field")
+			secondResumeTrailer = resumeTrailer(app)
+			assert.NotEqual(t, paused.resumeTrailer, secondResumeTrailer, "a new record gets a new code")
 		}).
 		// the condition names the second revision, which is what the UI renders in the sync status panel
-		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, secondBadRevision)).
-		// a fix clears the record for good
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, secondBadRevision))
+	// the code of the first rollback no longer resumes automated sync
+	ctx.When().
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 5}]`, fixCommitMessage(paused.resumeTrailer)).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(desiredRevisionIsNot(func() string { return secondBadRevision })).
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, secondResumeTrailer)).
+		And(func(app *Application) {
+			assert.Equal(t, secondBadRevision, app.Status.RolledBackRevision)
+		}).
+		// a fix with the code of the second rollback clears the record for good
 		When().
-		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 5}]`).
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 6}]`, fixCommitMessage(secondResumeTrailer)).
 		Refresh(RefreshTypeNormal).
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
@@ -430,13 +513,14 @@ func TestAutoSyncRollbackAwareSecondRollbackReplacesRecord(t *testing.T) {
 		And(func(app *Application) {
 			assert.Empty(t, app.Status.RolledBackRevision)
 			assert.Empty(t, app.Status.RolledBackRevisions)
+			assert.Empty(t, app.Status.AutoSyncResumeCode)
 		})
 }
 
 func TestAutoSyncRollbackAwareRecordsDeployedRevision(t *testing.T) {
 	ctx := Given(t)
 	var firstHistoryID int64
-	var deployedRevision, newerRevision string
+	var deployedRevision, newerRevision, trailer string
 	ctx.Path(guestbookPath).
 		When().
 		SetParamInSettingConfigMap("application.rollbackAwareAutoSyncEnabled", "true").
@@ -486,18 +570,32 @@ func TestAutoSyncRollbackAwareRecordsDeployedRevision(t *testing.T) {
 		And(func(app *Application) {
 			assert.Equal(t, deployedRevision, app.Status.RolledBackRevision)
 			assert.NotEqual(t, newerRevision, app.Status.RolledBackRevision, "a revision that was never deployed must not be recorded")
+			trailer = resumeTrailer(app)
 		}).
-		// re-enabling automated sync must therefore deploy the newer revision instead of pausing on it
+		// the newer revision was committed before the rollback and carries no trailer, so re-enabling automated
+		// sync does not deploy it
 		When().
 		PatchApp(`[{"op": "replace", "path": "/spec/syncPolicy/automated/enabled", "value": true}]`).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, "was rolled back")).
+		And(func(app *Application) {
+			assert.Equal(t, deployedRevision, app.Status.RolledBackRevision)
+			assert.Len(t, app.Status.History, 3, "the newer revision must not be deployed without the trailer")
+		})
+	// a commit after the recorded revision that carries the trailer resumes automated sync
+	ctx.When().
+		PatchFileWithMessage("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 4}]`, fixCommitMessage(trailer)).
 		Refresh(RefreshTypeNormal).
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
 		Expect(SyncStatusIs(SyncStatusCodeSynced)).
 		Expect(NoConditions()).
 		And(func(app *Application) {
-			assert.Equal(t, newerRevision, app.Status.Sync.Revision, "automated sync must deploy the newer revision")
+			assert.NotEqual(t, newerRevision, app.Status.Sync.Revision)
 			assert.Empty(t, app.Status.RolledBackRevision)
+			assert.Empty(t, app.Status.AutoSyncResumeCode)
 		})
 }
 

@@ -561,6 +561,7 @@ export interface ApplicationStatus {
     sourceHydrator?: SourceHydratorStatus;
     rolledBackRevision?: string;
     rolledBackRevisions?: string[];
+    autoSyncResumeCode?: string;
 }
 
 export interface SourceHydratorStatus {

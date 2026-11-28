@@ -578,6 +578,26 @@ func (c *Cache) GetGitFilesChanges(repoURL, revision, targetRevision string) ([]
 	return files, err
 }
 
+func commitWithTrailerKey(repoURL, sinceRevision, revision, key, value string) string {
+	return fmt.Sprintf("commitWithTrailer|%s|%s|%s|%s|%s", repoURL, sinceRevision, revision, strings.ToLower(key), value)
+}
+
+// SetCommitWithTrailer caches the result of searching the commits between two revisions for a trailer. An empty
+// commit records that no commit in the range carries the trailer.
+func (c *Cache) SetCommitWithTrailer(repoURL, sinceRevision, revision, key, value, commit string) error {
+	return c.cache.SetItem(
+		commitWithTrailerKey(repoURL, sinceRevision, revision, key, value),
+		&commit,
+		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
+}
+
+// GetCommitWithTrailer returns the cached result of searching the commits between two revisions for a trailer
+func (c *Cache) GetCommitWithTrailer(repoURL, sinceRevision, revision, key, value string) (string, error) {
+	var commit string
+	err := c.cache.GetItem(commitWithTrailerKey(repoURL, sinceRevision, revision, key, value), &commit)
+	return commit, err
+}
+
 func ociFilesKey(repoURL, revision, pattern string) string {
 	return fmt.Sprintf("ocifiles|%s|%s|%s", repoURL, revision, pattern)
 }

@@ -50,12 +50,15 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/git"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
+	"github.com/argoproj/argo-cd/v3/util/rand"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	"github.com/argoproj/argo-cd/v3/util/stats"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
 )
 
 var ErrCompareStateRepo = errors.New("failed to get repo objects")
+
+const autoSyncResumeCodeCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 var tracer = otel.Tracer("github.com/argoproj/argo-cd/v3/controller")
 
@@ -1393,12 +1396,19 @@ func (m *appStateManager) persistRevisionHistory(
 	if state.Operation.Sync.IsRollback() {
 		app.Status.RolledBackRevision = state.Operation.Sync.RolledBackFromRevision
 		app.Status.RolledBackRevisions = state.Operation.Sync.RolledBackFromRevisions
+		code, err := autoSyncResumeCode(app)
+		if err != nil {
+			return err
+		}
+		app.Status.AutoSyncResumeCode = code
 	} else {
 		app.Status.RolledBackRevision = ""
 		app.Status.RolledBackRevisions = nil
+		app.Status.AutoSyncResumeCode = ""
 	}
 	statusPatch["rolledBackRevision"] = nilIfEmpty(app.Status.RolledBackRevision)
 	statusPatch["rolledBackRevisions"] = nilIfEmpty(app.Status.RolledBackRevisions)
+	statusPatch["autoSyncResumeCode"] = nilIfEmpty(app.Status.AutoSyncResumeCode)
 
 	patch, err := json.Marshal(map[string]any{"status": statusPatch})
 	if err != nil {
@@ -1406,6 +1416,20 @@ func (m *appStateManager) persistRevisionHistory(
 	}
 	_, err = m.appclientset.ArgoprojV1alpha1().Applications(app.Namespace).Patch(context.Background(), app.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	return err
+}
+
+func autoSyncResumeCode(app *v1alpha1.Application) (string, error) {
+	if !app.Spec.AutoSyncResumesWithTrailer() {
+		return "", nil
+	}
+	if app.Status.AutoSyncResumeCode != "" {
+		return app.Status.AutoSyncResumeCode, nil
+	}
+	code, err := rand.StringFromCharset(v1alpha1.AutoSyncResumeCodeLength, autoSyncResumeCodeCharset)
+	if err != nil {
+		return "", fmt.Errorf("error generating the auto-sync resume code: %w", err)
+	}
+	return code, nil
 }
 
 func nilIfEmpty[T string | []string](v T) any {

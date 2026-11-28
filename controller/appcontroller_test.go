@@ -1435,6 +1435,244 @@ func TestAutoSyncRollbackAware(t *testing.T) {
 	})
 }
 
+func TestAutoSyncRollbackAwareResumeCode(t *testing.T) {
+	const badRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const newRevision = "cccccccccccccccccccccccccccccccccccccccc"
+	const resumeCode = "k3v9x2m7q4t8w1zp"
+	const trailer = "Argocd-Resume: " + resumeCode
+	outOfSyncResources := []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}
+	globalOn := map[string]string{"application.rollbackAwareAutoSyncEnabled": "true"}
+
+	getApp := func(t *testing.T, ctrl *ApplicationController) *v1alpha1.Application {
+		t.Helper()
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+		require.NoError(t, err)
+		return app
+	}
+	newPausedApp := func() *v1alpha1.Application {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		app.Status.AutoSyncResumeCode = resumeCode
+		return app
+	}
+	newController := func(t *testing.T, app *v1alpha1.Application) (*ApplicationController, *mockrepoclient.RepoServerServiceClient) {
+		t.Helper()
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		repoClient := ctrl.repoClientset.(*mockrepoclient.Clientset).RepoServerServiceClient.(*mockrepoclient.RepoServerServiceClient)
+		return ctrl, repoClient
+	}
+	searches := func(since, revision string) any {
+		return mock.MatchedBy(func(req *apiclient.FindCommitWithTrailerRequest) bool {
+			return req.SinceRevision == since && req.Revision == revision && req.Key == "Argocd-Resume" && req.Value == resumeCode
+		})
+	}
+
+	t.Run("the pause names the trailer while the desired revision is the rolled back one", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, trailer)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("stays paused on a new revision when no commit carries the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(badRevision, newRevision)).
+			Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, badRevision)
+		assert.Contains(t, cond.Message, trailer)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Equal(t, resumeCode, app.Status.AutoSyncResumeCode)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("resumes once a commit carries the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(badRevision, newRevision)).
+			Return(&apiclient.FindCommitWithTrailerResponse{Revision: newRevision}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		persisted := getApp(t, ctrl)
+		require.NotNil(t, persisted.Operation)
+		assert.Equal(t, newRevision, persisted.Operation.Sync.Revision)
+	})
+
+	t.Run("stays paused when the commits cannot be searched", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, mock.Anything).Return(nil, errors.New("revision not found")).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Equal(t, resumeCode, app.Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a new revision that is Synced clears the record without the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, nil, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("a Helm chart source resumes on any new revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.Path = ""
+		app.Spec.Source.Chart = "guestbook"
+		app.Status.RolledBackRevision = "1.0.1"
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: "1.0.1"}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "waiting for a new revision")
+		assert.NotContains(t, cond.Message, resumeCode)
+
+		syncStatus = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: "1.0.2"}
+		cond, _ = ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("a source hydrator application resumes on any new revision", func(t *testing.T) {
+		app := newPausedApp()
+		app.Spec.SourceHydrator = &v1alpha1.SourceHydrator{
+			DrySource:  v1alpha1.DrySource{RepoURL: app.Spec.Source.RepoURL, TargetRevision: "HEAD", Path: "some/path"},
+			SyncSource: v1alpha1.SyncSource{TargetBranch: "env/test", Path: "some/path"},
+		}
+		app.Spec.Source = nil
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+	})
+
+	t.Run("multi-source searches every changed source and resumes on the first match", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const bad3 = "3333333333333333333333333333333333333333"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2, bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Equal(t, []string{badRevision, bad2, bad3}, app.Status.RolledBackRevisions)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{Revision: new3}, nil).Once()
+		cond, _ = ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("multi-source resumes without the code when only a Helm chart source moves", func(t *testing.T) {
+		const bad3 = "3333333333333333333333333333333333333333"
+		app := newFakeMultiSourceApp()
+		app.Spec.Sources[1].Path = ""
+		app.Spec.Sources[1].Chart = "guestbook"
+		app.Status.RolledBackRevisions = []string{badRevision, "1.0.1", bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, "1.0.2", bad3}}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
+
+	t.Run("multi-source resumes when one source matches although another cannot be searched", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const bad3 = "3333333333333333333333333333333333333333"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2, bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(nil, errors.New("revision not found")).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{Revision: new3}, nil).Once()
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("multi-source resumes without the code when the number of sources changed after the rollback", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
+}
+
 // TestAutoSyncParameterOverrides verifies we auto-sync if revision is same but parameter overrides are different
 func TestAutoSyncParameterOverrides(t *testing.T) {
 	t.Run("Single source", func(t *testing.T) {

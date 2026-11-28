@@ -731,6 +731,47 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ar
 	fmt.Printf(printOpFmtStr, "Sync Status:", syncStatusStr)
 	healthStr := string(app.Status.Health.Status)
 	fmt.Printf(printOpFmtStr, "Health Status:", healthStr)
+	paused := slices.ContainsFunc(app.Status.Conditions, func(condition argoappv1.ApplicationCondition) bool {
+		return condition.Type == argoappv1.ApplicationConditionAutoSyncPausedWarning
+	})
+	if rolledBack := rolledBackRevisions(app); paused && rolledBack != "" {
+		fmt.Printf(printOpFmtStr, "Auto Sync:", "Paused after rollback from "+rolledBack)
+		if app.Status.AutoSyncResumeCode != "" {
+			fmt.Printf(printOpFmtStr, "Resume Trailer:", autoSyncResumeTrailer(app))
+		}
+	}
+}
+
+func rolledBackRevisions(app *argoappv1.Application) string {
+	revisions := app.Status.RolledBackRevisions
+	if len(revisions) == 0 && app.Status.RolledBackRevision != "" {
+		revisions = []string{app.Status.RolledBackRevision}
+	}
+	short := make([]string, 0, len(revisions))
+	for _, revision := range revisions {
+		if git.IsCommitSHA(revision) {
+			revision = revision[0:7]
+		}
+		short = append(short, revision)
+	}
+	return strings.Join(short, ", ")
+}
+
+func autoSyncResumeTrailer(app *argoappv1.Application) string {
+	return argoappv1.AutoSyncResumeTrailerKey + ": " + app.Status.AutoSyncResumeCode
+}
+
+func printRollbackPause(w io.Writer, app *argoappv1.Application) {
+	rolledBack := rolledBackRevisions(app)
+	if rolledBack == "" {
+		return
+	}
+	if app.Status.AutoSyncResumeCode == "" {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision is available.\n", rolledBack)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s.\n", rolledBack)
+	_, _ = fmt.Fprintf(w, "It resumes on a commit that carries this trailer in its message:\n\n  %s\n", autoSyncResumeTrailer(app))
 }
 
 func printAppSourceDetails(appSrc *argoappv1.ApplicationSource) {
@@ -2840,10 +2881,13 @@ func NewApplicationRollbackCommand(clientOpts *argocdclient.ClientOptions) *cobr
 			})
 			errors.CheckError(err)
 
-			_, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
+			app, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
 				operation: true,
 			}, nil, output)
 			errors.CheckError(err)
+			if app != nil && output != "json" && output != "yaml" {
+				printRollbackPause(os.Stdout, app)
+			}
 		}),
 	}
 	command.Flags().BoolVar(&prune, "prune", false, "Allow deleting unexpected resources")

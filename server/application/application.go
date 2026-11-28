@@ -2408,10 +2408,10 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 	}
 	if rollbackAware {
 		// Record the revision that is currently deployed so that, once the rollback succeeds, automated sync
-		// skips it until the application source moves to a different revision. The deployed revision is the most
+		// skips it until a commit carries the resume trailer. The deployed revision is the most
 		// recent history entry, not status.sync.revision: the latter is the revision the comparison was performed
-		// against, which may already be a newer revision that has never been deployed, and recording that one
-		// would make automated sync refuse the very revision the user is about to push as a fix. Rolling back to
+		// against, which may already be a newer revision that has never been deployed. The rollback moves away
+		// from the deployed revision, and the search for the resume trailer starts after it. Rolling back to
 		// the revision that is already deployed is not a rollback away from anything, so there is nothing new to
 		// record, and any existing record is carried forward rather than dropped: dropping it would let the next
 		// automated sync deploy the revision the earlier rollback was escaping.

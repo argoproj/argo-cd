@@ -6128,6 +6128,118 @@ func TestUpdateRevisionForPaths_UnfetchableSyncedRevision(t *testing.T) {
 	}
 }
 
+func TestFindCommitWithTrailer(t *testing.T) {
+	const key = "Argocd-Resume"
+	const code = "k3v9x2m7q4t8w1zp"
+	repoPath := filepath.Join(t.TempDir(), "remote")
+	repoURL := "file://" + repoPath
+	rolledBack := initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true, remote: repoURL, addEmptyCommit: true})
+	commit := func(messages ...string) string {
+		args := []string{"commit", "--allow-empty"}
+		for _, message := range messages {
+			args = append(args, "-m", message)
+		}
+		runGit(t, repoPath, args...)
+		return strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
+	}
+	unrelated := commit("chore: bump replicas")
+	fixed := commit("fix: correct the image tag", key+": "+code)
+	head := commit("docs: update the runbook")
+
+	newTestService := func(t *testing.T) (*Service, *repoCacheMocks) {
+		t.Helper()
+		cacheMocks := newCacheMocks()
+		t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+		s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
+		s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+		return s, cacheMocks
+	}
+	request := func(since, revision, value string) *apiclient.FindCommitWithTrailerRequest {
+		return &apiclient.FindCommitWithTrailerRequest{
+			Repo:          &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+			SinceRevision: since,
+			Revision:      revision,
+			Key:           key,
+			Value:         value,
+		}
+	}
+
+	t.Run("returns the commit that carries the trailer", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), request(rolledBack, head, code))
+		require.NoError(t, err)
+		assert.Equal(t, fixed, res.Revision)
+
+		cached, err := cacheMocks.cache.GetCommitWithTrailer(repoURL, rolledBack, head, key, code)
+		require.NoError(t, err)
+		assert.Equal(t, fixed, cached)
+	})
+
+	t.Run("returns nothing when no commit in the range carries the trailer", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), request(rolledBack, unrelated, code))
+		require.NoError(t, err)
+		assert.Empty(t, res.Revision)
+
+		cached, err := cacheMocks.cache.GetCommitWithTrailer(repoURL, rolledBack, unrelated, key, code)
+		require.NoError(t, err)
+		assert.Empty(t, cached)
+	})
+
+	t.Run("ignores a trailer on the rolled back revision and before it", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), request(fixed, head, code))
+		require.NoError(t, err)
+		assert.Empty(t, res.Revision)
+	})
+
+	t.Run("ignores a trailer with another value", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), request(rolledBack, head, "0000000000000000"))
+		require.NoError(t, err)
+		assert.Empty(t, res.Revision)
+	})
+
+	t.Run("answers from the cache", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+		since := strings.Repeat("a", 40)
+		revision := strings.Repeat("b", 40)
+		require.NoError(t, cacheMocks.cache.SetCommitWithTrailer(repoURL, since, revision, key, code, revision))
+
+		res, err := s.FindCommitWithTrailer(t.Context(), request(since, revision, code))
+		require.NoError(t, err)
+		assert.Equal(t, revision, res.Revision)
+	})
+
+	t.Run("fails when the rolled back revision cannot be fetched", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+		since := strings.Repeat("a", 40)
+
+		_, err := s.FindCommitWithTrailer(t.Context(), request(since, head, code))
+		require.Error(t, err)
+
+		_, err = cacheMocks.cache.GetCommitWithTrailer(repoURL, since, head, key, code)
+		require.ErrorIs(t, err, cache.ErrCacheMiss)
+	})
+
+	t.Run("rejects a request without a repository or with unresolved revisions", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		_, err := s.FindCommitWithTrailer(t.Context(), &apiclient.FindCommitWithTrailerRequest{SinceRevision: rolledBack, Revision: head, Key: key, Value: code})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		_, err = s.FindCommitWithTrailer(t.Context(), request("main", head, code))
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		_, err = s.FindCommitWithTrailer(t.Context(), request(rolledBack, "HEAD", code))
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+}
+
 func TestUpdateRevisionForPaths_CallerMustPersistResolvedRevision(t *testing.T) {
 	// UpdateRevisionForPaths renames the manifest cache entry from the synced
 	// revision to the resolved revision. Callers are expected to persist the

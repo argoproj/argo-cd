@@ -933,6 +933,9 @@ export function isRollbackAwareAutoSync(app: appModels.Application, rollbackAwar
     return app.spec.syncPolicy?.automated?.rollbackAware ?? rollbackAwareDefault ?? false;
 }
 
+/** The key of the commit trailer that carries the resume code of a rollback. */
+export const AUTO_SYNC_RESUME_TRAILER_KEY = 'Argocd-Resume';
+
 /**
  * Whether automated sync is currently paused because the application was rolled back. This mirrors the
  * controller: a recorded revision only pauses automated sync while the feature applies, and only while the

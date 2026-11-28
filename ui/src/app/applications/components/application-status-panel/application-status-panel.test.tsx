@@ -467,6 +467,29 @@ describe('ApplicationStatusPanel rolled back revision', () => {
         expect(pauseLine(container)).toBeNull();
     });
 
+    it('shows the trailer that resumes automated sync, with a copy control', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp'})} />);
+        expect(pauseLine(container)).toContain('Auto sync skips rolled back revision 9639592 until a commit carries this trailer in its message:');
+        const trailer = container.querySelector('.application-status-panel__resume-trailer');
+        expect(trailer.textContent).toContain('Argocd-Resume: k3v9x2m7q4t8w1zp');
+        expect(trailer.querySelector('.fa-clipboard')).not.toBeNull();
+    });
+
+    it('shows no trailer when the rollback generated no resume code', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]})} />);
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
+    it('shows no trailer once automated sync is no longer paused', () => {
+        const app = withRolledBack({
+            rolledBackRevisions: [rolledBackSha],
+            autoSyncResumeCode: 'k3v9x2m7q4t8w1zp',
+            sync: {status: 'Synced', revision: 'abc123def456'}
+        } as Partial<models.ApplicationStatus>);
+        const {container} = render(<ApplicationStatusPanel application={app} />);
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
     it('speaks up when the desired revision cannot be established', () => {
         const app = withRolledBack({rolledBackRevisions: [rolledBackSha], sync: {status: 'Unknown', revision: ''}} as Partial<models.ApplicationStatus>);
         const {container} = render(<ApplicationStatusPanel application={app} />);

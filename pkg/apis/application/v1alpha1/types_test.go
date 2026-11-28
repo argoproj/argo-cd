@@ -7880,3 +7880,52 @@ func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	clone.DefaultCABundle[0] = 'X'
 	assert.NotEqual(t, c.DefaultCABundle, clone.DefaultCABundle, "DeepCopy must not share the underlying bundle")
 }
+
+func TestApplicationSource_HasCommitMessages(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   ApplicationSource
+		expected bool
+	}{
+		{name: "Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}, expected: true},
+		{name: "Helm chart in a Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "chart", Helm: &ApplicationSourceHelm{}}, expected: true},
+		{name: "Helm chart repository", source: ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}, expected: false},
+		{name: "OCI artifact", source: ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.source.HasCommitMessages())
+		})
+	}
+}
+
+func TestApplicationSpec_AutoSyncResumesWithTrailer(t *testing.T) {
+	gitSource := ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}
+	helmSource := ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}
+	ociSource := ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}
+	tests := []struct {
+		name     string
+		spec     ApplicationSpec
+		expected bool
+	}{
+		{name: "no source", spec: ApplicationSpec{}, expected: false},
+		{name: "Git source", spec: ApplicationSpec{Source: &gitSource}, expected: true},
+		{name: "Helm chart repository source", spec: ApplicationSpec{Source: &helmSource}, expected: false},
+		{name: "OCI source", spec: ApplicationSpec{Source: &ociSource}, expected: false},
+		{name: "multiple sources without a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, ociSource}}, expected: false},
+		{name: "multiple sources with a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, gitSource}}, expected: true},
+		{
+			name: "source hydrator",
+			spec: ApplicationSpec{SourceHydrator: &SourceHydrator{
+				DrySource:  DrySource{RepoURL: "https://github.com/org/repo.git", Path: ".", TargetRevision: "main"},
+				SyncSource: SyncSource{TargetBranch: "env/dev", Path: "."},
+			}},
+			expected: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.spec.AutoSyncResumesWithTrailer())
+		})
+	}
+}

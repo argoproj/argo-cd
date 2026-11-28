@@ -150,7 +150,7 @@ func AddAppFlags(command *cobra.Command, opts *AppOptions) {
 	command.Flags().BoolVar(&opts.syncForce, "sync-force", false, "Force by default on manual sync (sets syncPolicy.manualDefaults.force)")
 	command.Flags().BoolVar(&opts.selfHeal, "self-heal", false, "Set self healing for automated sync policy")
 	command.Flags().BoolVar(&opts.allowEmpty, "allow-empty", false, "Set allow zero live resources for automated sync policy")
-	command.Flags().BoolVar(&opts.rollbackAware, "rollback-aware", false, "Allow rollbacks while automated sync is enabled; automated sync skips the rolled-back revision until a new revision is available")
+	command.Flags().BoolVar(&opts.rollbackAware, "rollback-aware", false, "Allow rollbacks while automated sync is enabled; automated sync skips the rolled-back revision until a commit carries the Argocd-Resume trailer shown by the rollback")
 	command.Flags().StringVar(&opts.namePrefix, "nameprefix", "", "Kustomize nameprefix")
 	command.Flags().StringVar(&opts.nameSuffix, "namesuffix", "", "Kustomize namesuffix")
 	command.Flags().StringVar(&opts.kustomizeVersion, "kustomize-version", "", "Kustomize version")

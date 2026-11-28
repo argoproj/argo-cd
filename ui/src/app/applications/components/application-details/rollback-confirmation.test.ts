@@ -20,7 +20,7 @@ const appWith = (automated?: Partial<models.Automated>) => appWithSyncPolicy({au
 const PLAIN = `Are you sure you want to rollback application '${APP_NAME}'?`;
 const DISABLE = `Auto-Sync needs to be disabled in order for rollback to occur.
 Are you sure you want to disable auto-sync and rollback application '${APP_NAME}'?`;
-const STAYS_ENABLED = `Auto-Sync stays enabled and will skip the current revision until a new revision is available.
+const STAYS_ENABLED = `Auto-Sync stays enabled and will skip the current revision. The application status shows what resumes it once the rollback is done.
 Are you sure you want to rollback application '${APP_NAME}'?`;
 
 describe('getRollbackConfirmation', () => {

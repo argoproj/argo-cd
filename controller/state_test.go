@@ -1487,6 +1487,61 @@ func Test_appStateManager_persistRevisionHistory_rolledBackRevision(t *testing.T
 		assert.Empty(t, persisted.Status.History)
 		assert.Equal(t, "bad", persisted.Status.RolledBackRevision)
 	})
+
+	t.Run("rollback generates a resume code for a Git source", func(t *testing.T) {
+		app := newFakeApp()
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		assert.Regexp(t, "^[a-z0-9]{16}$", app.Status.AutoSyncResumeCode)
+		assert.Equal(t, app.Status.AutoSyncResumeCode, getApp(t, manager, app).Status.AutoSyncResumeCode)
+
+		other := newFakeApp()
+		otherManager := newManager(t, other)
+		err = otherManager.persistRevisionHistory(other, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+		assert.NotEqual(t, app.Status.AutoSyncResumeCode, other.Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a rollback while a revision is still recorded keeps the resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad"
+		app.Status.AutoSyncResumeCode = "k3v9x2m7q4t8w1zp"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "older", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "k3v9x2m7q4t8w1zp", getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a Helm chart source gets no resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.Path = ""
+		app.Spec.Source.Chart = "guestbook"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "1.0.0", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("2.0.0", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "2.0.0", app.Status.RolledBackRevision)
+		assert.Empty(t, getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a later successful sync clears the resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad"
+		app.Status.AutoSyncResumeCode = "k3v9x2m7q4t8w1zp"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "fixed", v1alpha1.ApplicationSource{}, nil, nil, false, plainState())
+		require.NoError(t, err)
+
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.Empty(t, getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
 }
 
 var projWithSourceIntegrity = v1alpha1.AppProject{
