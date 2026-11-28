@@ -65,6 +65,9 @@ import (
 )
 
 const (
+	deletionGracePeriodAnnotation  = "argocd.argoproj.io/applicationset-deletion-grace-period"
+	deletionPendingSinceAnnotation = "argocd.argoproj.io/applicationset-deletion-pending-since"
+
 	// Rather than importing the whole argocd-notifications controller, just copying the const here
 	//   https://github.com/argoproj-labs/argocd-notifications/blob/33d345fa838829bb50fca5c08523aba380d2c12b/pkg/controller/subscriptions.go#L12
 	//   https://github.com/argoproj-labs/argocd-notifications/blob/33d345fa838829bb50fca5c08523aba380d2c12b/pkg/controller/state.go#L17
@@ -81,6 +84,7 @@ var defaultPreservedFinalizers = []string{
 }
 
 var defaultPreservedAnnotations = []string{
+	deletionPendingSinceAnnotation,
 	NotifiedAnnotationKey,
 	argov1alpha1.AnnotationKeyRefresh,
 	argov1alpha1.AnnotationKeyHydrate,
@@ -386,9 +390,10 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
+	var deletionRequeueAfter time.Duration
 	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowDelete() {
 		// Delete the generatedApplications instead of the validApps because we want to be able to delete applications in error/invalid state
-		err = r.deleteInCluster(ctx, logCtx, applicationSetInfo, generatedApplications)
+		deletionRequeueAfter, err = r.deleteInCluster(ctx, logCtx, applicationSetInfo, generatedApplications)
 		if err != nil {
 			_ = r.setApplicationSetStatusCondition(
 				ctx,
@@ -443,6 +448,9 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	requeueAfter := r.getMinRequeueAfter(&applicationSetInfo)
+	if deletionRequeueAfter > 0 && (requeueAfter == 0 || deletionRequeueAfter < requeueAfter) {
+		requeueAfter = deletionRequeueAfter
+	}
 
 	if len(validateErrors) == 0 {
 		if err := r.setApplicationSetStatusCondition(
@@ -898,16 +906,25 @@ func (r *ApplicationSetReconciler) getCurrentApplications(ctx context.Context, a
 
 // deleteInCluster will delete Applications that are currently on the cluster, but not in appList.
 // The function must be called after all generators had been called and generated applications
-func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *log.Entry, applicationSet argov1alpha1.ApplicationSet, desiredApplications []argov1alpha1.Application) error {
+func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *log.Entry, applicationSet argov1alpha1.ApplicationSet, desiredApplications []argov1alpha1.Application) (time.Duration, error) {
+	var gracePeriod time.Duration
+	if value := applicationSet.Annotations[deletionGracePeriodAnnotation]; value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration < 0 {
+			return 0, fmt.Errorf("invalid %s %q: expected a non-negative duration", deletionGracePeriodAnnotation, value)
+		}
+		gracePeriod = duration
+	}
+
 	clusterList, err := utils.ListClusters(r.ClusterInformer)
 	if err != nil {
-		return fmt.Errorf("error listing clusters: %w", err)
+		return 0, fmt.Errorf("error listing clusters: %w", err)
 	}
 
 	// Save current applications to be able to delete the ones that are not in appList
 	current, err := r.getCurrentApplications(ctx, applicationSet)
 	if err != nil {
-		return fmt.Errorf("error getting current applications: %w", err)
+		return 0, fmt.Errorf("error getting current applications: %w", err)
 	}
 
 	m := make(map[string]bool) // will hold the app names in appList for the deletion process
@@ -920,14 +937,28 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 	concurrency := r.concurrency()
 	g.SetLimit(concurrency)
 
+	now := time.Now()
+	var requeueAfter time.Duration
 	var appErrorsMu sync.Mutex
 	appErrors := map[string]error{}
 
 	// Delete apps that are not in m[string]bool
 	for _, app := range current {
 		_, exists := m[app.Name]
-		if exists {
-			continue
+		if exists || (gracePeriod > 0 && app.DeletionTimestamp == nil) {
+			delay, err := r.deferApplicationDeletion(ctx, &applicationSet, &app, exists, now, gracePeriod)
+			if err != nil {
+				appErrorsMu.Lock()
+				appErrors[app.Name] = err
+				appErrorsMu.Unlock()
+				continue
+			}
+			if delay > 0 && (requeueAfter == 0 || delay < requeueAfter) {
+				requeueAfter = delay
+			}
+			if exists || delay > 0 {
+				continue
+			}
 		}
 		appLogCtx := logCtx.WithFields(applog.GetAppLogFields(&app))
 		g.Go(func() error {
@@ -948,7 +979,11 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 				return nil
 			}
 
-			err = r.Delete(ctx, &app)
+			if gracePeriod > 0 {
+				err = r.Delete(ctx, &app, client.Preconditions{UID: &app.UID, ResourceVersion: &app.ResourceVersion})
+			} else {
+				err = r.Delete(ctx, &app)
+			}
 			if err != nil {
 				appLogCtx.WithError(err).Error("failed to delete Application")
 				// If the context was canceled or its deadline exceeded, return the error so it propagates through g.Wait().
@@ -967,9 +1002,45 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 	}
 
 	if err := g.Wait(); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+		return 0, err
 	}
-	return firstAppError(appErrors)
+	return requeueAfter, firstAppError(appErrors)
+}
+
+// deferApplicationDeletion records the first successful omission on the child
+// so a controller restart does not reset the grace period.
+func (r *ApplicationSetReconciler) deferApplicationDeletion(ctx context.Context, appSet *argov1alpha1.ApplicationSet, app *argov1alpha1.Application, desired bool, now time.Time, gracePeriod time.Duration) (time.Duration, error) {
+	value, pending := app.Annotations[deletionPendingSinceAnnotation]
+	if desired && !pending {
+		return 0, nil
+	}
+	if !desired {
+		since, err := time.Parse(time.RFC3339Nano, value)
+		if err == nil && !since.After(now) {
+			return max(0, since.Add(gracePeriod).Sub(now)), nil
+		}
+	}
+
+	before := app.DeepCopy()
+	if desired {
+		delete(app.Annotations, deletionPendingSinceAnnotation)
+	} else {
+		if app.Annotations == nil {
+			app.Annotations = make(map[string]string)
+		}
+		app.Annotations[deletionPendingSinceAnnotation] = now.UTC().Format(time.RFC3339Nano)
+	}
+	if err := r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return 0, fmt.Errorf("update pending deletion for Application %q: %w", app.Name, err)
+	}
+	if desired {
+		return 0, nil
+	}
+	log.WithField("applicationset", appSet.QualifiedName()).
+		WithField("application", app.QualifiedName()).
+		Infof("Deferred generator-driven deletion for %s", gracePeriod)
+	r.Recorder.Eventf(appSet, corev1.EventTypeNormal, "DeletionDeferred", "Deferred deletion of Application %q for %s", app.Name, gracePeriod)
+	return gracePeriod, nil
 }
 
 // concurrency returns the configured number of concurrent application updates, defaulting to 1.

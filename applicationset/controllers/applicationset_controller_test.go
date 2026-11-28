@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -1380,6 +1381,46 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 		}
 	}
 
+	t.Run("a successful omission must outlast the grace period", func(t *testing.T) {
+		app := existingApp.DeepCopy()
+		app.UID = "app-uid"
+		appSet := appSet.DeepCopy()
+		appSet.Annotations = map[string]string{deletionGracePeriodAnnotation: "2m"}
+		require.NoError(t, controllerutil.SetControllerReference(appSet, app, scheme))
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(appSet, app).
+			WithIndex(&v1alpha1.Application{}, ".metadata.controller", appControllerIndexer).
+			Build()
+		r := makeReconciler(t, fakeClient)
+		key := crtclient.ObjectKeyFromObject(app)
+		logCtx := log.NewEntry(log.StandardLogger())
+
+		delay, err := r.deleteInCluster(t.Context(), logCtx, *appSet, nil)
+		require.NoError(t, err)
+		require.Equal(t, 2*time.Minute, delay)
+		require.NoError(t, fakeClient.Get(t.Context(), key, app))
+		require.Contains(t, app.Annotations, deletionPendingSinceAnnotation)
+
+		delay, err = r.deleteInCluster(t.Context(), logCtx, *appSet, []v1alpha1.Application{*app})
+		require.NoError(t, err)
+		require.Zero(t, delay)
+		require.NoError(t, fakeClient.Get(t.Context(), key, app))
+		require.NotContains(t, app.Annotations, deletionPendingSinceAnnotation)
+
+		_, err = r.deleteInCluster(t.Context(), logCtx, *appSet, nil)
+		require.NoError(t, err)
+		require.NoError(t, fakeClient.Get(t.Context(), key, app))
+		app.Annotations[deletionPendingSinceAnnotation] = time.Now().Add(-3 * time.Minute).Format(time.RFC3339Nano)
+		require.NoError(t, fakeClient.Update(t.Context(), app))
+
+		r = makeReconciler(t, fakeClient)
+		delay, err = r.deleteInCluster(t.Context(), logCtx, *appSet, nil)
+		require.NoError(t, err)
+		require.Zero(t, delay)
+		require.True(t, apierrors.IsNotFound(fakeClient.Get(t.Context(), key, app)))
+	})
+
 	t.Run("context canceled on delete is returned directly", func(t *testing.T) {
 		app := existingApp.DeepCopy()
 		err = controllerutil.SetControllerReference(&appSet, app, scheme)
@@ -1397,7 +1438,7 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 			Build()
 
 		r := makeReconciler(t, fakeClient)
-		err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
+		_, err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
 		require.ErrorIs(t, err, context.Canceled)
 	})
 
@@ -1418,7 +1459,7 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 			Build()
 
 		r := makeReconciler(t, fakeClient)
-		err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
+		_, err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 
@@ -1440,7 +1481,7 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 			Build()
 
 		r := makeReconciler(t, fakeClient)
-		err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
+		_, err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), appSet, []v1alpha1.Application{})
 		require.ErrorIs(t, err, deleteErr)
 	})
 }
@@ -2092,7 +2133,7 @@ func TestDeleteInCluster(t *testing.T) {
 			ClusterInformer: clusterInformer,
 		}
 
-		err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), c.appSet, c.desiredApps)
+		_, err = r.deleteInCluster(t.Context(), log.NewEntry(log.StandardLogger()), c.appSet, c.desiredApps)
 		require.NoError(t, err)
 
 		// For each of the expected objects, verify they exist on the cluster
