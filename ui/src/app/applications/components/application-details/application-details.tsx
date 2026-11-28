@@ -1,3 +1,4 @@
+import {useQuery} from '@tanstack/react-query';
 import {NotificationType, SlidingPanel, Tooltip, SplitButtonAction} from 'argo-ui';
 import classNames from 'classnames';
 import React, {useState, useEffect, useCallback, useRef, useContext, FC} from 'react';
@@ -31,8 +32,9 @@ import {APPLICATION_DETAILS_SORT_KEY, ApplicationResourceSortKey, compareApplica
 import {useListSort} from '../../../shared/hooks/use-list-sort';
 import {Filters, FiltersProps, getEffectiveResourceFilter} from './application-resource-filter';
 import {getAppDefaultSource, getAppCurrentVersion, urlPattern, getApplicationDetailsContainerClass} from '../utils';
-import {ChartDetails, OCIMetadata} from '../../../shared/models';
 import {ApplicationsDetailsAppDropdown} from './application-details-app-dropdown';
+import {applicationQueries} from '../../../shared/queries';
+import {loadFailed, loading} from '../../../shared/query-client';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 
 import './application-details.scss';
@@ -343,283 +345,95 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
     );
 
     const getContent = useCallback((application: models.Application, source: models.ApplicationSource, revisions: string[], revision: string) => {
-        const renderCommitMessage = (message: string) =>
-            message.split(/\s/).map(part =>
-                urlPattern.test(part) ? (
-                    <a href={part} target='_blank' rel='noopener noreferrer' style={{overflowWrap: 'anywhere', wordBreak: 'break-word'}}>
-                        {part}{' '}
-                    </a>
-                ) : (
-                    part + ' '
-                )
-            );
-
-        const getContentForOci = (
-            aRevision: string,
-            aSourceIndex: number | null,
-            aVersionId: number | null,
-            indx: number,
-            aSource: models.ApplicationSource,
-            sourceHeader?: React.ReactElement
-        ) => {
-            const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
-                return (
-                    <>
-                        <div className='row white-box__details-row'>
-                            <div className='columns small-3'>Revision:</div>
-                            <div className='columns small-9'>{aRevision}</div>
-                        </div>
-                        <div className='row white-box__details-row'>
-                            <div className='columns small-3'>OCI Image:</div>
-                            <div className='columns small-9'>{aRepoUrl}</div>
-                        </div>
-                    </>
-                );
-            };
-            return (
-                <DataLoader
-                    key={indx}
-                    input={application}
-                    load={input => services.applications.ociMetadata(input.metadata.name, input.metadata.namespace, aRevision, aSourceIndex, aVersionId)}>
-                    {(m: OCIMetadata) => {
-                        return m ? (
-                            <div className='white-box' style={{marginTop: '1.5em'}}>
-                                {sourceHeader && sourceHeader}
-                                <div className='white-box__details'>
-                                    {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
-                                    {m.description && (
-                                        <div className='row white-box__details-row'>
-                                            <div className='columns small-3'>Description:</div>
-                                            <div className='columns small-9'>{m.description}</div>
-                                        </div>
-                                    )}
-                                    {m.authors && m.authors.length > 0 && (
-                                        <div className='row white-box__details-row'>
-                                            <div className='columns small-3'>Maintainers:</div>
-                                            <div className='columns small-9'>{m.authors}</div>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
-                                <div>Source {indx + 1}</div>
-                                <div className='white-box__details'>
-                                    {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Helm Chart:</div>
-                                        <div className='columns small-9'>
-                                            {aSource.chart}&nbsp;
-                                            {
-                                                <a
-                                                    title={sources[indx].chart}
-                                                    onClick={e => {
-                                                        e.stopPropagation();
-                                                        window.open(aSource.repoURL);
-                                                    }}>
-                                                    <i className='fa fa-external-link-alt' />
-                                                </a>
-                                            }
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        );
-                    }}
-                </DataLoader>
-            );
-        };
-
-        const getContentForChart = (
-            aRevision: string,
-            aSourceIndex: number | null,
-            aVersionId: number | null,
-            indx: number,
-            aSource: models.ApplicationSource,
-            sourceHeader?: React.ReactElement
-        ) => {
-            const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
-                return (
-                    <>
-                        <div className='row white-box__details-row'>
-                            <div className='columns small-3'>Revision:</div>
-                            <div className='columns small-9'>{aRevision}</div>
-                        </div>
-                        <div className='row white-box__details-row'>
-                            <div className='columns small-3'>Chart Source:</div>
-                            <div className='columns small-9'>{aRepoUrl}</div>
-                        </div>
-                    </>
-                );
-            };
-            return (
-                <DataLoader
-                    key={indx}
-                    input={application}
-                    load={input => services.applications.revisionChartDetails(input.metadata.name, input.metadata.namespace, aRevision, aSourceIndex, aVersionId)}>
-                    {(m: ChartDetails) => {
-                        return m ? (
-                            <div className='white-box' style={{marginTop: '1.5em'}}>
-                                {sourceHeader && sourceHeader}
-                                <div className='white-box__details'>
-                                    {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Helm Chart:</div>
-                                        <div className='columns small-9'>
-                                            {aSource.chart}&nbsp;
-                                            {m.home && (
-                                                <ValidatedLink
-                                                    url={m.home}
-                                                    target='_blank'
-                                                    rel='noopener noreferrer'
-                                                    title={m.home}
-                                                    onClick={e => {
-                                                        e.stopPropagation();
-                                                    }}>
-                                                    <i className='fa fa-external-link-alt' />
-                                                </ValidatedLink>
-                                            )}
-                                        </div>
-                                    </div>
-                                    {m.description && (
-                                        <div className='row white-box__details-row'>
-                                            <div className='columns small-3'>Description:</div>
-                                            <div className='columns small-9'>{m.description}</div>
-                                        </div>
-                                    )}
-                                    {m.maintainers && m.maintainers.length > 0 && (
-                                        <div className='row white-box__details-row'>
-                                            <div className='columns small-3'>Maintainers:</div>
-                                            <div className='columns small-9'>{m.maintainers.join(', ')}</div>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
-                                <div>Source {indx + 1}</div>
-                                <div className='white-box__details'>
-                                    {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Helm Chart:</div>
-                                        <div className='columns small-9'>
-                                            {aSource.chart}&nbsp;
-                                            {
-                                                <a
-                                                    title={sources[indx].chart}
-                                                    onClick={e => {
-                                                        e.stopPropagation();
-                                                        window.open(aSource.repoURL);
-                                                    }}>
-                                                    <i className='fa fa-external-link-alt' />
-                                                </a>
-                                            }
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        );
-                    }}
-                </DataLoader>
-            );
-        };
-
-        const getContentForNonChart = (
-            aRevision: string,
-            aSourceIndex: number,
-            aVersionId: number | null,
-            indx: number,
-            aSource: models.ApplicationSource,
-            sourceHeader?: React.ReactElement
-        ) => {
-            const showNonMetadataInfo = (aSource: models.ApplicationSource, aRevision: string) => {
-                return (
-                    <>
-                        <div className='white-box__details'>
-                            <div className='row white-box__details-row'>
-                                <div className='columns small-3'>SHA:</div>
-                                <div className='columns small-9'>
-                                    <Revision repoUrl={aSource.repoURL} revision={aRevision} />
-                                </div>
-                            </div>
-                        </div>
-                        <div className='white-box__details'>
-                            <div className='row white-box__details-row'>
-                                <div className='columns small-3'>Source:</div>
-                                <div className='columns small-9'>{aSource.repoURL}</div>
-                            </div>
-                        </div>
-                    </>
-                );
-            };
-            return (
-                <DataLoader
-                    key={indx}
-                    load={() => services.applications.revisionMetadata(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId)}>
-                    {metadata =>
-                        metadata ? (
-                            <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
-                                {sourceHeader && sourceHeader}
-                                {showNonMetadataInfo(aSource, aRevision)}
-                                <div className='white-box__details'>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Date:</div>
-                                        <div className='columns small-9'>
-                                            <Timestamp date={metadata.date} />
-                                        </div>
-                                    </div>
-                                </div>
-                                <div className='white-box__details'>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Tags:</div>
-                                        <div className='columns small-9'>{((metadata.tags || []).length > 0 && metadata.tags.join(', ')) || 'No tags'}</div>
-                                    </div>
-                                </div>
-                                <div className='white-box__details'>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Author:</div>
-                                        <div className='columns small-9'>{metadata.author}</div>
-                                    </div>
-                                </div>
-                                <div className='white-box__details'>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-3'>Message:</div>
-                                        <div className='columns small-9' style={{display: 'flex', alignItems: 'center'}}>
-                                            <div className='application-details__commit-message'>{renderCommitMessage(metadata.message)}</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        ) : (
-                            <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
-                                <div>Source {indx + 1}</div>
-                                {showNonMetadataInfo(aSource, aRevision)}
-                            </div>
-                        )
-                    }
-                </DataLoader>
-            );
-        };
         const cont: React.ReactElement[] = [];
         const sources: models.ApplicationSource[] = application.spec.sources;
         if (sources?.length > 0 && revisions) {
             revisions.forEach((rev, indx) => {
                 if (sources[indx].repoURL.startsWith('oci://')) {
-                    cont.push(getContentForOci(rev, indx, getAppCurrentVersion(application), indx, sources[indx], <div>Source {indx + 1}</div>));
+                    cont.push(
+                        <OciRevisionDetails
+                            key={indx}
+                            application={application}
+                            sources={sources}
+                            aRevision={rev}
+                            aSourceIndex={indx}
+                            aVersionId={getAppCurrentVersion(application)}
+                            indx={indx}
+                            aSource={sources[indx]}
+                            sourceHeader={<div>Source {indx + 1}</div>}
+                        />
+                    );
                 } else if (sources[indx].chart) {
-                    cont.push(getContentForChart(rev, indx, getAppCurrentVersion(application), indx, sources[indx], <div>Source {indx + 1}</div>));
+                    cont.push(
+                        <ChartRevisionDetails
+                            key={indx}
+                            application={application}
+                            sources={sources}
+                            aRevision={rev}
+                            aSourceIndex={indx}
+                            aVersionId={getAppCurrentVersion(application)}
+                            indx={indx}
+                            aSource={sources[indx]}
+                            sourceHeader={<div>Source {indx + 1}</div>}
+                        />
+                    );
                 } else {
-                    cont.push(getContentForNonChart(rev, indx, getAppCurrentVersion(application), indx, sources[indx], <div>Source {indx + 1}</div>));
+                    cont.push(
+                        <CommitRevisionDetails
+                            key={indx}
+                            application={application}
+                            sources={sources}
+                            aRevision={rev}
+                            aSourceIndex={indx}
+                            aVersionId={getAppCurrentVersion(application)}
+                            indx={indx}
+                            aSource={sources[indx]}
+                            sourceHeader={<div>Source {indx + 1}</div>}
+                        />
+                    );
                 }
             });
             return <>{cont}</>;
         } else if (application.spec.source) {
             if (source.repoURL.startsWith('oci://')) {
-                cont.push(getContentForOci(revision, null, getAppCurrentVersion(application), 0, source));
+                cont.push(
+                    <OciRevisionDetails
+                        key={0}
+                        application={application}
+                        sources={sources}
+                        aRevision={revision}
+                        aSourceIndex={null}
+                        aVersionId={getAppCurrentVersion(application)}
+                        indx={0}
+                        aSource={source}
+                    />
+                );
             } else if (source.chart) {
-                cont.push(getContentForChart(revision, null, null, 0, source));
+                cont.push(
+                    <ChartRevisionDetails
+                        key={0}
+                        application={application}
+                        sources={sources}
+                        aRevision={revision}
+                        aSourceIndex={null}
+                        aVersionId={null}
+                        indx={0}
+                        aSource={source}
+                    />
+                );
             } else {
-                cont.push(getContentForNonChart(revision, null, getAppCurrentVersion(application), 0, source));
+                cont.push(
+                    <CommitRevisionDetails
+                        key={0}
+                        application={application}
+                        sources={sources}
+                        aRevision={revision}
+                        aSourceIndex={null}
+                        aVersionId={getAppCurrentVersion(application)}
+                        indx={0}
+                        aSource={source}
+                    />
+                );
             }
             return <>{cont}</>;
         } else {
@@ -1645,6 +1459,252 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
 
     // Return the render function
     return render();
+};
+
+interface RevisionDetailsProps {
+    application: models.Application;
+    sources: models.ApplicationSource[];
+    aRevision: string;
+    aSourceIndex: number | null;
+    aVersionId: number | null;
+    indx: number;
+    aSource: models.ApplicationSource;
+    sourceHeader?: React.ReactElement;
+}
+
+const renderCommitMessage = (message: string) =>
+    message.split(/\s/).map(part =>
+        urlPattern.test(part) ? (
+            <a href={part} target='_blank' rel='noopener noreferrer' style={{overflowWrap: 'anywhere', wordBreak: 'break-word'}}>
+                {part}{' '}
+            </a>
+        ) : (
+            part + ' '
+        )
+    );
+
+const OciRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
+    const query = useQuery(applicationQueries.ociMetadata(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
+    const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
+        return (
+            <>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Revision:</div>
+                    <div className='columns small-9'>{aRevision}</div>
+                </div>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>OCI Image:</div>
+                    <div className='columns small-9'>{aRepoUrl}</div>
+                </div>
+            </>
+        );
+    };
+    if (query.isError) {
+        return loadFailed(query.refetch);
+    }
+    if (query.data === undefined) {
+        return loading;
+    }
+    const m = query.data;
+    return m ? (
+        <div className='white-box' style={{marginTop: '1.5em'}}>
+            {sourceHeader && sourceHeader}
+            <div className='white-box__details'>
+                {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
+                {m.description && (
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>Description:</div>
+                        <div className='columns small-9'>{m.description}</div>
+                    </div>
+                )}
+                {m.authors && m.authors.length > 0 && (
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>Maintainers:</div>
+                        <div className='columns small-9'>{m.authors}</div>
+                    </div>
+                )}
+            </div>
+        </div>
+    ) : (
+        <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
+            <div>Source {indx + 1}</div>
+            <div className='white-box__details'>
+                {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Helm Chart:</div>
+                    <div className='columns small-9'>
+                        {aSource.chart}&nbsp;
+                        {
+                            <a
+                                title={sources[indx].chart}
+                                onClick={e => {
+                                    e.stopPropagation();
+                                    window.open(aSource.repoURL);
+                                }}>
+                                <i className='fa fa-external-link-alt' />
+                            </a>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const ChartRevisionDetails = ({application, sources, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
+    const query = useQuery(applicationQueries.chartDetails(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
+    const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
+        return (
+            <>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Revision:</div>
+                    <div className='columns small-9'>{aRevision}</div>
+                </div>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Chart Source:</div>
+                    <div className='columns small-9'>{aRepoUrl}</div>
+                </div>
+            </>
+        );
+    };
+    if (query.isError) {
+        return loadFailed(query.refetch);
+    }
+    if (query.data === undefined) {
+        return loading;
+    }
+    const m = query.data;
+    return m ? (
+        <div className='white-box' style={{marginTop: '1.5em'}}>
+            {sourceHeader && sourceHeader}
+            <div className='white-box__details'>
+                {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Helm Chart:</div>
+                    <div className='columns small-9'>
+                        {aSource.chart}&nbsp;
+                        {m.home && (
+                            <ValidatedLink
+                                url={m.home}
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                title={m.home}
+                                onClick={e => {
+                                    e.stopPropagation();
+                                }}>
+                                <i className='fa fa-external-link-alt' />
+                            </ValidatedLink>
+                        )}
+                    </div>
+                </div>
+                {m.description && (
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>Description:</div>
+                        <div className='columns small-9'>{m.description}</div>
+                    </div>
+                )}
+                {m.maintainers && m.maintainers.length > 0 && (
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>Maintainers:</div>
+                        <div className='columns small-9'>{m.maintainers.join(', ')}</div>
+                    </div>
+                )}
+            </div>
+        </div>
+    ) : (
+        <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
+            <div>Source {indx + 1}</div>
+            <div className='white-box__details'>
+                {showChartNonMetadataInfo(aRevision, aSource.repoURL)}
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Helm Chart:</div>
+                    <div className='columns small-9'>
+                        {aSource.chart}&nbsp;
+                        {
+                            <a
+                                title={sources[indx].chart}
+                                onClick={e => {
+                                    e.stopPropagation();
+                                    window.open(aSource.repoURL);
+                                }}>
+                                <i className='fa fa-external-link-alt' />
+                            </a>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const CommitRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
+    const query = useQuery(applicationQueries.revisionMetadata(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
+    const showNonMetadataInfo = (aSource: models.ApplicationSource, aRevision: string) => {
+        return (
+            <>
+                <div className='white-box__details'>
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>SHA:</div>
+                        <div className='columns small-9'>
+                            <Revision repoUrl={aSource.repoURL} revision={aRevision} />
+                        </div>
+                    </div>
+                </div>
+                <div className='white-box__details'>
+                    <div className='row white-box__details-row'>
+                        <div className='columns small-3'>Source:</div>
+                        <div className='columns small-9'>{aSource.repoURL}</div>
+                    </div>
+                </div>
+            </>
+        );
+    };
+    if (query.isError) {
+        return loadFailed(query.refetch);
+    }
+    if (query.data === undefined) {
+        return loading;
+    }
+    const metadata = query.data;
+    return metadata ? (
+        <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
+            {sourceHeader && sourceHeader}
+            {showNonMetadataInfo(aSource, aRevision)}
+            <div className='white-box__details'>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Date:</div>
+                    <div className='columns small-9'>
+                        <Timestamp date={metadata.date} />
+                    </div>
+                </div>
+            </div>
+            <div className='white-box__details'>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Tags:</div>
+                    <div className='columns small-9'>{((metadata.tags || []).length > 0 && metadata.tags.join(', ')) || 'No tags'}</div>
+                </div>
+            </div>
+            <div className='white-box__details'>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Author:</div>
+                    <div className='columns small-9'>{metadata.author}</div>
+                </div>
+            </div>
+            <div className='white-box__details'>
+                <div className='row white-box__details-row'>
+                    <div className='columns small-3'>Message:</div>
+                    <div className='columns small-9' style={{display: 'flex', alignItems: 'center'}}>
+                        <div className='application-details__commit-message'>{renderCommitMessage(metadata.message)}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    ) : (
+        <div key={indx} className='white-box' style={{marginTop: '1.5em'}}>
+            <div>Source {indx + 1}</div>
+            {showNonMetadataInfo(aSource, aRevision)}
+        </div>
+    );
 };
 
 const ExtensionView = (props: {extension: AppViewExtension; application: models.Application; tree: models.ApplicationTree}) => {

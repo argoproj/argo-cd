@@ -1,5 +1,6 @@
 import * as React from 'react';
-import {render} from '@testing-library/react';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {render as rtlRender} from '@testing-library/react';
 import {RevisionMetadataPanel} from './revision-metadata-panel';
 
 jest.mock('../../../shared/services', () => ({
@@ -25,6 +26,12 @@ jest.mock('../../../shared/services', () => ({
         }
     }
 }));
+
+// A fresh cache per render, so one test's cached metadata doesn't satisfy the next.
+const render = (ui: React.ReactElement) => {
+    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    return rtlRender(ui, {wrapper: ({children}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>});
+};
 
 describe('RevisionMetadataPanel', () => {
     const defaultProps = {
@@ -91,5 +98,32 @@ describe('RevisionMetadataPanel', () => {
         expect(services.applications.ociMetadata).toHaveBeenCalledWith('test-app', 'default', 'abc123', 0, 1);
         rerender(<RevisionMetadataPanel {...defaultProps} versionId={2} type='oci' />);
         expect(services.applications.ociMetadata).toHaveBeenCalledWith('test-app', 'default', 'abc123', 0, 2);
+    });
+});
+
+describe('RevisionMetadataPanel caching', () => {
+    it('loads a revision once when the sync and last-operation panels show the same one', async () => {
+        const {services} = require('../../../shared/services');
+        (services.applications.revisionMetadata as jest.Mock).mockClear();
+        const {findAllByText} = render(
+            <>
+                <RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />
+                <RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />
+            </>
+        );
+        expect(await findAllByText('Test commit message')).toHaveLength(2);
+        expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reload a revision when the panel mounts again', async () => {
+        const {services} = require('../../../shared/services');
+        (services.applications.revisionMetadata as jest.Mock).mockClear();
+        const panel = <RevisionMetadataPanel appName='test-app' appNamespace='default' type='git' revision='abc123' versionId={1} />;
+        const {findByText, rerender} = render(panel);
+        await findByText('Test commit message');
+        rerender(<></>);
+        rerender(panel);
+        await findByText('Test commit message');
+        expect(services.applications.revisionMetadata).toHaveBeenCalledTimes(1);
     });
 });
