@@ -291,6 +291,142 @@
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to start from (inclusive); used to bound a watch to a page of the list.",
+            "name": "minName",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to end at (inclusive); used to bound a watch to a page of the list.",
+            "name": "maxName",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the repoURLs to restrict returned list applications.",
+            "name": "repos",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination clusters to restrict returned list applications. An entry is a cluster name, a server URL or 'name (url)'.",
+            "name": "clusters",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination namespaces to restrict returned list applications.",
+            "name": "namespaces",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "restrict returned list to applications with (true) or without (false) automated sync.",
+            "name": "autoSyncEnabled",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the sync statuses to restrict returned list applications.",
+            "name": "syncStatuses",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the health statuses to restrict returned list applications.",
+            "name": "healthStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "restrict returned list to applications whose name or namespace contains the value.",
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the number of applications to skip in the sorted list.",
+            "name": "offset",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the maximum number of applications to return; no limit when not set.",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the operation phases to restrict returned list applications (Syncing, Sync error, Sync failed, Sync OK, Terminated, Unknown).",
+            "name": "operationPhases",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the selector to restrict returned list to applications only with matched annotations.",
+            "name": "annotationsSelector",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the target revisions to restrict returned list applications.",
+            "name": "revisions",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "treat the search value as a regular expression instead of a substring.",
+            "name": "searchRegex",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the hydration statuses to restrict returned list applications (None, Hydrating, Hydrated, Failed).",
+            "name": "hydrationStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the order of the returned list: name (default, ascending), createdAt (newest first) or synchronized (most recently synced first).",
+            "name": "sortBy",
+            "in": "query"
           }
         ],
         "responses": {
@@ -689,6 +825,142 @@
             "collectionFormat": "multi",
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to start from (inclusive); used to bound a watch to a page of the list.",
+            "name": "minName",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to end at (inclusive); used to bound a watch to a page of the list.",
+            "name": "maxName",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the repoURLs to restrict returned list applications.",
+            "name": "repos",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination clusters to restrict returned list applications. An entry is a cluster name, a server URL or 'name (url)'.",
+            "name": "clusters",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination namespaces to restrict returned list applications.",
+            "name": "namespaces",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "restrict returned list to applications with (true) or without (false) automated sync.",
+            "name": "autoSyncEnabled",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the sync statuses to restrict returned list applications.",
+            "name": "syncStatuses",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the health statuses to restrict returned list applications.",
+            "name": "healthStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "restrict returned list to applications whose name or namespace contains the value.",
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the number of applications to skip in the sorted list.",
+            "name": "offset",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the maximum number of applications to return; no limit when not set.",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the operation phases to restrict returned list applications (Syncing, Sync error, Sync failed, Sync OK, Terminated, Unknown).",
+            "name": "operationPhases",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the selector to restrict returned list to applications only with matched annotations.",
+            "name": "annotationsSelector",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the target revisions to restrict returned list applications.",
+            "name": "revisions",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "treat the search value as a regular expression instead of a substring.",
+            "name": "searchRegex",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the hydration statuses to restrict returned list applications (None, Hydrating, Hydrated, Failed).",
+            "name": "hydrationStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the order of the returned list: name (default, ascending), createdAt (newest first) or synchronized (most recently synced first).",
+            "name": "sortBy",
             "in": "query"
           }
         ],
@@ -4337,6 +4609,142 @@
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to start from (inclusive); used to bound a watch to a page of the list.",
+            "name": "minName",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application name to end at (inclusive); used to bound a watch to a page of the list.",
+            "name": "maxName",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the repoURLs to restrict returned list applications.",
+            "name": "repos",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination clusters to restrict returned list applications. An entry is a cluster name, a server URL or 'name (url)'.",
+            "name": "clusters",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the destination namespaces to restrict returned list applications.",
+            "name": "namespaces",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "restrict returned list to applications with (true) or without (false) automated sync.",
+            "name": "autoSyncEnabled",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the sync statuses to restrict returned list applications.",
+            "name": "syncStatuses",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the health statuses to restrict returned list applications.",
+            "name": "healthStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "restrict returned list to applications whose name or namespace contains the value.",
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the number of applications to skip in the sorted list.",
+            "name": "offset",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "format": "int64",
+            "description": "the maximum number of applications to return; no limit when not set.",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the operation phases to restrict returned list applications (Syncing, Sync error, Sync failed, Sync OK, Terminated, Unknown).",
+            "name": "operationPhases",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the selector to restrict returned list to applications only with matched annotations.",
+            "name": "annotationsSelector",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the target revisions to restrict returned list applications.",
+            "name": "revisions",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "treat the search value as a regular expression instead of a substring.",
+            "name": "searchRegex",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the hydration statuses to restrict returned list applications (None, Hydrating, Hydrated, Failed).",
+            "name": "hydrationStatuses",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the order of the returned list: name (default, ascending), createdAt (newest first) or synchronized (most recently synced first).",
+            "name": "sortBy",
+            "in": "query"
           }
         ],
         "responses": {
@@ -7223,6 +7631,21 @@
         }
       }
     },
+    "v1alpha1ApplicationLabelStats": {
+      "type": "object",
+      "title": "ApplicationLabelStats holds the distinct values of a label or annotation key",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "v1alpha1ApplicationList": {
       "type": "object",
       "title": "ApplicationList is list of Application resources\n+k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object",
@@ -7235,6 +7658,136 @@
         },
         "metadata": {
           "$ref": "#/definitions/v1ListMeta"
+        },
+        "stats": {
+          "$ref": "#/definitions/v1alpha1ApplicationListStats"
+        }
+      }
+    },
+    "v1alpha1ApplicationListFacets": {
+      "description": "ApplicationListFacets describes the values the list filters can take. Search and name bounds are ignored.",
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ApplicationLabelStats"
+          }
+        },
+        "destinations": {
+          "type": "array",
+          "title": "The remaining fields are collected from every application in scope, regardless of the filters",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ApplicationDestination"
+          }
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ApplicationLabelStats"
+          }
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "revisions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "totalByAutoSyncStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalByHealthStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalByHydrationStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalByOperationStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalBySyncStatus": {
+          "type": "object",
+          "title": "The TotalBy* counts include every application that matches all filters except the one of the counted\nstatus, so selecting a status does not zero the counts of the other statuses of the same filter",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        }
+      }
+    },
+    "v1alpha1ApplicationListStats": {
+      "type": "object",
+      "title": "ApplicationListStats holds aggregated information about the applications matching a list query",
+      "properties": {
+        "destinations": {
+          "type": "array",
+          "title": "Destinations are the distinct destination clusters (name and server only)",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ApplicationDestination"
+          }
+        },
+        "facets": {
+          "$ref": "#/definitions/v1alpha1ApplicationListFacets"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64",
+          "title": "Total is the number of applications matching the query, before offset and limit are applied"
+        },
+        "totalByHealthStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalByHydrationStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "totalBySyncStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
         }
       }
     },

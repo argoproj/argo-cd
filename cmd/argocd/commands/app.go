@@ -1419,6 +1419,9 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 		cluster      string
 		appPath      string
 		files        []string
+		limit        int64
+		offset       int64
+		sortBy       string
 	)
 	command := &cobra.Command{
 		Use:   "list",
@@ -1431,29 +1434,24 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
   argocd app list -l app.kubernetes.io/instance!=my-app
   argocd app list -l app.kubernetes.io/instance
   argocd app list -l '!app.kubernetes.io/instance'
-  argocd app list -l 'app.kubernetes.io/instance notin (my-app,other-app)'`,
+  argocd app list -l 'app.kubernetes.io/instance notin (my-app,other-app)'
+
+  # List the second page of 20 apps, most recently created first
+  argocd app list --limit 20 --offset 20 --sort-by createdAt`,
 		Run: cli.WithSignalContext(func(c *cobra.Command, _ []string, _ context.CancelFunc) {
 			ctx := c.Context()
 
+			// Path and file filters are applied on the client, after the server has paged the list.
+			if (limit > 0 || offset > 0) && (appPath != "" || len(files) != 0) {
+				errors.Fatal(errors.ErrorGeneric, "--limit and --offset cannot be combined with --path or --file")
+			}
+
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, &application.ApplicationQuery{
-				Selector:     new(selector),
-				AppNamespace: &appNamespace,
-			})
-
+			apps, err := appIf.List(ctx, newAppListQuery(selector, appNamespace, projects, repo, cluster, limit, offset, sortBy))
 			errors.CheckError(err)
 			appList := apps.Items
 
-			if len(projects) != 0 {
-				appList = argo.FilterByProjects(appList, projects)
-			}
-			if repo != "" {
-				appList = argo.FilterByRepo(appList, repo)
-			}
-			if cluster != "" {
-				appList = argo.FilterByCluster(appList, cluster)
-			}
 			if appPath != "" {
 				appList = argo.FilterByPath(appList, appPath)
 			}
@@ -1482,7 +1480,34 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().StringVarP(&cluster, "cluster", "c", "", "List apps by cluster name or url")
 	command.Flags().StringVarP(&appPath, "path", "P", "", "List apps by source path")
 	command.Flags().StringArrayVarP(&files, "file", "f", []string{}, "List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)")
+	command.Flags().Int64Var(&limit, "limit", 0, "Maximum number of apps to list. 0 lists all apps")
+	command.Flags().Int64Var(&offset, "offset", 0, "Number of apps to skip")
+	command.Flags().StringVar(&sortBy, "sort-by", "", "Sort order. One of: name|createdAt|synchronized (default name)")
 	return command
+}
+
+func newAppListQuery(selector, appNamespace string, projects []string, repo, cluster string, limit, offset int64, sortBy string) *application.ApplicationQuery {
+	q := &application.ApplicationQuery{
+		Selector:     &selector,
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+	}
+	if repo != "" {
+		q.Repo = &repo
+	}
+	if cluster != "" {
+		q.Clusters = []string{cluster}
+	}
+	if limit > 0 {
+		q.Limit = &limit
+	}
+	if offset > 0 {
+		q.Offset = &offset
+	}
+	if sortBy != "" {
+		q.SortBy = &sortBy
+	}
+	return q
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {

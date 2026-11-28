@@ -183,12 +183,69 @@ message ApplicationDestinationServiceAccount {
   optional string defaultServiceAccount = 3;
 }
 
+// ApplicationLabelStats holds the distinct values of a label or annotation key
+message ApplicationLabelStats {
+  optional string key = 1;
+
+  repeated string values = 2;
+}
+
 // ApplicationList is list of Application resources
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 message ApplicationList {
   optional .k8s.io.apimachinery.pkg.apis.meta.v1.ListMeta metadata = 1;
 
   repeated Application items = 2;
+
+  // Stats summarizes every application matching the query, not only the returned page
+  optional ApplicationListStats stats = 3;
+}
+
+// ApplicationListFacets describes the values the list filters can take. Search and name bounds are ignored.
+message ApplicationListFacets {
+  // The TotalBy* counts include every application that matches all filters except the one of the counted
+  // status, so selecting a status does not zero the counts of the other statuses of the same filter
+  map<string, int64> totalBySyncStatus = 1;
+
+  map<string, int64> totalByHealthStatus = 2;
+
+  map<string, int64> totalByHydrationStatus = 3;
+
+  map<string, int64> totalByOperationStatus = 4;
+
+  map<string, int64> totalByAutoSyncStatus = 5;
+
+  // The remaining fields are collected from every application in scope, regardless of the filters
+  repeated ApplicationDestination destinations = 6;
+
+  repeated string namespaces = 7;
+
+  repeated ApplicationLabelStats labels = 8;
+
+  repeated ApplicationLabelStats annotations = 9;
+
+  repeated string revisions = 10;
+
+  repeated string repos = 11;
+}
+
+// ApplicationListStats holds aggregated information about the applications matching a list query
+message ApplicationListStats {
+  // Total is the number of applications matching the query, before offset and limit are applied
+  optional int64 total = 1;
+
+  map<string, int64> totalBySyncStatus = 2;
+
+  map<string, int64> totalByHealthStatus = 3;
+
+  map<string, int64> totalByHydrationStatus = 4;
+
+  // Destinations are the distinct destination clusters (name and server only)
+  repeated ApplicationDestination destinations = 5;
+
+  repeated string namespaces = 6;
+
+  optional ApplicationListFacets facets = 7;
 }
 
 message ApplicationMatchExpression {

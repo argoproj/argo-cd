@@ -1,0 +1,14 @@
+@import 'node_modules/argo-ui/src/styles/config';
+
+.load-more {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5em;
+    padding: 1em 0 2em;
+
+    &__error {
+        color: $argo-failed-color;
+        font-size: 0.875em;
+    }
+}

@@ -3049,3 +3049,27 @@ func TestIsContextCanceledErr(t *testing.T) {
 		assert.False(t, isContextCanceledErr(errors.New("some other error")))
 	})
 }
+
+func TestNewAppListQuery(t *testing.T) {
+	t.Run("leaves unset options out", func(t *testing.T) {
+		q := newAppListQuery("", "", nil, "", "", 0, 0, "")
+		assert.Empty(t, q.GetSelector())
+		assert.Nil(t, q.Repo)
+		assert.Empty(t, q.Clusters)
+		assert.Nil(t, q.Limit)
+		assert.Nil(t, q.Offset)
+		assert.Nil(t, q.SortBy)
+	})
+
+	t.Run("sends filters, paging and sort to the server", func(t *testing.T) {
+		q := newAppListQuery("team=a", "argocd", []string{"default"}, "https://repo", "in-cluster", 20, 40, "createdAt")
+		assert.Equal(t, "team=a", q.GetSelector())
+		assert.Equal(t, "argocd", q.GetAppNamespace())
+		assert.Equal(t, []string{"default"}, q.Projects)
+		assert.Equal(t, "https://repo", q.GetRepo())
+		assert.Equal(t, []string{"in-cluster"}, q.Clusters)
+		assert.Equal(t, int64(20), q.GetLimit())
+		assert.Equal(t, int64(40), q.GetOffset())
+		assert.Equal(t, "createdAt", q.GetSortBy())
+	})
+}

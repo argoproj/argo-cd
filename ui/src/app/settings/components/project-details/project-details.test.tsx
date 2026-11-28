@@ -27,7 +27,7 @@ jest.mock('../../../shared/services', () => ({
             getSyncWindows: jest.fn(() => Promise.resolve({windows: []}))
         },
         applications: {
-            list: jest.fn(() => Promise.resolve({items: [{}, {}, {}]}))
+            list: jest.fn(() => Promise.resolve({items: [], stats: {total: 3}}))
         }
     }
 }));
@@ -61,7 +61,7 @@ describe('ProjectDetails', () => {
         expect(await screen.findByText('my description')).toBeInTheDocument();
         expect(await screen.findByRole('link', {name: '3'})).toHaveAttribute('href', '/applications?proj=my-proj');
         expect(services.projects.getDetailed).toHaveBeenCalledWith('my-proj');
-        expect(services.applications.list).toHaveBeenCalledWith(['my-proj'], 'application');
+        expect(services.applications.list).toHaveBeenCalledWith(['my-proj'], 'application', {fields: ['stats'], limit: 0});
     });
 
     it('offers a retry when the project fails to load', async () => {

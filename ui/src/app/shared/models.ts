@@ -15,8 +15,45 @@ interface ItemsList<T> {
     metadata: models.ListMeta;
 }
 
-export interface AbstractApplicationList extends ItemsList<AbstractApplication> {}
-export interface ApplicationList extends ItemsList<Application> {}
+export interface AbstractApplicationList extends ItemsList<AbstractApplication> {
+    stats?: ApplicationListStats;
+}
+export interface ApplicationList extends ItemsList<Application> {
+    stats?: ApplicationListStats;
+}
+
+export type StatusCounts = {[status: string]: number};
+
+export interface ApplicationLabelStats {
+    key: string;
+    values: string[];
+}
+
+/** Stats of all applications matching a list query, not only the returned page. */
+export interface ApplicationListStats {
+    total: number;
+    totalBySyncStatus?: StatusCounts;
+    totalByHealthStatus?: StatusCounts;
+    totalByHydrationStatus?: StatusCounts;
+    destinations?: ApplicationDestination[];
+    namespaces?: string[];
+    facets?: ApplicationListFacets;
+}
+
+/** Filter options. Each totalBy* count ignores the filter on the same status. */
+export interface ApplicationListFacets {
+    totalBySyncStatus?: StatusCounts;
+    totalByHealthStatus?: StatusCounts;
+    totalByHydrationStatus?: StatusCounts;
+    totalByOperationStatus?: StatusCounts;
+    totalByAutoSyncStatus?: StatusCounts;
+    destinations?: ApplicationDestination[];
+    namespaces?: string[];
+    labels?: ApplicationLabelStats[];
+    annotations?: ApplicationLabelStats[];
+    revisions?: string[];
+    repos?: string[];
+}
 export interface ApplicationSetList extends ItemsList<ApplicationSet> {}
 
 export interface SyncOperationResource {

@@ -1,25 +1,47 @@
+import {Application} from '../../../shared/models';
 import {SortOption} from '../../../shared/components/paginate/paginate';
-import * as models from '../../../shared/models';
 
-// One collator for every comparison: localeCompare with locale options sets up collation on each call, which made
-// sorting a few thousand application names take tens of milliseconds on every list update.
-const nameCollator = new Intl.Collator(undefined, {numeric: true});
+// Comparators must match getAppsComparator in server/application/application_list.go.
 
-// '' for applications that have never synced, so they sort together instead of comparing as undefined.
-const syncFinishedAt = (app: models.Application) => app.status.operationState?.finishedAt || '';
+export type AppsListSortBy = 'name' | 'createdAt' | 'synchronized';
 
-// Module-level, so Paginate's memoized sort isn't invalidated by a new array on every render.
-export const APPLICATION_SORT_OPTIONS: SortOption<models.Application>[] = [
-    {
-        title: 'Name',
-        compare: (a, b) => nameCollator.compare(a.metadata.name, b.metadata.name)
-    },
+export interface AppsListSortOption extends SortOption<Application> {
+    sortBy: AppsListSortBy;
+}
+
+function compareStrings(a: string, b: string): number {
+    if (a === b) {
+        return 0;
+    }
+    return a < b ? -1 : 1;
+}
+
+function compareNames(a: Application, b: Application): number {
+    return compareStrings(a.metadata.name, b.metadata.name) || compareStrings(a.metadata.namespace || '', b.metadata.namespace || '');
+}
+
+// Newest first, missing values last.
+function compareNewest(a: string | undefined, b: string | undefined): number {
+    if (!a || !b) {
+        return a ? -1 : b ? 1 : 0;
+    }
+    return compareStrings(b, a);
+}
+
+export const APPS_LIST_SORT_OPTIONS: AppsListSortOption[] = [
+    {title: 'Name', sortBy: 'name', compare: compareNames},
     {
         title: 'Created At',
-        compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
+        sortBy: 'createdAt',
+        compare: (a, b) => compareNewest(a.metadata.creationTimestamp, b.metadata.creationTimestamp) || compareNames(a, b)
     },
     {
         title: 'Synchronized',
-        compare: (b, a) => syncFinishedAt(a).localeCompare(syncFinishedAt(b))
+        sortBy: 'synchronized',
+        compare: (a, b) => compareNewest(a.status.operationState?.finishedAt, b.status.operationState?.finishedAt) || compareNames(a, b)
     }
 ];
+
+export function getAppsListSortOption(title: string | undefined): AppsListSortOption {
+    return APPS_LIST_SORT_OPTIONS.find(option => option.title === title) || APPS_LIST_SORT_OPTIONS[0];
+}

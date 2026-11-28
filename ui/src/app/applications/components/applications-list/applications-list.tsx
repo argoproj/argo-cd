@@ -9,12 +9,13 @@ import {ClusterCtx, DataLoader, EmptyState, Page, SearchBar, Spinner, useRefresh
 import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import {AuthSettingsCtx, Consumer, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
-import {AppsListPreferences, AppsListViewKey, AppsListViewType, HealthStatusBarPreferences, services} from '../../../shared/services';
+import {APPLICATIONS_LIST_PAGE_SIZE_KEY, AppsListPreferences, AppsListViewKey, AppsListViewType, HealthStatusBarPreferences, services} from '../../../shared/services';
 import {ApplicationSyncPanel} from '../application-sync-panel/application-sync-panel';
 import {ApplicationsSyncPanel} from '../applications-sync-panel/applications-sync-panel';
 import * as AppUtils from '../utils';
 import {AppFilterProps, ApplicationsFilter} from './applications-filter';
-import {AppsListPaginate, useApplicationsList} from './applications-list-client';
+import {AppsListPaginate, FAVORITES_URL_LIMIT_MESSAGE, favoritesExceedUrlLimit, filtersChanged, useApplicationsList} from './applications-list-client';
+import {APPS_LIST_SORT_OPTIONS} from './applications-list-sort';
 import {AppsListSourceQuery, AppsListSourceResult} from './applications-list-source';
 import {AppsStatusBar} from './applications-status-bar';
 import {ApplicationsTable} from './applications-table';
@@ -27,7 +28,6 @@ import {useLocationSearch, useSearchParams, useObservableQuery} from '../../../s
 import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {isInvalidRegex} from '../../../shared/utils';
 import {loadFailed} from '../../../shared/query-client';
-import {APPLICATION_SORT_OPTIONS} from './applications-list-sort';
 
 import './applications-list.scss';
 
@@ -166,7 +166,7 @@ export const ApplicationsListSearchBar = (props: {content: string; searchRegex: 
     return (
         <SearchBar
             value={content || ''}
-            onChange={value => ctx.navigation.goto('.', {search: value}, {replace: true})}
+            onChange={value => ctx.navigation.goto('.', {search: value, page: 0}, {replace: true})}
             placeholder={searchRegex ? 'Regex search (e.g. ^foo-.*-prod$)' : 'Search applications...'}
             disableKeyboardShortcuts={!!appInput}
             regexEnabled={searchRegex}
@@ -222,6 +222,7 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                         services.viewPreferences.updatePreferences({
                             appList: {...pref, searchRegex: !pref.searchRegex}
                         });
+                        ctx.navigation.goto('.', {page: 0}, {replace: true});
                     }}>
                     .*
                 </button>
@@ -261,7 +262,11 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
     const {List, Summary, Tiles} = AppsListViewKey;
     const authSettings = React.useContext(AuthSettingsCtx);
 
-    function onAppFilterPrefChanged(ctx: ContextApis, newPref: AppsListPreferences) {
+    function onAppFilterPrefChanged(ctx: ContextApis, newPref: AppsListPreferences, prevPref?: AppsListPreferences) {
+        if (newPref.showFavorites && prevPref && !prevPref.showFavorites && favoritesExceedUrlLimit(newPref.favoritesAppList)) {
+            ctx.notifications.show({content: FAVORITES_URL_LIMIT_MESSAGE, type: NotificationType.Error});
+            return;
+        }
         services.viewPreferences.updatePreferences({appList: newPref});
         const params = {
             proj: newPref.projectsFilter.join(','),
@@ -279,6 +284,9 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
             // Keep URL and preferences consistent. When false, remove the param entirely.
             showFavorites: newPref.showFavorites ? 'true' : null
         };
+        if (prevPref && filtersChanged(prevPref, newPref)) {
+            Object.assign(params, {page: 0});
+        }
         // Every filter in the sidebar reports its state up when it mounts, so a remount produces one
         // call per filter with nothing changed. Browsers rate limit history updates and Safari throws
         // once the cap is hit, so only navigate when the query string actually changes.
@@ -396,7 +404,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                 {ReactDOM.createPortal(
                                                                     <SidebarFilter
                                                                         facets={facets}
-                                                                        onChange={newPrefs => onAppFilterPrefChanged(ctx, newPrefs)}
+                                                                        onChange={newPrefs => onAppFilterPrefChanged(ctx, newPrefs, pref)}
                                                                         pref={pref}
                                                                         hydratorEnabled={authSettings?.hydratorEnabled}
                                                                     />,
@@ -408,7 +416,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                         list={list}
                                                                         header={stats.total > 1 && <AppsStatusBar stats={stats} />}
                                                                         showHeader={healthBarPrefs.showHealthStatusBar}
-                                                                        preferencesKey='applications-list'
+                                                                        preferencesKey={APPLICATIONS_LIST_PAGE_SIZE_KEY}
                                                                         page={pref.page}
                                                                         emptyState={() => (
                                                                             <EmptyState icon='fa fa-search'>
@@ -420,14 +428,14 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                                             // On a copy: pref is memoized and shared with this render's children.
                                                                                             const cleared = {...pref};
                                                                                             AppsListPreferences.clearFilters(cleared);
-                                                                                            onAppFilterPrefChanged(ctx, cleared);
+                                                                                            onAppFilterPrefChanged(ctx, cleared, pref);
                                                                                         }}>
                                                                                         clear filters
                                                                                     </a>
                                                                                 </h5>
                                                                             </EmptyState>
                                                                         )}
-                                                                        sortOptions={APPLICATION_SORT_OPTIONS}
+                                                                        sortOptions={APPS_LIST_SORT_OPTIONS}
                                                                         onPageChange={page => ctx.navigation.goto('.', {page})}>
                                                                         {(data, useVirtualScrolling) =>
                                                                             (pref.view === 'tiles' && (

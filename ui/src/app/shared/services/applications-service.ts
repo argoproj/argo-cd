@@ -8,26 +8,69 @@ import requests from './requests';
 import {getRootPathByApp, isApp} from '../components/app-utils';
 import {namespaceQuery, namespaceQueryKey} from './applications-service.namespace';
 
-interface QueryOptions {
+export interface QueryOptions {
     fields: string[];
     exclude?: boolean;
     selector?: string;
     appNamespace?: string;
     names?: string[];
+    offset?: number;
+    limit?: number;
+    search?: string;
+    searchRegex?: boolean;
+    minName?: string;
+    maxName?: string;
+    clusters?: string[];
+    namespaces?: string[];
+    syncStatuses?: string[];
+    healthStatuses?: string[];
+    operationPhases?: string[];
+    hydrationStatuses?: string[];
+    repos?: string[];
+    revisions?: string[];
+    annotationsSelector?: string;
+    autoSyncEnabled?: boolean;
+    sortBy?: string;
 }
 
-function optionsToSearch(options?: QueryOptions): {fields?: string; selector: string; appNamespace: string; names?: string[]} {
+const PASSTHROUGH_QUERY_FIELDS = [
+    'names',
+    'offset',
+    'limit',
+    'search',
+    'searchRegex',
+    'minName',
+    'maxName',
+    'clusters',
+    'namespaces',
+    'syncStatuses',
+    'healthStatuses',
+    'operationPhases',
+    'hydrationStatuses',
+    'repos',
+    'revisions',
+    'annotationsSelector',
+    'autoSyncEnabled',
+    'sortBy'
+] as const;
+
+type SearchValue = string | number | boolean | string[];
+type QuerySearch = {fields?: string; selector: string; appNamespace: string} & Partial<Record<(typeof PASSTHROUGH_QUERY_FIELDS)[number], SearchValue>>;
+
+function optionsToSearch(options?: QueryOptions): QuerySearch {
     if (options) {
-        const result: {fields?: string; selector: string; appNamespace: string; names?: string[]} = {
+        const result: QuerySearch = {
             selector: options.selector || '',
             appNamespace: options.appNamespace || ''
         };
         if (options.fields) {
             result.fields = (options.exclude ? '-' : '') + options.fields.join(',');
         }
-        if (options.names) {
-            result.names = options.names;
-        }
+        PASSTHROUGH_QUERY_FIELDS.forEach(key => {
+            if (options[key] !== undefined) {
+                result[key] = options[key];
+            }
+        });
         return result;
     }
     return {selector: '', appNamespace: ''};
@@ -289,7 +332,14 @@ export class ApplicationsService {
             if (isApplication) {
                 query?.projects?.forEach(project => search.append('projects', project));
             }
-            searchOptions.names?.forEach(name => search.append('names', name));
+            PASSTHROUGH_QUERY_FIELDS.forEach(key => {
+                const value = searchOptions[key];
+                if (Array.isArray(value)) {
+                    value.forEach(item => search.append(key, item));
+                } else if (value !== undefined) {
+                    search.set(key, String(value));
+                }
+            });
         }
         const searchStr = search.toString();
         const url = `/stream${endpoint}${(searchStr && '?' + searchStr) || ''}`;

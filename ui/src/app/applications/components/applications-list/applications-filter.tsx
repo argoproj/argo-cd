@@ -1,41 +1,13 @@
 import {useData, Checkbox} from 'argo-ui/v2';
-import {minimatch} from 'minimatch';
 import * as React from 'react';
-import {
-    Application,
-    ApplicationSet,
-    Cluster,
-    HealthStatusCode,
-    HealthStatuses,
-    OperationStateTitle,
-    OperationStateTitles,
-    SyncStatusCode,
-    SyncStatuses
-} from '../../../shared/models';
+import {ApplicationSet, Cluster, HealthStatusCode, HealthStatuses, OperationStateTitle, OperationStateTitles, SyncStatusCode, SyncStatuses} from '../../../shared/models';
 import {AppsListPreferences, AppSetsListPreferences, services} from '../../../shared/services';
 import {Filter, FiltersGroup} from '../filter/filter';
 import {createMetadataSelector} from '../selectors';
-import {ComparisonStatusIcon, getAppAllSources, getAppSetHealthStatus, HealthStatusIcon, getOperationStateTitle, isFavorite} from '../utils';
+import {ComparisonStatusIcon, getAppSetHealthStatus, HealthStatusIcon, isFavorite} from '../utils';
 import {formatClusterQueryParam} from '../../../shared/utils';
 import {COLORS} from '../../../shared/components/colors';
-import {AppsListFacets, collectMetadataValues, DestinationCluster, getAutoSyncStatus, getHydrationStatus, MetadataValues, StatusCounts} from './applications-list-stats';
-
-export {getAutoSyncStatus, getHydrationStatus};
-
-export interface FilterResult {
-    sync: boolean;
-    autosync: boolean;
-    health: boolean;
-    hydration: boolean;
-    clusters: boolean;
-    namespaces: boolean;
-    repos: boolean;
-    targetRevision: boolean;
-    operation: boolean;
-    annotations: boolean;
-    favourite: boolean;
-    labels: boolean;
-}
+import {AppsListFacets, collectMetadataValues, DestinationCluster, MetadataValues, StatusCounts} from './applications-list-stats';
 
 export interface ApplicationSetFilterResult {
     health: boolean;
@@ -43,69 +15,8 @@ export interface ApplicationSetFilterResult {
     labels: boolean;
 }
 
-export interface FilteredApp extends Application {
-    isAppOfAppsPattern?: boolean;
-    filterResult: FilterResult;
-}
-
 export interface ApplicationSetFilteredApp extends ApplicationSet {
     filterResult: ApplicationSetFilterResult;
-}
-
-// Deleting and Terminated states are grouped under the "Syncing" filter option in the UI
-// (see combinedSyncingCount in getOperationOptions). Normalize them so the filter matches
-// the count shown in the badge.
-function getOperationStateTitleForFilter(app: Application): OperationStateTitle {
-    const title = getOperationStateTitle(app);
-    if (title === OperationStateTitles.Deleting || title === OperationStateTitles.Terminated) {
-        return OperationStateTitles.Syncing;
-    }
-    return title;
-}
-
-export function getAppFilterResults(applications: Application[], pref: AppsListPreferences, hydratorEnabled: boolean): FilteredApp[] {
-    const labelSelector = createMetadataSelector(pref.labelsFilter || []);
-    const annotationSelector = createMetadataSelector(pref.annotationsFilter || []);
-    const hydrationFilter = pref.hydrationFilter || [];
-
-    return applications.map(app => {
-        const targetRevisions = getAppAllSources(app)
-            .map(source => source.targetRevision)
-            .filter((item): item is string => !!item);
-
-        return {
-            ...app,
-            filterResult: {
-                sync: pref.syncFilter.length === 0 || pref.syncFilter.includes(app.status.sync.status),
-                autosync: pref.autoSyncFilter.length === 0 || pref.autoSyncFilter.includes(getAutoSyncStatus(app.spec.syncPolicy)),
-                health: pref.healthFilter.length === 0 || pref.healthFilter.includes(app.status.health.status),
-                hydration: !hydratorEnabled || hydrationFilter.length === 0 || hydrationFilter.includes(getHydrationStatus(app)),
-                namespaces: pref.namespacesFilter.length === 0 || pref.namespacesFilter.some(ns => app.spec.destination.namespace && minimatch(app.spec.destination.namespace, ns)),
-                favourite: !pref.showFavorites || isFavorite(pref.favoritesAppList, app),
-                clusters:
-                    pref.clustersFilter.length === 0 ||
-                    pref.clustersFilter.some(filterString => {
-                        const match = filterString.match('^(.*) [(](http.*)[)]$');
-                        if (match?.length === 3) {
-                            const [, name, url] = match;
-                            return url === app.spec.destination.server || name === app.spec.destination.name;
-                        } else {
-                            const inputMatch = filterString.match('^http.*$');
-                            return (
-                                (inputMatch && inputMatch[0] === app.spec.destination.server) || (app.spec.destination.name && minimatch(app.spec.destination.name, filterString))
-                            );
-                        }
-                    }),
-                repos:
-                    pref.reposFilter.length === 0 || pref.reposFilter.some(repoURL => getAppAllSources(app).some(source => source.repoURL && minimatch(source.repoURL, repoURL))),
-                targetRevision:
-                    pref.targetRevisionFilter.length === 0 || pref.targetRevisionFilter.some(filter => targetRevisions.some(targetRevision => minimatch(targetRevision, filter))),
-                labels: pref.labelsFilter.length === 0 || labelSelector(app.metadata.labels),
-                annotations: pref.annotationsFilter.length === 0 || annotationSelector(app.metadata.annotations),
-                operation: pref.operationFilter.length === 0 || pref.operationFilter.includes(getOperationStateTitleForFilter(app))
-            }
-        };
-    });
 }
 
 export function getAppSetFilterResults(appSets: ApplicationSet[], pref: AppSetsListPreferences): ApplicationSetFilteredApp[] {

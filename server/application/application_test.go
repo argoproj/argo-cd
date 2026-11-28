@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/labels"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
@@ -4059,29 +4058,30 @@ func TestRunOldStyleResourceAction(t *testing.T) {
 	})
 }
 
-func TestIsApplicationPermitted(t *testing.T) {
+func TestNewWatchFilter(t *testing.T) {
+	matches := func(t *testing.T, appServer *Server, q *application.ApplicationQuery, app *v1alpha1.Application) bool {
+		t.Helper()
+		filter, err := appServer.newWatchFilter(q, nil)
+		require.NoError(t, err)
+		return filter(app)
+	}
+
 	t.Run("Incorrect project", func(t *testing.T) {
 		testApp := newTestApp()
 		appServer := newTestAppServer(t, testApp)
-		projects := map[string]bool{"test-app": false}
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, "test", "default", projects, nil, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Projects: []string{"test-app"}}, testApp))
 	})
 
 	t.Run("Application name not in names filter", func(t *testing.T) {
 		testApp := newTestApp()
 		appServer := newTestAppServer(t, testApp)
-		names := map[string]bool{"some-other-app": true}
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, testApp.Name, testApp.Namespace, nil, names, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Names: []string{"some-other-app"}}, testApp))
 	})
 
 	t.Run("Application name in names filter", func(t *testing.T) {
 		testApp := newTestApp()
 		appServer := newTestAppServer(t, testApp)
-		names := map[string]bool{testApp.Name: true}
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, testApp.Name, testApp.Namespace, nil, names, *testApp)
-		assert.True(t, permitted)
+		assert.True(t, matches(t, appServer, &application.ApplicationQuery{Names: []string{testApp.Name}}, testApp))
 	})
 
 	t.Run("Version is incorrect", func(t *testing.T) {
@@ -4089,23 +4089,27 @@ func TestIsApplicationPermitted(t *testing.T) {
 		appServer := newTestAppServer(t, testApp)
 		minVersion := 100000
 		testApp.ResourceVersion = strconv.Itoa(minVersion - 1)
-		permitted := appServer.isApplicationPermitted(labels.Everything(), minVersion, nil, "test", "default", nil, nil, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{ResourceVersion: new(strconv.Itoa(minVersion))}, testApp))
 	})
 
 	t.Run("Application name is incorrect", func(t *testing.T) {
 		testApp := newTestApp()
 		appServer := newTestAppServer(t, testApp)
-		appName := "test"
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, appName, "default", nil, nil, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Name: new("test")}, testApp))
 	})
 
 	t.Run("Application namespace is incorrect", func(t *testing.T) {
 		testApp := newTestApp()
 		appServer := newTestAppServer(t, testApp)
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, testApp.Name, "demo", nil, nil, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Name: new(testApp.Name), AppNamespace: new("demo")}, testApp))
+	})
+
+	t.Run("Single application watch defaults to the control plane namespace", func(t *testing.T) {
+		testApp := newTestApp(func(app *v1alpha1.Application) { app.Namespace = "demo" })
+		appServer := newTestAppServer(t, testApp)
+		appServer.enabledNamespaces = []string{"demo"}
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Name: new(testApp.Name)}, testApp))
+		assert.True(t, matches(t, appServer, &application.ApplicationQuery{Name: new(testApp.Name), AppNamespace: new("demo")}, testApp))
 	})
 
 	t.Run("Application is not part of enabled namespace", func(t *testing.T) {
@@ -4113,8 +4117,7 @@ func TestIsApplicationPermitted(t *testing.T) {
 		appServer := newTestAppServer(t, testApp)
 		appServer.ns = "server-ns"
 		appServer.enabledNamespaces = []string{"demo"}
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, testApp.Name, testApp.Namespace, nil, nil, *testApp)
-		assert.False(t, permitted)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{Name: new(testApp.Name), AppNamespace: new(testApp.Namespace)}, testApp))
 	})
 
 	t.Run("Application is part of enabled namespace", func(t *testing.T) {
@@ -4122,8 +4125,13 @@ func TestIsApplicationPermitted(t *testing.T) {
 		appServer := newTestAppServer(t, testApp)
 		appServer.ns = "server-ns"
 		appServer.enabledNamespaces = []string{testApp.Namespace}
-		permitted := appServer.isApplicationPermitted(labels.Everything(), 0, nil, testApp.Name, testApp.Namespace, nil, nil, *testApp)
-		assert.True(t, permitted)
+		assert.True(t, matches(t, appServer, &application.ApplicationQuery{Name: new(testApp.Name), AppNamespace: new(testApp.Namespace)}, testApp))
+	})
+
+	t.Run("Application does not match the list filters", func(t *testing.T) {
+		testApp := newTestApp()
+		appServer := newTestAppServer(t, testApp)
+		assert.False(t, matches(t, appServer, &application.ApplicationQuery{HealthStatuses: []string{"Degraded"}}, testApp))
 	})
 }
 

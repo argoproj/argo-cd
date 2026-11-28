@@ -299,61 +299,57 @@ func (s *Server) getApplicationEnforceRBACClient(ctx context.Context, action, pr
 
 // List returns list of applications
 func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1alpha1.ApplicationList, error) {
-	selector, err := labels.Parse(q.GetSelector())
+	filter, err := newAppQueryFilter(q)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing the selector: %w", err)
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	compareApps, err := getAppsComparator(q.GetSortBy())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	var apps []*v1alpha1.Application
 	if q.GetAppNamespace() == "" {
-		apps, err = s.appLister.List(selector)
+		apps, err = s.appLister.List(labels.Everything())
 	} else {
-		apps, err = s.appLister.Applications(q.GetAppNamespace()).List(selector)
+		apps, err = s.appLister.Applications(q.GetAppNamespace()).List(labels.Everything())
 	}
 	if err != nil {
-		return nil, fmt.Errorf("error listing apps with selectors: %w", err)
+		return nil, fmt.Errorf("error listing apps: %w", err)
 	}
 
-	filteredApps := apps
-	// Filter applications by name
-	if q.Name != nil {
-		filteredApps = argo.FilterByNameP(filteredApps, *q.Name)
-	}
-
-	// Filter applications by projects
-	filteredApps = argo.FilterByProjectsP(filteredApps, getProjectsFromApplicationQuery(*q))
-
-	// Filter applications by source repo URL
-	filteredApps = argo.FilterByRepoP(filteredApps, q.GetRepo())
-
-	// Filter applications by name
-	filteredApps = argo.FilterByNamesP(filteredApps, q.GetNames())
-
+	facets := newFacetsCollector(filter.filters)
 	newItems := make([]v1alpha1.Application, 0)
-	for _, a := range filteredApps {
+	for _, a := range apps {
 		// Skip any application that is neither in the control plane's namespace
 		// nor in the list of enabled namespaces.
-		if !s.isNamespaceEnabled(a.Namespace) {
+		if !s.isNamespaceEnabled(a.Namespace) || !filter.inScope(a) {
 			continue
 		}
-		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
-			// Create a deep copy to ensure all metadata fields including annotations are preserved
-			appCopy := a.DeepCopy()
-			// Explicitly copy annotations in case DeepCopy does not preserve them
-			if a.Annotations != nil {
-				appCopy.Annotations = a.Annotations
-			}
-			newItems = append(newItems, *appCopy)
+		if !s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
+			continue
 		}
+		failing := filter.failingFilters(a)
+		facets.add(a, failing)
+		if len(failing) > 0 || !filter.matchesRow(a) {
+			continue
+		}
+		// Create a deep copy to ensure all metadata fields including annotations are preserved
+		appCopy := a.DeepCopy()
+		// Explicitly copy annotations in case DeepCopy does not preserve them
+		if a.Annotations != nil {
+			appCopy.Annotations = a.Annotations
+		}
+		newItems = append(newItems, *appCopy)
 	}
 
-	// Sort found applications by name
-	sort.Slice(newItems, func(i, j int) bool {
-		return newItems[i].Name < newItems[j].Name
-	})
+	slices.SortFunc(newItems, compareApps)
 
+	stats := getAppListStats(newItems)
+	stats.Facets = facets.result()
 	appList := v1alpha1.ApplicationList{
 		ResourceVersion: s.appInformer.LastSyncResourceVersion(),
-		Items:           newItems,
+		Items:           paginateApps(newItems, q.GetOffset(), q.Limit),
+		Stats:           stats,
 	}
 	return &appList, nil
 }
@@ -1258,66 +1254,47 @@ func (s *Server) Delete(ctx context.Context, q *application.ApplicationDeleteReq
 	return &application.ApplicationResponse{}, nil
 }
 
-func (s *Server) isApplicationPermitted(selector labels.Selector, minVersion int, claims any, appName, appNs string, projects map[string]bool, names map[string]bool, a v1alpha1.Application) bool {
-	if len(projects) > 0 && !projects[a.Spec.GetProject()] {
-		return false
+// newWatchFilter returns a predicate selecting the applications a watch streams to the caller.
+func (s *Server) newWatchFilter(q *application.ApplicationQuery, claims any) (appPredicate, error) {
+	filter, err := newAppQueryFilter(q)
+	if err != nil {
+		return nil, err
 	}
-
-	if len(names) > 0 && !argo.MatchesNameFilter(names, a.Namespace, a.Name) {
-		return false
-	}
-
-	if appVersion, err := strconv.Atoi(a.ResourceVersion); err == nil && appVersion < minVersion {
-		return false
-	}
-	matchedEvent := (appName == "" || (a.Name == appName && a.Namespace == appNs)) && selector.Matches(labels.Set(a.Labels))
-	if !matchedEvent {
-		return false
-	}
-
-	if !s.isNamespaceEnabled(a.Namespace) {
-		return false
-	}
-
-	if !s.enf.Enforce(claims, rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
-		// do not emit apps user does not have accessing
-		return false
-	}
-
-	return true
-}
-
-func (s *Server) Watch(q *application.ApplicationQuery, ws application.ApplicationService_WatchServer) error {
 	appName := q.GetName()
 	appNs := s.appNamespaceOrDefault(q.GetAppNamespace())
-	logCtx := log.NewEntry(log.New())
-	if q.Name != nil {
-		logCtx = logCtx.WithField("application", *q.Name)
-	}
-	projects := map[string]bool{}
-	for _, project := range getProjectsFromApplicationQuery(*q) {
-		projects[project] = true
-	}
-	names := argo.NewNameFilter(q.GetNames())
-	claims := ws.Context().Value("claims")
-	selector, err := labels.Parse(q.GetSelector())
-	if err != nil {
-		return fmt.Errorf("error parsing labels with selectors: %w", err)
-	}
 	minVersion := 0
 	if q.GetResourceVersion() != "" {
 		if minVersion, err = strconv.Atoi(q.GetResourceVersion()); err != nil {
 			minVersion = 0
 		}
 	}
-
-	// sendIfPermitted is a helper to send the application to the client's streaming channel if the
-	// caller has RBAC privileges permissions to view it
-	sendIfPermitted := func(a v1alpha1.Application, eventType watch.EventType) {
-		permitted := s.isApplicationPermitted(selector, minVersion, claims, appName, appNs, projects, names, a)
-		if !permitted {
-			return
+	return func(a *v1alpha1.Application) bool {
+		// A watch for a single application defaults to the control plane's namespace.
+		if appName != "" && a.Namespace != appNs {
+			return false
 		}
+		if appVersion, err := strconv.Atoi(a.ResourceVersion); err == nil && appVersion < minVersion {
+			return false
+		}
+		if !filter.matches(a) || !s.isNamespaceEnabled(a.Namespace) {
+			return false
+		}
+		// do not emit apps user does not have accessing
+		return s.enf.Enforce(claims, rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns))
+	}, nil
+}
+
+func (s *Server) Watch(q *application.ApplicationQuery, ws application.ApplicationService_WatchServer) error {
+	logCtx := log.NewEntry(log.New())
+	if q.Name != nil {
+		logCtx = logCtx.WithField("application", *q.Name)
+	}
+	matches, err := s.newWatchFilter(q, ws.Context().Value("claims"))
+	if err != nil {
+		return fmt.Errorf("error creating application filter: %w", err)
+	}
+
+	sendEvent := func(a v1alpha1.Application, eventType watch.EventType) {
 		s.inferResourcesStatusHealth(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
@@ -1329,29 +1306,47 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		}
 	}
 
-	events := make(chan *v1alpha1.ApplicationWatchEvent, watchAPIBufferSize)
+	apps, err := s.appLister.List(labels.Everything())
+	if err != nil {
+		return fmt.Errorf("error listing apps: %w", err)
+	}
+	sort.Slice(apps, func(i, j int) bool {
+		return apps[i].QualifiedName() < apps[j].QualifiedName()
+	})
 	// Mimic watch API behavior: send ADDED events if no resource version provided
 	// If watch API is executed for one application when emit event even if resource version is provided
 	// This is required since single app watch API is used for during operations like app syncing and it is
 	// critical to never miss events.
-	if q.GetResourceVersion() == "" || q.GetName() != "" {
-		apps, err := s.appLister.List(selector)
-		if err != nil {
-			return fmt.Errorf("error listing apps with selector: %w", err)
-		}
-		sort.Slice(apps, func(i, j int) bool {
-			return apps[i].QualifiedName() < apps[j].QualifiedName()
-		})
-		for i := range apps {
-			sendIfPermitted(*apps[i], watch.Added)
+	sendAdded := q.GetResourceVersion() == "" || q.GetName() != ""
+	// Apps the caller holds as matching. One that stops matching is sent as DELETED.
+	matched := map[string]bool{}
+	for _, a := range apps {
+		if matches(a) {
+			matched[a.QualifiedName()] = true
+			if sendAdded {
+				sendEvent(*a, watch.Added)
+			}
 		}
 	}
+	events := make(chan *v1alpha1.ApplicationWatchEvent, watchAPIBufferSize)
 	unsubscribe := s.appBroadcaster.Subscribe(events)
 	defer unsubscribe()
 	for {
 		select {
 		case event := <-events:
-			sendIfPermitted(event.Application, event.Type)
+			name := event.Application.QualifiedName()
+			switch {
+			case matches(&event.Application):
+				if event.Type == watch.Deleted {
+					delete(matched, name)
+				} else {
+					matched[name] = true
+				}
+				sendEvent(event.Application, event.Type)
+			case matched[name]:
+				delete(matched, name)
+				sendEvent(event.Application, watch.Deleted)
+			}
 		case <-ws.Context().Done():
 			return nil
 		}

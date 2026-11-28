@@ -1,6 +1,4 @@
-import {Application, ApplicationDestination, SyncPolicy} from '../../../shared/models';
-import {getAppAllSources, getOperationStateTitle} from '../utils';
-import type {FilteredApp, FilterResult} from './applications-filter';
+import {ApplicationDestination} from '../../../shared/models';
 
 // The applications list views (filter sidebar, status bar, summary) render from these precomputed
 // shapes rather than from the application array, so they don't depend on where the numbers come from.
@@ -36,11 +34,11 @@ export interface AppsListStats {
 export interface AppsListFacets {
     totalBySyncStatus: StatusCounts;
     totalByHealthStatus: StatusCounts;
-    /** Keyed by getHydrationStatus. */
+    /** Keyed by hydration status (None, Hydrating, Hydrated, Failed). */
     totalByHydrationStatus: StatusCounts;
-    /** Keyed by getOperationStateTitle. */
+    /** Keyed by getOperationStateTitle; Syncing, Deleting and Terminated are offered as one Syncing option. */
     totalByOperationStatus: StatusCounts;
-    /** Keyed by getAutoSyncStatus. */
+    /** Keyed by Enabled or Disabled. */
     totalByAutoSyncStatus: StatusCounts;
     /** Distinct name/server pairs. */
     destinations: DestinationCluster[];
@@ -49,50 +47,6 @@ export interface AppsListFacets {
     annotations: MetadataValues[];
     revisions: string[];
     repos: string[];
-}
-
-export function getAutoSyncStatus(syncPolicy?: SyncPolicy) {
-    if (!syncPolicy || !syncPolicy.automated || syncPolicy.automated.enabled === false) {
-        return 'Disabled';
-    }
-    return 'Enabled';
-}
-
-export function getHydrationStatus(app: Application) {
-    if (!app.spec.sourceHydrator) {
-        return 'None';
-    }
-    if (!app.status.sourceHydrator?.currentOperation) {
-        return 'None';
-    }
-    return app.status.sourceHydrator.currentOperation.phase;
-}
-
-function increment(counts: StatusCounts, key: string) {
-    counts[key] = (counts[key] || 0) + 1;
-}
-
-export function computeAppsListStats(applications: Application[]): AppsListStats {
-    const stats: AppsListStats = {
-        total: applications.length,
-        totalBySyncStatus: {},
-        totalByHealthStatus: {},
-        totalByHydrationStatus: {},
-        destinations: [],
-        namespaces: []
-    };
-    const destinations = new Map<string, DestinationCluster>();
-    const namespaces = new Set<string>();
-    applications.forEach(app => {
-        increment(stats.totalBySyncStatus, app.status.sync.status);
-        increment(stats.totalByHealthStatus, app.status.health.status);
-        increment(stats.totalByHydrationStatus, app.status.sourceHydrator?.currentOperation?.phase || 'None');
-        destinations.set(`${app.spec.destination.name || ''}\n${app.spec.destination.server || ''}`, {name: app.spec.destination.name, server: app.spec.destination.server});
-        namespaces.add(app.spec.destination.namespace);
-    });
-    stats.destinations = Array.from(destinations.values());
-    stats.namespaces = Array.from(namespaces);
-    return stats;
 }
 
 /** Collects the distinct values of each label or annotation key, in the order they are first seen. */
@@ -113,60 +67,4 @@ export function collectMetadataValues(items: Array<{metadata?: {[field: string]:
         });
     });
     return Array.from(byKey.entries()).map(([key, values]) => ({key, values: Array.from(values)}));
-}
-
-function distinct(values: string[]): string[] {
-    return Array.from(new Set(values.filter(value => !!value)));
-}
-
-export function computeAppsListFacets(apps: FilteredApp[]): AppsListFacets {
-    const facets: AppsListFacets = {
-        totalBySyncStatus: {},
-        totalByHealthStatus: {},
-        totalByHydrationStatus: {},
-        totalByOperationStatus: {},
-        totalByAutoSyncStatus: {},
-        destinations: [],
-        namespaces: [],
-        labels: collectMetadataValues(apps, 'labels'),
-        annotations: collectMetadataValues(apps, 'annotations'),
-        revisions: [],
-        repos: []
-    };
-    const destinations = new Map<string, DestinationCluster>();
-    const namespaces: string[] = [];
-    const revisions: string[] = [];
-    const repos: string[] = [];
-
-    apps.forEach(app => {
-        destinations.set(`${app.spec.destination.name || ''}\n${app.spec.destination.server || ''}`, {name: app.spec.destination.name, server: app.spec.destination.server});
-        namespaces.push(app.spec.destination.namespace);
-        getAppAllSources(app).forEach(source => {
-            revisions.push(source.targetRevision);
-            repos.push(source.repoURL);
-        });
-
-        // An app counts towards a group only if every other filter matches it, so at most one filter may fail
-        // and it has to be the group's own.
-        const failing = (Object.keys(app.filterResult) as (keyof FilterResult)[]).filter(key => !app.filterResult[key]);
-        if (failing.length > 1) {
-            return;
-        }
-        const count = (filterType: keyof FilterResult, counts: StatusCounts, value: string) => {
-            if (value && (failing.length === 0 || failing[0] === filterType)) {
-                increment(counts, value);
-            }
-        };
-        count('sync', facets.totalBySyncStatus, app.status.sync.status);
-        count('health', facets.totalByHealthStatus, app.status.health.status);
-        count('hydration', facets.totalByHydrationStatus, getHydrationStatus(app));
-        count('operation', facets.totalByOperationStatus, getOperationStateTitle(app));
-        count('autosync', facets.totalByAutoSyncStatus, getAutoSyncStatus(app.spec.syncPolicy));
-    });
-
-    facets.destinations = Array.from(destinations.values());
-    facets.namespaces = distinct(namespaces);
-    facets.revisions = distinct(revisions);
-    facets.repos = distinct(repos);
-    return facets;
 }

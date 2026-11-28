@@ -29,7 +29,7 @@ export const ClusterDetails = (props: RouteComponentProps<{server: string}> & {o
     const objectListKind = props.objectListKind || 'application';
     // Polls like the old 1s timer, but stops on failure so the error notification doesn't repeat every second.
     const {data: cluster, isError, refetch} = useQuery({...clusterQueries.detail(server), refetchInterval: query => (query.state.status === 'error' ? false : 1000)});
-    const {data: apps} = useQuery(applicationQueries.list([], objectListKind));
+    const {data: apps} = useQuery({...applicationQueries.list([], objectListKind, {fields: ['stats'], clusters: [cluster?.name, cluster?.server], limit: 0}), enabled: !!cluster});
     if (isError) {
         return loadFailed(refetch);
     }
@@ -90,15 +90,7 @@ export const ClusterDetails = (props: RouteComponentProps<{server: string}> & {o
                         },
                         {
                             title: 'APPLICATIONS',
-                            view: (
-                                <div>
-                                    {apps && (
-                                        <Link to={`/applications?cluster=${formatClusterQueryParam(cluster)}`}>
-                                            {apps.items.filter(app => app.spec.destination.name === cluster.name || app.spec.destination.server === cluster.server).length}
-                                        </Link>
-                                    )}
-                                </div>
-                            )
+                            view: <div>{apps && <Link to={`/applications?cluster=${formatClusterQueryParam(cluster)}`}>{apps.stats?.total ?? 0}</Link>}</div>
                         },
                         {
                             title: 'LABELS',

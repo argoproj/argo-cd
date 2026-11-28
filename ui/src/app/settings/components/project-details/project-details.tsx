@@ -154,8 +154,8 @@ const ProjectLinks = ({name}: {name: string}) => {
 };
 
 const ProjectApplicationsCount = ({name, objectListKind}: {name: string; objectListKind: string}) => {
-    const {data} = useQuery(applicationQueries.list([name], objectListKind));
-    return data ? <Link to={'/applications?proj=' + name}>{data.items.length}</Link> : null;
+    const {data} = useQuery(applicationQueries.list([name], objectListKind, {fields: ['stats'], limit: 0}));
+    return data ? <Link to={'/applications?proj=' + name}>{data.stats?.total ?? 0}</Link> : null;
 };
 
 const SyncWindowsTable = ({proj, ctx}: {proj: Project; ctx: ContextApis}) => {

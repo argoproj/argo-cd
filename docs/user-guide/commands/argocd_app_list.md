@@ -20,6 +20,9 @@ argocd app list [flags]
   argocd app list -l app.kubernetes.io/instance
   argocd app list -l '!app.kubernetes.io/instance'
   argocd app list -l 'app.kubernetes.io/instance notin (my-app,other-app)'
+
+  # List the second page of 20 apps, most recently created first
+  argocd app list --limit 20 --offset 20 --sort-by createdAt
 ```
 
 ### Options
@@ -29,11 +32,14 @@ argocd app list [flags]
   -c, --cluster string         List apps by cluster name or url
   -f, --file stringArray       List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)
   -h, --help[=true|false]      help for list
+      --limit int              Maximum number of apps to list. 0 lists all apps
+      --offset int             Number of apps to skip
   -o, --output string          Output format. One of: wide|name|json|yaml (default "wide")
   -P, --path string            List apps by source path
   -p, --project stringArray    Filter by project name
   -r, --repo string            List apps by source repo URL
   -l, --selector string        List apps by label. Supports '=', '==', '!=', in, notin, exists & not exists. Matching apps must satisfy all of the specified label constraints.
+      --sort-by string         Sort order. One of: name|createdAt|synchronized (default name)
 ```
 
 ### Options inherited from parent commands

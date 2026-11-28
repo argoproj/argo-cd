@@ -2,6 +2,7 @@ import {queryOptions} from '@tanstack/react-query';
 
 import * as models from './models';
 import {services} from './services';
+import {QueryOptions} from './services/applications-service';
 
 // Keys are hierarchical so invalidating a prefix (e.g. projectQueries.byName) refreshes everything under it.
 // Per-item keys sit under 'detail' so an item named "list" can't share a prefix with the list query.
@@ -20,8 +21,11 @@ export const projectQueries = {
 };
 
 export const applicationQueries = {
-    list: (projects: string[], objectListKind: string) =>
-        queryOptions({queryKey: ['applications', 'list', projects, objectListKind], queryFn: () => services.applications.list(projects, objectListKind)}),
+    list: (projects: string[], objectListKind: string, options?: QueryOptions) =>
+        queryOptions({
+            queryKey: ['applications', 'list', projects, objectListKind, ...(options ? [options] : [])],
+            queryFn: () => services.applications.list(projects, objectListKind, options)
+        }),
     names: (projects: string[], objectListKind: string) =>
         queryOptions({
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],

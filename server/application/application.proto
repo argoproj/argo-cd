@@ -37,6 +37,40 @@ message ApplicationQuery {
 	repeated string project = 8;
 	// the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace
 	repeated string names = 9;
+	// the application name to start from (inclusive); used to bound a watch to a page of the list
+	optional string minName = 10;
+	// the application name to end at (inclusive); used to bound a watch to a page of the list
+	optional string maxName = 11;
+	// the repoURLs to restrict returned list applications
+	repeated string repos = 12;
+	// the destination clusters to restrict returned list applications. An entry is a cluster name, a server URL or 'name (url)'
+	repeated string clusters = 13;
+	// the destination namespaces to restrict returned list applications
+	repeated string namespaces = 14;
+	// restrict returned list to applications with (true) or without (false) automated sync
+	optional bool autoSyncEnabled = 15;
+	// the sync statuses to restrict returned list applications
+	repeated string syncStatuses = 16;
+	// the health statuses to restrict returned list applications
+	repeated string healthStatuses = 17;
+	// restrict returned list to applications whose name or namespace contains the value
+	optional string search = 18;
+	// the number of applications to skip in the sorted list
+	optional int64 offset = 19;
+	// the maximum number of applications to return; no limit when not set
+	optional int64 limit = 20;
+	// the operation phases to restrict returned list applications (Syncing, Sync error, Sync failed, Sync OK, Terminated, Unknown)
+	repeated string operationPhases = 21;
+	// the selector to restrict returned list to applications only with matched annotations
+	optional string annotationsSelector = 22;
+	// the target revisions to restrict returned list applications
+	repeated string revisions = 23;
+	// treat the search value as a regular expression instead of a substring
+	optional bool searchRegex = 24;
+	// the hydration statuses to restrict returned list applications (None, Hydrating, Hydrated, Failed)
+	repeated string hydrationStatuses = 25;
+	// the order of the returned list: name (default, ascending), createdAt (newest first) or synchronized (most recently synced first)
+	optional string sortBy = 26;
 }
 
 message NodeQuery {

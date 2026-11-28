@@ -154,7 +154,7 @@ func legacyListJSON(t *testing.T, list *v1alpha1.ApplicationList, fields map[str
 		}
 		items = append(items, converted)
 	}
-	b, err := json.Marshal(map[string]any{"metadata": list.ListMeta, "items": items})
+	b, err := json.Marshal(map[string]any{"metadata": list.ListMeta, "items": items, "stats": list.Stats})
 	require.NoError(t, err)
 	return string(b)
 }
@@ -237,7 +237,7 @@ func marshalProcessed(t *testing.T, list *v1alpha1.ApplicationList, fields map[s
 // An empty list is [] in both branches (the event-stream branch used to write null).
 func TestProcessApplicationListField_EmptyItems(t *testing.T) {
 	list := &v1alpha1.ApplicationList{ResourceVersion: "1", Items: []v1alpha1.Application{}}
-	assert.JSONEq(t, `{"metadata":{"resourceVersion":"1"},"items":[]}`, marshalProcessed(t, list, uiListFields, false))
+	assert.JSONEq(t, `{"metadata":{"resourceVersion":"1"},"items":[],"stats":{"total":0,"facets":{}}}`, marshalProcessed(t, list, uiListFields, false))
 }
 
 func TestProcessApplicationListField_RejectsOtherTypes(t *testing.T) {

@@ -183,6 +183,10 @@ export interface ViewPreferences {
 
 const VIEW_PREFERENCES_KEY = 'view_preferences';
 
+// The page size is set by default so that the server query and the paginator use the same value.
+export const APPLICATIONS_LIST_PAGE_SIZE_KEY = 'applications-list';
+export const DEFAULT_APPLICATIONS_PAGE_SIZE = 10;
+
 const minVer = 5;
 
 const DEFAULT_PREFERENCES: ViewPreferences = {
@@ -247,7 +251,7 @@ const DEFAULT_PREFERENCES: ViewPreferences = {
             showHealthStatusBar: true
         }
     },
-    pageSizes: {},
+    pageSizes: {[APPLICATIONS_LIST_PAGE_SIZE_KEY]: DEFAULT_APPLICATIONS_PAGE_SIZE},
     hideBannerContent: '',
     hideSidebar: false,
     position: '',

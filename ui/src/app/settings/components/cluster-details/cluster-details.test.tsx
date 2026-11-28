@@ -30,7 +30,7 @@ jest.mock('../../../shared/components', () => ({
 jest.mock('../../../shared/services', () => ({
     services: {
         clusters: {get: jest.fn(), invalidateCache: jest.fn()},
-        applications: {list: jest.fn(() => Promise.resolve({items: [{spec: {destination: {name: 'in-cluster'}}}, {spec: {destination: {name: 'other'}}}]}))}
+        applications: {list: jest.fn(() => Promise.resolve({items: [], stats: {total: 1}}))}
     }
 }));
 
@@ -63,6 +63,7 @@ describe('ClusterDetails', () => {
         expect(await screen.findByText('v1.33.0')).toBeInTheDocument();
         expect(await screen.findByRole('link', {name: '1'})).toBeInTheDocument();
         expect(services.clusters.get).toHaveBeenCalledWith(server, '');
+        expect(services.applications.list).toHaveBeenCalledWith([], 'application', {fields: ['stats'], clusters: ['in-cluster', server], limit: 0});
     });
 
     it('shows the cluster returned by invalidate cache', async () => {
