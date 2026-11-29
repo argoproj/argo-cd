@@ -148,19 +148,17 @@ func TestGetUserIdentifier(t *testing.T) {
 	}
 }
 
-
 func TestMapClaims_NoReencodeForMapClaimsValue(t *testing.T) {
 	t.Parallel()
 	in := jwt.MapClaims{"sub": "alice", "groups": []string{"devs", "ops"}}
 	out, err := MapClaims(in)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, in, out)
 
 	outPtr, err := MapClaims(&in)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, in, outPtr)
 }
-
 
 // RBAC converts the claims once for every enforcement, which is once for every Application in a List call, so the
 // conversion of the claims type that the API server puts in the request context must not allocate.
