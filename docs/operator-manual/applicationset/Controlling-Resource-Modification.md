@@ -389,11 +389,16 @@ spec:
 
 A later successful reconciliation must still omit the Application after the
 grace period before the controller deletes it. A successful result that includes
-the Application clears the pending deletion. A generator error interrupts the
-grace period. If the Application is still omitted after the generator recovers,
-the controller starts a full new grace period. The controller records the time
-of the first omission on the Application, logs the deferral, and emits a
-`DeletionDeferred` event.
+the Application clears the pending deletion under `sync`, `create-delete`, and
+`create-update`. Under `create-only`, the controller leaves existing Applications
+untouched. When a policy that allows updates or deletions resumes, the controller
+clears any pending deletions carried over from `create-only`.
+
+A generator error or an unfinished generation attempt interrupts the grace period.
+If the Application is still omitted after the generator recovers, the controller
+starts a full new grace period. The controller records the time of the first
+omission on the Application, logs the deferral, and emits a `DeletionDeferred`
+event.
 
 An unset annotation or a zero duration preserves immediate deletion. The grace
 period applies only when the effective policy allows generator-driven deletion.
