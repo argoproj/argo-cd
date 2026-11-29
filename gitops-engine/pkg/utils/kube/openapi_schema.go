@@ -254,6 +254,11 @@ func (r *openAPISchemaResolver) closure(gv *groupVersionSchema, name string) (ma
 		if err != nil {
 			return nil, err
 		}
+		// Types from the cache may predate the fetched document. Fail rather than mix the two; the
+		// fresh index is now cached, so the next resolver rebuilds the types.
+		if r.v3Paths[openAPIV3Path(gv.gv)].ServerRelativeURL() != gv.types.url {
+			return nil, fmt.Errorf("OpenAPI v3 document of %s changed while in use", gv.gv)
+		}
 		gv.raw = raw
 	}
 	schemas := map[string]*spec.Schema{}
