@@ -476,7 +476,7 @@ func (e *watchEngine) processEvents() {
 			eventMetas = append(eventMetas, evMeta)
 		case <-ticker.C:
 			if len(eventMetas) > 0 {
-				e.processEventsBatch(eventMetas)
+				e.processEventsBatch(ch, eventMetas)
 				clear(eventMetas)
 				eventMetas = eventMetas[:0]
 			}
@@ -484,7 +484,8 @@ func (e *watchEngine) processEvents() {
 	}
 }
 
-func (e *watchEngine) processEventsBatch(eventMetas []eventMeta) {
+// processEventsBatch applies events read from ch.
+func (e *watchEngine) processEventsBatch(ch chan eventMeta, eventMetas []eventMeta) {
 	c := e.c
 	log := c.log.WithValues("functionName", "processEventsBatch")
 	start := time.Now()
@@ -512,6 +513,13 @@ func (e *watchEngine) processEventsBatch(eventMetas []eventMeta) {
 			handler(duration, len(eventMetas))
 		}
 	}()
+
+	// A full sync or Invalidate replaced the channel while this batch waited for the lock, so
+	// its events predate the rebuilt cache. The cancelled watches may not have bumped gen yet.
+	if ch != e.eventMetaCh {
+		log.V(1).Info("Dropping events batched before a cluster resync", "count", len(eventMetas))
+		return
+	}
 
 	for i, evMeta := range eventMetas {
 		// Checked under c.lock, which the relist also takes to replace the cache.

@@ -3650,3 +3650,33 @@ func TestWatchEvents_RelistDropsQueuedBatchedEvents(t *testing.T) {
 	assert.NotContains(t, cluster.resources, kube.NewResourceKey("", "Pod", "default", "deleted"))
 	assert.Contains(t, cluster.resources, kube.NewResourceKey("", "Pod", "default", "pod"))
 }
+
+func TestProcessEventsBatch_DropsBatchFromBeforeSync(t *testing.T) {
+	t.Parallel()
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetBatchEventsProcessing(true), SetEventProcessingInterval(time.Hour)}, testPod1())
+	t.Cleanup(func() { cluster.Invalidate() })
+	require.NoError(t, cluster.EnsureSynced())
+	e := watchEngineOf(cluster)
+
+	stale := mustToUnstructured(testPod1())
+	stale.SetName("stale")
+	stale.SetUID("stale")
+
+	// The batch holds an event from the old channel and waits for the lock while a full sync runs.
+	cluster.lock.Lock()
+	oldCh := e.eventMetaCh
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.processEventsBatch(oldCh, []eventMeta{{event: watch.Added, un: stale}})
+	}()
+	err := cluster.sync()
+	cluster.lock.Unlock()
+	require.NoError(t, err)
+	<-done
+
+	cluster.lock.RLock()
+	defer cluster.lock.RUnlock()
+	assert.NotContains(t, cluster.resources, kube.GetResourceKey(stale))
+	assert.Contains(t, cluster.resources, kube.GetResourceKey(mustToUnstructured(testPod1())))
+}
