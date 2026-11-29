@@ -5071,6 +5071,11 @@ func TestIsValidAction(t *testing.T) {
 		{"NoMatchActionSuffix", "actionfoo", false},
 		{"NoMatchUpdateSuffix", "updatebar", false},
 		{"NoMatchDeleteSuffix", "deletebaz", false},
+		{"NoMatchPrefixedAction", "fooaction/bar", false},
+		{"NoMatchPrefixedUpdate", "xupdate/y", false},
+		{"NoMatchPrefixedDelete", "pre-delete/x", false},
+		{"NoMatchEmbeddedAction", "foo/action/bar", false},
+		{"NoMatchNewlineAction", "action/foo\nbar", false},
 
 		// invalid
 		{"RandomString", "random", false},
