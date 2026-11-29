@@ -109,6 +109,7 @@ func TestNewCommand_MetricsAddressEnvVar(t *testing.T) {
 }
 
 func TestNewCommand_MetricsAddressLegacyEnvVar(t *testing.T) {
+	t.Setenv("ARGOCD_REPO_SERVER_LISTEN_METRICS_ADDRESS", "")
 	t.Setenv("ARGOCD_REPO_SERVER_METRICS_LISTEN_ADDRESS", "127.0.0.2")
 
 	cmd := NewCommand()

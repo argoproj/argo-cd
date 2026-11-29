@@ -547,7 +547,7 @@ func (server *ArgoCDServer) Listen() (*Listeners, error) {
 	if err != nil {
 		return nil, err
 	}
-	metricsLn, err := startListener(server.ListenHost, server.MetricsPort)
+	metricsLn, err := startListener(server.MetricsHost, server.MetricsPort)
 	if err != nil {
 		utilio.Close(mainLn)
 		return nil, err

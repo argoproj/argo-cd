@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -224,7 +225,9 @@ func NewCommand() *cobra.Command {
 			})
 			mux.Handle("/metrics", metricsServer.GetHandler())
 			profile.RegisterProfiler(mux)
-			go func() { errors.CheckError(http.ListenAndServe(fmt.Sprintf("%s:%d", metricsHost, metricsPort), mux)) }()
+			go func() {
+				errors.CheckError(http.ListenAndServe(net.JoinHostPort(metricsHost, strconv.Itoa(metricsPort)), mux))
+			}()
 			go func() { errors.CheckError(askPassServer.Run()) }()
 
 			if sourceintegrity.IsGPGEnabled() {
