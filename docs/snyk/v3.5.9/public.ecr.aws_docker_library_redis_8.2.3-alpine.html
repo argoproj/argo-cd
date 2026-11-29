@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Snyk test report</title>
-  <meta name="description" content="46 known vulnerabilities found in 385 vulnerable dependency paths.">
+  <meta name="description" content="53 known vulnerabilities found in 455 vulnerable dependency paths.">
   <base target="_blank">
   <link rel="icon" type="image/png" href="https://res.cloudinary.com/snyk/image/upload/v1468845142/favicon/favicon.png"
     sizes="194x194">
@@ -492,7 +492,7 @@
               <div class="header-wrap">
                   <h1 class="project__header__title">Snyk test report</h1>
     
-                <p class="timestamp">November 22nd 2026, 12:26:30 am (UTC+00:00)</p>
+                <p class="timestamp">November 29th 2026, 12:28:28 am (UTC+00:00)</p>
               </div>
               <div class="source-panel">
                 <span>Scanned the following path:</span>
@@ -502,8 +502,8 @@
               </div>
     
               <div class="meta-counts">
-                <div class="meta-count"><span>46</span> <span>known vulnerabilities</span></div>
-                <div class="meta-count"><span>385 vulnerable dependency paths</span></div>
+                <div class="meta-count"><span>53</span> <span>known vulnerabilities</span></div>
+                <div class="meta-count"><span>455 vulnerable dependency paths</span></div>
                 <div class="meta-count"><span>22</span> <span>dependencies</span></div>
               </div><!-- .meta-counts -->
             </div><!-- .layout-container--short -->
@@ -7974,6 +7974,1427 @@
         
             <div class="cta card__cta">
                 <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-19257461">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-88823</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: The AES-GCM-SIV implementation treats a zero-length Additional
+        Authenticated Data (AAD) update as a reset of all the AAD supplied so far,
+        instead of leaving the AAD unchanged. An application that supplies its AAD in
+        several fragments, one of which is empty, therefore produces or verifies
+        messages whose authentication tag does not cover the AAD supplied before
+        the empty fragment.</p>
+        <p>Impact summary: Data an application intended to authenticate alongside a
+        message is silently left unauthenticated. An attacker can forge the AAD of such
+        a message.</p>
+        <p>CWE: CWE-325: Missing Cryptographic Step</p>
+        <p>Description: An application passing AAD in multiple chunks of which some have
+        zero length will have the previous AAD chunks effectively unauthenticated. Also,
+        on context re-initialisation, the AAD was not reset, which meant that any AAD
+        accumulated from the previous context usage were also included in the AAD of the
+        new message.</p>
+        <p>The fix makes a zero-length AAD update a no-op and clears any accumulated AAD
+        whenever the context is re-initialised with a key or a nonce.
+        A re-initialisation that only changes parameters keeps the AAD.</p>
+        <p>FIPS impact: no
+        The FIPS modules are not affected, as AES-GCM-SIV is not a FIPS approved
+        algorithm and is implemented only in the default provider, outside the
+        OpenSSL FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/159e1de0c448d7b9f09ad768c8e141def4aa1eb4">https://github.com/openssl/openssl/commit/159e1de0c448d7b9f09ad768c8e141def4aa1eb4</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/2f5fc833ff9b5bfe00b32f8b5c74f73c5773c682">https://github.com/openssl/openssl/commit/2f5fc833ff9b5bfe00b32f8b5c74f73c5773c682</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/6747b1a278816dd7db46438040a70b0b5e5e0a90">https://github.com/openssl/openssl/commit/6747b1a278816dd7db46438040a70b0b5e5e0a90</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22806287">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-107496</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: Encrypting a CMS message to an EC certificate whose group order
+        is 1 may cause CMS_encrypt() or CMS_encrypt_ex() to loop indefinitely.</p>
+        <p>Impact summary: An attacker able to supply the recipient certificate to an
+        application performing CMS encryption can cause that application to loop
+        indefinitely, consuming CPU and resulting in Denial of Service.</p>
+        <p>CWE: CWE-835: Loop with Unreachable Exit Condition (&#39;Infinite Loop&#39;)</p>
+        <p>Description: CMS_encrypt() and CMS_encrypt_ex() encrypt a message to one or
+        more recipient certificates and, for an EC recipient, generate an ephemeral
+        key in the recipient&#39;s group. If the certificate declares a group order of 1,
+        random scalar generation can only produce zero. The key generation routine
+        then retries without limit while waiting for a nonzero private scalar, so the
+        call never returns.</p>
+        <p>The OpenSSL TLS and QUIC implementations do not use this path. An application
+        is exposed only if it calls CMS_encrypt() or CMS_encrypt_ex() with a recipient
+        certificate whose EC parameters are attacker-controlled. Certificates with
+        normal EC group orders do not trigger the loop.</p>
+        <p>OpenSSL 4.0 and later reject unknown explicit EC groups in default builds.
+        These versions are affected only when configured with the
+        enable-ec_explicit_curves option.</p>
+        <p>The result is a hang that consumes a CPU core until the process is
+        interrupted, a Denial of Service. The severity is Low because the attacker
+        must supply the recipient certificate and the application must choose to
+        encrypt to it; ordinary CMS encryption to trusted recipients is unaffected.</p>
+        <p>The fix makes EC key generation fail when the group has no valid nonzero
+        private scalar, instead of retrying indefinitely.</p>
+        <p>FIPS impact: no
+        The FIPS modules in 4.1, 4.0, 3.5 and 3.0 are not affected. The FIPS provider
+        does not support arbitrary explicit EC domain parameters, so an order-1 group
+        is rejected during key import before the vulnerable key generation path is
+        reached.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/36e15b618decdff1b116eead6747718e6e729ad2">https://github.com/openssl/openssl/commit/36e15b618decdff1b116eead6747718e6e729ad2</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a0051cfe699bf5a047bc1c4faef65f80f7987366">https://github.com/openssl/openssl/commit/a0051cfe699bf5a047bc1c4faef65f80f7987366</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a8531368ddb1f86d2a2782a8b693926bb67b59e7">https://github.com/openssl/openssl/commit/a8531368ddb1f86d2a2782a8b693926bb67b59e7</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22806289">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-95692</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: Setting an AES-GCM-SIV IV shorter than the expected nonce
+        length via EVP_CipherInit_ex() may trigger a heap out-of-bounds read.
+        Supplying a longer IV is silently truncated instead of rejected.</p>
+        <p>Impact summary: An application passing a caller-supplied IV of the wrong
+        length may crash or read beyond its buffer. Because trailing IV bytes are
+        ignored, an attacker who knows one message and tag may forge messages under a
+        different IV.</p>
+        <p>CWE: CWE-125: Out-of-bounds Read</p>
+        <p>Description: AES-GCM-SIV copies the caller-supplied IV or nonce into its
+        internal state using a copy whose length is taken from the expected nonce size
+        rather than from the length the caller actually provided. When the caller
+        passes a shorter IV, the copy reads past the end of the caller&#39;s buffer;
+        AddressSanitizer confirms a heap out-of-bounds read reached through
+        EVP_CipherInit_ex() into ossl_aes_gcm_siv_init(). When the caller passes a
+        longer IV, the implementation silently discards the trailing bytes instead of
+        rejecting the length.</p>
+        <p>The truncation breaks the binding between the IV and the computed
+        authentication tag. An attacker who has observed a message and its tag under
+        one IV can produce a message and tag that verify under a different IV whose
+        first bytes match, since the surplus bytes never influence the computation.
+        The message itself is unchanged, so this is a failure of IV commitment rather
+        than a classic existential forgery.</p>
+        <p>Only applications that call EVP_CipherInit_ex() (or the equivalent provider
+        cipher initialization) with an IV length other than the standard 12 bytes for
+        AES-GCM-SIV are affected. The severity is limited because the out-of-bounds
+        read is small and attacker-controlled only in length, and the forgery requires
+        an unusual IV length choice by the application.</p>
+        <p>FIPS impact: no
+        The FIPS modules are not affected by this issue, as AES-GCM-SIV is not an
+        approved algorithm.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/257a3427aa0ef8d9dd2ef5b3e2d1c021a221b116">https://github.com/openssl/openssl/commit/257a3427aa0ef8d9dd2ef5b3e2d1c021a221b116</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/510872388f5d145cf870868b3d288a23822cb776">https://github.com/openssl/openssl/commit/510872388f5d145cf870868b3d288a23822cb776</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/70a47ac78b6f3be1b22fb1551bd0bfcff4f29613">https://github.com/openssl/openssl/commit/70a47ac78b6f3be1b22fb1551bd0bfcff4f29613</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22806291">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-88822</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: QUIC, when performing automated peer detection, may allow
+        uninitialized stack data to leak into the received address which is then used
+        as the destination for outgoing packets.</p>
+        <p>Impact summary: Applications using QUIC&#39;s automated peer detection mechanism
+        may receive an invalid address, leading to connection loss and disclosure of
+        uninitialized stack data to an attacker observing the outgoing network traffic.</p>
+        <p>CWE: CWE-457 (Use of Uninitialized Variable)</p>
+        <p>Description: The OpenSSL QUIC stack contains a feature in which, when using an
+        already connected socket, it will auto-detect the peer address during the SSL
+        handshake.  This feature uses the getpeername() function, passing a buffer of
+        sufficient length to hold any supported address family, but passes a buffer
+        length that is only sized such that larger addresses, such as IPv6, cannot be
+        retrieved. The getpeername() function however, still returns the full address
+        length, which is accepted as the valid input buffer length, leading to the
+        address buffer containing uninitialized stack data instead of the actual peer
+        address. The invalid peer address is then used as destination for the outgoing
+        packets which leads to a connectivity breakage and a leakage of the
+        uninitialized stack data to passive network observers.</p>
+        <p>FIPS impact: no
+        The FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as
+        the affected protocol is not implemented in the FIPS module.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/1a73dc590cbad62d6f0329ea4779eadaa8d8fd75">https://github.com/openssl/openssl/commit/1a73dc590cbad62d6f0329ea4779eadaa8d8fd75</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/7b4f5344aa0401e7b777640050b5257ed2a70e88">https://github.com/openssl/openssl/commit/7b4f5344aa0401e7b777640050b5257ed2a70e88</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/911eee8eb7550b95a206f1ad8cbdb986098982f3">https://github.com/openssl/openssl/commit/911eee8eb7550b95a206f1ad8cbdb986098982f3</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22806294">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-95691</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A retransmitted QUIC CRYPTO frame can release packet storage
+        while the TLS record layer retains a direct pointer into that storage causing
+        use after free.</p>
+        <p>Impact summary: A malicious QUIC server can cause a heap-use-after-free read
+        in the OpenSSL QUIC client. The server can also identify one allocator-adjacent
+        byte through the client&#39;s protected Handshake response.</p>
+        <p>CWE: CWE-416: Use After Free</p>
+        <p>Description: During CRYPTO stream processing, a pointer into the first frame&#39;s
+        memory on the stream is lent to the TLS handshake processing. The memory
+        must remain stable until it is processed and released. However the processing
+        of retransmitted CRYPTO frames could release the memory if the retransmitted
+        frame fully overlapped the existing frame. This then causes use-after-free read
+        when the TLS handshake processing continues.</p>
+        <p>The use-after-free read can lead to a Denial-of-Service of the client
+        application or a minor leak of information about the heap memory contents
+        that might be overwritten with other data, subsequently allocated by
+        the application, to the peer.</p>
+        <p>FIPS impact: no
+        The FIPS module is not affected as the QUIC implementation is outside of
+        the OpenSSL FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/dd90ceb99a3c2ddba336bb4a00be9ebabd84c2a1">https://github.com/openssl/openssl/commit/dd90ceb99a3c2ddba336bb4a00be9ebabd84c2a1</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/ec9d4de9d03989b29db5a3d7efdb4c285deaf386">https://github.com/openssl/openssl/commit/ec9d4de9d03989b29db5a3d7efdb4c285deaf386</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/f6244675833e097c2429a40d1b206d95385bd42f">https://github.com/openssl/openssl/commit/f6244675833e097c2429a40d1b206d95385bd42f</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22806303">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-107493</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: When an application passes a stack to
+        PEM_X509_INFO_read_bio_ex() to add entries to, and reading fails,
+        OpenSSL frees every entry in the stack, both the old ones and any new
+        ones, but leaves them in the stack.</p>
+        <p>Impact summary: An application that passes an existing stack to
+        PEM_X509_INFO_read_bio_ex() and keeps using it after a failed read may
+        use memory that was already freed. This can cause a crash or, in
+        principle, memory corruption. Malformed PEM data can make the read fail,
+        but only applications that pass an existing stack are affected, and
+        OpenSSL itself does not do this.</p>
+        <p>CWE: CWE-416: Use After Free</p>
+        <p>Description: PEM_X509_INFO_read_bio_ex() reads certificates, CRLs and
+        private keys from PEM data and adds them to a stack of X509_INFO
+        structures. If the application passes a stack that is not NULL, the
+        function adds the new entries to it and must leave the entries that are
+        already there unchanged.</p>
+        <p>If reading fails, the function frees every entry in the stack. This
+        includes the entries that were there before the call, and the entries
+        added by the call. It does not remove these entries from the stack, so
+        the stack keeps pointers to freed memory. The failure can happen at any
+        point, even before any entry was added. A PEM item with invalid content
+        is enough.  This also happens if the stack was empty: entries added
+        before the failure are freed but stay in the stack.</p>
+        <p>An application that then reads or frees the stack will use memory that
+        was already freed. This can crash the application or, in principle,
+        corrupt memory.</p>
+        <p>Only applications that pass a stack that is not NULL are affected.
+        OpenSSL itself never does this. Its own callers, including the code that
+        TLS uses to load CA certificates, always pass NULL. When the stack is
+        NULL, the function frees only the entries that it created itself, which
+        is safe. We expect that very few applications pass an existing stack. An
+        attacker can make the read fail with malformed PEM data, but cannot make
+        an application pass an existing stack.</p>
+        <p>The same problem affects PEM_X509_INFO_read_bio(), PEM_X509_INFO_read()
+        and PEM_X509_INFO_read_ex(), which use the same code. OpenSSL 1.1.1 and
+        1.0.2 have only the first two of these functions.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/0486dfadfec558e1808f59d35a8d79e541c4e7d7">https://github.com/openssl/openssl/commit/0486dfadfec558e1808f59d35a8d79e541c4e7d7</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c57a5ccf0c060755b5494a6870922b7c6cdd7dd8">https://github.com/openssl/openssl/commit/c57a5ccf0c060755b5494a6870922b7c6cdd7dd8</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c8f6d04f8e6d40b1bf83334e4a2ec9daf5943a3d">https://github.com/openssl/openssl/commit/c8f6d04f8e6d40b1bf83334e4a2ec9daf5943a3d</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261117.txt">https://openssl-library.org/news/secadv/20261117.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22958523">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-124709</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.22
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine and openssl/libcrypto3@3.5.5-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        .redis-rundeps@20260128.024129
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r20
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|public.ecr.aws/docker/library/redis@8.2.3-alpine
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk2@2.14.9-r3
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.5-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.22</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A QUIC server that rejects a stream opened by the peer may
+        retain that stream&#39;s state for the lifetime of the connection if the peer
+        resets the stream before the rejection is signalled, even though the peer&#39;s
+        stream credit is returned.</p>
+        <p>Impact summary: A remote client that completes a QUIC handshake can repeatedly
+        open and reset streams, causing server memory to grow without bound until the
+        process runs out of memory and every connection on it is lost. This is a
+        Denial of Service.</p>
+        <p>CWE: CWE-401: Missing Release of Memory after Effective Lifetime</p>
+        <p>Description: QUIC servers track each stream the peer opens. When the incoming
+        stream policy rejects a stream, OpenSSL schedules a STOP_SENDING frame, marks
+        the stream deleted and returns the peer&#39;s stream credit. A deleted stream is
+        collected only once its receive part is fully drained, which for a rejected
+        stream means the STOP_SENDING has been acknowledged. If the peer sends
+        RESET_STREAM first, the reset cancels the pending STOP_SENDING, so it is never
+        sent or acknowledged and the stream is never collected.</p>
+        <p>The default configuration reaches this path. Once a connection has a default
+        stream, meaning the application has read from or written to the connection as
+        the tutorial server does, the effective incoming stream policy rejects streams
+        the application does not accept. Applications that set the REJECT policy
+        explicitly are affected too.</p>
+        <p>Each retained stream costs about 300 bytes, and the peer&#39;s stream credit
+        window paces how quickly they accumulate. A client that keeps the connection
+        open and keeps opening and resetting streams grows server memory without
+        bound. The severity is Low because growth is slow, needs a long-lived
+        connection, and causes no memory corruption or disclosure.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.22</code> <code>openssl</code> to version 3.5.9-r2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/22291a6af12f158fbb13bfbd572a33dbdbf290d2">https://github.com/openssl/openssl/commit/22291a6af12f158fbb13bfbd572a33dbdbf290d2</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/ead311df1037e7994a6d86c7e862d71ad59c52c7">https://github.com/openssl/openssl/commit/ead311df1037e7994a6d86c7e862d71ad59c52c7</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/f3acb0a3328046741479482c51cec815839e1b05">https://github.com/openssl/openssl/commit/f3acb0a3328046741479482c51cec815839e1b05</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261117.txt">https://openssl-library.org/news/secadv/20261117.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE322-OPENSSL-22958524">More about this vulnerability</a></p>
             </div>
         
         </div><!-- .card -->
