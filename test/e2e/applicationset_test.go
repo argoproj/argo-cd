@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -450,10 +451,27 @@ func TestApplicationSetDeletionGracePeriod(t *testing.T) {
 		list := appSet.Spec.Generators[0].List
 		list.Elements = list.Elements[:1]
 	}).Then().And(func() {
+		var pendingTimestamp string
 		require.Eventually(t, func() bool {
 			child, err := apps.Get(t.Context(), app.Name, metav1.GetOptions{})
-			return err == nil && child.DeletionTimestamp == nil && child.Annotations[pendingSince] != ""
+			if err != nil || child.DeletionTimestamp != nil {
+				return false
+			}
+			pendingTimestamp = child.Annotations[pendingSince]
+			return pendingTimestamp != ""
 		}, 30*time.Second, 200*time.Millisecond, "omitted Application should be pending deletion")
+		since, err := time.Parse(time.RFC3339Nano, pendingTimestamp)
+		require.NoError(t, err)
+		deadline := since.Add(gracePeriod)
+		require.Positive(t, time.Until(deadline), "pending Application should be observed before the deadline")
+		require.Never(t, func() bool {
+			child, err := apps.Get(t.Context(), app.Name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return time.Now().Before(deadline)
+			}
+			// Kubernetes deletion timestamps have one-second precision.
+			return err == nil && child.DeletionTimestamp != nil && child.DeletionTimestamp.Time.Before(deadline.Truncate(time.Second))
+		}, time.Until(deadline), 200*time.Millisecond, "Application deletion should wait for the grace period")
 	}).ExpectWithDuration(ApplicationsDoNotExist([]v1alpha1.Application{app}), gracePeriod+30*time.Second)
 }
 
