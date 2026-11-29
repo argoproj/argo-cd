@@ -344,10 +344,11 @@ spec:
           timeoutSeconds: 5
         readinessProbe:
           httpGet:
-            path: /healthz
+            path: /healthz?full=true
             port: 8084
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
         securityContext:
           runAsNonRoot: true
           readOnlyRootFilesystem: true
