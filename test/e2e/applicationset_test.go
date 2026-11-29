@@ -427,12 +427,7 @@ func TestApplicationSetDeletionGracePeriod(t *testing.T) {
 		Finalizers: []string{v1alpha1.ResourcesFinalizerName},
 		Spec:       appSpec,
 	}
-	ctx := Given(t)
-	apps := utils.GetE2EFixtureK8sClient(t).AppClientset.ArgoprojV1alpha1().Applications(app.Namespace)
-	ctx.When().Create(v1alpha1.ApplicationSet{
-		ObjectMeta: {
-			Annotations: map[string]string{"argocd.argoproj.io/applicationset-deletion-grace-period": gracePeriod.String()},
-		},
+	appSet := v1alpha1.ApplicationSet{
 		Spec: v1alpha1.ApplicationSetSpec{
 			Template: v1alpha1.ApplicationSetTemplate{
 				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "{{name}}"},
@@ -445,7 +440,12 @@ func TestApplicationSetDeletionGracePeriod(t *testing.T) {
 				},
 			}}},
 		},
-	}).Then().Expect(ApplicationsExist([]v1alpha1.Application{app})).
+	}
+	appSet.SetAnnotations(map[string]string{"argocd.argoproj.io/applicationset-deletion-grace-period": gracePeriod.String()})
+
+	ctx := Given(t)
+	apps := utils.GetE2EFixtureK8sClient(t).AppClientset.ArgoprojV1alpha1().Applications(app.Namespace)
+	ctx.When().Create(appSet).Then().Expect(ApplicationsExist([]v1alpha1.Application{app})).
 		When().Update(func(appSet *v1alpha1.ApplicationSet) {
 		list := appSet.Spec.Generators[0].List
 		list.Elements = list.Elements[:1]
