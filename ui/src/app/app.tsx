@@ -8,7 +8,6 @@ import {Subscription} from 'rxjs';
 import {Layout, ThemeWrapper} from './shared/components/layout/layout';
 import {ErrorBoundary} from './shared/components/error-boundary/error-boundary';
 import {PageSuspense} from './shared/components/page-suspense';
-import {lazyWithPreload} from './shared/components/lazy-with-preload';
 import {Page} from './shared/components';
 import {Spinner} from './shared/components';
 import {VersionPanel} from './shared/components/version-info/version-info-panel';
@@ -21,6 +20,7 @@ import {resumeAutoLoginForSession} from './shared/sso-auto-login';
 import {Banner} from './ui-banner/ui-banner';
 import {AuthSettings, UserInfo} from './shared/models';
 import {SystemLevelExtension} from './shared/services/extensions-service';
+import applicationsModule from './applications';
 
 services.viewPreferences.init();
 const bases = document.getElementsByTagName('base');
@@ -37,24 +37,15 @@ let ssoRedirectInProgress = false;
 
 type Routes = {[path: string]: {component: React.ComponentType<RouteComponentProps<any>>; noLayout?: boolean}};
 
-const applications = lazyWithPreload(() => import(/* webpackChunkName: "applications", webpackPrefetch: true */ './applications').then(m => ({default: m.default.component})));
+// The applications page is the landing page for nearly every session, so it's part of the main bundle: a lazy route
+// suspends on first render, and React reveals a suspended tree only after its fallback throttle (300 ms).
+const applications = applicationsModule.component;
 const applicationSets = React.lazy(() => import(/* webpackChunkName: "applicationsets", webpackPrefetch: true */ './applicationsets').then(m => ({default: m.default.component})));
 const help = React.lazy(() => import(/* webpackChunkName: "help" */ './help').then(m => ({default: m.default.component})));
 const login = React.lazy(() => import(/* webpackChunkName: "login", webpackPrefetch: true */ './login').then(m => ({default: m.default.component})));
 const resources = React.lazy(() => import(/* webpackChunkName: "resources" */ './resources').then(m => ({default: m.default.component})));
 const settings = React.lazy(() => import(/* webpackChunkName: "settings" */ './settings').then(m => ({default: m.default.component})));
 const userInfo = React.lazy(() => import(/* webpackChunkName: "user-info" */ './user-info').then(m => ({default: m.default.component})));
-
-// preloadInitialRoute loads the chunk of the page the user lands on before the first render, so that page
-// renders without suspending (see lazyWithPreload). Only the applications pages (the default landing page)
-// are preloaded; the rest stay plain lazy routes.
-export function preloadInitialRoute(): Promise<unknown> {
-    const path = history.location.pathname;
-    if (path === '/' || path === '' || path === '/applications' || path.startsWith('/applications/')) {
-        return applications.preload().catch((): undefined => undefined);
-    }
-    return Promise.resolve();
-}
 
 const routes: Routes = {
     '/login': {component: login as any, noLayout: true},
