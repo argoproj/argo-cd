@@ -13,6 +13,7 @@ type fakeOpenAPIGroupVersion string
 func (f fakeOpenAPIGroupVersion) Schema(string) ([]byte, error) { return nil, nil }
 func (f fakeOpenAPIGroupVersion) ServerRelativeURL() string     { return string(f) }
 
+//nolint:tparallel // subtests advance a shared fake clock in order
 func TestOpenAPISchemaCache_Index(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(0, 0)
@@ -48,7 +49,7 @@ func TestOpenAPISchemaCache_Index(t *testing.T) {
 		assert.NotNil(t, cache.indexURLs())
 	})
 
-	t.Run("a nil cache can be invalidated", func(t *testing.T) {
+	t.Run("a nil cache can be invalidated", func(_ *testing.T) {
 		var nilCache *OpenAPISchemaCache
 		nilCache.Invalidate()
 	})

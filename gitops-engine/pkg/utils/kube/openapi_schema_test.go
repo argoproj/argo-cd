@@ -86,7 +86,9 @@ func newFakeAPIServer(t *testing.T, v3 map[string][]byte, v2 *openapi_v2.Documen
 				http.Error(w, "unavailable", gvStatus)
 				return
 			}
+			s.mu.Lock()
 			doc, ok := v3[strings.TrimPrefix(r.URL.Path, "/openapi/v3/")]
+			s.mu.Unlock()
 			if !ok {
 				http.NotFound(w, r)
 				return
@@ -189,6 +191,45 @@ func TestOpenAPISchemaResolver_Cache(t *testing.T) {
 	assert.Equal(t, []string{index, apps, index, apps, index, index, apps}, server.Requests())
 	resolve()
 	assert.Len(t, server.Requests(), 7)
+}
+
+func TestOpenAPISchemaResolver_CacheStaleDocument(t *testing.T) {
+	t.Parallel()
+	docs := embeddedV3Docs(t)
+	server := newFakeAPIServer(t, docs, nil, http.StatusOK)
+	cache := kube.NewOpenAPISchemaCache()
+	// Caches the index and apps/v1 types, with a parser for Deployment.
+	_, err := kube.NewCachedOpenAPISchemaResolver(&rest.Config{Host: server.URL}, logr.Discard(), cache).Type(deploymentGVK)
+	require.NoError(t, err)
+
+	// While the cached index is still valid, the Deployment schema changes under the same name.
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(docs["apis/apps/v1"], &doc))
+	deployment := doc["components"].(map[string]any)["schemas"].(map[string]any)["io.k8s.api.apps.v1.Deployment"].(map[string]any)
+	deployment["description"] = "changed"
+	changed, err := json.Marshal(doc)
+	require.NoError(t, err)
+	server.mu.Lock()
+	docs["apis/apps/v1"] = changed
+	server.hash = "456"
+	server.mu.Unlock()
+
+	// Type uses the cached parser, so patch metadata must not come from the newer document.
+	resolver := kube.NewCachedOpenAPISchemaResolver(&rest.Config{Host: server.URL}, logr.Discard(), cache)
+	_, err = resolver.Type(deploymentGVK)
+	require.NoError(t, err)
+	_, err = resolver.LookupPatchMeta(deploymentGVK)
+	require.ErrorContains(t, err, "OpenAPI v3 document of apps/v1 changed while in use")
+
+	// The fresh index was cached, so a new resolver rebuilds the types from the new document.
+	resolver = kube.NewCachedOpenAPISchemaResolver(&rest.Config{Host: server.URL}, logr.Discard(), cache)
+	meta, err := resolver.LookupPatchMeta(deploymentGVK)
+	require.NoError(t, err)
+	require.NotNil(t, meta)
+	pt, err := resolver.Type(deploymentGVK)
+	require.NoError(t, err)
+	require.NotNil(t, pt)
+	assert.True(t, pt.IsValid())
 }
 
 func TestOpenAPISchemaResolver_UnknownGVK(t *testing.T) {
