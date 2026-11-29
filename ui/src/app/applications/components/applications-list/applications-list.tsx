@@ -6,6 +6,7 @@ import {RouteComponentProps} from 'react-router';
 import {from} from 'rxjs';
 import {mergeMap} from 'rxjs/operators';
 import {ClusterCtx, DataLoader, EmptyState, Page, SearchBar, Spinner, useRefreshClusterList} from '../../../shared/components';
+import {SortOption} from '../../../shared/components/paginate/paginate';
 import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import {AuthSettingsCtx, Consumer, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
@@ -151,6 +152,18 @@ const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: num
 const AppsListData = ({children, ...query}: AppsListSourceQuery & {children: (list: AppsListSourceResult) => React.ReactNode}) => (
     <React.Fragment>{children(useApplicationsList(query))}</React.Fragment>
 );
+
+// One collator for every comparison: localeCompare with options builds a new collator per call, which made
+// sorting 2,000 apps take hundreds of milliseconds.
+const appNameCollator = new Intl.Collator(undefined, {numeric: true});
+
+// Module-level so that Paginate's memoized sort sees the same array on every render. An inline array is a new
+// value each time, which re-sorted every app on every render (each keystroke in search, each watch event).
+const APP_SORT_OPTIONS: SortOption<models.Application>[] = [
+    {title: 'Name', compare: (a, b) => appNameCollator.compare(a.metadata.name, b.metadata.name)},
+    {title: 'Created At', compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)},
+    {title: 'Synchronized', compare: (b, a) => a.status.operationState?.finishedAt?.localeCompare(b.status.operationState?.finishedAt)}
+];
 
 function tryJsonParse(input: string) {
     try {
@@ -441,21 +454,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                                 </h5>
                                                                             </EmptyState>
                                                                         )}
-                                                                        sortOptions={[
-                                                                            {
-                                                                                title: 'Name',
-                                                                                compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
-                                                                            },
-                                                                            {
-                                                                                title: 'Created At',
-                                                                                compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
-                                                                            },
-                                                                            {
-                                                                                title: 'Synchronized',
-                                                                                compare: (b, a) =>
-                                                                                    a.status.operationState?.finishedAt?.localeCompare(b.status.operationState?.finishedAt)
-                                                                            }
-                                                                        ]}
+                                                                        sortOptions={APP_SORT_OPTIONS}
                                                                         onPageChange={page => ctx.navigation.goto('.', {page})}>
                                                                         {(data, useVirtualScrolling) =>
                                                                             (pref.view === 'tiles' && (
