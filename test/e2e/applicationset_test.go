@@ -430,7 +430,7 @@ func TestApplicationSetDeletionGracePeriod(t *testing.T) {
 	ctx := Given(t)
 	apps := utils.GetE2EFixtureK8sClient(t).AppClientset.ArgoprojV1alpha1().Applications(app.Namespace)
 	ctx.When().Create(v1alpha1.ApplicationSet{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: {
 			Annotations: map[string]string{"argocd.argoproj.io/applicationset-deletion-grace-period": gracePeriod.String()},
 		},
 		Spec: v1alpha1.ApplicationSetSpec{
