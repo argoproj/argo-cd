@@ -206,7 +206,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	generatedApplications, applicationSetReason, err := template.GenerateApplications(logCtx, applicationSetInfo, r.Generators, r.Renderer, r.Client)
 	if err != nil {
 		logCtx.Errorf("unable to generate applications: %v", err)
-		_ = r.setApplicationSetStatusCondition(
+		statusErr := r.setApplicationSetStatusCondition(
 			ctx,
 			&applicationSetInfo,
 			[]argov1alpha1.ApplicationSetCondition{
@@ -218,11 +218,27 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				},
 			}, parametersGenerated,
 		)
+		if statusErr != nil && applicationSetInfo.Annotations[deletionGracePeriodAnnotation] != "" {
+			return ctrl.Result{}, statusErr
+		}
 		// In order for the controller SDK to respect RequeueAfter, the error must be nil
 		return ctrl.Result{RequeueAfter: ReconcileRequeueOnValidationError}, nil
 	}
 
 	parametersGenerated = true
+
+	currentApplications, err := r.getCurrentApplications(ctx, applicationSetInfo)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to get current applications for application set: %w", err)
+	}
+
+	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowDelete() {
+		// Record reappearances and reset interrupted grace periods before any other
+		// operation can fail or overwrite the persisted generator status.
+		if err := r.clearPendingApplicationDeletions(ctx, applicationSetInfo, generatedApplications, currentApplications); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	validateErrors, err := r.validateGeneratedApplications(ctx, generatedApplications, applicationSetInfo)
 	if err != nil {
@@ -248,11 +264,6 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			}, parametersGenerated,
 		)
 		return ctrl.Result{RequeueAfter: ReconcileRequeueOnValidationError}, nil
-	}
-
-	currentApplications, err := r.getCurrentApplications(ctx, applicationSetInfo)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get current applications for application set: %w", err)
 	}
 
 	// appSyncMap tracks which apps will be synced during this reconciliation.
@@ -944,9 +955,11 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 
 	// Delete apps that are not in m[string]bool
 	for _, app := range current {
-		_, exists := m[app.Name]
-		if exists || (gracePeriod > 0 && app.DeletionTimestamp == nil) {
-			delay, err := r.deferApplicationDeletion(ctx, &applicationSet, &app, exists, now, gracePeriod)
+		if m[app.Name] {
+			continue
+		}
+		if gracePeriod > 0 && app.DeletionTimestamp == nil {
+			delay, err := r.deferApplicationDeletion(ctx, &applicationSet, &app, now, gracePeriod)
 			if err != nil {
 				appErrorsMu.Lock()
 				appErrors[app.Name] = err
@@ -956,14 +969,14 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 			if delay > 0 && (requeueAfter == 0 || delay < requeueAfter) {
 				requeueAfter = delay
 			}
-			if exists || delay > 0 {
+			if delay > 0 {
 				continue
 			}
 		}
 		appLogCtx := logCtx.WithFields(applog.GetAppLogFields(&app))
 		g.Go(func() error {
 			// Removes the Argo CD resources finalizer if the application contains an invalid target (eg missing cluster)
-			err := r.removeFinalizerOnInvalidDestination(ctx, applicationSet, &app, clusterList, appLogCtx)
+			err := r.removeFinalizerOnInvalidDestination(ctx, applicationSet, &app, clusterList, appLogCtx, gracePeriod > 0)
 			if err != nil {
 				appLogCtx.WithError(err).Error("failed to update Application")
 				// If the context was canceled or its deadline exceeded, return the error so it propagates through g.Wait().
@@ -1007,34 +1020,52 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 	return requeueAfter, firstAppError(appErrors)
 }
 
-// deferApplicationDeletion records the first successful omission on the child
-// so a controller restart does not reset the grace period.
-func (r *ApplicationSetReconciler) deferApplicationDeletion(ctx context.Context, appSet *argov1alpha1.ApplicationSet, app *argov1alpha1.Application, desired bool, now time.Time, gracePeriod time.Duration) (time.Duration, error) {
-	value, pending := app.Annotations[deletionPendingSinceAnnotation]
-	if desired && !pending {
-		return 0, nil
-	}
-	if !desired {
-		since, err := time.Parse(time.RFC3339Nano, value)
-		if err == nil && !since.After(now) {
-			return max(0, since.Add(gracePeriod).Sub(now)), nil
+func (r *ApplicationSetReconciler) clearPendingApplicationDeletions(ctx context.Context, appSet argov1alpha1.ApplicationSet, desiredApplications, currentApplications []argov1alpha1.Application) error {
+	// A generator failure interrupts every pending omission. The condition is
+	// persisted on the ApplicationSet, including across controller restarts.
+	generationFailed := false
+	for _, condition := range appSet.Status.Conditions {
+		if condition.Type == argov1alpha1.ApplicationSetConditionParametersGenerated && condition.Status == argov1alpha1.ApplicationSetConditionStatusFalse {
+			generationFailed = true
+			break
 		}
 	}
 
-	before := app.DeepCopy()
-	if desired {
-		delete(app.Annotations, deletionPendingSinceAnnotation)
-	} else {
-		if app.Annotations == nil {
-			app.Annotations = make(map[string]string)
-		}
-		app.Annotations[deletionPendingSinceAnnotation] = now.UTC().Format(time.RFC3339Nano)
+	desired := make(map[string]bool, len(desiredApplications))
+	for _, app := range desiredApplications {
+		desired[app.Name] = true
 	}
+	appErrors := map[string]error{}
+	for i := range currentApplications {
+		app := &currentApplications[i]
+		_, pending := app.Annotations[deletionPendingSinceAnnotation]
+		if !pending || app.DeletionTimestamp != nil || (!generationFailed && !desired[app.Name]) {
+			continue
+		}
+		before := app.DeepCopy()
+		delete(app.Annotations, deletionPendingSinceAnnotation)
+		if err := client.IgnoreNotFound(r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))); err != nil {
+			appErrors[app.Name] = fmt.Errorf("clear pending deletion for Application %q: %w", app.Name, err)
+		}
+	}
+	return firstAppError(appErrors)
+}
+
+// deferApplicationDeletion records the first successful omission on the child
+// so a controller restart does not reset an uninterrupted grace period.
+func (r *ApplicationSetReconciler) deferApplicationDeletion(ctx context.Context, appSet *argov1alpha1.ApplicationSet, app *argov1alpha1.Application, now time.Time, gracePeriod time.Duration) (time.Duration, error) {
+	since, err := time.Parse(time.RFC3339Nano, app.Annotations[deletionPendingSinceAnnotation])
+	if err == nil && !since.After(now) {
+		return max(0, since.Add(gracePeriod).Sub(now)), nil
+	}
+
+	before := app.DeepCopy()
+	if app.Annotations == nil {
+		app.Annotations = make(map[string]string)
+	}
+	app.Annotations[deletionPendingSinceAnnotation] = now.UTC().Format(time.RFC3339Nano)
 	if err := r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return 0, fmt.Errorf("update pending deletion for Application %q: %w", app.Name, err)
-	}
-	if desired {
-		return 0, nil
 	}
 	log.WithField("applicationset", appSet.QualifiedName()).
 		WithField("application", app.QualifiedName()).
@@ -1068,7 +1099,7 @@ func firstAppError(appErrors map[string]error) error {
 }
 
 // removeFinalizerOnInvalidDestination removes the Argo CD resources finalizer if the application contains an invalid target (eg missing cluster)
-func (r *ApplicationSetReconciler) removeFinalizerOnInvalidDestination(ctx context.Context, applicationSet argov1alpha1.ApplicationSet, app *argov1alpha1.Application, clusterList []utils.ClusterSpecifier, appLog *log.Entry) error {
+func (r *ApplicationSetReconciler) removeFinalizerOnInvalidDestination(ctx context.Context, applicationSet argov1alpha1.ApplicationSet, app *argov1alpha1.Application, clusterList []utils.ClusterSpecifier, appLog *log.Entry, optimisticLock bool) error {
 	// Only check if the finalizers need to be removed IF there are finalizers to remove
 	if len(app.Finalizers) == 0 {
 		return nil
@@ -1116,6 +1147,10 @@ func (r *ApplicationSetReconciler) removeFinalizerOnInvalidDestination(ctx conte
 			updated := app.DeepCopy()
 			updated.Finalizers = newFinalizers
 			patch := client.MergeFrom(app)
+			if optimisticLock {
+				// Preserve the version checked for grace-period expiry through the finalizer patch.
+				patch = client.MergeFromWithOptions(app, client.MergeFromWithOptimisticLock{})
+			}
 			if log.IsLevelEnabled(log.DebugLevel) {
 				utils.LogPatch(appLog, patch, updated)
 			}

@@ -1402,9 +1402,7 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 		require.NoError(t, fakeClient.Get(t.Context(), key, app))
 		require.Contains(t, app.Annotations, deletionPendingSinceAnnotation)
 
-		delay, err = r.deleteInCluster(t.Context(), logCtx, *appSet, []v1alpha1.Application{*app})
-		require.NoError(t, err)
-		require.Zero(t, delay)
+		require.NoError(t, r.clearPendingApplicationDeletions(t.Context(), *appSet, []v1alpha1.Application{*app}, []v1alpha1.Application{*app}))
 		require.NoError(t, fakeClient.Get(t.Context(), key, app))
 		require.NotContains(t, app.Annotations, deletionPendingSinceAnnotation)
 
@@ -1592,7 +1590,7 @@ func TestRemoveFinalizerOnInvalidDestination_FinalizerTypes(t *testing.T) {
 
 			appInputParam := app.DeepCopy()
 
-			err = r.removeFinalizerOnInvalidDestination(t.Context(), appSet, appInputParam, clusterList, appLog)
+			err = r.removeFinalizerOnInvalidDestination(t.Context(), appSet, appInputParam, clusterList, appLog, false)
 			require.NoError(t, err)
 
 			retrievedApp := v1alpha1.Application{}
@@ -1753,7 +1751,7 @@ func TestRemoveFinalizerOnInvalidDestination_DestinationTypes(t *testing.T) {
 
 			appInputParam := app.DeepCopy()
 
-			err = r.removeFinalizerOnInvalidDestination(t.Context(), appSet, appInputParam, clusterList, appLog)
+			err = r.removeFinalizerOnInvalidDestination(t.Context(), appSet, appInputParam, clusterList, appLog, false)
 			require.NoError(t, err)
 
 			retrievedApp := v1alpha1.Application{}
@@ -2162,6 +2160,111 @@ func TestDeleteInCluster(t *testing.T) {
 
 			assert.EqualError(t, err, fmt.Sprintf("applications.argoproj.io %q not found", obj.Name))
 		}
+	}
+}
+
+func TestReconcileDeletionGracePeriod(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	appSpec := v1alpha1.ApplicationSpec{
+		Project:     "default",
+		Source:      &v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo", Path: "app"},
+		Destination: v1alpha1.ApplicationDestination{Server: "https://kubernetes.default.svc", Namespace: "default"},
+	}
+	appSet := &v1alpha1.ApplicationSet{
+		Name:      "example",
+		Namespace: "argocd",
+		Spec: v1alpha1.ApplicationSetSpec{
+			Template: v1alpha1.ApplicationSetTemplate{
+				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "{{name}}"},
+				Spec:                       appSpec,
+			},
+			Generators: []v1alpha1.ApplicationSetGenerator{{List: &v1alpha1.ListGenerator{
+				Elements: []apiextensionsv1.JSON{{Raw: []byte(`{"name":"reappeared"}`)}, {Raw: []byte(`{"name":"failing"}`)}},
+			}}},
+		},
+	}
+	appSet.Annotations = map[string]string{deletionGracePeriodAnnotation: "2m"}
+	project := &v1alpha1.AppProject{
+		Name:      "default",
+		Namespace: appSet.Namespace,
+		Spec: v1alpha1.AppProjectSpec{
+			SourceRepos:  []string{"*"},
+			Destinations: []v1alpha1.ApplicationDestination{{Server: appSpec.Destination.Server, Namespace: "*"}},
+		},
+	}
+	oldPending := time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano)
+	makePendingApp := func(name string) *v1alpha1.Application {
+		app := &v1alpha1.Application{Name: name, Namespace: appSet.Namespace, Spec: appSpec}
+		app.Annotations = map[string]string{deletionPendingSinceAnnotation: oldPending}
+		require.NoError(t, controllerutil.SetControllerReference(appSet, app, scheme))
+		return app
+	}
+	reappeared := makePendingApp("reappeared")
+	omitted := makePendingApp("omitted")
+	createErr := errors.New("unrelated Application creation failed")
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(appSet, project, reappeared, omitted).
+		WithStatusSubresource(appSet).
+		WithIndex(&v1alpha1.Application{}, ".metadata.controller", appControllerIndexer).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, client crtclient.WithWatch, obj crtclient.Object, opts ...crtclient.CreateOption) error {
+				if obj.GetName() == "failing" {
+					return createErr
+				}
+				return client.Create(ctx, obj, opts...)
+			},
+		}).Build()
+	kubeclientset := getDefaultTestClientSet()
+	clusterInformer, err := settings.NewClusterInformer(kubeclientset, appSet.Namespace)
+	require.NoError(t, err)
+	t.Cleanup(startAndSyncInformer(t, clusterInformer))
+	newReconciler := func() ApplicationSetReconciler {
+		return ApplicationSetReconciler{
+			Client:          fakeClient,
+			Scheme:          scheme,
+			Renderer:        &utils.Render{},
+			Recorder:        record.NewFakeRecorder(10),
+			Generators:      map[string]generators.Generator{"List": generators.NewListGenerator()},
+			ArgoDB:          db.NewDB(appSet.Namespace, settings.NewSettingsManager(t.Context(), kubeclientset, appSet.Namespace), kubeclientset),
+			ArgoCDNamespace: appSet.Namespace,
+			KubeClientset:   kubeclientset,
+			Policy:          v1alpha1.ApplicationsSyncPolicySync,
+			Metrics:         appsetmetrics.NewFakeAppsetMetrics(),
+			ClusterInformer: clusterInformer,
+		}
+	}
+	req := ctrl.Request{NamespacedName: crtclient.ObjectKeyFromObject(appSet)}
+	r := newReconciler()
+	_, err = r.Reconcile(t.Context(), req)
+	require.ErrorIs(t, err, createErr)
+	require.NoError(t, fakeClient.Get(t.Context(), crtclient.ObjectKeyFromObject(reappeared), reappeared))
+	require.NotContains(t, reappeared.Annotations, deletionPendingSinceAnnotation)
+	require.NoError(t, fakeClient.Get(t.Context(), crtclient.ObjectKeyFromObject(omitted), omitted))
+	require.Equal(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
+
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	appSet.Spec.Generators[0].List.Elements = []apiextensionsv1.JSON{{Raw: []byte(`{"name":true}`)}}
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	result, err := r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, ReconcileRequeueOnValidationError, result.RequeueAfter)
+	require.NoError(t, fakeClient.Get(t.Context(), crtclient.ObjectKeyFromObject(omitted), omitted))
+	require.Equal(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
+
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	appSet.Spec.Generators[0].List.Elements = nil
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	r = newReconciler()
+	recoveredAt := time.Now()
+	result, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Minute, result.RequeueAfter)
+	for _, app := range []*v1alpha1.Application{reappeared, omitted} {
+		require.NoError(t, fakeClient.Get(t.Context(), crtclient.ObjectKeyFromObject(app), app))
+		pendingSince, err := time.Parse(time.RFC3339Nano, app.Annotations[deletionPendingSinceAnnotation])
+		require.NoError(t, err)
+		require.False(t, pendingSince.Before(recoveredAt))
 	}
 }
 
