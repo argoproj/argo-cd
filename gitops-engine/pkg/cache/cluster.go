@@ -222,7 +222,7 @@ func NewClusterCache(config *rest.Config, opts ...UpdateSettingsFunc) *clusterCa
 	}
 	cache := &clusterCache{
 		store:  s,
-		engine: &legacyEngine{c: s},
+		engine: &watchEngine{c: s},
 	}
 	for i := range opts {
 		opts[i](cache)

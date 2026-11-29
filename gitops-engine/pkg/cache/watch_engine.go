@@ -24,10 +24,10 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 )
 
-// legacyEngine loads each (GroupKind, namespace) with a paged list, then keeps
+// watchEngine loads each (GroupKind, namespace) with a paged list, then keeps
 // it current from a retrying watch goroutine. It reaches shared state only
 // through its *store.
-type legacyEngine struct {
+type watchEngine struct {
 	c *store
 
 	// eventMetaCh carries watch events to processEvents when
@@ -38,7 +38,7 @@ type legacyEngine struct {
 
 // ensureSynced holds c.lock, then syncStatus.lock, for the whole of sync, so
 // store state doesn't change during it.
-func (e *legacyEngine) ensureSynced() error {
+func (e *watchEngine) ensureSynced() error {
 	c := e.c
 	syncStatus := &c.syncStatus
 
@@ -72,7 +72,7 @@ func (e *legacyEngine) ensureSynced() error {
 // changes.
 //
 // It's called with c.lock held.
-func (e *legacyEngine) sync() (err error) {
+func (e *watchEngine) sync() (err error) {
 	c := e.c
 	c.log.Info("Start syncing cluster")
 	// Schemas may have changed while the CRD and APIService watches were down.
@@ -209,7 +209,7 @@ func (e *legacyEngine) sync() (err error) {
 
 // startMissingWatches lists supported cluster resources and starts watching for changes unless watch is already running.
 // Caller must hold c.lock.
-func (e *legacyEngine) startMissingWatches() error {
+func (e *watchEngine) startMissingWatches() error {
 	c := e.c
 	// apisMeta is nil between Invalidate and the next sync, and a CRD or
 	// APIService event from a watch started before Invalidate can still get here.
@@ -270,7 +270,7 @@ func (e *legacyEngine) startMissingWatches() error {
 
 // stopWatching stops the watch for gk in namespace ns and purges that
 // namespace's resources. It isn't on syncEngine; see the note there.
-func (e *legacyEngine) stopWatching(gk schema.GroupKind, ns string) {
+func (e *watchEngine) stopWatching(gk schema.GroupKind, ns string) {
 	c := e.c
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -288,7 +288,7 @@ func (e *legacyEngine) stopWatching(gk schema.GroupKind, ns string) {
 
 // onInvalidate cancels every watch and retires the batched-event channel.
 // Invalidate calls it under c.lock, before applying its opts.
-func (e *legacyEngine) onInvalidate() {
+func (e *watchEngine) onInvalidate() {
 	for i := range e.c.apisMeta {
 		e.c.apisMeta[i].watchCancel()
 	}
@@ -299,7 +299,7 @@ func (e *legacyEngine) onInvalidate() {
 
 // invalidateEventMeta closes the eventMeta channel if it is open. Caller must
 // hold c.lock.
-func (e *legacyEngine) invalidateEventMeta() {
+func (e *watchEngine) invalidateEventMeta() {
 	if e.eventMetaCh != nil {
 		close(e.eventMetaCh)
 		e.eventMetaCh = nil
@@ -307,7 +307,7 @@ func (e *legacyEngine) invalidateEventMeta() {
 }
 
 // loadInitialState loads the state of all the resources retrieved by the given resource client.
-func (e *legacyEngine) loadInitialState(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, lock bool) (string, error) {
+func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, lock bool) (string, error) {
 	c := e.c
 	var items []*Resource
 	resourceVersion, err := c.listResources(ctx, resClient, func(listPager *pager.ListPager) error {
@@ -338,7 +338,7 @@ func (e *legacyEngine) loadInitialState(ctx context.Context, api kube.APIResourc
 }
 
 // watchEvents runs without c.lock, so callers pass the host: Invalidate may replace c.config.
-func (e *legacyEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, resourceVersion string, host string) {
+func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, resourceVersion string, host string) {
 	c := e.c
 	kube.RetryUntilSucceed(ctx, watchResourcesRetryTimeout, fmt.Sprintf("watch %s on %s", api.GroupKind, host), c.log, func() (err error) {
 		defer func() {
@@ -417,7 +417,7 @@ func (e *legacyEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo
 	})
 }
 
-func (e *legacyEngine) recordEvent(event watch.EventType, un *unstructured.Unstructured) {
+func (e *watchEngine) recordEvent(event watch.EventType, un *unstructured.Unstructured) {
 	c := e.c
 	for _, h := range c.getEventHandlers() {
 		h(event, un)
@@ -436,7 +436,7 @@ func (e *legacyEngine) recordEvent(event watch.EventType, un *unstructured.Unstr
 	}
 }
 
-func (e *legacyEngine) processEvents() {
+func (e *watchEngine) processEvents() {
 	c := e.c
 	log := c.log.WithValues("functionName", "processItems")
 	log.V(1).Info("Start processing events")
@@ -467,7 +467,7 @@ func (e *legacyEngine) processEvents() {
 	}
 }
 
-func (e *legacyEngine) processEventsBatch(eventMetas []eventMeta) {
+func (e *watchEngine) processEventsBatch(eventMetas []eventMeta) {
 	c := e.c
 	log := c.log.WithValues("functionName", "processEventsBatch")
 	start := time.Now()
@@ -504,11 +504,11 @@ func (e *legacyEngine) processEventsBatch(eventMetas []eventMeta) {
 	log.V(1).Info("Processed events (ms)", "count", len(eventMetas), "duration", time.Since(start).Milliseconds())
 }
 
-func (e *legacyEngine) processEvent(key kube.ResourceKey, evMeta eventMeta) {
+func (e *watchEngine) processEvent(key kube.ResourceKey, evMeta eventMeta) {
 	e.processEventWithResource(key, evMeta, nil)
 }
 
-func (e *legacyEngine) processEventWithResource(key kube.ResourceKey, evMeta eventMeta, resource *Resource) {
+func (e *watchEngine) processEventWithResource(key kube.ResourceKey, evMeta eventMeta, resource *Resource) {
 	c := e.c
 	existingNode, exists := c.resources[key]
 	if evMeta.event == watch.Deleted {
