@@ -389,8 +389,10 @@ spec:
 
 A later successful reconciliation must still omit the Application after the
 grace period before the controller deletes it. A successful result that includes
-the Application clears the pending deletion. The controller records the time of
-the first omission on the Application, logs the deferral, and emits a
+the Application clears the pending deletion. A generator error interrupts the
+grace period. If the Application is still omitted after the generator recovers,
+the controller starts a full new grace period. The controller records the time
+of the first omission on the Application, logs the deferral, and emits a
 `DeletionDeferred` event.
 
 An unset annotation or a zero duration preserves immediate deletion. The grace
