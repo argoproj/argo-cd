@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -401,6 +402,59 @@ func TestSimpleListGenerator(t *testing.T) {
 		// Delete the ApplicationSet, and verify it deletes the Applications
 		When().
 		Delete(metav1.DeletePropagationForeground).Then().Expect(ApplicationsDoNotExist([]v1alpha1.Application{*expectedAppNewMetadata}))
+}
+
+func TestApplicationSetDeletionGracePeriod(t *testing.T) {
+	const gracePeriod = 20 * time.Second
+	const pendingSince = "argocd.argoproj.io/applicationset-deletion-pending-since"
+	appSpec := v1alpha1.ApplicationSpec{
+		Project: "default",
+		Source: &v1alpha1.ApplicationSource{
+			RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+			TargetRevision: "HEAD",
+			Path:           "guestbook",
+		},
+		Destination: v1alpha1.ApplicationDestination{
+			Server:    "https://kubernetes.default.svc",
+			Namespace: "guestbook",
+		},
+	}
+	app := v1alpha1.Application{
+		Kind:       application.ApplicationKind,
+		APIVersion: "argoproj.io/v1alpha1",
+		Name:       "grace-omitted",
+		Namespace:  fixture.TestNamespace(),
+		Finalizers: []string{v1alpha1.ResourcesFinalizerName},
+		Spec:       appSpec,
+	}
+	ctx := Given(t)
+	apps := utils.GetE2EFixtureK8sClient(t).AppClientset.ArgoprojV1alpha1().Applications(app.Namespace)
+	ctx.When().Create(v1alpha1.ApplicationSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{"argocd.argoproj.io/applicationset-deletion-grace-period": gracePeriod.String()},
+		},
+		Spec: v1alpha1.ApplicationSetSpec{
+			Template: v1alpha1.ApplicationSetTemplate{
+				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "{{name}}"},
+				Spec:                       appSpec,
+			},
+			Generators: []v1alpha1.ApplicationSetGenerator{{List: &v1alpha1.ListGenerator{
+				Elements: []apiextensionsv1.JSON{
+					{Raw: []byte(`{"name":"grace-kept"}`)},
+					{Raw: []byte(`{"name":"grace-omitted"}`)},
+				},
+			}}},
+		},
+	}).Then().Expect(ApplicationsExist([]v1alpha1.Application{app})).
+		When().Update(func(appSet *v1alpha1.ApplicationSet) {
+		list := appSet.Spec.Generators[0].List
+		list.Elements = list.Elements[:1]
+	}).Then().And(func() {
+		require.Eventually(t, func() bool {
+			child, err := apps.Get(t.Context(), app.Name, metav1.GetOptions{})
+			return err == nil && child.DeletionTimestamp == nil && child.Annotations[pendingSince] != ""
+		}, 30*time.Second, 200*time.Millisecond, "omitted Application should be pending deletion")
+	}).ExpectWithDuration(ApplicationsDoNotExist([]v1alpha1.Application{app}), gracePeriod+30*time.Second)
 }
 
 func TestSimpleListGeneratorGoTemplate(t *testing.T) {
