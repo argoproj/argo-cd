@@ -23,6 +23,7 @@ import (
 	"regexp"
 	go_runtime "runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	gosync "sync"
 	"sync/atomic"
@@ -533,7 +534,7 @@ func startListener(host string, port int) (net.Listener, error) {
 	var realErr error
 	lc := net.ListenConfig{}
 	_ = wait.ExponentialBackoff(backoff, func() (bool, error) {
-		conn, realErr = lc.Listen(context.Background(), "tcp", fmt.Sprintf("%s:%d", host, port))
+		conn, realErr = lc.Listen(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 		if realErr != nil {
 			return false, nil
 		}

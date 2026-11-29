@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -119,6 +120,11 @@ func NewCommand() *cobra.Command {
 		Long:              "The API server is a gRPC/REST server which exposes the API consumed by the Web UI, CLI, and CI/CD systems.  This command runs API server in the foreground.  It can be configured by following options.",
 		DisableAutoGenTag: true,
 		Run: func(c *cobra.Command, _ []string) {
+			if !c.Flags().Changed("metrics-address") {
+				if _, configured := os.LookupEnv("ARGOCD_SERVER_METRICS_LISTEN_ADDRESS"); !configured {
+					metricsHost = listenHost
+				}
+			}
 			ctx := c.Context()
 
 			vers := common.GetVersion()
