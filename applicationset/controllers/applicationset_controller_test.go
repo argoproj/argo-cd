@@ -1402,7 +1402,7 @@ func TestDeleteInCluster_ContextCancellation(t *testing.T) {
 		require.NoError(t, fakeClient.Get(t.Context(), key, app))
 		require.Contains(t, app.Annotations, deletionPendingSinceAnnotation)
 
-		require.NoError(t, r.clearPendingApplicationDeletions(t.Context(), *appSet, []v1alpha1.Application{*app}, []v1alpha1.Application{*app}))
+		require.NoError(t, r.clearPendingApplicationDeletions(t.Context(), []v1alpha1.Application{*app}, []v1alpha1.Application{*app}, false))
 		require.NoError(t, fakeClient.Get(t.Context(), key, app))
 		require.NotContains(t, app.Annotations, deletionPendingSinceAnnotation)
 
@@ -2203,6 +2203,8 @@ func TestReconcileDeletionGracePeriod(t *testing.T) {
 	reappeared := makePendingApp("reappeared")
 	omitted := makePendingApp("omitted")
 	createErr := errors.New("unrelated Application creation failed")
+	statusErr := errors.New("unable to persist the generator error")
+	var failGeneratorErrorStatus bool
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(appSet, project, reappeared, omitted).
 		WithStatusSubresource(appSet).
@@ -2213,6 +2215,12 @@ func TestReconcileDeletionGracePeriod(t *testing.T) {
 					return createErr
 				}
 				return client.Create(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, client crtclient.Client, subResource string, obj crtclient.Object, opts ...crtclient.SubResourceUpdateOption) error {
+				if subResource == "status" && failGeneratorErrorStatus {
+					return statusErr
+				}
+				return client.SubResource(subResource).Update(ctx, obj, opts...)
 			},
 		}).Build()
 	kubeclientset := getDefaultTestClientSet()
@@ -2252,6 +2260,7 @@ func TestReconcileDeletionGracePeriod(t *testing.T) {
 	require.NoError(t, fakeClient.Get(t.Context(), crtclient.ObjectKeyFromObject(omitted), omitted))
 	require.Equal(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
 
+	// Recover once so the persisted ParametersGenerated condition is True again.
 	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
 	appSet.Spec.Generators[0].List.Elements = nil
 	require.NoError(t, fakeClient.Update(t.Context(), appSet))
@@ -2266,6 +2275,83 @@ func TestReconcileDeletionGracePeriod(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, pendingSince.Before(recoveredAt))
 	}
+
+	// An uninterrupted omission keeps its timestamp even with a new reconciler.
+	omittedKey := crtclient.ObjectKeyFromObject(omitted)
+	pendingSince := omitted.Annotations[deletionPendingSinceAnnotation]
+	r = newReconciler()
+	_, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(t.Context(), omittedKey, omitted))
+	require.Equal(t, pendingSince, omitted.Annotations[deletionPendingSinceAnnotation])
+
+	// Put the Application past its old deadline before the generator fails.
+	omitted.Annotations[deletionPendingSinceAnnotation] = oldPending
+	require.NoError(t, fakeClient.Update(t.Context(), omitted))
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	appSet.Spec.Generators[0].List.Elements = []apiextensionsv1.JSON{{Raw: []byte(`{"name":true}`)}}
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	failGeneratorErrorStatus = true
+	_, err = r.Reconcile(t.Context(), req)
+	require.ErrorIs(t, err, statusErr)
+	failGeneratorErrorStatus = false
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	var parametersGenerated v1alpha1.ApplicationSetConditionStatus
+	for _, condition := range appSet.Status.Conditions {
+		if condition.Type == v1alpha1.ApplicationSetConditionParametersGenerated {
+			parametersGenerated = condition.Status
+		}
+	}
+	require.Equal(t, v1alpha1.ApplicationSetConditionStatusTrue, parametersGenerated)
+	appSet.Spec.Generators[0].List.Elements = nil
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	r = newReconciler()
+	result, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Minute, result.RequeueAfter)
+	require.NoError(t, fakeClient.Get(t.Context(), omittedKey, omitted))
+	require.NotEqual(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
+
+	// A reappearance cancels the old deadline even when deletion is disabled.
+	omitted.Annotations[deletionPendingSinceAnnotation] = oldPending
+	require.NoError(t, fakeClient.Update(t.Context(), omitted))
+	reappearedKey := crtclient.ObjectKeyFromObject(reappeared)
+	require.NoError(t, fakeClient.Get(t.Context(), reappearedKey, reappeared))
+	reappeared.Annotations[deletionPendingSinceAnnotation] = oldPending
+	require.NoError(t, fakeClient.Update(t.Context(), reappeared))
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	appSet.Spec.Generators[0].List.Elements = []apiextensionsv1.JSON{{Raw: []byte(`{"name":"omitted"}`)}}
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	r.Policy = v1alpha1.ApplicationsSyncPolicyCreateUpdate
+	_, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(t.Context(), omittedKey, omitted))
+	require.NotContains(t, omitted.Annotations, deletionPendingSinceAnnotation)
+	require.NoError(t, fakeClient.Get(t.Context(), reappearedKey, reappeared))
+	require.Equal(t, oldPending, reappeared.Annotations[deletionPendingSinceAnnotation])
+
+	// A create-only reconcile leaves the child's annotations alone. Once sync
+	// resumes, an omitted child gets a full grace period.
+	if omitted.Annotations == nil {
+		omitted.Annotations = map[string]string{}
+	}
+	omitted.Annotations[deletionPendingSinceAnnotation] = oldPending
+	require.NoError(t, fakeClient.Update(t.Context(), omitted))
+	r.Policy = v1alpha1.ApplicationsSyncPolicyCreateOnly
+	_, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(t.Context(), omittedKey, omitted))
+	require.Equal(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
+
+	require.NoError(t, fakeClient.Get(t.Context(), req.NamespacedName, appSet))
+	appSet.Spec.Generators[0].List.Elements = nil
+	require.NoError(t, fakeClient.Update(t.Context(), appSet))
+	r = newReconciler()
+	result, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Minute, result.RequeueAfter)
+	require.NoError(t, fakeClient.Get(t.Context(), omittedKey, omitted))
+	require.NotEqual(t, oldPending, omitted.Annotations[deletionPendingSinceAnnotation])
 }
 
 func TestGetMinRequeueAfter(t *testing.T) {

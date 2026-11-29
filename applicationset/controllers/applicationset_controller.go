@@ -78,6 +78,8 @@ const (
 	specChangedMsg                    = "Application has pending changes (spec differs), setting status to Waiting"
 )
 
+const deletionGraceGenerationPending argov1alpha1.ApplicationSetConditionType = "DeletionGraceGenerationPending"
+
 var defaultPreservedFinalizers = []string{
 	argov1alpha1.PreDeleteFinalizerName,
 	argov1alpha1.PostDeleteFinalizerName,
@@ -200,6 +202,26 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
+	policy := utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride)
+	var generationPending, generationFailed bool
+	for _, condition := range applicationSetInfo.Status.Conditions {
+		switch condition.Type {
+		case deletionGraceGenerationPending:
+			generationPending = condition.Status == argov1alpha1.ApplicationSetConditionStatusTrue
+		case argov1alpha1.ApplicationSetConditionParametersGenerated:
+			generationFailed = condition.Status == argov1alpha1.ApplicationSetConditionStatusFalse
+		}
+	}
+	gracePeriod, _ := time.ParseDuration(applicationSetInfo.Annotations[deletionGracePeriodAnnotation])
+	trackGeneration := gracePeriod > 0 || generationPending
+	if trackGeneration {
+		// Persist the attempt before invoking the generator so a failed status
+		// write or a controller restart cannot hide an interruption.
+		if err := r.setDeletionGraceGenerationPending(ctx, &applicationSetInfo, true); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Log a warning if there are unrecognized generators
 	_ = utils.CheckInvalidGenerators(&applicationSetInfo)
 	// desiredApplications is the main list of all expected Applications from all generators in this appset.
@@ -232,13 +254,20 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, fmt.Errorf("failed to get current applications for application set: %w", err)
 	}
 
-	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowDelete() {
+	if policy.AllowDelete() || policy.AllowUpdate() {
 		// Record reappearances and reset interrupted grace periods before any other
 		// operation can fail or overwrite the persisted generator status.
-		if err := r.clearPendingApplicationDeletions(ctx, applicationSetInfo, generatedApplications, currentApplications); err != nil {
+		if err := r.clearPendingApplicationDeletions(ctx, generatedApplications, currentApplications, generationPending || generationFailed); err != nil {
 			return ctrl.Result{}, err
 		}
+		if trackGeneration {
+			if err := r.setDeletionGraceGenerationPending(ctx, &applicationSetInfo, false); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
+	// Under create-only the condition stays pending so old child timestamps are
+	// reset when the controller is allowed to update their annotations again.
 
 	validateErrors, err := r.validateGeneratedApplications(ctx, generatedApplications, applicationSetInfo)
 	if err != nil {
@@ -365,7 +394,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return validApps[i].Name < validApps[j].Name
 	})
 
-	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowUpdate() {
+	if policy.AllowUpdate() {
 		err = r.createOrUpdateInCluster(ctx, logCtx, applicationSetInfo, validApps)
 		if err != nil {
 			_ = r.setApplicationSetStatusCondition(
@@ -402,7 +431,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	var deletionRequeueAfter time.Duration
-	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowDelete() {
+	if policy.AllowDelete() {
 		// Delete the generatedApplications instead of the validApps because we want to be able to delete applications in error/invalid state
 		deletionRequeueAfter, err = r.deleteInCluster(ctx, logCtx, applicationSetInfo, generatedApplications)
 		if err != nil {
@@ -1020,17 +1049,29 @@ func (r *ApplicationSetReconciler) deleteInCluster(ctx context.Context, logCtx *
 	return requeueAfter, firstAppError(appErrors)
 }
 
-func (r *ApplicationSetReconciler) clearPendingApplicationDeletions(ctx context.Context, appSet argov1alpha1.ApplicationSet, desiredApplications, currentApplications []argov1alpha1.Application) error {
-	// A generator failure interrupts every pending omission. The condition is
-	// persisted on the ApplicationSet, including across controller restarts.
-	generationFailed := false
-	for _, condition := range appSet.Status.Conditions {
-		if condition.Type == argov1alpha1.ApplicationSetConditionParametersGenerated && condition.Status == argov1alpha1.ApplicationSetConditionStatusFalse {
-			generationFailed = true
-			break
-		}
+func (r *ApplicationSetReconciler) setDeletionGraceGenerationPending(ctx context.Context, appSet *argov1alpha1.ApplicationSet, pending bool) error {
+	before := appSet.DeepCopy()
+	evaluatedTypes := map[argov1alpha1.ApplicationSetConditionType]bool{deletionGraceGenerationPending: true}
+	var conditions []argov1alpha1.ApplicationSetCondition
+	if pending {
+		conditions = append(conditions, argov1alpha1.ApplicationSetCondition{
+			Type:    deletionGraceGenerationPending,
+			Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
+			Reason:  "GeneratorAttemptStarted",
+			Message: "Waiting for successful generation and deletion marker cleanup",
+		})
+	} else {
+		evaluatedTypes[argov1alpha1.ApplicationSetConditionParametersGenerated] = true
+		conditions = append(conditions, getParametersGeneratedCondition(true, ""))
 	}
+	appSet.Status.SetConditions(conditions, evaluatedTypes)
+	if err := r.Status().Patch(ctx, appSet, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("persist ApplicationSet generation attempt status: %w", err)
+	}
+	return nil
+}
 
+func (r *ApplicationSetReconciler) clearPendingApplicationDeletions(ctx context.Context, desiredApplications, currentApplications []argov1alpha1.Application, generationInterrupted bool) error {
 	desired := make(map[string]bool, len(desiredApplications))
 	for _, app := range desiredApplications {
 		desired[app.Name] = true
@@ -1039,7 +1080,7 @@ func (r *ApplicationSetReconciler) clearPendingApplicationDeletions(ctx context.
 	for i := range currentApplications {
 		app := &currentApplications[i]
 		_, pending := app.Annotations[deletionPendingSinceAnnotation]
-		if !pending || app.DeletionTimestamp != nil || (!generationFailed && !desired[app.Name]) {
+		if !pending || app.DeletionTimestamp != nil || (!generationInterrupted && !desired[app.Name]) {
 			continue
 		}
 		before := app.DeepCopy()
