@@ -2419,7 +2419,7 @@ spec:
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			cluster.handleCRDEvent(legacyEngineOf(cluster), event, crd)
+			cluster.handleCRDEvent(watchEngineOf(cluster), event, crd)
 		}()
 		select {
 		case <-done:
@@ -2456,7 +2456,7 @@ func TestReconcileAPIServiceWatches_LockContract(t *testing.T) {
 	go func() {
 		defer close(done)
 		// waitForGroup=false reconciles once, without the backoff.
-		cluster.reconcileAPIServiceWatches(legacyEngineOf(cluster), "example.com", false)
+		cluster.reconcileAPIServiceWatches(watchEngineOf(cluster), "example.com", false)
 	}()
 	select {
 	case <-done:
@@ -2490,9 +2490,9 @@ spec:
   versions:
   - name: v1`)
 	for _, event := range []watch.EventType{watch.Added, watch.Modified, watch.Deleted} {
-		cluster.handleCRDEvent(legacyEngineOf(cluster), event, crd)
+		cluster.handleCRDEvent(watchEngineOf(cluster), event, crd)
 	}
-	cluster.reconcileAPIServiceWatches(legacyEngineOf(cluster), "example.com", false)
+	cluster.reconcileAPIServiceWatches(watchEngineOf(cluster), "example.com", false)
 	assert.Empty(t, configs, "sync and API events must not create schema resolvers")
 
 	require.NotNil(t, cluster.NewOpenAPISchemaResolver())

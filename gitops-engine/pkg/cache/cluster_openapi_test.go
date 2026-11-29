@@ -57,7 +57,7 @@ spec:
   names: {kind: Example, plural: examples, singular: example}
   versions:
   - name: v1`)
-	cluster.handleCRDEvent(legacyEngineOf(cluster), watch.Modified, crd)
+	cluster.handleCRDEvent(watchEngineOf(cluster), watch.Modified, crd)
 	assert.Equal(t, int32(2), resolve())
 	assert.Equal(t, int32(2), resolve())
 
