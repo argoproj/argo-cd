@@ -97,3 +97,23 @@ func TestNewCommand_OTLPHeadersFlagUsesEnv(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"traceparent": "abc123"}, got)
 }
+
+func TestNewCommand_MetricsAddressEnvVar(t *testing.T) {
+	t.Setenv("ARGOCD_REPO_SERVER_LISTEN_METRICS_ADDRESS", "127.0.0.1")
+
+	cmd := NewCommand()
+
+	flag := cmd.Flags().Lookup("metrics-address")
+	require.NotNil(t, flag)
+	assert.Equal(t, "127.0.0.1", flag.DefValue)
+}
+
+func TestNewCommand_MetricsAddressLegacyEnvVar(t *testing.T) {
+	t.Setenv("ARGOCD_REPO_SERVER_METRICS_LISTEN_ADDRESS", "127.0.0.2")
+
+	cmd := NewCommand()
+
+	flag := cmd.Flags().Lookup("metrics-address")
+	require.NotNil(t, flag)
+	assert.Equal(t, "127.0.0.2", flag.DefValue)
+}
