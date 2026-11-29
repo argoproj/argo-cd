@@ -355,3 +355,44 @@ argocd appset create --dry-run ./appset.yaml -o json | jq -r '.status.resources[
 
 The dry-run will populate the returned ApplicationSet's status with the Applications which would be managed with the 
 given config. You can compare to the existing Applications to see what would change.
+
+## Allow a grace period before deleting omitted Applications
+
+Use `argocd.argoproj.io/applicationset-deletion-grace-period` on an ApplicationSet to
+protect generated Applications from a temporarily incomplete generator result:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: example
+  annotations:
+    argocd.argoproj.io/applicationset-deletion-grace-period: "2m"
+spec:
+  generators:
+    - list:
+        elements:
+          - name: guestbook
+  template:
+    metadata:
+      name: '{{name}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/argoproj/argocd-example-apps.git
+        targetRevision: HEAD
+        path: guestbook
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: default
+```
+
+A later successful reconciliation must still omit the Application after the
+grace period before the controller deletes it. A successful result that includes
+the Application clears the pending deletion. The controller records the time of
+the first omission on the Application, logs the deferral, and emits a
+`DeletionDeferred` event.
+
+An unset annotation or a zero duration preserves immediate deletion. The grace
+period applies only when the effective policy allows generator-driven deletion.
+Deleting an Application or ApplicationSet directly is unaffected.
