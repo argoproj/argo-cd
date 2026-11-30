@@ -242,7 +242,7 @@ func parseGPGVerifyStatus(status string) (signingKeyID, primaryKeyID string, err
 		"REVKEYSIG": "signed with revoked key",
 		"ERRSIG":    "signed with key not in keyring",
 	}
-	var code, keyID string
+	var code, keyID, errSigRC string
 	var trusted, noData bool
 	for line := range strings.SplitSeq(status, "\n") {
 		fields := strings.Fields(strings.TrimPrefix(line, "[GNUPG:] "))
@@ -260,6 +260,9 @@ func parseGPGVerifyStatus(status string) (signingKeyID, primaryKeyID string, err
 			if id, err := KeyID(keyID); err == nil {
 				keyID = id
 			}
+			if code == "ERRSIG" && len(fields) >= 7 {
+				errSigRC = fields[6]
+			}
 		case fields[0] == "NODATA":
 			noData = true
 		case fields[0] == "TRUST_FULLY" || fields[0] == "TRUST_ULTIMATE":
@@ -276,6 +279,10 @@ func parseGPGVerifyStatus(status string) (signingKeyID, primaryKeyID string, err
 		return "", "", errors.New("not a PGP signed message")
 	case code == "":
 		return "", "", fmt.Errorf("%w: no signature status in %q", errNoVerdict, status)
+	case code == "ERRSIG" && errSigRC == "4":
+		return "", "", fmt.Errorf("signed with an algorithm gpg does not support (key_id=%s)", keyID)
+	case code == "ERRSIG" && errSigRC != "9":
+		return "", "", fmt.Errorf("gpg could not check the signature, reason code %q (key_id=%s)", errSigRC, keyID)
 	case code != "GOODSIG":
 		return "", "", fmt.Errorf("%s (key_id=%s)", failures[code], keyID)
 	case !trusted:

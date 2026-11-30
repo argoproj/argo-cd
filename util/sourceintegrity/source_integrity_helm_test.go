@@ -320,6 +320,14 @@ func TestParseGPGVerifyStatus(t *testing.T) {
 		status:  "[GNUPG:] ERRSIG D56C4FCA57A46444 1 10 00 1763632400 9 EA459B49595CBE3FD1FBA303D56C4FCA57A46444\n[GNUPG:] NO_PUBKEY D56C4FCA57A46444\n",
 		wantErr: "signed with key not in keyring (key_id=D56C4FCA57A46444)",
 	}, {
+		name:    "unsupported algorithm",
+		status:  "[GNUPG:] ERRSIG D56C4FCA57A46444 99 10 00 1763632400 4\n",
+		wantErr: "signed with an algorithm gpg does not support (key_id=D56C4FCA57A46444)",
+	}, {
+		name:    "signature not checked for another reason",
+		status:  "[GNUPG:] ERRSIG D56C4FCA57A46444 1 10 00 1763632400 1\n",
+		wantErr: `gpg could not check the signature, reason code "1" (key_id=D56C4FCA57A46444)`,
+	}, {
 		name:    "expired key",
 		status:  "[GNUPG:] EXPKEYSIG D56C4FCA57A46444 Signer\n",
 		wantErr: "signed with expired key (key_id=D56C4FCA57A46444)",
