@@ -192,6 +192,7 @@ export const ResourcesToolbar: React.FC<ResourcesToolbarProps> = ({pref, ctx, he
             {pref.view !== ResourcesListViewKey.Summary && (
                 <Tooltip content='Toggle Health Status Bar'>
                     <button
+                        aria-label='Toggle health status bar'
                         className={`resources-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                         style={{border: 'none'}}
                         onClick={() => {

@@ -163,12 +163,12 @@ describe('ApplicationSetsToolbar health status bar toggle', () => {
     it.each(['list', 'tiles'])('is shown in the %s view', view => {
         renderToolbar(view);
         expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
-        expect(document.querySelector('.applications-list__accordion')).toBeInTheDocument();
+        expect(screen.getByLabelText('Toggle health status bar')).toBeInTheDocument();
     });
 
     it('is hidden in the summary view', () => {
         renderToolbar('summary');
         expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
-        expect(document.querySelector('.applications-list__accordion')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
     });
 });

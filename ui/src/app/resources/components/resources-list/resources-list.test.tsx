@@ -61,12 +61,12 @@ describe('ResourcesToolbar health status bar toggle', () => {
     it('is shown in the list view', () => {
         renderToolbar('list');
         expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
-        expect(document.querySelector('.resources-list__accordion')).toBeInTheDocument();
+        expect(screen.getByLabelText('Toggle health status bar')).toBeInTheDocument();
     });
 
     it('is hidden in the summary view', () => {
         renderToolbar('summary');
         expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
-        expect(document.querySelector('.resources-list__accordion')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
     });
 });

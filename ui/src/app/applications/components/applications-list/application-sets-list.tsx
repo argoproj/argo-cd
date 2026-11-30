@@ -181,6 +181,7 @@ export const ApplicationSetsToolbar = (props: {
             {props.pref.view !== AppsListViewKey.Summary && (
                 <Tooltip content='Toggle Health Status Bar'>
                     <button
+                        aria-label='Toggle health status bar'
                         className={`applications-list__accordion argo-button argo-button--base${props.healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                         style={{border: 'none'}}
                         onClick={() => {

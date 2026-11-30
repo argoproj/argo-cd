@@ -153,13 +153,13 @@ test('keeps the list scoped to the namespace in the URL across syncing an applic
 test.each(['list', 'tiles'])('shows the health status bar toggle in the %s view', async view => {
     renderAt(`/applications?view=${view}`);
     expect(await screen.findByLabelText('Toggle regex search')).toBeInTheDocument();
-    expect(document.querySelector('.applications-list__accordion')).toBeInTheDocument();
+    expect(screen.getByLabelText('Toggle health status bar')).toBeInTheDocument();
 });
 
 test('hides the health status bar toggle in the summary view', async () => {
     renderAt('/applications?view=summary');
     expect(await screen.findByLabelText('Toggle regex search')).toBeInTheDocument();
-    expect(document.querySelector('.applications-list__accordion')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
 });
 
 test('a failed cluster list is not an unhandled rejection outside the summary view', async () => {
