@@ -453,3 +453,35 @@ func Test_projGet_SourceIntegrity(t *testing.T) {
 		})
 	}
 }
+
+func Test_projRoleGet_OnlyRequestedRole(t *testing.T) {
+	proj := v1alpha1.AppProject{
+		ObjectMeta: metav1.ObjectMeta{Name: "user1"},
+		Spec: v1alpha1.AppProjectSpec{
+			Roles: []v1alpha1.ProjectRole{
+				{
+					Name:     "admin",
+					Policies: []string{"p, proj:user1:admin, applications, *, user1/*, allow"},
+					Groups:   []string{"team1"},
+				},
+				{
+					Name:     "pipeline",
+					Policies: []string{"p, proj:user1:pipeline, applications, sync, user1/*, allow"},
+					Groups:   []string{"user1-pipeline"},
+				},
+			},
+		},
+	}
+
+	projects := mockProjectClient(t)
+	mockProjectGet(projects, "user1", &proj, nil)
+
+	cmd := NewProjectRoleGetCommand(&argocdclient.ClientOptions{})
+	out, _, err := runCmd(t, cmd, "user1", "admin")
+	require.NoError(t, err)
+
+	assert.Contains(t, out, "proj:user1:admin")
+	assert.Contains(t, out, "  - team1")
+	assert.NotContains(t, out, "proj:user1:pipeline")
+	assert.NotContains(t, out, "user1-pipeline")
+}
