@@ -456,7 +456,7 @@ func Test_projGet_SourceIntegrity(t *testing.T) {
 
 func Test_projRoleGet_OnlyRequestedRole(t *testing.T) {
 	proj := v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{Name: "user1"},
+		Name: "user1",
 		Spec: v1alpha1.AppProjectSpec{
 			Roles: []v1alpha1.ProjectRole{
 				{
