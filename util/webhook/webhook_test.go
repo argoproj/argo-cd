@@ -1726,7 +1726,7 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 func Test_affectedRevisionInfo_bitbucket_uuid_only_skips_callback(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
-	pl := bitbucketCloudPushPayload(t, "https://bitbucket.org/test-owner/test-repo", "https://attacker.example/2.0/repositories/test-owner/test-repo", "test-owner/test-repo", "abcdef", "ghijkl")
+	pl := bitbucketCloudPushPayload(t, "https://bitbucket.org/test-owner/test-repo", "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo", "test-owner/test-repo", "abcdef", "ghijkl")
 
 	h := newMockHandler(nil, []string{}, int64(50)*1024*1024, &mocks.ArgoDB{}, &settings.ArgoCDSettings{WebhookBitbucketUUID: "abcd-efgh-ijkl-mnop"})
 	_, revision, _, touchedHead, changedFiles := h.affectedRevisionInfo(pl)
