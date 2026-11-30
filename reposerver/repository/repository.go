@@ -29,7 +29,6 @@ import (
 
 	"github.com/argoproj/argo-cd/v3/util/oci"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	textutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/text"
 	"github.com/argoproj/pkg/v2/sync"
@@ -649,10 +648,10 @@ func ociChartVersion(ctx context.Context, ociClient oci.Client, source *v1alpha1
 }
 
 // exactChartVersion returns tag as a chart version if it names exactly one, or "". helm push
-// writes "+" as "_" in tags, and a chart version may carry a "v" prefix.
+// writes "+" as "_" in tags. Matches the OCI client, which looks up "v1.0" or "1.0" as a tag.
 func exactChartVersion(tag string) string {
 	v := strings.ReplaceAll(tag, "_", "+")
-	if _, err := semver.StrictNewVersion(strings.TrimPrefix(v, "v")); err != nil {
+	if !versions.IsVersion(v) {
 		return ""
 	}
 	return v
