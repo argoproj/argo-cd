@@ -1,8 +1,13 @@
 package webhook
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -102,11 +107,14 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 			parsers = append(parsers, &gitlabParser{webhook: hook, events: opts.GitLabEvents})
 		}
 	}
-	if len(opts.BitbucketEvents) > 0 && authenticated("Bitbucket", set.GetWebhookBitbucketUUID() != "", &bitbucketParser{}) {
-		if hook, err := bitbucket.New(bitbucket.Options.UUID(set.GetWebhookBitbucketUUID())); err != nil {
+	if len(opts.BitbucketEvents) > 0 && set.GetWebhookBitbucketUUID() != "" {
+		log.Warn("webhook.bitbucket.uuid is deprecated and ignored; configure webhook.bitbucket.secret to authenticate Bitbucket Cloud webhooks")
+	}
+	if len(opts.BitbucketEvents) > 0 && authenticated("Bitbucket", set.GetWebhookBitbucketSecret() != "", &bitbucketParser{}) {
+		if hook, err := bitbucket.New(); err != nil {
 			log.Warnf("Unable to init the Bitbucket webhook: %v", err)
 		} else {
-			parsers = append(parsers, &bitbucketParser{webhook: hook, events: opts.BitbucketEvents})
+			parsers = append(parsers, &bitbucketParser{webhook: hook, events: opts.BitbucketEvents, secret: set.GetWebhookBitbucketSecret()})
 		}
 	}
 	if len(opts.BitbucketServerEvents) > 0 && authenticated("Bitbucket Server", set.GetWebhookBitbucketServerSecret() != "", &bitbucketServerParser{}) {
@@ -307,9 +315,15 @@ func (p *gitlabParser) Parse(r *http.Request) (any, error) {
 	return payload, err
 }
 
+var (
+	errBitbucketMissingSignature       = errors.New("missing X-Hub-Signature Header")
+	errBitbucketHMACVerificationFailed = errors.New("HMAC verification failed")
+)
+
 type bitbucketParser struct {
 	webhook *bitbucket.Webhook
 	events  []bitbucket.Event
+	secret  string
 }
 
 func (p *bitbucketParser) CanHandle(r *http.Request) bool {
@@ -317,11 +331,38 @@ func (p *bitbucketParser) CanHandle(r *http.Request) bool {
 }
 
 func (p *bitbucketParser) Parse(r *http.Request) (any, error) {
-	payload, err := p.webhook.Parse(r, p.events...)
-	if errors.Is(err, bitbucket.ErrUUIDVerificationFailed) {
-		log.WithField(common.SecurityField, common.SecurityHigh).Infof("BitBucket webhook UUID verification failed")
+	if err := p.verifySignature(r); err != nil {
+		log.WithField(common.SecurityField, common.SecurityHigh).Infof("BitBucket webhook HMAC verification failed")
+		return nil, err
 	}
-	return payload, err
+	return p.webhook.Parse(r, p.events...)
+}
+
+// verifySignature checks X-Hub-Signature when a secret is configured and restores r.Body for parsing.
+func (p *bitbucketParser) verifySignature(r *http.Request) error {
+	if p.secret == "" {
+		return nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return bitbucket.ErrParsingPayload
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	signature := r.Header.Get("X-Hub-Signature")
+	if signature == "" {
+		return errBitbucketMissingSignature
+	}
+	signature, ok := strings.CutPrefix(signature, "sha256=")
+	if !ok {
+		return errBitbucketHMACVerificationFailed
+	}
+	mac := hmac.New(sha256.New, []byte(p.secret))
+	_, _ = mac.Write(body)
+	if !hmac.Equal([]byte(signature), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+		return errBitbucketHMACVerificationFailed
+	}
+	return nil
 }
 
 type bitbucketServerParser struct {

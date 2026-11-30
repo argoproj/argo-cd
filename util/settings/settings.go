@@ -116,8 +116,10 @@ type ArgoCDSettings struct {
 	WebhookDockerHubSecret string `json:"webhookDockerHubSecret,omitempty"`
 	// WebhookGitLabSecret holds the shared secret for authenticating GitLab webhook events
 	WebhookGitLabSecret string `json:"webhookGitLabSecret,omitempty"`
-	// WebhookBitbucketUUID holds the UUID for authenticating Bitbucket webhook events
+	// WebhookBitbucketUUID is deprecated and ignored; only used to warn users to migrate to WebhookBitbucketSecret
 	WebhookBitbucketUUID string `json:"webhookBitbucketUUID,omitempty"`
+	// WebhookBitbucketSecret holds the shared secret for verifying Bitbucket Cloud webhook events
+	WebhookBitbucketSecret string `json:"webhookBitbucketSecret,omitempty"`
 	// WebhookBitbucketServerSecret holds the shared secret for authenticating BitbucketServer webhook events
 	WebhookBitbucketServerSecret string `json:"webhookBitbucketServerSecret,omitempty"`
 	// WebhookGogsSecret holds the shared secret for authenticating Gogs webhook events
@@ -475,6 +477,8 @@ const (
 	settingsWebhookGitLabSecretKey = "webhook.gitlab.secret"
 	// settingsWebhookBitbucketUUID is the key for Bitbucket webhook UUID
 	settingsWebhookBitbucketUUIDKey = "webhook.bitbucket.uuid"
+	// settingsWebhookBitbucketSecretKey is the key for Bitbucket Cloud webhook secret
+	settingsWebhookBitbucketSecretKey = "webhook.bitbucket.secret"
 	// settingsWebhookBitbucketServerSecret is the key for BitbucketServer webhook secret
 	settingsWebhookBitbucketServerSecretKey = "webhook.bitbucketserver.secret"
 	// settingsWebhookGogsSecret is the key for Gogs webhook secret
@@ -1943,6 +1947,7 @@ func (mgr *SettingsManager) updateSettingsFromSecret(settings *ArgoCDSettings, a
 	settings.WebhookDockerHubSecret = string(argoCDSecret.Data[settingsWebhookDockerHubSecretKey])
 	settings.WebhookGitLabSecret = string(argoCDSecret.Data[settingsWebhookGitLabSecretKey])
 	settings.WebhookBitbucketUUID = string(argoCDSecret.Data[settingsWebhookBitbucketUUIDKey])
+	settings.WebhookBitbucketSecret = string(argoCDSecret.Data[settingsWebhookBitbucketSecretKey])
 	settings.WebhookBitbucketServerSecret = string(argoCDSecret.Data[settingsWebhookBitbucketServerSecretKey])
 	settings.WebhookGogsSecret = string(argoCDSecret.Data[settingsWebhookGogsSecretKey])
 	settings.WebhookHarborSecret = string(argoCDSecret.Data[settingsWebhookHarborSecretKey])
@@ -2245,6 +2250,11 @@ func (a *ArgoCDSettings) GetWebhookGitLabSecret() string {
 // GetWebhookBitbucketUUID returns the resolved Bitbucket webhook UUID
 func (a *ArgoCDSettings) GetWebhookBitbucketUUID() string {
 	return ReplaceStringSecret(a.WebhookBitbucketUUID, a.Secrets)
+}
+
+// GetWebhookBitbucketSecret returns the resolved Bitbucket Cloud webhook secret
+func (a *ArgoCDSettings) GetWebhookBitbucketSecret() string {
+	return ReplaceStringSecret(a.WebhookBitbucketSecret, a.Secrets)
 }
 
 // GetWebhookBitbucketServerSecret returns the resolved Bitbucket Server webhook secret

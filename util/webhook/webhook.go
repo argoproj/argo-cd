@@ -59,6 +59,11 @@ const payloadQueueSize = 50000
 
 const bitbucketCloudAPIBaseURL = "https://api.bitbucket.org/2.0"
 
+var (
+	bitbucketSlugRegex = regexp.MustCompile(`^[\w.-]+$`)
+	alphanumericRegex  = regexp.MustCompile(`^[0-9A-Za-z]+$`)
+)
+
 const panicMsgServer = "panic while processing api-server webhook event"
 
 var (
@@ -208,9 +213,9 @@ func (a *ArgoCDWebhookHandler) affectedRevisionInfo(payloadIf any) (webURLs []st
 	// changed, so ask the provider API, but only for authenticated webhooks.
 	switch payload := payloadIf.(type) {
 	case bitbucket.RepoPushPayload:
-		// when WebhookBitbucketUUID is set in argocd-secret, then the payload must be signed and
-		// signature is validated before payload is parsed.
-		if a.settings.GetWebhookBitbucketUUID() != "" {
+		// Only call back when a Bitbucket webhook secret is configured, so the
+		// payload's HMAC signature was verified before it was parsed.
+		if a.settings.GetWebhookBitbucketSecret() != "" {
 			a.addBitbucketChanges(info, payload)
 		}
 	case bitbucketserver.RepositoryReferenceChangedPayload:
@@ -233,6 +238,19 @@ func (a *ArgoCDWebhookHandler) affectedRevisionInfo(payloadIf any) (webURLs []st
 // moved for a Bitbucket Cloud push, using the Bitbucket API. On any API error it
 // leaves info as parsed from the payload.
 func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload bitbucket.RepoPushPayload) {
+	owner, repoSlug, err := parseBitbucketCloudRepo(payload.Repository.Links.HTML.Href, payload.Repository.FullName)
+	if err != nil {
+		log.Warnf("skipping bitbucket diffstat callback: %v", err)
+		return
+	}
+	if err := validateBitbucketCloudAPIURL(payload.Repository.Links.Self.Href, payload.Repository.FullName); err != nil {
+		log.Warnf("skipping bitbucket diffstat callback: %v", err)
+		return
+	}
+	if !alphanumericRegex.MatchString(info.SHABefore) || !alphanumericRegex.MatchString(info.SHAAfter) {
+		log.Warnf("skipping bitbucket diffstat callback: invalid commit hashes %q..%q", info.SHABefore, info.SHAAfter)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	argoRepo, err := a.lookupRepository(ctx, info.WebURLs[0])
@@ -256,11 +274,6 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		return
 	}
 	log.Debugf("created bitbucket client with base URL '%s'", apiBaseURL)
-	owner, repoSlug, ok := strings.Cut(payload.Repository.FullName, "/")
-	if !ok || owner == "" || repoSlug == "" {
-		log.Warnf("error parsing bitbucket repository full name %q", payload.Repository.FullName)
-		return
-	}
 	spec := info.SHABefore + ".." + info.SHAAfter
 	diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, owner, repoSlug, spec)
 	if err != nil {
@@ -628,6 +641,45 @@ func RepoURLMatches(repoURL string, repoRegexp *regexp.Regexp) bool {
 
 	log.Debugf("%s matches %s", repoURL, repoRegexp.String())
 	return true
+}
+
+// parseBitbucketCloudRepo returns the owner and repo slug if htmlURL is a bitbucket.org repository matching fullName.
+func parseBitbucketCloudRepo(htmlURL, fullName string) (owner, repoSlug string, err error) {
+	u, err := url.Parse(htmlURL)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid repository URL %q: %w", htmlURL, err)
+	}
+	if u.Scheme != "https" || !strings.EqualFold(u.Host, "bitbucket.org") || u.User != nil {
+		return "", "", fmt.Errorf("repository URL %q is not a Bitbucket Cloud URL", htmlURL)
+	}
+	if !strings.EqualFold(strings.Trim(u.Path, "/"), fullName) {
+		return "", "", fmt.Errorf("repository full name %q does not match URL %q", fullName, htmlURL)
+	}
+	owner, repoSlug, ok := strings.Cut(fullName, "/")
+	if !ok || !isValidBitbucketSlug(owner) || !isValidBitbucketSlug(repoSlug) {
+		return "", "", fmt.Errorf("invalid repository full name %q", fullName)
+	}
+	return owner, repoSlug, nil
+}
+
+func isValidBitbucketSlug(s string) bool {
+	return s != "." && s != ".." && bitbucketSlugRegex.MatchString(s)
+}
+
+// validateBitbucketCloudAPIURL ensures the API endpoint from the payload is the Bitbucket Cloud API for fullName.
+func validateBitbucketCloudAPIURL(selfURL, fullName string) error {
+	u, err := url.Parse(selfURL)
+	if err != nil {
+		return fmt.Errorf("invalid repository API URL %q: %w", selfURL, err)
+	}
+	apiBase, _ := url.Parse(bitbucketCloudAPIBaseURL)
+	if u.Scheme != apiBase.Scheme || !strings.EqualFold(u.Host, apiBase.Host) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("repository API URL %q is not a Bitbucket Cloud API URL", selfURL)
+	}
+	if !strings.EqualFold(u.EscapedPath(), apiBase.Path+"/repositories/"+fullName) {
+		return fmt.Errorf("repository API URL %q does not match repository full name %q", selfURL, fullName)
+	}
+	return nil
 }
 
 // newBitbucketClient creates a new bitbucket client for the given repository and uses the provided apiURL to connect
