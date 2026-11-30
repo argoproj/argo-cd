@@ -13,7 +13,7 @@
     "lint": "tsc --noEmit --project ./src/app && eslint",
     "lint:fix": "eslint --fix",
     "test": "jest",
-    "knip": "knip --include dependencies,unlisted,binaries,unresolved"
+    "knip": "knip --include files,dependencies,unlisted,binaries,unresolved && knip --production --include files"
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "^6.7.2",
