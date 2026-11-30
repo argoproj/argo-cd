@@ -2,7 +2,7 @@ import * as React from 'react';
 import {ApplicationTree, HealthStatusCode, HealthStatuses, SyncStatusCode, SyncStatuses} from '../../../shared/models';
 import {AppDetailsPreferences, services} from '../../../shared/services';
 import {Context} from '../../../shared/context';
-import {Filter, FiltersGroup} from '../filter/filter';
+import {CheckboxRow, Filter, FiltersGroup} from '../filter/filter';
 import {ComparisonStatusIcon, HealthStatusIcon} from '../utils';
 import {resources} from '../resources';
 import * as models from '../../../shared/models';
@@ -182,24 +182,18 @@ export const Filters = (props: FiltersProps) => {
                 })}
             {namespaces.length > 1 && ResourceFilter({label: 'NAMESPACES', prefix: 'namespace', options: (namespaces || []).filter(l => l && l !== '').map(toOption), field: true})}
             {(tree.orphanedNodes || []).length > 0 && (
-                <label className={`filter filter__item ${pref.orphanedResources ? 'filter__item--selected' : ''}`}>
-                    <input
-                        type='checkbox'
-                        className='filter__item__checkbox'
-                        checked={!!pref.orphanedResources}
-                        aria-label='Show Orphaned'
-                        onChange={event => {
-                            const val = event.target.checked;
-                            ctx.navigation.goto('.', {orphaned: val}, {replace: true});
-                            services.viewPreferences.updatePreferences({appDetails: {...pref, orphanedResources: val}});
-                        }}
-                    />
-                    <div style={{marginRight: '5px'}}>
-                        <i className='fa fa-ghost' />
-                    </div>
-                    <div className='filter__item__label'>Show Orphaned</div>
-                    <div style={{marginLeft: 'auto'}}>{tree.orphanedNodes.length}</div>
-                </label>
+                <CheckboxRow
+                    value={!!pref.orphanedResources}
+                    onChange={val => {
+                        ctx.navigation.goto('.', {orphaned: val}, {replace: true});
+                        services.viewPreferences.updatePreferences({appDetails: {...pref, orphanedResources: val}});
+                    }}
+                    option={{
+                        label: 'Show Orphaned',
+                        count: tree.orphanedNodes.length,
+                        icon: <i className='fa fa-ghost' />
+                    }}
+                />
             )}
         </FiltersGroup>
     );
