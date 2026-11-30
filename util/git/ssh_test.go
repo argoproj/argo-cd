@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 )
@@ -25,7 +26,7 @@ func TestPublicKeysWithOptionsClientConfigCiphers(t *testing.T) {
 	signer, err := ssh.NewSignerFromKey(key)
 	require.NoError(t, err)
 
-	auth := &PublicKeysWithOptions{User: "git", Signer: signer}
+	auth := &PublicKeysWithOptions{PublicKeys: gitssh.PublicKeys{User: "git", Signer: signer}}
 	auth.HostKeyCallback = ssh.InsecureIgnoreHostKey()
 	config, err := auth.ClientConfig()
 	require.NoError(t, err)
