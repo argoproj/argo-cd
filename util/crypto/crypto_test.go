@@ -66,3 +66,21 @@ func TestEncryptDecrypt_Failed(t *testing.T) {
 	_, err = Decrypt(encrypted, wrongKey)
 	assert.Error(t, err)
 }
+
+func TestKeyFromSecret(t *testing.T) {
+	t.Parallel()
+	secret, err := newKey()
+	require.NoError(t, err)
+
+	key, err := KeyFromSecret(secret, "test")
+	require.NoError(t, err)
+	assert.Len(t, key, 32)
+
+	again, err := KeyFromSecret(secret, "test")
+	require.NoError(t, err)
+	assert.Equal(t, key, again, "derivation must be deterministic")
+
+	other, err := KeyFromSecret(secret, "other")
+	require.NoError(t, err)
+	assert.NotEqual(t, key, other, "the info string must separate keys")
+}
