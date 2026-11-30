@@ -7618,6 +7618,9 @@ func TestOCIChartVersion(t *testing.T) {
 	t.Run("v-prefixed requested version is exact", func(t *testing.T) {
 		assert.Equal(t, "v1.1.0", check(t, &ocimocks.Client{}, source, "v1.1.0", previous))
 	})
+	t.Run("short requested version is exact", func(t *testing.T) {
+		assert.Equal(t, "1.1", check(t, &ocimocks.Client{}, source, "1.1", previous))
+	})
 	t.Run("digest that targetRevision resolves to is held to targetRevision", func(t *testing.T) {
 		assert.Equal(t, "1.2.0", check(t, resolvesTo(current, nil), source, current, current))
 	})
@@ -7626,6 +7629,12 @@ func TestOCIChartVersion(t *testing.T) {
 		c.EXPECT().ResolveRevision(mock.Anything, "v1.2.0", false).Return(current, nil)
 		vSource := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "v1.2.0"}
 		assert.Equal(t, "v1.2.0", check(t, c, vSource, current, current))
+	})
+	t.Run("digest is held to short targetRevision", func(t *testing.T) {
+		c := &ocimocks.Client{}
+		c.EXPECT().ResolveRevision(mock.Anything, "1.2", false).Return(current, nil)
+		shortSource := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "1.2"}
+		assert.Equal(t, "1.2", check(t, c, shortSource, current, current))
 	})
 	t.Run("another digest is not held to targetRevision", func(t *testing.T) {
 		assert.Empty(t, check(t, resolvesTo(current, nil), source, previous, previous))
