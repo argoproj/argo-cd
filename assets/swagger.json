@@ -5363,6 +5363,10 @@
             "$ref": "#/definitions/applicationApplicationSyncWindow"
           }
         },
+        "canAutoSync": {
+          "type": "boolean",
+          "title": "canAutoSync reports whether an automated sync is currently permitted"
+        },
         "canSync": {
           "type": "boolean"
         }

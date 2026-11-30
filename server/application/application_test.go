@@ -3306,6 +3306,7 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		active, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
 		require.NoError(t, err)
 		assert.Len(t, active.ActiveWindows, 1)
+		assert.True(t, active.GetCanAutoSync())
 	})
 	t.Run("Inactive", func(t *testing.T) {
 		testApp := newTestApp()
@@ -3357,6 +3358,7 @@ func TestServer_SyncWindowRefsBlockSync(t *testing.T) {
 		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &app.Name})
 		require.NoError(t, err)
 		assert.False(t, windows.GetCanSync())
+		assert.False(t, windows.GetCanAutoSync())
 		require.Len(t, windows.ActiveWindows, 1)
 		assert.Equal(t, "deny", windows.ActiveWindows[0].GetKind())
 	}
@@ -3373,6 +3375,31 @@ func TestServer_SyncWindowRefsBlockSync(t *testing.T) {
 		})
 		appServer := newTestAppServer(t, testApp, denyWindow("app-freeze", testNamespace))
 		assertBlocked(t, appServer, testApp)
+	})
+
+	t.Run("project tier open, app tier manual-only", func(t *testing.T) {
+		// proj-maint has an active allow window; the app's own allow window is closed but permits manual syncs.
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Spec.Project = "proj-maint"
+			app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "app-hours"}}
+		})
+		closedAllow := &v1alpha1.SyncWindow{
+			Name: "app-hours", Namespace: testNamespace,
+			Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{{
+				Kind:       "allow",
+				Schedule:   fmt.Sprintf("0 %d * * *", time.Now().UTC().Add(10*time.Hour).Hour()),
+				Duration:   "1h",
+				ManualSync: true,
+			}}},
+		}
+		appServer := newTestAppServer(t, testApp, closedAllow)
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+		assert.True(t, windows.GetCanSync())
+		assert.False(t, windows.GetCanAutoSync())
+		assert.Len(t, windows.ActiveWindows, 1)
+		assert.Len(t, windows.AssignedWindows, 2)
 	})
 
 	t.Run("project ref to a window outside the control-plane namespace is unresolved and blocks sync", func(t *testing.T) {

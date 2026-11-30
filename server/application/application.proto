@@ -292,6 +292,8 @@ message ApplicationSyncWindowsResponse {
 	repeated ApplicationSyncWindow activeWindows = 1;
 	repeated ApplicationSyncWindow assignedWindows = 2;
 	required bool canSync = 3;
+	// canAutoSync reports whether an automated sync is currently permitted
+	optional bool canAutoSync = 4;
 }
 
 message ApplicationSyncWindow {

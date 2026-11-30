@@ -2987,10 +2987,21 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 	}
 
 	syncWindows := s.resolveSyncWindows(a, proj)
-	sync, err := syncWindows.CanSync(true, nil)
-	// An unresolved ref blocks syncs but must not hide the windows that did resolve.
-	if err != nil && !errors.Is(err, syncwindow.ErrUnresolvedRef) {
-		return nil, fmt.Errorf("invalid sync windows: %w", err)
+	canSync := func(isManual bool) (bool, error) {
+		ok, err := syncWindows.CanSync(isManual, nil)
+		// An unresolved ref blocks syncs but must not hide the windows that did resolve.
+		if err != nil && !errors.Is(err, syncwindow.ErrUnresolvedRef) {
+			return false, fmt.Errorf("invalid sync windows: %w", err)
+		}
+		return ok, nil
+	}
+	sync, err := canSync(true)
+	if err != nil {
+		return nil, err
+	}
+	autoSync, err := canSync(false)
+	if err != nil {
+		return nil, err
 	}
 
 	allWindows := syncWindows.All()
@@ -3002,6 +3013,7 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 		ActiveWindows:   convertSyncWindows(activeWindows),
 		AssignedWindows: convertSyncWindows(&allWindows),
 		CanSync:         &sync,
+		CanAutoSync:     &autoSync,
 	}
 
 	return res, nil

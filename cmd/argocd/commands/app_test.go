@@ -882,6 +882,12 @@ func TestPrintAppSummaryTable_SyncWindowStatus(t *testing.T) {
 			windows:  &applicationpkg.ApplicationSyncWindowsResponse{ActiveWindows: []*applicationpkg.ApplicationSyncWindow{allow}, AssignedWindows: []*applicationpkg.ApplicationSyncWindow{allow, allow}, CanSync: new(false)},
 			expected: "Sync Denied",
 		},
+		{
+			// project tier has an active allow, app tier has an inactive allow with manualSync
+			name:     "active allow in one tier, manual-only in the other",
+			windows:  &applicationpkg.ApplicationSyncWindowsResponse{ActiveWindows: []*applicationpkg.ApplicationSyncWindow{allow}, AssignedWindows: []*applicationpkg.ApplicationSyncWindow{allow, allow}, CanSync: new(true), CanAutoSync: new(false)},
+			expected: "Manual Allowed",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

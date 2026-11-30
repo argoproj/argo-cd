@@ -695,6 +695,13 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ap
 			status = "Manual Allowed"
 		}
 	}
+	// Older servers omit CanAutoSync; they have one tier, for which the guess above is exact.
+	if windows != nil && windows.CanAutoSync != nil {
+		status = "Sync Allowed"
+		if !windows.GetCanAutoSync() {
+			status = "Manual Allowed"
+		}
+	}
 	// CanSync is the server's two-tier manual-sync verdict. An unresolved ref denies without any assigned window.
 	if windows != nil && !windows.GetCanSync() {
 		status = "Sync Denied"
