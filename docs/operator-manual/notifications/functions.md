@@ -137,6 +137,34 @@ Returns commit metadata. The commit must belong to the application source reposi
 * `Tags []string` - Associated tags
 
 <hr>
+**`repo.GetOCIMetadata(revision string[, sourceIndex int]) OCIMetadata`**
+
+Returns OCI metadata for a specific resolved digest (for example `sha256:...`) in an OCI repository. The revision must be provided by the caller, typically from `.app.status.sync.revision` or `.app.status.sync.revisions`. Do not pass a mutable tag such as `latest`: the repo-server caches metadata by the supplied revision string, so a tag can return stale metadata after it is repointed. `sourceIndex` is zero-based and defaults to `0` when omitted.
+
+`OCIMetadata` fields:
+
+* `CreatedAt string` – image creation timestamp (`org.opencontainers.image.created`)
+* `Authors string` – image authors (`org.opencontainers.image.authors`)
+* `DocsURL string` – documentation URL (`org.opencontainers.image.documentation`)
+* `SourceURL string` – source URL (`org.opencontainers.image.source`)
+* `Version string` – version string (`org.opencontainers.image.version`)
+* `Description string` – human-readable description (`org.opencontainers.image.description`)
+
+Single-source usage:
+
+```
+{{ $meta := call .repo.GetOCIMetadata .app.status.sync.revision }}
+Image version: {{ $meta.Version }}
+```
+
+Multi-source usage (select the second source, index 1):
+
+```
+{{ $meta := call .repo.GetOCIMetadata (index .app.status.sync.revisions 1) 1 }}
+Image version: {{ $meta.Version }}
+```
+
+<hr>
 **`repo.GetAppDetails() AppDetail`**
 
 Returns application details. `AppDetail` fields:
