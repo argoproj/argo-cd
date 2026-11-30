@@ -1468,6 +1468,7 @@ func TestGetHTTPRouteInfo(t *testing.T) {
 		Name:      "service-b",
 	})
 	assert.Empty(t, info.NetworkingInfo.Ingress)
+	assert.Contains(t, info.NetworkingInfo.ExternalURLs, "https://example.com")
 }
 
 func TestGetHTTPRouteCrossNamespaceInfo(t *testing.T) {

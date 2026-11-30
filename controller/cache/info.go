@@ -471,6 +471,37 @@ func populateGatewayInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	}
 }
 
+func gatewayRoutePath(un *unstructured.Unstructured) string {
+	rules, ok, err := unstructured.NestedSlice(un.Object, "spec", "rules")
+	if !ok || err != nil {
+		return ""
+	}
+	for _, rule := range rules {
+		ruleMap, ok := rule.(map[string]any)
+		if !ok {
+			continue
+		}
+		matches, ok, err := unstructured.NestedSlice(ruleMap, "matches")
+		if !ok || err != nil {
+			continue
+		}
+		for _, match := range matches {
+			matchMap, ok := match.(map[string]any)
+			if !ok {
+				continue
+			}
+			pathType, _, _ := unstructured.NestedString(matchMap, "path", "type")
+			if pathType == "RegularExpression" {
+				continue
+			}
+			if value, ok, err := unstructured.NestedString(matchMap, "path", "value"); ok && err == nil {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
 func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	targetsMap := make(map[v1alpha1.ResourceRef]bool)
 
@@ -579,6 +610,31 @@ func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInf
 	var urls []string
 	if res.NetworkingInfo != nil {
 		urls = res.NetworkingInfo.ExternalURLs
+	}
+
+	urlsSet := make(map[string]bool)
+	if un.GetKind() == "HTTPRoute" {
+		if hostnames, ok, err := unstructured.NestedStringSlice(un.Object, "spec", "hostnames"); ok && err == nil {
+			path := gatewayRoutePath(un)
+			for _, hostname := range hostnames {
+				if hostname == "" || strings.HasPrefix(hostname, "*.") {
+					continue
+				}
+				urlsSet["https://"+hostname+path] = true
+			}
+		}
+	}
+
+	enableDefaultExternalURLs := true
+	if ignoreVal, ok := un.GetAnnotations()[common.AnnotationKeyIgnoreDefaultLinks]; ok {
+		if ignoreDefaultLinks, err := strconv.ParseBool(ignoreVal); err == nil {
+			enableDefaultExternalURLs = !ignoreDefaultLinks
+		}
+	}
+	if enableDefaultExternalURLs {
+		for url := range urlsSet {
+			urls = append(urls, url)
+		}
 	}
 
 	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{
