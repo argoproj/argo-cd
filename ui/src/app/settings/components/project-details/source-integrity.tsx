@@ -124,7 +124,12 @@ const SignatureKeysEdit = ({formApi, signatureKeysMessage}: {formApi: FormApi; s
             {(formApi.values.spec.signatureKeys || []).map((_: Project, i: number) => (
                 <div className='row white-box__details-row' key={i}>
                     <div className='columns small-12'>
-                        <FormField formApi={formApi} field={`spec.signatureKeys[${i}].keyID`} component={AutocompleteField} componentProps={{items: keys.map(key => key.keyID)}} />
+                        <FormField
+                            formApi={formApi}
+                            field={`spec.signatureKeys[${i}].keyID`}
+                            component={AutocompleteField}
+                            componentProps={{items: keys.flatMap(key => (key.keyID ? [key.keyID] : []))}}
+                        />
                     </div>
                     <i className='fa fa-times' onClick={() => formApi.setValue('spec.signatureKeys', removeEl(formApi.values.spec.signatureKeys, i))} />
                 </div>
