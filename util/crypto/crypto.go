@@ -3,11 +3,19 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/sha256"
 	"errors"
 
 	"golang.org/x/crypto/scrypt"
 )
+
+// KeyFromSecret derives a 32 byte key from a high-entropy secret with HKDF-SHA256. Unlike
+// KeyFromPassphrase (scrypt), HKDF is a FIPS 140-3 approved key derivation function. It does no
+// key stretching, so the secret must already be random, such as the server signature.
+func KeyFromSecret(secret []byte, info string) ([]byte, error) {
+	return hkdf.Key(sha256.New, secret, nil, info, 32)
+}
 
 // KeyFromPassphrase generates 32 byte key from the passphrase
 func KeyFromPassphrase(passphrase string) ([]byte, error) {
