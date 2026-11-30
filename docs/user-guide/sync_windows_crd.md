@@ -138,6 +138,14 @@ self-service capability that needs no write access to the control-plane namespac
 When apps in any namespace is **not** enabled, every Application already lives in the control-plane
 namespace, so Tier 2 refs resolve from there and behavior is unchanged.
 
+> [!WARNING]
+> Once application namespaces are configured, `argocd-application-controller` and `argocd-server`
+> watch `SyncWindow` resources in **all** namespaces, so both need cluster-wide `get`, `list` and
+> `watch` on `syncwindows`. The default cluster install grants this to both. If you have restricted
+> the controller's permissions, the `ClusterRole` in `examples/k8s-rbac/argocd-server-applications`
+> grants it. A component that lacks the permission waits for its `SyncWindow` cache forever and
+> does not start.
+
 > [!NOTE]
 > Tier 1 (AppProject) refs are **always** resolved from the control-plane namespace regardless of
 > where the Application lives, since AppProjects are an administrator-owned, control-plane resource.
