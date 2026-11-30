@@ -173,7 +173,8 @@ const getSignatureKeysMessage = (proj: Project): React.ReactNode => {
 
     return (
         <>
-            These keys are still enforced for all Git repositories, same as a Source Integrity Git policy in head mode. See <UpgradeGuideLink />.
+            These keys are still enforced for all Git repositories. The current configuration is equivalent in behavior to Source Integrity Git policy in HEAD mode. See{' '}
+            <UpgradeGuideLink />.
         </>
     );
 };
