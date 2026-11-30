@@ -1736,6 +1736,36 @@ func Test_affectedRevisionInfo_bitbucket_uuid_only_skips_callback(t *testing.T) 
 	assert.Zero(t, httpmock.GetTotalCallCount())
 }
 
+func Test_affectedRevisionInfo_bitbucket_branch_create_and_delete(t *testing.T) {
+	const repoJSON = `"repository":{"full_name":"test-owner/test-repo","links":{"html":{"href":"https://bitbucket.org/test-owner/test-repo"},"self":{"href":"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo"}}}`
+	tests := []struct {
+		name              string
+		change            string
+		expectedRevision  string
+		expectedTouchHead bool
+	}{
+		{name: "create default branch", change: `{"old":null,"new":{"name":"main","target":{"hash":"ghijkl"}}}`, expectedRevision: "main", expectedTouchHead: true},
+		{name: "create feature branch", change: `{"old":null,"new":{"name":"feature","target":{"hash":"ghijkl"}}}`, expectedRevision: "feature", expectedTouchHead: false},
+		{name: "delete feature branch", change: `{"old":{"name":"feature","target":{"hash":"abcdef"}},"new":null}`, expectedRevision: "", expectedTouchHead: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+			httpmock.RegisterResponder("GET", "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo", getRepositoryResponderFn())
+			var pl bitbucket.RepoPushPayload
+			require.NoError(t, json.Unmarshal([]byte(`{"push":{"changes":[`+tt.change+`]},`+repoJSON+`}`), &pl))
+
+			h := NewMockHandlerForBitbucketCallback(nil, []string{})
+			_, revision, _, touchedHead, changedFiles := h.affectedRevisionInfo(pl)
+			assert.Equal(t, tt.expectedRevision, revision)
+			assert.Equal(t, tt.expectedTouchHead, touchedHead)
+			assert.Empty(t, changedFiles)
+			assert.Equal(t, 1, httpmock.GetTotalCallCount())
+		})
+	}
+}
+
 func bitbucketCloudPushPayload(t *testing.T, htmlHref, selfHref, fullName, oldHash, newHash string) bitbucket.RepoPushPayload {
 	t.Helper()
 	doc, err := json.Marshal(map[string]any{

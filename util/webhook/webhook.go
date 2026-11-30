@@ -61,7 +61,7 @@ const bitbucketCloudAPIBaseURL = "https://api.bitbucket.org/2.0"
 
 var (
 	bitbucketSlugRegex = regexp.MustCompile(`^[\w.-]+$`)
-	alphanumericRegex  = regexp.MustCompile(`^[0-9A-Za-z]+$`)
+	commitHashRegex = regexp.MustCompile(`^[0-9A-Za-z]*$`)
 )
 
 const panicMsgServer = "panic while processing api-server webhook event"
@@ -247,7 +247,7 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		log.Warnf("skipping bitbucket diffstat callback: %v", err)
 		return
 	}
-	if !alphanumericRegex.MatchString(info.SHABefore) || !alphanumericRegex.MatchString(info.SHAAfter) {
+	if !commitHashRegex.MatchString(info.SHABefore) || !commitHashRegex.MatchString(info.SHAAfter) {
 		log.Warnf("skipping bitbucket diffstat callback: invalid commit hashes %q..%q", info.SHABefore, info.SHAAfter)
 		return
 	}
@@ -274,12 +274,14 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		return
 	}
 	log.Debugf("created bitbucket client with base URL '%s'", apiBaseURL)
-	spec := info.SHABefore + ".." + info.SHAAfter
-	diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, owner, repoSlug, spec)
-	if err != nil {
-		log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+	if info.SHABefore != "" && info.SHAAfter != "" {
+		spec := info.SHABefore + ".." + info.SHAAfter
+		diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, owner, repoSlug, spec)
+		if err != nil {
+			log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+		}
+		info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	}
-	info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	info.TouchedHead, err = isHeadTouched(ctx, bbClient, owner, repoSlug, info.Revision)
 	if err != nil {
 		log.Warnf("error fetching bitbucket repo details: %v", err)
