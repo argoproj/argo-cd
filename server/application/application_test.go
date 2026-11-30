@@ -262,6 +262,12 @@ func newTestAppServerWithEnforcerConfigure(t *testing.T, f func(*rbac.Enforcer),
 		panic("Timed out waiting for caches to sync")
 	}
 
+	syncWindowInformer := factory.Argoproj().V1alpha1().SyncWindows().Informer()
+	go syncWindowInformer.Run(ctx.Done())
+	if !k8scache.WaitForCacheSync(ctx.Done(), syncWindowInformer.HasSynced) {
+		panic("Timed out waiting for caches to sync")
+	}
+
 	broadcaster := broadcasterMock{
 		objects: objects,
 	}
@@ -3318,6 +3324,65 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		active, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
 		require.ErrorContains(t, err, "not exist")
 		assert.Nil(t, active)
+	})
+}
+
+// TestServer_SyncWindowRefsBlockSync covers the lister and namespace the server wires into Sync and
+// GetApplicationSyncWindows, not just the tier logic.
+func TestServer_SyncWindowRefsBlockSync(t *testing.T) {
+	denyWindow := func(name, namespace string, apps ...string) *v1alpha1.SyncWindow {
+		return &v1alpha1.SyncWindow{
+			Name: name, Namespace: namespace,
+			Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{
+				{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: apps},
+			}},
+		}
+	}
+	projWithRef := func(namespace string) *v1alpha1.AppProject {
+		return &v1alpha1.AppProject{
+			Name: "proj-sw-ref", Namespace: namespace,
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:    []string{"*"},
+				Destinations:   []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SyncWindowRefs: []v1alpha1.SyncWindowProjectRef{{Ref: v1alpha1.SyncWindowRef{Name: "proj-freeze"}}},
+			},
+		}
+	}
+	assertBlocked := func(t *testing.T, appServer *Server, app *v1alpha1.Application) {
+		t.Helper()
+		_, err := appServer.Sync(t.Context(), &application.ApplicationSyncRequest{Name: &app.Name})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		require.ErrorContains(t, err, "blocked by sync window")
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &app.Name})
+		require.NoError(t, err)
+		assert.False(t, windows.GetCanSync())
+		require.Len(t, windows.ActiveWindows, 1)
+		assert.Equal(t, "deny", windows.ActiveWindows[0].GetKind())
+	}
+
+	t.Run("project ref deny window", func(t *testing.T) {
+		testApp := newTestApp(func(app *v1alpha1.Application) { app.Spec.Project = "proj-sw-ref" })
+		appServer := newTestAppServer(t, testApp, projWithRef(testNamespace), denyWindow("proj-freeze", testNamespace, "*"))
+		assertBlocked(t, appServer, testApp)
+	})
+
+	t.Run("app ref deny window", func(t *testing.T) {
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "app-freeze"}}
+		})
+		appServer := newTestAppServer(t, testApp, denyWindow("app-freeze", testNamespace))
+		assertBlocked(t, appServer, testApp)
+	})
+
+	t.Run("project ref window outside the control-plane namespace is not resolved", func(t *testing.T) {
+		testApp := newTestApp(func(app *v1alpha1.Application) { app.Spec.Project = "proj-sw-ref" })
+		appServer := newTestAppServer(t, testApp, projWithRef(testNamespace), denyWindow("proj-freeze", "other-namespace", "*"))
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+		assert.True(t, windows.GetCanSync())
+		assert.Empty(t, windows.ActiveWindows)
 	})
 }
 
