@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/client-go/tools/remotecommand"
 )
 
@@ -38,7 +39,9 @@ var upgrader = func() websocket.Upgrader {
 type terminalSession struct {
 	// cancel stops the Kubernetes exec. The hijacked request context stays live
 	// until the handler returns, so a browser disconnect must cancel it (#31318).
+	// spanCtx parents spans started from Read, which has no caller context.
 	cancel         context.CancelFunc
+	spanCtx        trace.SpanContext
 	claims         any
 	wsConn         *websocket.Conn
 	sizeChan       chan remotecommand.TerminalSize
@@ -90,6 +93,7 @@ func newTerminalSession(ctx context.Context, cancel context.CancelFunc, w http.R
 	}
 	session := &terminalSession{
 		cancel:         cancel,
+		spanCtx:        trace.SpanContextFromContext(ctx),
 		claims:         ctx.Value("claims"),
 		wsConn:         conn,
 		sizeChan:       make(chan remotecommand.TerminalSize),
@@ -189,9 +193,8 @@ func (t *terminalSession) performValidationsAndReconnect(p []byte) (int, error) 
 		return 0, nil
 	}
 
-	// check if token still valid. Read is an io.Reader driven by client-go, so
-	// there is no caller context to pass.
-	_, newToken, err := t.sessionManager.VerifyToken(context.Background(), *t.token)
+	// check if token still valid
+	_, newToken, err := t.sessionManager.VerifyToken(trace.ContextWithSpanContext(context.Background(), t.spanCtx), *t.token)
 	// err in case if token is revoked, newToken in case if refresh happened
 	if err != nil || newToken != "" {
 		// need to send reconnect code in case if token was refreshed
