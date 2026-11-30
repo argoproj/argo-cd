@@ -121,7 +121,7 @@ const SignatureKeysEdit = ({formApi, signatureKeysMessage}: {formApi: FormApi; s
         <React.Fragment>
             <p>{SIGNATURE_KEYS_DEPRECATION_MESSAGE}</p>
             {signatureKeysMessage && <p>{signatureKeysMessage}</p>}
-            {(formApi.values.spec.signatureKeys || []).map((_: Project, i: number) => (
+            {(formApi.values.spec.signatureKeys || []).map((_: ProjectSignatureKey, i: number) => (
                 <div className='row white-box__details-row' key={i}>
                     <div className='columns small-12'>
                         <FormField
