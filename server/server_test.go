@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -62,6 +63,29 @@ import (
 type FakeArgoCDServer struct {
 	*ArgoCDServer
 	TmpAssetsDir string
+}
+
+func TestListenUsesMetricsHost(t *testing.T) {
+	mainPort, err := test.GetFreePort()
+	require.NoError(t, err)
+	metricsPort, err := test.GetFreePort()
+	require.NoError(t, err)
+
+	server := &ArgoCDServer{
+		ListenHost:  "127.0.0.1",
+		ListenPort:  mainPort,
+		MetricsHost: "127.0.0.2",
+		MetricsPort: metricsPort,
+		Insecure:    true,
+	}
+
+	listeners, err := server.Listen()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, listeners.Close()) })
+
+	host, _, err := net.SplitHostPort(listeners.Metrics.Addr().String())
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.2", host)
 }
 
 func fakeServer(t *testing.T) (*FakeArgoCDServer, func()) {
