@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -33,13 +34,19 @@ func TestTwoLevelClient_SetAfterKeyOverwrittenByAnotherClient(t *testing.T) {
 }
 
 // countingCache counts writes to the external cache so tests can tell a skipped Set from a write-through.
+// When failNext is set, the next write fails without storing the item.
 type countingCache struct {
 	*InMemoryCache
 	setCalls int
+	failNext bool
 }
 
 func (c *countingCache) Set(item *Item) error {
 	c.setCalls++
+	if c.failNext {
+		c.failNext = false
+		return errors.New("connection reset by peer")
+	}
 	return c.InMemoryCache.Set(item)
 }
 
@@ -63,6 +70,20 @@ func TestTwoLevelClient_IdenticalSetRefreshesTTLs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Greater(t, time.Until(expiresAt), 30*time.Minute, "%s TTL was not refreshed", name)
 	}
+}
+
+// After a failed external write, the next identical Set writes through instead of trusting the in-memory entry.
+func TestTwoLevelClient_IdenticalSetRetriesFailedExternalWrite(t *testing.T) {
+	t.Parallel()
+	external := &countingCache{InMemoryCache: NewInMemoryCache(time.Hour), failNext: true}
+	client := NewTwoLevelClient(external, time.Hour)
+	key := "app|managed-resources|my-app"
+	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: time.Hour}}
+
+	require.Error(t, client.Set(item))
+	require.NoError(t, client.Set(item))
+	assert.Equal(t, 2, external.setCalls, "identical Set after a failed external write must write through")
+	assert.NoError(t, external.Get(key, &foo{}))
 }
 
 // While an entry is younger than half of its expiration, or has no per-item expiration, an identical Set skips the external cache.
