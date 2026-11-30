@@ -234,7 +234,7 @@ func TestResolveProjectRefs_BadRefDoesNotDropValidWindows(t *testing.T) {
 	}
 
 	windows, err := resolver.ResolveProjectRefs(refs)
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrUnresolvedRef)
 	assert.Contains(t, err.Error(), "nonexistent")
 	// The deny window from the valid ref must still be present.
 	require.Len(t, windows, 1)
@@ -256,7 +256,7 @@ func TestResolveAppRefs_BadRefDoesNotDropValidWindows(t *testing.T) {
 	}
 
 	windows, err := resolver.ResolveAppRefs(refs, "argocd")
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrUnresolvedRef)
 	assert.Contains(t, err.Error(), "nonexistent")
 	// The deny window from the valid ref must still be present.
 	require.Len(t, windows, 1)
@@ -274,6 +274,7 @@ func TestResolveRefs_InvalidWindowIsReportedAndKept(t *testing.T) {
 	t.Run("project ref", func(t *testing.T) {
 		windows, err := resolver.ResolveProjectRefs([]v1alpha1.SyncWindowProjectRef{{Ref: v1alpha1.SyncWindowRef{Name: "broken"}}})
 		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrUnresolvedRef)
 		assert.Contains(t, err.Error(), "argocd/broken windows[1]")
 		assert.Contains(t, err.Error(), "argocd/broken windows[2]")
 		assert.NotContains(t, err.Error(), "windows[0]")

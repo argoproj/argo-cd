@@ -11,6 +11,9 @@ import (
 	listers "github.com/argoproj/argo-cd/v3/pkg/client/listers/application/v1alpha1"
 )
 
+// ErrUnresolvedRef marks a ref that could not be resolved. Such a ref blocks syncs for its tier.
+var ErrUnresolvedRef = errors.New("unresolved sync window ref")
+
 // Resolver resolves SyncWindowRef references into concrete SyncWindow objects
 // that can be evaluated by the existing sync window logic.
 type Resolver struct {
@@ -32,8 +35,7 @@ func NewResolver(lister listers.SyncWindowLister, namespace string) *Resolver {
 // If one ref cannot be resolved, resolution continues with the remaining refs and the
 // successfully-resolved windows are still returned, alongside a joined error covering the failures.
 //
-// Note: the failing ref itself contributes no windows. Callers currently only log the returned
-// error and continue with the partial result, so a ref that fails to resolve is effectively skipped
+// The failing ref contributes no windows and is reported as ErrUnresolvedRef.
 func (r *Resolver) ResolveProjectRefs(refs []v1alpha1.SyncWindowProjectRef) (v1alpha1.SyncWindows, error) {
 	var result v1alpha1.SyncWindows
 	var errs []error
@@ -41,7 +43,7 @@ func (r *Resolver) ResolveProjectRefs(refs []v1alpha1.SyncWindowProjectRef) (v1a
 		// Project refs are admin-owned and always resolved from the control-plane namespace.
 		resources, err := r.resolveRef(ref.Ref, r.namespace)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to resolve sync window ref in project: %w", err))
+			errs = append(errs, fmt.Errorf("%w in project: %w", ErrUnresolvedRef, err))
 			continue
 		}
 		for _, res := range resources {
@@ -78,14 +80,14 @@ func (r *Resolver) ResolveProjectRefs(refs []v1alpha1.SyncWindowProjectRef) (v1a
 // namespace is not enabled, the app namespace equals the control-plane namespace.
 //
 // If one ref cannot be resolved, resolution continues with the remaining refs and the
-// successfully-resolved windows are still returned, the failing ref itself contributes no windows
+// successfully-resolved windows are still returned. The failing ref is reported as ErrUnresolvedRef.
 func (r *Resolver) ResolveAppRefs(refs []v1alpha1.SyncWindowRef, namespace string) (v1alpha1.SyncWindows, error) {
 	var result v1alpha1.SyncWindows
 	var errs []error
 	for _, ref := range refs {
 		resources, err := r.resolveRef(ref, namespace)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to resolve sync window ref in application: %w", err))
+			errs = append(errs, fmt.Errorf("%w in application: %w", ErrUnresolvedRef, err))
 			continue
 		}
 		for _, res := range resources {

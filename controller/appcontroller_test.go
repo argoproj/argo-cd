@@ -2961,10 +2961,13 @@ func TestSyncWindowRefBlocksAutoSync(t *testing.T) {
 	tests := []struct {
 		name         string
 		swNamespace  string
+		kind         string
 		wantAutoSync bool
 	}{
-		{name: "deny window in the app namespace blocks auto-sync", swNamespace: test.FakeArgoCDNamespace, wantAutoSync: false},
-		{name: "same-named deny window in another namespace is ignored", swNamespace: "other-namespace", wantAutoSync: true},
+		{name: "deny window in the app namespace blocks auto-sync", swNamespace: test.FakeArgoCDNamespace, kind: "deny", wantAutoSync: false},
+		{name: "allow window in the app namespace lets auto-sync run", swNamespace: test.FakeArgoCDNamespace, kind: "allow", wantAutoSync: true},
+		// The window is an allow, so only the unresolved ref can be what blocks.
+		{name: "window only in another namespace leaves the ref unresolved and blocks auto-sync", swNamespace: "other-namespace", kind: "allow", wantAutoSync: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2990,7 +2993,7 @@ func TestSyncWindowRefBlocksAutoSync(t *testing.T) {
 			require.NoError(t, ctrl.syncWindowInformer.GetIndexer().Add(&v1alpha1.SyncWindow{
 				Name: "freeze", Namespace: tt.swNamespace,
 				Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{
-					{Kind: "deny", Schedule: "* * * * *", Duration: "1h"},
+					{Kind: tt.kind, Schedule: "* * * * *", Duration: "1h"},
 				}},
 			}))
 

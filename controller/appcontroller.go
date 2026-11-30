@@ -2740,8 +2740,7 @@ func (ctrl *ApplicationController) refreshAppConditions(ctx context.Context, app
 	return proj, len(errorConditions) > 0
 }
 
-// syncWindowRefConditions reports unresolved SyncWindow refs, whose windows are otherwise silently
-// skipped, and invalid referenced windows, which block syncs.
+// syncWindowRefConditions reports unresolved SyncWindow refs and invalid referenced windows, both of which block syncs.
 func (ctrl *ApplicationController) syncWindowRefConditions(app *appv1.Application, proj *appv1.AppProject) []appv1.ApplicationCondition {
 	syncWindows := syncwindow.NewResolver(ctrl.syncWindowLister, ctrl.namespace).Resolve(app, proj)
 	var conditions []appv1.ApplicationCondition

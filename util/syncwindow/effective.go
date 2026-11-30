@@ -14,7 +14,7 @@ type EffectiveWindows struct {
 	Project *v1alpha1.SyncWindows
 	// App holds the windows resolved from the app's own refs, which apply unconditionally.
 	App *v1alpha1.SyncWindows
-	// ProjectRefsErr and AppRefsErr report refs that could not be resolved and were skipped,
+	// ProjectRefsErr and AppRefsErr report refs that could not be resolved, which block the tier,
 	// and referenced windows that are invalid and therefore block syncs.
 	ProjectRefsErr error
 	AppRefsErr     error
@@ -34,7 +34,7 @@ func NewEffectiveWindows(app *v1alpha1.Application, proj *v1alpha1.AppProject, p
 }
 
 // Resolve resolves the project's and the app's SyncWindow refs and returns the effective windows.
-// Unresolvable refs are skipped and invalid windows are kept; both are reported in ProjectRefsErr / AppRefsErr.
+// Unresolvable refs and invalid windows are reported in ProjectRefsErr / AppRefsErr.
 func (r *Resolver) Resolve(app *v1alpha1.Application, proj *v1alpha1.AppProject) EffectiveWindows {
 	var projRefWindows, appRefWindows v1alpha1.SyncWindows
 	var projErr, appErr error
@@ -53,6 +53,13 @@ func (r *Resolver) Resolve(app *v1alpha1.Application, proj *v1alpha1.AppProject)
 // CanSync reports whether both tiers permit a sync. isManual and operationStartTime follow
 // the same semantics as SyncWindows.CanSync.
 func (ew EffectiveWindows) CanSync(isManual bool, operationStartTime *time.Time) (bool, error) {
+	// An unresolved ref may stand for a deny window, so its tier never permits a sync.
+	if errors.Is(ew.ProjectRefsErr, ErrUnresolvedRef) {
+		return false, ew.ProjectRefsErr
+	}
+	if errors.Is(ew.AppRefsErr, ErrUnresolvedRef) {
+		return false, ew.AppRefsErr
+	}
 	if ok, err := ew.Project.CanSync(isManual, operationStartTime); err != nil || !ok {
 		return false, err
 	}

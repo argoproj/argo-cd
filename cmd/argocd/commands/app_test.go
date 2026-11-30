@@ -850,6 +850,12 @@ func TestPrintAppSummaryTable_SyncWindowStatus(t *testing.T) {
 	}{
 		{name: "no windows", windows: nil, expected: "Sync Allowed"},
 		{
+			// an unresolved SyncWindow ref blocks syncs without contributing a window
+			name:     "denied without assigned windows",
+			windows:  &applicationpkg.ApplicationSyncWindowsResponse{CanSync: new(false)},
+			expected: "Sync Denied",
+		},
+		{
 			name:     "active allow",
 			windows:  &applicationpkg.ApplicationSyncWindowsResponse{ActiveWindows: []*applicationpkg.ApplicationSyncWindow{allow}, AssignedWindows: []*applicationpkg.ApplicationSyncWindow{allow}, CanSync: new(true)},
 			expected: "Sync Allowed",

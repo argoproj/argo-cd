@@ -624,8 +624,19 @@ func TestSyncWindowRefFromProjectBlocksSync(t *testing.T) {
 	_, err = fixture.RunCli("app", "sync", testCtx.GetName(), "--timeout", strconv.Itoa(10))
 	require.ErrorContains(t, err, "blocked by sync window")
 
-	// Removing the referenced window must unblock the sync, proving the ref caused the block.
+	// Deleting the window leaves the ref unresolved, which must keep the sync blocked.
 	err = fixture.AppClientset.ArgoprojV1alpha1().SyncWindows(fixture.TestNamespace()).Delete(ctx, windowName, metav1.DeleteOptions{})
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		_, err := fixture.RunCli("app", "sync", testCtx.GetName(), "--timeout", strconv.Itoa(10))
+		assert.ErrorContains(c, err, "unresolved sync window ref")
+	}, 60*time.Second, 2*time.Second)
+
+	// Removing the ref must unblock the sync.
+	proj, err = fixture.AppClientset.ArgoprojV1alpha1().AppProjects(fixture.TestNamespace()).Get(ctx, projectName, metav1.GetOptions{})
+	require.NoError(t, err)
+	proj.Spec.SyncWindowRefs = nil
+	_, err = fixture.AppClientset.ArgoprojV1alpha1().AppProjects(fixture.TestNamespace()).Update(ctx, proj, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, err := fixture.RunCli("app", "sync", testCtx.GetName(), "--timeout", strconv.Itoa(30))

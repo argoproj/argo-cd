@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
@@ -124,5 +125,38 @@ func TestResolve(t *testing.T) {
 		require.Error(t, ew.AppRefsErr)
 		require.Error(t, ew.RefsErr())
 		assert.Empty(t, ew.All())
+	})
+
+	t.Run("unresolved ref blocks its tier", func(t *testing.T) {
+		missing := v1alpha1.SyncWindowRef{Name: "missing"}
+		noRefApp := app.DeepCopy()
+		noRefApp.Spec.SyncWindowRefs = nil
+		missingApp := app.DeepCopy()
+		missingApp.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{missing}
+		missingProj := &v1alpha1.AppProject{Spec: v1alpha1.AppProjectSpec{
+			SyncWindowRefs: []v1alpha1.SyncWindowProjectRef{{Ref: missing}},
+		}}
+
+		for name, ew := range map[string]EffectiveWindows{
+			"project ref": resolver.Resolve(noRefApp, missingProj),
+			"app ref":     resolver.Resolve(missingApp, &v1alpha1.AppProject{}),
+		} {
+			canSync, err := ew.CanSync(true, nil)
+			require.ErrorIs(t, err, ErrUnresolvedRef, name)
+			assert.False(t, canSync, name)
+		}
+	})
+
+	t.Run("selector matching no window does not block", func(t *testing.T) {
+		selectorApp := app.DeepCopy()
+		selectorApp.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "nobody"}},
+		}}
+
+		ew := resolver.Resolve(selectorApp, &v1alpha1.AppProject{})
+		require.NoError(t, ew.RefsErr())
+		canSync, err := ew.CanSync(false, nil)
+		require.NoError(t, err)
+		assert.True(t, canSync)
 	})
 }

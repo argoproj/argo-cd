@@ -146,9 +146,14 @@ namespace, so Tier 2 refs resolve from there and behavior is unchanged.
 
 > [!WARNING]
 > A ref that cannot be resolved (for example a typo, a deleted `SyncWindow`, or a ref that sets both
-> `name` and `selector`) contributes **no** windows. This includes `deny` windows, so syncs that the
-> missing window would have blocked are allowed. The Application gets a `SyncWindowRefWarning`
-> condition that names the failing ref. The condition is cleared once the ref resolves.
+> `name` and `selector`) blocks every sync for its tier, including manual syncs, because the missing
+> window may have been a `deny` window. An unresolved AppProject ref blocks every Application in the
+> project. An unresolved Application ref blocks that Application. The Application gets a
+> `SyncWindowRefWarning` condition that names the failing ref. Syncs resume once the ref resolves or
+> is removed, so remove a ref before you delete the `SyncWindow` it points to.
+>
+> A `selector` that matches no `SyncWindow` is not an error. It contributes no windows and does not
+> block syncs.
 
 #### Invalid windows
 
@@ -266,8 +271,8 @@ syncWindowRefs:
 ```
 
 At resolve time, that reference returns an error
-(`sync window ref cannot specify both name and selector`) and contributes no windows. Resolution
-continues for the remaining refs, and the controller logs a warning.
+(`sync window ref cannot specify both name and selector`) and blocks syncs for its tier until it
+is fixed. Resolution continues for the remaining refs.
 
 Using `name` in one ref and `selector` in a **different** ref is fine. Exclusivity is per-ref, not
 per-list:
@@ -283,8 +288,8 @@ syncWindowRefs:
 
 > [!NOTE]
 > The `name`/`selector` exclusivity is currently enforced only in the controller at resolve time.
-> The CRD OpenAPI schema does not yet reject it at `kubectl apply`; you will see a controller
-> warning rather than an admission error.
+> The CRD OpenAPI schema does not yet reject it at `kubectl apply`; the ref blocks syncs and is
+> reported in the `SyncWindowRefWarning` condition rather than as an admission error.
 
 ## Worked scenarios
 
@@ -414,13 +419,12 @@ Within each tier, standard evaluation rules apply:
 ## Resolution failure behavior
 
 Within `ResolveProjectRefs` / `ResolveAppRefs`, an unresolvable ref (missing name, invalid selector,
-or `name`+`selector` together) is reported while resolution continues with the remaining refs. The
-controller logs a warning and retains windows resolved from valid refs, so a bad ref does not
-silently drop valid deny windows.
+or `name`+`selector` together) is reported while resolution continues with the remaining refs, so
+windows resolved from valid refs are still displayed. The unresolved ref itself
+blocks every sync for its tier until it is fixed or removed.
 
 > [!NOTE]
-> A bad ref contributes no windows, but does not disable valid refs on the same object. Check the
-> controller warning and fix the ref to restore the missing windows.
+> A selector that matches no `SyncWindow` is a valid, empty result. It does not block syncs.
 
 ## Enforcement timing
 

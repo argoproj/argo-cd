@@ -691,13 +691,13 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ap
 		}
 		inactiveAllows := assignedAllows > activeAllows
 
-		// CanSync is the server's two-tier manual-sync verdict.
-		switch {
-		case !windows.GetCanSync():
-			status = "Sync Denied"
-		case deny || activeAllows == 0 && inactiveAllows:
+		if deny || activeAllows == 0 && inactiveAllows {
 			status = "Manual Allowed"
 		}
+	}
+	// CanSync is the server's two-tier manual-sync verdict. An unresolved ref denies without any assigned window.
+	if windows != nil && !windows.GetCanSync() {
+		status = "Sync Denied"
 	}
 	fmt.Printf(printOpFmtStr, "SyncWindow:", status)
 	if len(wds) > 0 {

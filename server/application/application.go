@@ -2154,6 +2154,9 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 	s.inferResourcesStatusHealth(a)
 
 	canSync, err := s.resolveSyncWindows(a, proj).CanSync(true, nil)
+	if errors.Is(err, syncwindow.ErrUnresolvedRef) {
+		return a, status.Errorf(codes.PermissionDenied, "cannot sync: %v", err)
+	}
 	if err != nil {
 		return a, status.Errorf(codes.PermissionDenied, "cannot sync: invalid sync window: %v", err)
 	}
@@ -2985,7 +2988,8 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 
 	syncWindows := s.resolveSyncWindows(a, proj)
 	sync, err := syncWindows.CanSync(true, nil)
-	if err != nil {
+	// An unresolved ref blocks syncs but must not hide the windows that did resolve.
+	if err != nil && !errors.Is(err, syncwindow.ErrUnresolvedRef) {
 		return nil, fmt.Errorf("invalid sync windows: %w", err)
 	}
 

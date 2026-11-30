@@ -3375,14 +3375,18 @@ func TestServer_SyncWindowRefsBlockSync(t *testing.T) {
 		assertBlocked(t, appServer, testApp)
 	})
 
-	t.Run("project ref window outside the control-plane namespace is not resolved", func(t *testing.T) {
+	t.Run("project ref to a window outside the control-plane namespace is unresolved and blocks sync", func(t *testing.T) {
 		testApp := newTestApp(func(app *v1alpha1.Application) { app.Spec.Project = "proj-sw-ref" })
 		appServer := newTestAppServer(t, testApp, projWithRef(testNamespace), denyWindow("proj-freeze", "other-namespace", "*"))
 
+		_, err := appServer.Sync(t.Context(), &application.ApplicationSyncRequest{Name: &testApp.Name})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		require.ErrorContains(t, err, "unresolved sync window ref")
+
 		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
 		require.NoError(t, err)
-		assert.True(t, windows.GetCanSync())
-		assert.Empty(t, windows.ActiveWindows)
+		assert.False(t, windows.GetCanSync())
+		assert.Empty(t, windows.AssignedWindows)
 	})
 }
 
