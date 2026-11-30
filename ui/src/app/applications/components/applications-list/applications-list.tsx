@@ -22,6 +22,7 @@ import {ApplicationTiles} from './applications-tiles';
 import {ApplicationsRefreshPanel} from '../applications-refresh-panel/applications-refresh-panel';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 import {useQuery, useObservableQuery} from '../../../shared/hooks/query';
+import {APPLICATION_SORT_OPTIONS} from './applications-list-sort';
 
 import './applications-list.scss';
 import './flex-top-bar.scss';
@@ -649,21 +650,7 @@ export const ApplicationsList = (props: RouteComponentProps<any> & {objectListKi
                                                                                     </h5>
                                                                                 </EmptyState>
                                                                             )}
-                                                                            sortOptions={[
-                                                                                {
-                                                                                    title: 'Name',
-                                                                                    compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
-                                                                                },
-                                                                                {
-                                                                                    title: 'Created At',
-                                                                                    compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
-                                                                                },
-                                                                                {
-                                                                                    title: 'Synchronized',
-                                                                                    compare: (b, a) =>
-                                                                                        a.status.operationState?.finishedAt?.localeCompare(b.status.operationState?.finishedAt)
-                                                                                }
-                                                                            ]}
+                                                                            sortOptions={APPLICATION_SORT_OPTIONS}
                                                                             data={filteredApps}
                                                                             onPageChange={page => ctx.navigation.goto('.', {page})}>
                                                                             {data =>
