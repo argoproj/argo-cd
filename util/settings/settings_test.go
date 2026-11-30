@@ -2198,6 +2198,26 @@ func TestReplaceStringSecret(t *testing.T) {
 	assert.Equal(t, "my-value", result)
 }
 
+func TestGetWebhookBitbucketSecret(t *testing.T) {
+	secrets := map[string]string{"ext:webhook.bitbucket.secret": "resolved"}
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "literal secret", value: "literal", want: "literal"},
+		{name: "resolved reference", value: "$ext:webhook.bitbucket.secret", want: "resolved"},
+		{name: "missing reference", value: "$missing:webhook.bitbucket.secret", want: ""},
+		{name: "not configured", value: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := ArgoCDSettings{WebhookBitbucketSecret: tt.value, Secrets: secrets}
+			assert.Equal(t, tt.want, s.GetWebhookBitbucketSecret())
+		})
+	}
+}
+
 func TestRedirectURLForRequest(t *testing.T) {
 	testCases := []struct {
 		Name        string

@@ -2252,8 +2252,14 @@ func (a *ArgoCDSettings) GetWebhookBitbucketUUID() string {
 	return ReplaceStringSecret(a.WebhookBitbucketUUID, a.Secrets)
 }
 
-// GetWebhookBitbucketSecret returns the resolved Bitbucket Cloud webhook secret
+// GetWebhookBitbucketSecret returns the resolved Bitbucket Cloud webhook secret, or "" if it is an unresolved reference.
 func (a *ArgoCDSettings) GetWebhookBitbucketSecret() string {
+	if ref, isRef := strings.CutPrefix(a.WebhookBitbucketSecret, "$"); isRef {
+		if _, ok := a.Secrets[ref]; !ok {
+			log.Warnf("%s references a secret key that does not exist; Bitbucket Cloud webhooks will be rejected", settingsWebhookBitbucketSecretKey)
+			return ""
+		}
+	}
 	return ReplaceStringSecret(a.WebhookBitbucketSecret, a.Secrets)
 }
 

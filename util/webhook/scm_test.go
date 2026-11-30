@@ -86,6 +86,10 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 			settings: settings.ArgoCDSettings{WebhookBitbucketUUID: "uuid"},
 		},
 		{
+			name:     "unresolved Bitbucket secret reference does not register Bitbucket",
+			settings: settings.ArgoCDSettings{WebhookBitbucketSecret: "$missing:webhook.bitbucket.secret"},
+		},
+		{
 			name:     "Bitbucket Server secret registers Bitbucket Server only",
 			settings: settings.ArgoCDSettings{WebhookBitbucketServerSecret: "secret"},
 			want:     []string{"*webhook.bitbucketServerParser"},
