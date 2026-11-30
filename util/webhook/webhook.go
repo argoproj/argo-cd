@@ -61,7 +61,7 @@ const bitbucketCloudAPIBaseURL = "https://api.bitbucket.org/2.0"
 
 var (
 	bitbucketSlugRegex = regexp.MustCompile(`^[\w.-]+$`)
-	commitHashRegex = regexp.MustCompile(`^[0-9A-Za-z]*$`)
+	commitHashRegex    = regexp.MustCompile(`^[0-9A-Za-z]*$`)
 )
 
 const panicMsgServer = "panic while processing api-server webhook event"
