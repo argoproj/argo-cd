@@ -21,7 +21,7 @@ If any step fails, the application gets a `ComparisonError` condition and cannot
 For GnuPG verification of Git commits, see [Git GnuPG verification](./source-integrity-git-gpg.md).
 
 > [!WARNING]
-> Verification requires GnuPG. When the repo-server runs with `ARGOCD_GPG_ENABLED=false`, Helm policies are skipped and only a warning is logged.
+> Verification requires GnuPG. When the repo-server runs with `ARGOCD_GPG_ENABLED=false`, Helm policies are skipped and only a warning is logged. If more than one Helm policy matches a repository, the check still fails with `HELM/PROVENANCE`.
 
 ## Keyring
 
