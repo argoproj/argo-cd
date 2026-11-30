@@ -184,13 +184,13 @@ func (c *Context) WriteCredentials(insecure bool) *Context {
 	return c
 }
 
-func (c *Context) SSHRepoURLAdded(withCreds bool) *Context {
-	repos.AddSSHRepo(c.T(), false, withCreds, fixture.RepoURLTypeSSH)
+func (c *Context) SSHRepoURLAdded(withCreds bool, opts ...repos.AddRepoOpts) *Context {
+	repos.AddSSHRepo(c.T(), false, withCreds, fixture.RepoURLTypeSSH, opts...)
 	return c
 }
 
-func (c *Context) SSHInsecureRepoURLAdded(withCreds bool) *Context {
-	repos.AddSSHRepo(c.T(), true, withCreds, fixture.RepoURLTypeSSH)
+func (c *Context) SSHInsecureRepoURLAdded(withCreds bool, opts ...repos.AddRepoOpts) *Context {
+	repos.AddSSHRepo(c.T(), true, withCreds, fixture.RepoURLTypeSSH, opts...)
 	return c
 }
 
