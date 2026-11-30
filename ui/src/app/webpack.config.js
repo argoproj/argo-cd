@@ -9,6 +9,10 @@ const ReactRefreshWebpackPlugin = require('@pmmmwh/react-refresh-webpack-plugin'
 const webpack = require('webpack');
 
 const isProd = process.env.NODE_ENV === 'production';
+// css-loader and sass-loader follow `devtool`, which is 'source-map' in production. style-loader injects CSS from JS,
+// so their source maps (with the full SCSS sources) would be compiled into the production bundles. Keep them in
+// development only; production JS keeps its separate .map files.
+const cssSourceMap = !isProd;
 
 // React Compiler is on by default; set REACT_COMPILER=0 for a no-compiler
 // baseline build (used for A/B measurement). REACT_COMPILER_LOG=1 turns on the
@@ -154,11 +158,12 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     },
                     {
                         loader: 'sass-loader',
                         options: {
+                            sourceMap: cssSourceMap,
                             sassOptions: {
                                 includePaths: ['node_modules'],
                                 quietDeps: true,
@@ -174,7 +179,7 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     }
                 ]
             }
