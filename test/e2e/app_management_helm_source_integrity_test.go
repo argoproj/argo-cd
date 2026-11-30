@@ -526,7 +526,8 @@ func expectHelmRepoClashBrokenAppState(cons *Consequences) {
 	cons.
 		Expect(OperationPhaseIs(OperationError)).
 		Expect(SyncStatusIs(SyncStatusCodeUnknown)).
-		Expect(Condition(ApplicationConditionComparisonError, "could not access chart for provenance verification"))
+		Expect(Condition(ApplicationConditionComparisonError, "could not access chart for provenance verification")).
+		Expect(Condition(ApplicationConditionComparisonError, "chart has no provenance file (.prov)"))
 }
 
 func appProjectWithHelmSourceIntegrity(keys ...string) AppProjectSpec {
