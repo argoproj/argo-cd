@@ -43,26 +43,26 @@ func (c *countingCache) Set(item *Item) error {
 	return c.InMemoryCache.Set(item)
 }
 
-// Once an entry has aged past half of its expiration, an identical Set writes through and refreshes the TTL in both tiers.
+// An identical Set of an entry with less than half of its expiration left writes through and restamps both tiers.
 func TestTwoLevelClient_IdenticalSetRefreshesTTLs(t *testing.T) {
 	t.Parallel()
-	external := NewInMemoryCache(time.Hour) // stands in for Redis
+	external := &countingCache{InMemoryCache: NewInMemoryCache(time.Hour)}
 	client := NewTwoLevelClient(external, time.Hour)
 	key := "app|managed-resources|my-app"
-	expiration := time.Second
 
-	require.NoError(t, client.Set(&Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: expiration}}))
+	// Both tiers hold the value as if Set wrote it 40 minutes ago with a 1h expiration.
+	aged := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: 20 * time.Minute}}
+	require.NoError(t, external.InMemoryCache.Set(aged))
+	require.NoError(t, client.inMemoryCache.Set(aged))
 
-	// Let the entry consume more than half of its TTL, then Set the identical value again.
-	time.Sleep(600 * time.Millisecond)
-	// Guard against sleep overshoot: the original entry must still be alive for the refresh to be meaningful.
-	require.NoError(t, client.GetLocal(key, &foo{}), "test timing invalid: entry already expired before the refreshing Set")
-	require.NoError(t, client.Set(&Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: expiration}}))
+	require.NoError(t, client.Set(&Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: time.Hour}}))
+	assert.Equal(t, 1, external.setCalls, "identical Set past half of the expiration must write through")
 
-	// Wait past the first Set's expiry. Both tiers still hold the value because the second Set restamped both TTLs.
-	time.Sleep(600 * time.Millisecond)
-	assert.NoError(t, client.GetLocal(key, &foo{}), "in-memory TTL was not refreshed by the identical Set")
-	assert.NoError(t, external.Get(key, &foo{}), "external cache TTL was not refreshed by the identical Set")
+	for name, tier := range map[string]*InMemoryCache{"in-memory": client.inMemoryCache, "external": external.InMemoryCache} {
+		expiresAt, err := tier.GetExpiration(key)
+		require.NoError(t, err)
+		assert.Greater(t, time.Until(expiresAt), 30*time.Minute, "%s TTL was not refreshed", name)
+	}
 }
 
 // While an entry is younger than half of its expiration, or has no per-item expiration, an identical Set skips the external cache.
@@ -101,35 +101,16 @@ func TestTwoLevelClient_ChangedValueWritesThrough(t *testing.T) {
 	assert.Equal(t, "v2", got.Bar)
 }
 
-// The first identical Set after Get loads an entry from the external cache writes through.
+// The first identical Set after Get loads an entry from the external cache writes through, even when the
+// in-memory default expiration leaves the read-through entry more than half of the item expiration.
 func TestTwoLevelClient_ReadThroughDoesNotTrustExternalTTL(t *testing.T) {
-	t.Parallel()
-	external := &countingCache{InMemoryCache: NewInMemoryCache(time.Hour)}
-	// In-memory default below half of the item expiration, the controller's 10m default against the 1h app state expiration.
-	client := NewTwoLevelClient(external, 100*time.Millisecond)
-	key := "app|managed-resources|my-app"
-	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: time.Hour}}
-
-	// The value exists only in the external cache (e.g. this controller restarted).
-	require.NoError(t, external.InMemoryCache.Set(item))
-	external.setCalls = 0
-
-	// Read-through populates the in-memory tier with the client default expiration.
-	require.NoError(t, client.Get(key, &foo{}))
-
-	// The local copy says nothing about the external TTL, so the Set writes through.
-	require.NoError(t, client.Set(item))
-	assert.Equal(t, 1, external.setCalls, "first identical Set after a read-through must write through")
-}
-
-// A read-through entry must not vouch for the external TTL even when the in-memory default exceeds half the item expiration.
-func TestTwoLevelClient_ReadThroughWithLongInMemoryDefaultWritesThrough(t *testing.T) {
 	t.Parallel()
 	external := &countingCache{InMemoryCache: NewInMemoryCache(time.Hour)}
 	client := NewTwoLevelClient(external, time.Hour)
 	key := "app|managed-resources|my-app"
 	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: 15 * time.Minute}}
 
+	// The value exists only in the external cache, eg after the controller restarts.
 	require.NoError(t, external.InMemoryCache.Set(item))
 	require.NoError(t, client.Get(key, &foo{}))
 	require.NoError(t, client.Set(item))
