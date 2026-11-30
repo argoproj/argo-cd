@@ -168,7 +168,7 @@ describe('SourceIntegrityTab', () => {
         expect(screen.getByText('1234567891')).toBeTruthy();
         expect(screen.queryByText('Project has no signature keys')).toBeFalsy();
         expect(screen.getByText(/still enforced for all Git repositories/)).toBeTruthy();
-        expect(screen.getByText(/same as a Source Integrity Git policy in head mode/)).toBeTruthy();
+        expect(screen.getByText(/equivalent in behavior to Source Integrity Git policy in HEAD mode/)).toBeTruthy();
         expect(screen.getByRole('link', {name: 'Upgrade to Source Integrity'})).toHaveAttribute(
             'href',
             'https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/#upgrade-to-source-integrity-verification'
