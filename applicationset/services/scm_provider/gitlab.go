@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
+	"strings"
 
 	"github.com/hashicorp/go-retryablehttp"
 	gitlab "gitlab.com/gitlab-org/api/client-go"
@@ -146,75 +148,114 @@ func (g *GitlabProvider) ListRepos(_ context.Context, cloneProtocol string) ([]*
 	return repos, nil
 }
 
-func (g *GitlabProvider) RepoHasPath(_ context.Context, repo *Repository, path string) (bool, error) {
-	p, _, err := g.client.Projects.GetProject(repo.Organization+"/"+repo.Repository, nil)
+func (g *GitlabProvider) RepoHasPath(ctx context.Context, repo *Repository, repoPath string) (bool, error) {
+	p, _, err := g.client.Projects.GetProject(repo.Organization+"/"+repo.Repository, nil, gitlab.WithContext(ctx))
 	if err != nil {
 		return false, fmt.Errorf("error getting Project Info: %w", err)
 	}
 
-	// search if the path is a file and exists in the repo
-	fileOptions := gitlab.GetFileOptions{Ref: &repo.Branch}
-	_, _, err = g.client.RepositoryFiles.GetFile(p.ID, path, &fileOptions)
-	if err != nil {
-		if errors.Is(err, gitlab.ErrNotFound) {
-			// no file found, check for a directory
-			options := gitlab.ListTreeOptions{
-				Path: &path,
-				Ref:  &repo.Branch,
-			}
-			_, _, err := g.client.Repositories.ListTree(p.ID, &options)
-			if err != nil {
-				if errors.Is(err, gitlab.ErrNotFound) {
-					return false, nil // no file or directory found
-				}
-				return false, err
-			}
-			return true, nil // directory found
+	repoPath = strings.TrimPrefix(path.Clean("/"+repoPath), "/")
+	if repoPath != "" {
+		options := gitlab.GetFileOptions{Ref: &repo.Branch}
+		_, _, err := g.client.RepositoryFiles.GetFile(p.ID, repoPath, &options, gitlab.WithContext(ctx))
+		if !errors.Is(err, gitlab.ErrNotFound) {
+			return err == nil, err
 		}
-		return false, err
 	}
-	return true, nil // file found
+
+	// A 404 can mean a missing path or an unavailable repository. Look for
+	// the entry in its parent, walking up if the parent also returns 404.
+	for entry := repoPath; ; {
+		parent, name := path.Split(entry)
+		parent = strings.TrimSuffix(parent, "/")
+		options := gitlab.ListTreeOptions{
+			Ref:         &repo.Branch,
+			ListOptions: gitlab.ListOptions{PerPage: 100},
+		}
+		if parent != "" {
+			options.Path = &parent
+		}
+		var page gitlab.RequestOptionFunc
+		for {
+			nodes, resp, err := g.client.Repositories.ListTree(p.ID, &options, gitlab.WithContext(ctx), page)
+			if err != nil {
+				if parent != "" && page == nil && errors.Is(err, gitlab.ErrNotFound) {
+					entry = parent
+					break
+				}
+				return false, fmt.Errorf("error listing tree %q at ref %q: %w", parent, repo.Branch, err)
+			}
+			if name == "" {
+				return true, nil // repository root
+			}
+			for _, node := range nodes {
+				if node.Name == name {
+					if entry == repoPath {
+						return true, nil
+					}
+					if node.Type == "blob" || node.Type == "commit" {
+						return false, nil // a file or submodule cannot contain this path in this repository
+					}
+					return false, fmt.Errorf("cannot verify path %q at ref %q: directory %q was listed but could not be read", repoPath, repo.Branch, entry)
+				}
+			}
+			page, _ = gitlab.WithNext(resp)
+			if page == nil {
+				return false, nil
+			}
+		}
+	}
 }
 
-func (g *GitlabProvider) listBranches(_ context.Context, repo *Repository) ([]gitlab.Branch, error) {
+func (g *GitlabProvider) listBranches(ctx context.Context, repo *Repository) ([]gitlab.Branch, error) {
 	branches := []gitlab.Branch{}
-	// If we don't specifically want to query for all branches, just use the default branch and call it a day.
-	if !g.allBranches {
-		gitlabBranch, resp, err := g.client.Branches.GetBranch(repo.RepositoryId, repo.Branch, nil)
-		// 404s are not an error here, just a normal false.
-		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return []gitlab.Branch{}, nil
+	if !g.allBranches && repo.Branch != "" {
+		branch, _, err := g.client.Branches.GetBranch(repo.RepositoryId, repo.Branch, nil, gitlab.WithContext(ctx))
+		if err == nil {
+			return []gitlab.Branch{*branch}, nil
 		}
-		if err != nil {
+		if !errors.Is(err, gitlab.ErrNotFound) {
 			return nil, err
 		}
-		branches = append(branches, *gitlabBranch)
-		return branches, nil
 	}
-	// Otherwise, scrape the ListBranches API.
+
+	// Confirm that a branch is absent with a successful listing.
 	snippetsListOptions := gitlab.ExploreSnippetsOptions{
 		PerPage: 100,
 	}
 	opt := &gitlab.ListBranchesOptions{
 		ListOptions: snippetsListOptions.ListOptions,
 	}
+	var page gitlab.RequestOptionFunc
+	listedBranches := false
 	for {
-		gitlabBranches, resp, err := g.client.Branches.ListBranches(repo.RepositoryId, opt)
-		// 404s are not an error here, just a normal false.
-		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return []gitlab.Branch{}, nil
+		gitlabBranches, resp, err := g.client.Branches.ListBranches(repo.RepositoryId, opt, gitlab.WithContext(ctx), page)
+		if page == nil && errors.Is(err, gitlab.ErrNotFound) {
+			// An uninitialized project may not have a repository to list.
+			project, _, projectErr := g.client.Projects.GetProject(repo.RepositoryId, nil, gitlab.WithContext(ctx))
+			if projectErr == nil && project.EmptyRepo {
+				return branches, nil
+			}
 		}
 		if err != nil {
 			return nil, err
 		}
+		listedBranches = listedBranches || len(gitlabBranches) > 0
 		for _, gitlabBranch := range gitlabBranches {
-			branches = append(branches, *gitlabBranch)
+			if g.allBranches {
+				branches = append(branches, *gitlabBranch)
+			} else if gitlabBranch.Name == repo.Branch || (repo.Branch == "" && gitlabBranch.Default) {
+				return []gitlab.Branch{*gitlabBranch}, nil
+			}
 		}
 
-		if resp.NextPage == 0 {
+		page, _ = gitlab.WithNext(resp)
+		if page == nil {
 			break
 		}
-		opt.Page = resp.NextPage
+	}
+	if !g.allBranches && repo.Branch == "" && listedBranches {
+		return nil, errors.New("repository has branches but no default branch could be identified")
 	}
 	return branches, nil
 }
