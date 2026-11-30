@@ -1,9 +1,9 @@
 import * as React from 'react';
 
-import Helmet from 'react-helmet';
 import {RouteComponentProps} from 'react-router-dom';
 import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import {useSearchParams} from '../../../shared/hooks/query';
+import {useDocumentTitle} from '../../../shared/hooks/use-document-title';
 import './application-fullscreen-logs.scss';
 
 const PodsLogsViewer = lazyWithBoundary(
@@ -20,9 +20,9 @@ export const ApplicationFullscreenLogs = (props: RouteComponentProps<{name: stri
     const kind = query.get('kind');
     const title = `${podName || `${group}/${kind}/${name}`}:${props.match.params.container}`;
     const fullscreen = true;
+    useDocumentTitle(`${title} - Argo CD`);
     return (
         <div className='application-fullscreen-logs'>
-            <Helmet title={`${title} - Argo CD`} />
             <h4 style={{fontSize: '18px', textAlign: 'center'}}>{title}</h4>
             <PodsLogsViewer
                 applicationName={props.match.params.name}

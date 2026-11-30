@@ -70,6 +70,19 @@ describe('App bootstrap', () => {
         expect(window.localStorage.getItem(pausedKey)).toBeNull();
     });
 
+    it('adds the favicon links to the document head while the session loads', async () => {
+        // Leave the session check pending so the app stays on its "Checking session" screen.
+        jest.mocked(services.users.get).mockReturnValue(new Promise(() => undefined));
+
+        await act(async () => {
+            render(<App />);
+        });
+
+        const icons = Array.from(document.head.querySelectorAll('link[rel="icon"]')).map(link => link.getAttribute('href'));
+        expect(icons).toEqual(['/assets/favicon/favicon-32x32.png', '/assets/favicon/favicon-16x16.png']);
+        expect(document.body.querySelector('link')).toBeNull();
+    });
+
     it('keeps SSO auto-login paused for a local account session', async () => {
         jest.mocked(services.users.get).mockResolvedValue({loggedIn: true, username: 'admin', iss: 'argocd', groups: []});
 
