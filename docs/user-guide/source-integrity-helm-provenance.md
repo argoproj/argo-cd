@@ -1,12 +1,12 @@
 # Helm chart provenance verification
 
-Argo CD can verify [Helm chart provenance](https://helm.sh/docs/topics/provenance/) for charts from HTTP/HTTPS Helm repositories and Helm OCI repositories (`enableOCI: true`). Before generating manifests, the repo-server:
+Argo CD can verify [Helm chart provenance](https://helm.sh/docs/topics/provenance/) for charts from HTTP/HTTPS Helm repositories and Helm OCI repositories (`enableOCI: true`). Only the application's chart is verified: dependency charts that `helm dependency build` fetches are not. Before generating manifests, the repo-server:
 
 1. Pulls the chart with `helm pull --prov`, which also downloads its `.prov` file. In an HTTP/HTTPS repository the `.prov` is published next to the chart archive (`<chart-url>.prov`). In an OCI registry it is the provenance layer `helm push` uploads when a `.prov` file sits next to the pushed archive.
 2. Verifies the `.prov` PGP signature against the Argo CD GnuPG keyring, and checks that the signer is listed in the policy's `keys`.
 3. Checks that the SHA-256 digest of the chart archive matches the digest in the signed `.prov` body, and that the chart name and version signed in it are the ones requested.
 
-Together, these steps are equivalent to:
+To run a similar check locally (with your own keyring, and without the `keys` allowlist or the version check):
 
 ```bash
 helm pull <repo>/mychart --version 1.0.0 --prov
@@ -89,7 +89,7 @@ As with Git source integrity, `argocd app sync --local` is rejected for applicat
 
 | Error | Cause and fix |
 |-------|---------------|
-| `could not access chart for provenance verification: chart has no provenance file (.prov)` | Helm could not download the `.prov`: the chart was published without one, or the download failed. Publish a signed chart, or narrow the policy's `repos`. The chart is pulled again on the next refresh until its `.prov` is downloaded. |
+| `could not access chart for provenance verification: chart has no provenance file (.prov)` | Helm could not download the `.prov`: the chart was published without one, or the download failed. Publish a signed chart, or narrow the policy's `repos`. The chart is pulled again on the next refresh until its `.prov` is downloaded. After repeated failures the repo-server pauses manifest generation and a refresh returns the cached error until the pause ends; a hard refresh retries immediately. |
 | `provenance signature verification failed: signed with key not in keyring` | Import the signer's public key with `argocd gpg add`. |
 | `provenance signature verification failed: bad signature` | The `.prov` file is corrupt or was modified after signing. |
 | `signed with unallowed key (key_id=...)` | The signature is valid, but neither the signing key nor its primary key is in `provenance.keys`. |
