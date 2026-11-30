@@ -551,6 +551,9 @@ jobs:
       - name: Run ESLint
         run: pnpm lint
         working-directory: ui/
+      - name: Check for unused or unlisted dependencies
+        run: pnpm knip
+        working-directory: ui/
 
   shellcheck:
     name: Lint shell scripts

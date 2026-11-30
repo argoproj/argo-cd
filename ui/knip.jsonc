@@ -1,0 +1,17 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Entries, loaders and plugins come from knip's webpack, jest, babel and eslint plugins,
+  // which read the configs in this directory. Only dependencies are checked for now.
+  "ignoreDependencies": [
+    // Referenced by path rather than imported, which knip can't follow:
+    "@fortawesome/fontawesome-free", // webfonts copied by CopyWebpackPlugin
+    "swagger-ui-dist", // bundle copied by CopyWebpackPlugin
+    "foundation-sites", // SCSS: @import 'node_modules/foundation-sites/...'
+    // knip treats `path` as the Node built-in, but in the browser bundle webpack resolves
+    // `import 'path'` to this npm polyfill (src/app/shared/services/requests.ts).
+    "path",
+    // `tsc` type-checks argo-ui's source, which imports uuid 9 (no bundled types); this stub
+    // is how that import resolves. Remove once argo-ui moves to uuid >= 10.
+    "@types/uuid"
+  ]
+}
