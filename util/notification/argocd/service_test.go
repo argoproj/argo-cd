@@ -1,9 +1,11 @@
 package service
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -12,19 +14,25 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
+	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
 )
 
 func newTestService(t *testing.T, objects ...runtime.Object) (*argoCDService, *dynfake.FakeDynamicClient) {
+	t.Helper()
+	return newTestServiceWithRepoClient(t, &mocks.RepoServerServiceClient{}, objects...)
+}
+
+func newTestServiceWithRepoClient(t *testing.T, repoClient *mocks.RepoServerServiceClient, objects ...runtime.Object) (*argoCDService, *dynfake.FakeDynamicClient) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1alpha1.SchemeBuilder.AddToScheme(scheme))
 
 	dynamicClient := dynfake.NewSimpleDynamicClient(scheme, objects...)
 	k8sClient := fake.NewSimpleClientset()
-	mockRepoClient := &mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}}
+	mockRepoClientset := &mocks.Clientset{RepoServerServiceClient: repoClient}
 
-	svc, err := NewArgoCDService(k8sClient, dynamicClient, "default", mockRepoClient)
+	svc, err := NewArgoCDService(k8sClient, dynamicClient, "default", mockRepoClientset)
 	require.NoError(t, err)
 	t.Cleanup(svc.Close)
 	return svc, dynamicClient
@@ -104,5 +112,45 @@ func TestGetAppProject(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "my-project", result.GetName())
 		assert.NotEmpty(t, dynamicClient.Actions(), "expected a live lookup on cache miss")
+	})
+}
+
+func TestGetOCIMetadata(t *testing.T) {
+	t.Parallel()
+
+	const (
+		repoURL  = "oci://registry.example.com/org/app"
+		revision = "sha256:abc"
+	)
+	wantMeta := &v1alpha1.OCIMetadata{
+		Version:     "1.2.3",
+		Description: "my OCI image",
+	}
+	expectedRequest := mock.MatchedBy(func(req *apiclient.RepoServerRevisionChartDetailsRequest) bool {
+		return req.Revision == revision && req.Repo != nil && req.Repo.Repo == repoURL
+	})
+
+	t.Run("returns metadata for repository and revision", func(t *testing.T) {
+		t.Parallel()
+		repoClient := &mocks.RepoServerServiceClient{}
+		repoClient.On("GetOCIMetadata", mock.Anything, expectedRequest).Return(wantMeta, nil)
+
+		svc, _ := newTestServiceWithRepoClient(t, repoClient)
+		got, err := svc.GetOCIMetadata(t.Context(), repoURL, revision, "my-project")
+		require.NoError(t, err)
+		assert.Equal(t, wantMeta, got)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("propagates repo-server error", func(t *testing.T) {
+		t.Parallel()
+		repoClient := &mocks.RepoServerServiceClient{}
+		repoClient.On("GetOCIMetadata", mock.Anything, expectedRequest).Return(nil, errors.New("rpc error"))
+
+		svc, _ := newTestServiceWithRepoClient(t, repoClient)
+		got, err := svc.GetOCIMetadata(t.Context(), repoURL, revision, "my-project")
+		require.ErrorContains(t, err, "rpc error")
+		assert.Nil(t, got)
+		repoClient.AssertExpectations(t)
 	})
 }
