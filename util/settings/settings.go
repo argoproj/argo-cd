@@ -3,6 +3,7 @@ package settings
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -2167,9 +2168,22 @@ func (a *ArgoCDSettings) IsDexConfigured() bool {
 	return len(dexCfg) > 0
 }
 
-// GetServerEncryptionKey generates a new server encryption key using the server signature as a passphrase
+// serverEncryptionKeyInfo is the HKDF info string for the server encryption key.
+const serverEncryptionKeyInfo = "argocd server encryption key"
+
+// GetServerEncryptionKey generates a new server encryption key using the server signature as a passphrase.
+// In FIPS 140-3 mode the key is derived with HKDF-SHA256, an approved key derivation function,
+// instead of scrypt. The key changes when FIPS mode is turned on or off, so data encrypted with it,
+// such as the OIDC state cookie, has to be created again (users sign in once more).
 func (a *ArgoCDSettings) GetServerEncryptionKey() ([]byte, error) {
-	return crypto.KeyFromPassphrase(string(a.ServerSignature))
+	return serverEncryptionKey(a.ServerSignature, fips140.Enabled())
+}
+
+func serverEncryptionKey(serverSignature []byte, fips bool) ([]byte, error) {
+	if fips {
+		return crypto.KeyFromSecret(serverSignature, serverEncryptionKeyInfo)
+	}
+	return crypto.KeyFromPassphrase(string(serverSignature))
 }
 
 func UnmarshalDexConfig(config string) (map[string]any, error) {
