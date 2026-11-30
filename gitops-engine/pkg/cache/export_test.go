@@ -9,14 +9,14 @@ import (
 // Test-only forwarders to engine methods, so white-box tests can drive one
 // lifecycle step through the clusterCache they build.
 
-// legacyEngineOf returns c's engine as a *legacyEngine.
-func legacyEngineOf(c *clusterCache) *legacyEngine {
-	return c.engine.(*legacyEngine)
+// watchEngineOf returns c's engine as a *watchEngine.
+func watchEngineOf(c *clusterCache) *watchEngine {
+	return c.engine.(*watchEngine)
 }
 
 // sync isn't on syncEngine, so call it on the concrete engine.
 func (c *clusterCache) sync() error {
-	return legacyEngineOf(c).sync()
+	return watchEngineOf(c).sync()
 }
 
 func (c *clusterCache) startMissingWatches() error {
@@ -25,9 +25,9 @@ func (c *clusterCache) startMissingWatches() error {
 
 // stopWatching isn't on syncEngine, so call it on the concrete engine.
 func (c *clusterCache) stopWatching(gk schema.GroupKind, ns string) {
-	legacyEngineOf(c).stopWatching(gk, ns)
+	watchEngineOf(c).stopWatching(gk, ns)
 }
 
 func (c *clusterCache) recordEvent(event watch.EventType, un *unstructured.Unstructured) {
-	legacyEngineOf(c).recordEvent(event, un)
+	watchEngineOf(c).recordEvent(event, un)
 }
