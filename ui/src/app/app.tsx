@@ -17,6 +17,7 @@ import {hashCode, isSSOConfigured} from './shared/utils';
 import {Banner} from './ui-banner/ui-banner';
 import {AuthSettings, UserInfo} from './shared/models';
 import {SystemLevelExtension} from './shared/services/extensions-service';
+import applicationsModule from './applications';
 
 services.viewPreferences.init();
 const bases = document.getElementsByTagName('base');
@@ -33,7 +34,9 @@ let ssoRedirectInProgress = false;
 
 type Routes = {[path: string]: {component: React.ComponentType<RouteComponentProps<any>>; noLayout?: boolean}};
 
-const applications = React.lazy(() => import(/* webpackChunkName: "applications", webpackPrefetch: true */ './applications').then(m => ({default: m.default.component})));
+// The applications page is the landing page for nearly every session, so it's part of the main bundle: a lazy route
+// suspends on first render, and React reveals a suspended tree only after its fallback throttle (300 ms).
+const applications = applicationsModule.component;
 const help = React.lazy(() => import(/* webpackChunkName: "help" */ './help').then(m => ({default: m.default.component})));
 const login = React.lazy(() => import(/* webpackChunkName: "login", webpackPrefetch: true */ './login').then(m => ({default: m.default.component})));
 const resources = React.lazy(() => import(/* webpackChunkName: "resources" */ './resources').then(m => ({default: m.default.component})));

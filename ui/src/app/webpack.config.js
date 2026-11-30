@@ -276,8 +276,9 @@ const config = {
 if (isProd) {
     config.performance = {
         hints: 'error',
-        // Sizes are raw bytes before gzip.
-        maxEntrypointSize: 1.75 * 1024 * 1024,
+        // Sizes are raw bytes before gzip. The entrypoint includes the applications page, the landing page for nearly
+        // every session (see app.tsx), at about 2.6 MiB.
+        maxEntrypointSize: 2.75 * 1024 * 1024,
         maxAssetSize: 6 * 1024 * 1024,
     };
 }
