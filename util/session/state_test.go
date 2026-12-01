@@ -29,6 +29,24 @@ func TestUserStateStorage_LoadRevokedTokens(t *testing.T) {
 	assert.True(t, storage.IsTokenRevoked("abc"))
 }
 
+func TestUserStateStorage_LoadRevokedTokensSkipsMalformedKeys(t *testing.T) {
+	t.Parallel()
+	redis, closer := test.NewInMemoryRedis()
+	defer closer()
+
+	for _, key := range []string{revokedTokenPrefix + "abc", revokedTokenPrefix + "def", revokedTokenPrefix + "a|b"} {
+		require.NoError(t, redis.Set(t.Context(), key, "", time.Hour).Err())
+	}
+
+	storage := NewUserStateStorage(redis)
+	require.NoError(t, storage.loadRevokedTokens())
+
+	assert.True(t, storage.IsTokenRevoked("abc"))
+	assert.True(t, storage.IsTokenRevoked("def"))
+	assert.False(t, storage.IsTokenRevoked("b"))
+	assert.Len(t, storage.revokedTokens, 2)
+}
+
 func TestUserStateStorage_ResyncDuration(t *testing.T) {
 	redis, closer := test.NewInMemoryRedis()
 	defer closer()
