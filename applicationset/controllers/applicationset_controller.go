@@ -186,8 +186,11 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// ensure finalizer exists if deletionOrder is set as Reverse
 	if r.EnableProgressiveSyncs && progressivesync.IsDeletionOrderReversed(&applicationSetInfo) {
 		if !controllerutil.ContainsFinalizer(&applicationSetInfo, argov1alpha1.ResourcesFinalizerName) {
+			// Patch rather than Update to avoid rewriting the spec (see the refresh annotation below). A merge
+			// patch replaces the whole finalizers list, so the optimistic lock guards concurrent writers.
+			original := applicationSetInfo.DeepCopy()
 			controllerutil.AddFinalizer(&applicationSetInfo, argov1alpha1.ResourcesFinalizerName)
-			if err := r.Update(ctx, &applicationSetInfo); err != nil {
+			if err := r.Patch(ctx, &applicationSetInfo, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -414,8 +417,13 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	if applicationSetInfo.RefreshRequired() {
+		// Patch only the annotation: a full Update re-serializes the spec through the Go types, which
+		// drops explicit zero values on omitempty fields and adds empty generator templates, so tools
+		// that manage the ApplicationSet see drift. The optimistic lock is needed because when the
+		// refresh key is the only annotation, the computed patch sets annotations to null.
+		original := applicationSetInfo.DeepCopy()
 		delete(applicationSetInfo.Annotations, common.AnnotationApplicationSetRefresh)
-		err := r.Update(ctx, &applicationSetInfo)
+		err := r.Patch(ctx, &applicationSetInfo, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			logCtx.Warnf("error occurred while updating ApplicationSet: %v", err)
 			_ = r.setApplicationSetStatusCondition(
@@ -575,7 +583,7 @@ func (r *ApplicationSetReconciler) setApplicationSetStatusCondition(ctx context.
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		updatedAppset := &argov1alpha1.ApplicationSet{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: applicationSet.Namespace, Name: applicationSet.Name}, updatedAppset); err != nil {
-			if client.IgnoreNotFound(err) != nil {
+			if apierrors.IsNotFound(err) {
 				return nil
 			}
 			return fmt.Errorf("error fetching updated application set: %w", err)
@@ -1090,7 +1098,7 @@ func (r *ApplicationSetReconciler) migrateStatus(ctx context.Context, appset *ar
 			namespacedName := types.NamespacedName{Namespace: appset.Namespace, Name: appset.Name}
 			updatedAppset := &argov1alpha1.ApplicationSet{}
 			if err := r.Get(ctx, namespacedName, updatedAppset); err != nil {
-				if client.IgnoreNotFound(err) != nil {
+				if apierrors.IsNotFound(err) {
 					return nil
 				}
 				return fmt.Errorf("error fetching updated application set: %w", err)
@@ -1136,7 +1144,7 @@ func (r *ApplicationSetReconciler) updateResourcesStatus(ctx context.Context, lo
 		namespacedName := types.NamespacedName{Namespace: appset.Namespace, Name: appset.Name}
 		updatedAppset := &argov1alpha1.ApplicationSet{}
 		if err := r.Get(ctx, namespacedName, updatedAppset); err != nil {
-			if client.IgnoreNotFound(err) != nil {
+			if apierrors.IsNotFound(err) {
 				return nil
 			}
 			return fmt.Errorf("error fetching updated application set: %w", err)
@@ -1219,7 +1227,7 @@ func (r *ApplicationSetReconciler) setAppSetApplicationStatus(ctx context.Contex
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			updatedAppset := &argov1alpha1.ApplicationSet{}
 			if err := r.Get(ctx, types.NamespacedName{Namespace: applicationSet.Namespace, Name: applicationSet.Name}, updatedAppset); err != nil {
-				if client.IgnoreNotFound(err) != nil {
+				if apierrors.IsNotFound(err) {
 					return nil
 				}
 				return fmt.Errorf("error fetching updated application set: %w", err)
