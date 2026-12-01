@@ -97,6 +97,13 @@ interface WatchBounds {
     maxName?: string;
 }
 
+// The watch is bounded by name only, while apps with the same name in other namespaces may be on the next or previous
+// page. The boundary rows limit the watch events to the page.
+interface PageBounds extends WatchBounds {
+    first?: models.Application;
+    last?: models.Application;
+}
+
 interface LoadMoreState {
     hasMore: boolean;
     loading: boolean;
@@ -231,12 +238,12 @@ interface ListStats {
 function useListStats(scope: ListScope, enabled: boolean): ListStats {
     const queryClient = useQueryClient();
     const queryKey = React.useMemo(() => ['applications', 'list', 'server-stats', scope], [scope]);
-    const seeded = queryClient.getQueryData(queryKey) !== undefined;
     const {data} = useQuery({
         queryKey,
         queryFn: () => listApplications(scope, {limit: 0, fields: ['stats']}).then(res => res.stats),
         staleTime: Infinity,
-        enabled: enabled && seeded
+        // Fetch only after a list response has seeded the stats.
+        enabled: query => enabled && query.state.data !== undefined
     });
 
     const seed = React.useCallback((stats?: models.ApplicationListStats) => queryClient.setQueryData(queryKey, stats), [queryClient, queryKey]);
@@ -259,7 +266,7 @@ interface LoadedRows {
     loadMore?: LoadMoreState;
 }
 
-type PagedList = models.ApplicationList & {watchBounds?: WatchBounds};
+type PagedList = models.ApplicationList & {watchBounds?: PageBounds};
 
 // Applies watch changes to a page that is not sorted by name. Rows can move between pages, so it requests a
 // refetch when a change may affect the page.
@@ -282,16 +289,19 @@ function applyChangesToPage(list: PagedList, changes: WatchEvent<models.Applicat
 }
 
 // Watch bounds of a name-sorted page. Open-ended on the first and last page so new apps show up there.
-function getWatchBounds(items: models.Application[], offset: number, limit: number, total: number): WatchBounds {
+function getWatchBounds(items: models.Application[], offset: number, limit: number, total: number): PageBounds {
     if (items.length === 0) {
         return {};
     }
     // Server returns the last page for an offset past the end.
     const start = total > 0 && offset >= total ? Math.floor((total - 1) / limit) * limit : offset;
-    return {
-        minName: start > 0 ? items[0].metadata.name : undefined,
-        maxName: total > start + items.length ? items[items.length - 1].metadata.name : undefined
-    };
+    const first = start > 0 ? items[0] : undefined;
+    const last = total > start + items.length ? items[items.length - 1] : undefined;
+    return {first, last, minName: first?.metadata.name, maxName: last?.metadata.name};
+}
+
+function isOnPage(app: models.Application, bounds: PageBounds = {}, sort: AppsListSortOption): boolean {
+    return (!bounds.first || sort.compare(app, bounds.first) >= 0) && (!bounds.last || sort.compare(app, bounds.last) <= 0);
 }
 
 function usePagedApplications(scope: ListScope, sort: AppsListSortOption, offset: number, limit: number, enabled: boolean, stats: ListStats): LoadedRows {
@@ -322,7 +332,15 @@ function usePagedApplications(scope: ListScope, sort: AppsListSortOption, offset
         }
         const subscription = watchApplications(scope, undefined, {minName, maxName}).subscribe(changes => {
             if (byName) {
-                queryClient.setQueryData<PagedList>(queryKey, current => current && applyWatchEvents(current, changes));
+                queryClient.setQueryData<PagedList>(
+                    queryKey,
+                    current =>
+                        current &&
+                        applyWatchEvents(
+                            current,
+                            changes.filter(change => isOnPage(change.application, current.watchBounds, sort))
+                        )
+                );
             } else {
                 let refetch = false;
                 queryClient.setQueryData<PagedList>(queryKey, current => {

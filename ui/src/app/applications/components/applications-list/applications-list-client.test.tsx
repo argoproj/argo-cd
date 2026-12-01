@@ -14,9 +14,9 @@ jest.mock('../../../shared/services', () => {
     return {...actual, services: {...actual.services, applications: {list: jest.fn(), watch: jest.fn(), get: jest.fn()}}};
 });
 
-const app = (name: string, health = 'Healthy') =>
+const app = (name: string, health = 'Healthy', namespace = 'argocd') =>
     ({
-        metadata: {name, namespace: 'argocd'},
+        metadata: {name, namespace},
         spec: {destination: {server: 'https://kubernetes.default.svc'}, source: {}},
         status: {sync: {status: 'Synced'}, health: {status: health}}
     }) as unknown as Application;
@@ -189,6 +189,21 @@ describe('paged mode', () => {
         await waitFor(() => expect(services.applications.watch).toHaveBeenCalledTimes(2));
         expect(jest.mocked(services.applications.watch).mock.calls[1][2]).toEqual(expect.objectContaining({minName: 'app-20', maxName: undefined}));
         last.unmount();
+    });
+
+    test('ignores watch events for apps of other pages that share a boundary name', async () => {
+        dataset = [...['a', 'b', 'c'].map(ns => app('app-00', 'Healthy', ns)), ...Array.from({length: 27}, (_, i) => app(`app-${String(i + 1).padStart(2, '0')}`))];
+        setPageSizes({'applications-list': 2});
+        const {result} = setup(query({page: 1}));
+        await waitFor(() => expect(services.applications.watch).toHaveBeenCalledTimes(1));
+        expect(jest.mocked(services.applications.watch).mock.calls[0][2]).toEqual(expect.objectContaining({minName: 'app-00', maxName: 'app-01'}));
+
+        act(() => {
+            watch.next({type: 'ADDED', application: app('app-00', 'Healthy', 'a')});
+            watch.next({type: 'MODIFIED', application: app('app-00', 'Degraded', 'c')});
+        });
+        await waitFor(() => expect(result.current.rows[0].status.health.status).toBe('Degraded'));
+        expect(result.current.rows.map(row => `${row.metadata.namespace}/${row.metadata.name}`)).toEqual(['c/app-00', 'argocd/app-01']);
     });
 
     test('applies watch events to the page and refetches stats once per 2s', async () => {
