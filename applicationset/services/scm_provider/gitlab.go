@@ -169,8 +169,8 @@ func (g *GitlabProvider) RepoHasPath(ctx context.Context, repo *Repository, repo
 		parent, name := path.Split(entry)
 		parent = strings.TrimSuffix(parent, "/")
 		options := gitlab.ListTreeOptions{
-			Ref:         &repo.Branch,
-			ListOptions: gitlab.ListOptions{PerPage: 100},
+			Ref:     &repo.Branch,
+			PerPage: 100,
 		}
 		if parent != "" {
 			options.Path = &parent

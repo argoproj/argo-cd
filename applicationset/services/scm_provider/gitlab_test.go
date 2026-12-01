@@ -1941,14 +1941,15 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			provider, err := NewGitlabProvider("group", "test-token", ts.URL, c.allBranches, false, false, false, false, "", "", nil, "", "")
 			require.NoError(t, err)
 			repos, err := provider.GetBranches(t.Context(), &Repository{RepositoryId: int64(1), Branch: c.defaultRef})
-			if c.wantErr {
+			switch {
+			case c.wantErr:
 				require.Error(t, err)
 				assert.Nil(t, repos)
-			} else if c.wantBranch {
+			case c.wantBranch:
 				require.NoError(t, err)
 				require.Len(t, repos, 1)
 				assert.Equal(t, "main", repos[0].Branch)
-			} else {
+			default:
 				require.NoError(t, err)
 				assert.Empty(t, repos)
 			}
