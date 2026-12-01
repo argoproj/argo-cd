@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -127,10 +128,84 @@ func TestProxySSHConnection_KeepsRelayingAfterInputEOF(t *testing.T) {
 	assert.Equal(t, "SSH-2.0-test\r\n", out.String())
 }
 
+// failingReader is an input whose reads fail, so relaying to the server fails at once.
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestProxySSHConnection_InputFailure(t *testing.T) {
+	t.Run("relays what the server still sends", func(t *testing.T) {
+		// The server sends its last message after relaying to it has already failed: that message
+		// must still reach ssh, and as the server ended the connection cleanly, it's not an error.
+		l := listenTCP(t)
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+			_, _ = conn.Write([]byte("disconnect: bye\r\n"))
+			_ = conn.Close()
+		}()
+		host, port, err := net.SplitHostPort(l.Addr().String())
+		require.NoError(t, err)
+		proxy := socks5.Start(t, "", "")
+
+		var out bytes.Buffer
+		err = ProxySSHConnection(t.Context(), "socks5://"+proxy.Addr, host, port, failingReader{}, &out)
+		require.NoError(t, err)
+		assert.Equal(t, "disconnect: bye\r\n", out.String())
+	})
+
+	t.Run("reports the error when the server does not finish", func(t *testing.T) {
+		drainTimeout := sshProxyDrainTimeout
+		sshProxyDrainTimeout = 100 * time.Millisecond
+		t.Cleanup(func() { sshProxyDrainTimeout = drainTimeout })
+
+		// The server keeps the connection open without sending anything.
+		l := listenTCP(t)
+		t.Cleanup(func() { _ = l.Close() })
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- conn
+		}()
+		t.Cleanup(func() {
+			select {
+			case conn := <-accepted:
+				_ = conn.Close()
+			default:
+			}
+		})
+		host, port, err := net.SplitHostPort(l.Addr().String())
+		require.NoError(t, err)
+		proxy := socks5.Start(t, "", "")
+
+		err = ProxySSHConnection(t.Context(), "socks5://"+proxy.Addr, host, port, failingReader{}, io.Discard)
+		require.ErrorContains(t, err, "relaying to "+net.JoinHostPort(host, port))
+		require.ErrorContains(t, err, "read failed")
+	})
+}
+
 func TestProxySSHConnection_Errors(t *testing.T) {
 	t.Run("unsafe proxy URL", func(t *testing.T) {
 		err := ProxySSHConnection(t.Context(), "socks5://evil'$(id)'host:1080", "git.example.com", "22", strings.NewReader(""), io.Discard)
 		require.ErrorContains(t, err, "unsafe proxy URL rejected")
+	})
+
+	t.Run("malformed proxy URL", func(t *testing.T) {
+		for _, proxyURL := range []string{
+			"socks5://user:secret@127.0.0.1:bad",     // invalid port
+			"socks5://user:secret%zz@127.0.0.1:1080", // invalid escape in the password
+		} {
+			err := ProxySSHConnection(t.Context(), proxyURL, "git.example.com", "22", strings.NewReader(""), io.Discard)
+			require.ErrorContains(t, err, "unsafe proxy URL rejected")
+			assert.NotContains(t, err.Error(), "secret", "the proxy password must not appear in errors")
+		}
 	})
 
 	t.Run("unsupported scheme", func(t *testing.T) {

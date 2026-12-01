@@ -38,6 +38,44 @@ type Server struct {
 	mu       sync.Mutex
 	requests []Request
 	hosts    map[string]string
+	conns    map[net.Conn]struct{} // client and target connections that are open
+	closed   bool
+	wg       sync.WaitGroup // the accept loop and the connection handlers
+}
+
+// track registers conn so that the proxy closes it when it shuts down, and adds a goroutine to wg.
+// It returns false, having closed conn, once the proxy is shutting down.
+func (s *Server) track(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		_ = conn.Close()
+		return false
+	}
+	s.conns[conn] = struct{}{}
+	s.wg.Add(1)
+	return true
+}
+
+// untrack closes conn and marks the end of the goroutine that track added.
+func (s *Server) untrack(conn net.Conn) {
+	_ = conn.Close()
+	s.mu.Lock()
+	delete(s.conns, conn)
+	s.mu.Unlock()
+	s.wg.Done()
+}
+
+// shutdown closes the listener and every open connection, and waits for all goroutines to end.
+func (s *Server) shutdown(l net.Listener) {
+	_ = l.Close()
+	s.mu.Lock()
+	s.closed = true
+	for conn := range s.conns {
+		_ = conn.Close()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 // MapHost makes the proxy connect to target whenever a client asks for host. With a host that
@@ -58,18 +96,20 @@ func Start(tb testing.TB, user, pass string) *Server {
 	tb.Helper()
 	l, err := (&net.ListenConfig{}).Listen(tb.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
-	tb.Cleanup(func() { _ = l.Close() })
 
-	s := &Server{Addr: l.Addr().String(), ctx: tb.Context(), user: user, pass: pass}
-	go func() {
+	s := &Server{Addr: l.Addr().String(), ctx: tb.Context(), user: user, pass: pass, conns: map[net.Conn]struct{}{}}
+	tb.Cleanup(func() { s.shutdown(l) })
+	s.wg.Go(func() {
 		for {
 			conn, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go s.serve(conn)
+			if s.track(conn) {
+				go s.serve(conn)
+			}
 		}
-	}()
+	})
 	return s
 }
 
@@ -82,7 +122,7 @@ func (s *Server) Requests() []Request {
 }
 
 func (s *Server) serve(conn net.Conn) {
-	defer conn.Close()
+	defer s.untrack(conn)
 	r := bufio.NewReader(conn)
 	readN := func(n int) ([]byte, error) {
 		b := make([]byte, n)
@@ -187,10 +227,15 @@ func (s *Server) serve(conn net.Conn) {
 		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
 		return
 	}
-	defer target.Close()
+	if !s.track(target) {
+		return
+	}
+	defer s.untrack(target)
 	if _, err := conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
 		return
 	}
-	go func() { _, _ = io.Copy(target, r) }()
+	// The client finishing sending doesn't end the connection: the target may still send data. The
+	// connection ends when the target closes it, or when the proxy shuts down and closes both ends.
+	s.wg.Go(func() { _, _ = io.Copy(target, r) })
 	_, _ = io.Copy(conn, target)
 }

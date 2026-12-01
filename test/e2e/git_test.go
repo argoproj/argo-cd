@@ -34,7 +34,9 @@ func TestGitSSHRepoThroughSOCKS5Proxy(t *testing.T) {
 	proxy := socks5.Start(t, "proxyuser", "proxypass")
 	proxy.MapHost(viaProxyHost, "localhost")
 	repoURL := fixture.RepoURL(fixture.RepoURLTypeSSH)
-	require.Contains(t, repoURL, "@localhost:", "the test maps the proxy-only host name to the local SSH Git server")
+	if !strings.Contains(repoURL, "@localhost:") {
+		t.Skipf("the test maps the proxy-only host name to an SSH Git server on localhost, but %s is %q", fixture.EnvRepoURLTypeSSH, repoURL)
+	}
 	t.Setenv(fixture.EnvRepoURLTypeSSH, strings.Replace(repoURL, "@localhost:", "@"+viaProxyHost+":", 1))
 
 	Given(t).

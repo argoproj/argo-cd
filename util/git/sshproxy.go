@@ -21,6 +21,10 @@ const SSHProxyURLEnv = "ARGOCD_SSH_PROXY_URL"
 // sshProxyDialTimeout bounds connecting to the proxy and the proxy connecting to the Git server.
 const sshProxyDialTimeout = 30 * time.Second
 
+// sshProxyDrainTimeout bounds how long, after relaying to the server failed, the proxy keeps
+// relaying what the server already sent. It is a variable so that tests can shorten it.
+var sshProxyDrainTimeout = 5 * time.Second
+
 // ProxySSHConnection connects to host:port through the SOCKS5 proxy at proxyURL and relays that
 // connection over in and out until the remote side closes it or reading from in fails. It
 // implements the argocd-ssh-proxy command, which ssh runs as its ProxyCommand (with in and out
@@ -34,7 +38,8 @@ func ProxySSHConnection(ctx context.Context, proxyURL, host, port string, in io.
 	}
 	parsedProxyURL, err := url.Parse(proxyURL)
 	if err != nil {
-		return fmt.Errorf("could not parse proxy URL: %w", err)
+		// The parse error quotes the whole URL, password included, so it must not be passed on.
+		return errors.New("could not parse proxy URL")
 	}
 	dialer, err := proxy.FromURL(parsedProxyURL, &net.Dialer{Timeout: sshProxyDialTimeout})
 	if err != nil {
@@ -77,6 +82,20 @@ func ProxySSHConnection(ctx context.Context, proxyURL, host, port string, in io.
 			return nil
 		case err := <-inErr:
 			if err != nil {
+				// Typically the server closed the connection while ssh was still writing. What it
+				// sent before closing (such as a disconnect message) may still be on its way to ssh,
+				// so let that relay finish before the deferred Close cuts it off, and report the
+				// write error only if the relay from the server did not end cleanly.
+				timer := time.NewTimer(sshProxyDrainTimeout)
+				defer timer.Stop()
+				select {
+				case outE := <-outErr:
+					if outE == nil || errors.Is(outE, net.ErrClosed) {
+						return nil
+					}
+				case <-timer.C:
+				case <-ctx.Done():
+				}
 				return fmt.Errorf("relaying to %s: %w", target, err)
 			}
 			inErr = nil // EOF from ssh: wait for the remote side to finish

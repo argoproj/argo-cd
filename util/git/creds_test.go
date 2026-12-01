@@ -466,6 +466,22 @@ func TestValidateProxyURL_RejectsUnsafeHostnames(t *testing.T) {
 	}
 }
 
+func TestValidateProxyURL_MalformedURLErrorHasNoCredentials(t *testing.T) {
+	t.Parallel()
+	for _, rawURL := range []string{
+		"socks5://user:secret@127.0.0.1:bad",     // invalid port
+		"socks5://user:secret%zz@127.0.0.1:1080", // invalid escape in the password
+	} {
+		err := validateProxyURL(rawURL)
+		require.ErrorContains(t, err, "invalid proxy URL")
+		assert.NotContains(t, err.Error(), "secret", "the proxy password must not appear in errors")
+
+		err = ValidateHTTPProxyURL(strings.Replace(rawURL, "socks5://", "http://", 1))
+		require.ErrorContains(t, err, "invalid proxy URL")
+		assert.NotContains(t, err.Error(), "secret", "the proxy password must not appear in errors")
+	}
+}
+
 func TestValidateProxyURL_AcceptsValidURLs(t *testing.T) {
 	t.Parallel()
 	valid := []struct {

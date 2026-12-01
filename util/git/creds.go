@@ -117,7 +117,8 @@ func ValidateHTTPProxyURL(rawURL string) error {
 func validateProxyURLWithSchemes(rawURL string, allowedSchemes ...string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid proxy URL: %w", err)
+		// The parse error quotes the whole URL, password included, so it must not be passed on.
+		return errors.New("invalid proxy URL: it could not be parsed")
 	}
 
 	schemeOK := slices.Contains(allowedSchemes, parsed.Scheme)
