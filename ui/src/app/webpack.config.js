@@ -143,12 +143,12 @@ const config = {
             {
                 enforce: 'pre',
                 test: /\.js$/,
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 use: ['source-map-loader'],
             },
             {
                 enforce: 'pre',
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 test: /\.js$/,
                 use: ['esbuild-loader'],
             },
