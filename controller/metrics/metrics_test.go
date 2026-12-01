@@ -13,6 +13,7 @@ import (
 
 	gitopsCache "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -784,16 +785,14 @@ func TestRelistDriftMetric(t *testing.T) {
 	metricsServ.AddRelistDrift("https://localhost:6443", 1, 2, 3)
 	metricsServ.AddRelistDrift("https://localhost:6443", 1, 0, 0)
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
-	require.NoError(t, err)
-	rr := httptest.NewRecorder()
-	metricsServ.Handler.ServeHTTP(rr, req)
-	assert.Equal(t, http.StatusOK, rr.Code)
-	assertMetricsPrinted(t, `
+	// Exact comparison: assertMetricsPrinted's substring match would accept 30 for 3.
+	require.NoError(t, testutil.GatherAndCompare(metricsServ.registry, strings.NewReader(`
+# HELP argocd_cluster_cache_relist_drift_total Number of resources a watch relist found differing from the cluster cache, by type: missing, stale or extra. Extra also counts deletes made after the watch stopped or still queued for batch processing.
+# TYPE argocd_cluster_cache_relist_drift_total counter
 argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="extra"} 3
 argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="missing"} 2
 argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="stale"} 2
-`, rr.Body.String())
+`), "argocd_cluster_cache_relist_drift_total"))
 }
 
 func TestOrphanedResourcesMetric(t *testing.T) {
