@@ -53,7 +53,7 @@ func toFrame(msg []byte) []byte {
 	return frame
 }
 
-func (c *client) executeRequest(ctx context.Context, fullMethodName string, msg []byte, md metadata.MD) (*http.Response, error) {
+func (c *client) executeRequest(ctx context.Context, fullMethodName string, msgs [][]byte, md metadata.MD) (*http.Response, error) {
 	schema := "https"
 	if c.PlainText {
 		schema = "http"
@@ -66,8 +66,12 @@ func (c *client) executeRequest(ctx context.Context, fullMethodName string, msg 
 	} else {
 		requestURL = fmt.Sprintf("%s://%s%s", schema, c.ServerAddr, fullMethodName)
 	}
+	var body bytes.Buffer
+	for _, msg := range msgs {
+		body.Write(toFrame(msg))
+	}
 	// Use context in the HTTP request
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(toFrame(msg)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +150,19 @@ func (c *client) startGRPCProxy(ctx context.Context) (*grpc.Server, net.Listener
 			if !ok {
 				return errors.New("unable to get method name from stream context")
 			}
-			msg := make([]byte, 0)
-			err := stream.RecvMsg(&msg)
-			if err != nil {
-				return err
+			// gRPC-Web has no client streaming, so collect every message the client
+			// sends until it half-closes and forward them in a single request body.
+			var msgs [][]byte
+			for {
+				msg := make([]byte, 0)
+				err := stream.RecvMsg(&msg)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					return err
+				}
+				msgs = append(msgs, msg)
 			}
 
 			md, _ := metadata.FromIncomingContext(stream.Context())
@@ -160,7 +173,7 @@ func (c *client) startGRPCProxy(ctx context.Context) (*grpc.Server, net.Listener
 
 			md = metadata.Join(md, headersMD)
 
-			resp, err := c.executeRequest(stream.Context(), fullMethodName, msg, md)
+			resp, err := c.executeRequest(stream.Context(), fullMethodName, msgs, md)
 			if err != nil {
 				return err
 			}
