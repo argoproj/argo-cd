@@ -3595,6 +3595,39 @@ func TestProcessEventAdvancesAppliedRV(t *testing.T) {
 	assert.Empty(t, appliedRV, "stays unknown until the next relist")
 }
 
+func TestCancelledRelistLeavesCacheAlone(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t, driftPod("cached", "100"))
+	require.NoError(t, cluster.EnsureSynced())
+	var calls int
+	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int) { calls++ })
+
+	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("deleted-since", "110"))
+	api := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Kind: kube.PodKind},
+		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	// Cancel after the last page arrived, as Invalidate or a resync would while the relist waits for the lock.
+	ctx, cancel := context.WithCancel(t.Context())
+	cluster.lock.Lock()
+	cluster.populateResourceInfoHandler = func(*unstructured.Unstructured, bool) (any, bool) {
+		cancel()
+		return nil, false
+	}
+	cluster.lock.Unlock()
+
+	appliedRV := "150"
+	_, err := watchEngineOf(cluster).loadInitialState(ctx, api, client.Resource(api.GroupVersionResource), "", true, &appliedRV)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, calls)
+	assert.Equal(t, "150", appliedRV)
+	cluster.lock.RLock()
+	defer cluster.lock.RUnlock()
+	assert.Contains(t, cluster.resources, kube.NewResourceKey("", kube.PodKind, "default", "cached"))
+	assert.NotContains(t, cluster.resources, kube.NewResourceKey("", kube.PodKind, "default", "deleted-since"))
+}
+
 func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))

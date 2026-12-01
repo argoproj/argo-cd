@@ -331,6 +331,10 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 
 	if lock {
 		return resourceVersion, runSynced(&c.lock, func() error {
+			// Cancelled while waiting for the lock: the cache was rebuilt or purged since this list.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if appliedRV == nil {
 				c.replaceResourceCache(api.GroupKind, items, ns)
 				return nil
