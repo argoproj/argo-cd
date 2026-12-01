@@ -2,13 +2,13 @@ import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {AppContext, AppContextReact, DataLoader, NavigationManager, Notifications, NotificationsManager, PageContext, Popup, PopupManager, PopupProps} from 'argo-ui';
 import {createBrowserHistory} from 'history';
 import * as React from 'react';
-import {Helmet} from 'react-helmet';
 import {Redirect, Route, RouteComponentProps, Router, Switch} from 'react-router';
 import {Subscription} from 'rxjs';
 import {Layout, ThemeWrapper} from './shared/components/layout/layout';
 import {ErrorBoundary} from './shared/components/error-boundary/error-boundary';
 import {PageSuspense} from './shared/components/page-suspense';
 import {Page} from './shared/components';
+import {useDocumentTitle} from './shared/hooks/use-document-title';
 import {Spinner} from './shared/components';
 import {VersionPanel} from './shared/components/version-info/version-info-panel';
 import {AuthSettingsCtx, Provider} from './shared/context';
@@ -280,10 +280,8 @@ export class App extends React.Component<
         if (!this.state.sessionResolved) {
             return (
                 <React.Fragment>
-                    <Helmet>
-                        <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
-                        <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />
-                    </Helmet>
+                    <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
+                    <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />
                     <div style={{display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', flexDirection: 'column', gap: '12px'}}>
                         <Spinner show={true} />
                         <span style={{color: '#6d7f8b'}}>Checking session…</span>
@@ -305,10 +303,8 @@ export class App extends React.Component<
 
         return (
             <React.Fragment>
-                <Helmet>
-                    <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
-                    <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />
-                </Helmet>
+                <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
+                <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />
                 <PageContext.Provider value={{title: 'Argo CD'}}>
                     <Provider value={contextApis}>
                         <QueryClientProvider client={this.queryClient}>
@@ -415,18 +411,16 @@ export class App extends React.Component<
             path: extension.path,
             iconClassName: `fa ${extension.icon}`
         });
-        const component = () => (
-            <>
-                <Helmet>
-                    <title>{extension.title} - Argo CD</title>
-                </Helmet>
+        const ExtensionPage = () => {
+            useDocumentTitle(`${extension.title} - Argo CD`);
+            return (
                 <Page title={extension.title}>
                     <extension.component />
                 </Page>
-            </>
-        );
+            );
+        };
         extendedRoutes[extension.path] = {
-            component: component as React.ComponentType<React.ComponentProps<any>>
+            component: ExtensionPage as React.ComponentType<React.ComponentProps<any>>
         };
         this.navItems = extendedNavItems;
         this.routes = extendedRoutes;

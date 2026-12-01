@@ -1,4 +1,3 @@
-import * as path from 'path';
 import * as agent from 'superagent';
 
 import {BehaviorSubject, Observable, Observer} from 'rxjs';
@@ -26,8 +25,10 @@ let baseHRef = '/';
 
 const onError = new BehaviorSubject<agent.ResponseError>(null);
 
+// Prefixes an absolute path with the base href, collapsing repeated slashes:
+// ('/argo-cd/', '/api/v1') -> '/argo-cd/api/v1', ('/', '/login') -> '/login'.
 function toAbsURL(val: string): string {
-    return path.join(baseHRef, val);
+    return `${baseHRef}/${val}`.replace(/\/{2,}/g, '/');
 }
 
 function apiRoot(): string {

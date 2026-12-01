@@ -2,6 +2,9 @@ import * as React from 'react';
 import {render, screen} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter, Route} from 'react-router';
+import {createMemoryHistory} from 'history';
+
+import {Provider} from '../../../shared/context';
 
 import {ApplicationFullscreenLogs} from './application-fullscreen-logs';
 
@@ -19,9 +22,11 @@ jest.mock('../pod-logs-viewer/pod-logs-viewer', () => {
 
 const renderAt = (path: string) =>
     render(
-        <MemoryRouter initialEntries={[path]}>
-            <Route path='/applications/:name/:namespace/:container/logs' component={ApplicationFullscreenLogs} />
-        </MemoryRouter>
+        <Provider value={{history: createMemoryHistory({initialEntries: [path]})} as any}>
+            <MemoryRouter initialEntries={[path]}>
+                <Route path='/applications/:name/:namespace/:container/logs' component={ApplicationFullscreenLogs} />
+            </MemoryRouter>
+        </Provider>
     );
 
 describe('ApplicationFullscreenLogs', () => {
@@ -31,5 +36,12 @@ describe('ApplicationFullscreenLogs', () => {
         expect(screen.getByText('loading spinner')).toBeInTheDocument();
         expect(await screen.findByText('pod logs viewer')).toBeInTheDocument();
         expect(screen.queryByText('loading spinner')).not.toBeInTheDocument();
+    });
+
+    it('names the browser tab after the pod and container', async () => {
+        renderAt('/applications/my-app/my-namespace/main/logs?podName=web-0');
+
+        expect(await screen.findByText('pod logs viewer')).toBeInTheDocument();
+        expect(document.title).toBe('web-0:main - Argo CD');
     });
 });

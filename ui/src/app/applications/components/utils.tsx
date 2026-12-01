@@ -1681,6 +1681,15 @@ export const BASE_COLORS = [
     '#964B00' // brown
 ];
 
+// BASE_COLORS darkened by 0%, 25%, 40% and 60% (HSL lightness), one row per step. These are the values
+// the `color` package's darken() produced; utils.test.tsx checks them against BASE_COLORS.
+export const TRAFFIC_COLORS = [
+    ...['#0DADEA', '#DE7EAE', '#FF9500', '#4B0082', '#F5D905', '#964B00'],
+    ...['#0A82AF', '#CC3983', '#BF7000', '#380062', '#B8A304', '#713800'],
+    ...['#08688C', '#A62B68', '#995900', '#2D004E', '#938203', '#5A2D00'],
+    ...['#05455E', '#6F1C46', '#663C00', '#1E0034', '#625702', '#3C1E00']
+];
+
 export const urlPattern = new RegExp(
     new RegExp(
         // tslint:disable-next-line:max-line-length

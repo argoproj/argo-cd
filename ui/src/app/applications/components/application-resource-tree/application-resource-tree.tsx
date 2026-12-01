@@ -14,7 +14,6 @@ import {ApplicationURLs} from '../application-urls';
 import {ResourceIcon} from '../resource-icon';
 import {ResourceLabel} from '../resource-label';
 import {
-    BASE_COLORS,
     ComparisonStatusIcon,
     getAppOverridesCount,
     getApplicationParentRef,
@@ -31,7 +30,8 @@ import {
     getUsrMsgKeyToDisplay,
     getApplicationLinkURLFromNode,
     getManagedByURLFromNode,
-    formatResourceInfo
+    formatResourceInfo,
+    TRAFFIC_COLORS
 } from '../utils';
 import {NodeUpdateAnimation} from './node-update-animation';
 import {PodGroup} from '../application-pod-view/pod-view';
@@ -79,8 +79,6 @@ export function groupedNodeIdsContainKey(groupedNodeIds: string[], targetKey: st
     }
     return groupedNodeIds.some(id => nodeIdMatchesResourceKey(id, targetKey, nodes));
 }
-
-const color = require('color');
 
 export interface ResourceTreeNode extends models.ResourceNode {
     status?: models.SyncStatusCode;
@@ -146,7 +144,6 @@ const NODE_TYPES = {
 };
 
 // generate lots of colors with different darkness
-const TRAFFIC_COLORS = [0, 0.25, 0.4, 0.6].map(darken => BASE_COLORS.map(item => color(item).darken(darken).hex())).reduce((first, second) => first.concat(second), []);
 
 function getGraphSize(nodes: dagre.Node[]): {width: number; height: number} {
     let width = 0;
