@@ -23,3 +23,11 @@ tests:
       status: Degraded
       message: "Some replicas are not ready or available"
     inputPath: testdata/no_updated_available.yaml
+  - healthStatus:
+      status: Degraded
+      message: "Some replicas are not ready or available"
+    inputPath: testdata/no_partition_no_counters.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for initialization"
+    inputPath: testdata/no_replicas_yet.yaml

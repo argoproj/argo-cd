@@ -27,3 +27,11 @@ tests:
       status: Healthy
       message: "All Cloneset workloads are ready and updated"
     inputPath: testdata/scaled_to_zero.yaml
+  - healthStatus:
+      status: Degraded
+      message: "Some replicas are not ready or available"
+    inputPath: testdata/no_partition_no_counters.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for initialization"
+    inputPath: testdata/no_replicas_yet.yaml

@@ -11,14 +11,14 @@ if obj.status ~= nil then
             hs.status = "Suspended"
             hs.message = "Cloneset is paused"
             return hs
-        elseif obj.spec.updateStrategy.partition ~= 0 and obj.metadata.generation > 1 then
-            if obj.status.updatedReplicas >= obj.status.expectedUpdatedReplicas then
+        elseif obj.spec.updateStrategy.partition ~= nil and obj.spec.updateStrategy.partition ~= 0 and obj.metadata.generation > 1 then
+            if (obj.status.updatedReplicas or 0) >= (obj.status.expectedUpdatedReplicas or 0) then
                 hs.status = "Suspended"
                 hs.message = "Cloneset needs manual intervention"
                 return hs
             end
 
-        elseif updatedAvailableReplicas == replicas then
+        elseif updatedAvailableReplicas == replicas and (replicas > 0 or obj.spec.replicas == 0) then
             hs.status = "Healthy"
             hs.message = "All Cloneset workloads are ready and updated"    
             return hs
