@@ -15,6 +15,13 @@ jest.mock('./shared/services', () => ({
     }
 }));
 
+// app.tsx imports the applications page eagerly, which pulls in lodash-es (ESM-only) and many heavy deps.
+// These tests only cover the app bootstrap, so stub the page.
+jest.mock('./applications', () => ({
+    __esModule: true,
+    default: {component: () => null}
+}));
+
 jest.mock('./shared/services/requests', () => ({
     __esModule: true,
     default: {

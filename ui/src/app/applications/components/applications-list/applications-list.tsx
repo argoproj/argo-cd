@@ -27,6 +27,7 @@ import {useLocationSearch, useSearchParams, useObservableQuery} from '../../../s
 import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {isInvalidRegex} from '../../../shared/utils';
 import {loadFailed} from '../../../shared/query-client';
+import {APPLICATION_SORT_OPTIONS} from './applications-list-sort';
 
 import './applications-list.scss';
 
@@ -426,21 +427,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                                 </h5>
                                                                             </EmptyState>
                                                                         )}
-                                                                        sortOptions={[
-                                                                            {
-                                                                                title: 'Name',
-                                                                                compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
-                                                                            },
-                                                                            {
-                                                                                title: 'Created At',
-                                                                                compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
-                                                                            },
-                                                                            {
-                                                                                title: 'Synchronized',
-                                                                                compare: (b, a) =>
-                                                                                    a.status.operationState?.finishedAt?.localeCompare(b.status.operationState?.finishedAt)
-                                                                            }
-                                                                        ]}
+                                                                        sortOptions={APPLICATION_SORT_OPTIONS}
                                                                         onPageChange={page => ctx.navigation.goto('.', {page})}>
                                                                         {(data, useVirtualScrolling) =>
                                                                             (pref.view === 'tiles' && (
