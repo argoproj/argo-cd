@@ -518,6 +518,7 @@ func (s *Server) buildApplicationSetTree(a *v1alpha1.ApplicationSet) (*v1alpha1.
 	for _, app := range apps {
 		// The generated Application may not be in the informer cache yet (e.g. it was just created); in that case createdAt stays unset.
 		var createdAt *metav1.Time
+		healthStatus := app.Health
 		namespace := app.Namespace
 		if namespace == "" {
 			namespace = a.Namespace
@@ -526,11 +527,13 @@ func (s *Server) buildApplicationSetTree(a *v1alpha1.ApplicationSet) (*v1alpha1.
 		switch {
 		case err == nil:
 			createdAt = generatedApp.CreationTimestamp.DeepCopy()
+			// status.resources is only refreshed on reconcile, so prefer the live health
+			healthStatus = &v1alpha1.HealthStatus{Status: generatedApp.Status.Health.Status, Message: generatedApp.Status.Health.Message}
 		case !apierrors.IsNotFound(err):
 			log.WithField("applicationset", a.Name).Warnf("failed to get generated Application %s/%s: %v", namespace, app.Name, err)
 		}
 		tree.Nodes = append(tree.Nodes, v1alpha1.ResourceNode{
-			Health:     app.Health,
+			Health:     healthStatus,
 			Name:       app.Name,
 			Group:      app.Group,
 			Version:    app.Version,

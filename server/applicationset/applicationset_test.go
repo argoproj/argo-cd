@@ -768,6 +768,29 @@ func TestResourceTree(t *testing.T) {
 		assert.Equal(t, createdAt, *res.Nodes[0].CreatedAt)
 	})
 
+	t.Run("ResourceTree reads health from the generated Application", func(t *testing.T) {
+		gvk := appsv1.ApplicationSchemaGroupVersionKind
+		liveHealth := appsv1.AppHealthStatus{Status: health.HealthStatusHealthy, Message: "OK"}
+		appSet5 := newTestAppSet(func(appset *appsv1.ApplicationSet) {
+			appset.Name = "AppSet5"
+			appset.Status.Resources = []appsv1.ResourceStatus{
+				// Written before the Application had any status.
+				{Name: "app1", Kind: gvk.Kind, Group: gvk.Group, Version: gvk.Version, Namespace: testNamespace, Health: &appsv1.HealthStatus{}},
+			}
+		})
+		app1 := &appsv1.Application{
+			Name:      "app1",
+			Namespace: testNamespace,
+			Status:    appsv1.ApplicationStatus{Health: liveHealth},
+		}
+		appSetServer := newTestAppSetServer(t, appSet5, app1)
+
+		res, err := appSetServer.ResourceTree(t.Context(), &applicationset.ApplicationSetTreeQuery{Name: appSet5.Name})
+		require.NoError(t, err)
+		require.Len(t, res.Nodes, 1)
+		assert.Equal(t, &appsv1.HealthStatus{Status: liveHealth.Status, Message: liveHealth.Message}, res.Nodes[0].Health)
+	})
+
 	t.Run("ResourceTree falls back to the AppSet namespace and leaves createdAt unset without a matching Application", func(t *testing.T) {
 		createdAt := metav1.NewTime(time.Date(2026, 6, 22, 13, 37, 43, 0, time.UTC))
 		appSet4 := newTestAppSet(func(appset *appsv1.ApplicationSet) {
