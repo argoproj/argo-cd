@@ -773,13 +773,17 @@ jobs:
           sudo chmod go-r $HOME/.kube/config
           kubectl version
       - name: Restore go build and module cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # The e2e binaries are built with -gcflags="all=-N -l" -cover, so nothing in the
+        # go-build cache matches them and every shard would recompile the whole tree.
+        # Keep their compiled packages in a cache of their own.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-go-build-v2-${{ env.GOLANG_VERSION }}-${{ hashFiles('go.sum', 'gitops-engine/go.sum') }}
+          key: ${{ runner.os }}-go-e2e-v2-${{ env.GOLANG_VERSION }}-${{ hashFiles('go.sum', 'gitops-engine/go.sum') }}
           restore-keys: |
+            ${{ runner.os }}-go-e2e-v2-${{ env.GOLANG_VERSION }}-
             ${{ runner.os }}-go-build-v2-${{ env.GOLANG_VERSION }}-
       - name: Add ~/go/bin to PATH
         run: |
