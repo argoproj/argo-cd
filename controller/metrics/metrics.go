@@ -166,8 +166,8 @@ var (
 
 	relistDriftCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "argocd_cluster_cache_relist_drift_total",
-		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing, stale or extra. Extra also counts deletes made after the watch stopped or still queued for batch processing.",
-	}, []string{"server", "type"})
+		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing, stale or extra. Extra also counts deletes made after the watch stopped or still queued for batch processing. Series appear once drift is seen.",
+	}, []string{"server", "group", "kind", "type"})
 
 	resourceEventsProcessingHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -369,11 +369,18 @@ func (m *MetricsServer) ObserveResourceEventsProcessingDuration(server string, d
 	m.resourceEventsNumberGauge.WithLabelValues(server).Set(float64(processedEventsNumber))
 }
 
-// AddRelistDrift counts the resources a watch relist found differing from the cluster cache
-func (m *MetricsServer) AddRelistDrift(server string, missing, stale, extra int) {
-	m.relistDriftCounter.WithLabelValues(server, "missing").Add(float64(missing))
-	m.relistDriftCounter.WithLabelValues(server, "stale").Add(float64(stale))
-	m.relistDriftCounter.WithLabelValues(server, "extra").Add(float64(extra))
+// AddRelistDrift counts the resources a watch relist found differing from the cluster cache. Zero counts
+// create no series, which keeps the per group/kind labels sparse.
+func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stale, extra int) {
+	if missing > 0 {
+		m.relistDriftCounter.WithLabelValues(server, group, kind, "missing").Add(float64(missing))
+	}
+	if stale > 0 {
+		m.relistDriftCounter.WithLabelValues(server, group, kind, "stale").Add(float64(stale))
+	}
+	if extra > 0 {
+		m.relistDriftCounter.WithLabelValues(server, group, kind, "extra").Add(float64(extra))
+	}
 }
 
 // IncReconcile increments the reconcile counter for an application
