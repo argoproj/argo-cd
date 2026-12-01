@@ -168,6 +168,26 @@ func TestInvalidIgnoreRuleDoesNotReportSpecChange(t *testing.T) {
 			"a spec change; the write path is erroring, so a change reported here can never be acted on")
 }
 
+func TestSpecOnlyChangeStaysWaitingForSync(t *testing.T) {
+	t.Parallel()
+
+	appSet := regressionAppSet(nil)
+	live := regressionApp("HEAD", new(false))
+	live.Status.Sync.Status = argov1alpha1.SyncStatusCodeSynced
+	desired := regressionApp("HEAD", nil)
+	desired.Spec.Source.Path = "leaves/y"
+
+	m := regressionManager(t, &appSet)
+	statuses, err := m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+		&appSet, []argov1alpha1.Application{live}, []argov1alpha1.Application{desired},
+		map[string]int{"storm-a": 0})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+
+	assert.Equal(t, argov1alpha1.ProgressiveSyncWaiting, statuses[0].Status)
+	assert.Contains(t, statuses[0].Message, "spec differs")
+}
+
 // disableAutomatedSync is the single definition of the rule, used by both the writer and the comparer.
 // The end state must be the same for every Enabled value, including the one the original guard skipped
 // because it was already false.
