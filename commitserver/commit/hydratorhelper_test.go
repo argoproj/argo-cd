@@ -576,3 +576,40 @@ func TestWriteForPaths_NoOpScenario(t *testing.T) {
 	assert.Equal(t, drySha2, topMetadata.DrySHA)
 	assert.Equal(t, metadata2.Date.Format(time.RFC3339), topMetadata.Date)
 }
+
+// A path whose manifests didn't change keeps the hydrator.metadata (dry SHA and target branch) of the hydration that
+// last changed it, even when another path changes and the commit goes ahead.
+func TestWriteForPaths_UnchangedPathKeepsMetadata(t *testing.T) {
+	t.Parallel()
+	root := tempRoot(t)
+
+	repoURL := "https://github.com/example/repo"
+	paths := []*apiclient.PathDetails{
+		{Path: "changed", Manifests: []*apiclient.HydratedManifestDetails{{ManifestJSON: `{"kind":"Pod","apiVersion":"v1"}`}}},
+		{Path: "unchanged", Manifests: []*apiclient.HydratedManifestDetails{{ManifestJSON: `{"kind":"Service","apiVersion":"v1"}`}}},
+	}
+
+	first := gitmocks.NewClient(t)
+	first.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(2)
+	_, err := WriteForPaths(t.Context(), root, repoURL, "sha1", "environment/dev-next", nil, paths, first, settings.DefaultManifestHydrationReadmeTemplate)
+	require.NoError(t, err)
+
+	second := gitmocks.NewClient(t)
+	second.EXPECT().HasFileChanged(mock.Anything, "changed/manifest.yaml").Return(true, nil).Once()
+	second.EXPECT().HasFileChanged(mock.Anything, "unchanged/manifest.yaml").Return(false, nil).Once()
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, "sha2", "environment/dev", nil, paths, second, settings.DefaultManifestHydrationReadmeTemplate)
+	require.NoError(t, err)
+	require.True(t, shouldCommit)
+
+	read := func(p string) hydrator.HydratorCommitMetadata {
+		b, err := os.ReadFile(filepath.Join(root.Name(), p, "hydrator.metadata"))
+		require.NoError(t, err)
+		var m hydrator.HydratorCommitMetadata
+		require.NoError(t, json.Unmarshal(b, &m))
+		return m
+	}
+	assert.Equal(t, "sha2", read("changed").DrySHA)
+	assert.Equal(t, "environment/dev", read("changed").TargetBranch)
+	assert.Equal(t, "sha1", read("unchanged").DrySHA)
+	assert.Equal(t, "environment/dev-next", read("unchanged").TargetBranch)
+}
