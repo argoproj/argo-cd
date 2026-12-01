@@ -3572,6 +3572,8 @@ func TestRelistDrift(t *testing.T) {
 	assert.False(t, ok, "Endpoints")
 	_, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
 	assert.False(t, ok, "non-numeric version")
+	_, _, ok = e.relistDrift(podGK, nil, "abc")
+	assert.False(t, ok, "non-numeric applied version with an empty relist")
 }
 
 func TestProcessEventAdvancesAppliedRV(t *testing.T) {

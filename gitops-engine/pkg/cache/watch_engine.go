@@ -557,7 +557,11 @@ func (e *watchEngine) processEventWithResource(key kube.ResourceKey, evMeta even
 // the relist can't be measured. Caller must hold c.lock.
 func (e *watchEngine) relistDrift(gk schema.GroupKind, items []*Resource, appliedRV string) (missing, stale int, ok bool) {
 	// Endpoints updates are dropped on purpose, so they would read as stale.
-	if appliedRV == "" || skipAppRequeuing(kube.ResourceKey{Group: gk.Group, Kind: gk.Kind}) {
+	if skipAppRequeuing(kube.ResourceKey{Group: gk.Group, Kind: gk.Kind}) {
+		return 0, 0, false
+	}
+	// Also rejects "": an empty relist never compares an item, so check appliedRV itself.
+	if _, err := resourceversion.CompareResourceVersion(appliedRV, appliedRV); err != nil {
 		return 0, 0, false
 	}
 	for _, res := range items {
