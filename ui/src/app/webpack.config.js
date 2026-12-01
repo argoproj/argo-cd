@@ -228,6 +228,8 @@ const config = {
         }),
         new MonacoWebpackPlugin({
             // https://github.com/microsoft/monaco-editor-webpack-plugin#options
+            // This only applies because monaco-editor.tsx imports monaco-editor/esm/vs/editor/editor.api:
+            // importing 'monaco-editor' itself pulls in every language regardless.
             languages: ['yaml', 'json']
         }),
         codecovWebpackPlugin({
