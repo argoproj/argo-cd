@@ -207,6 +207,10 @@ func resolveRefValueFile(
 		// Paths are keyed by the normalized repo URL, matching the key used when the extracted
 		// content was registered.
 		normalizedKey := v1alpha1.NormalizeOCIURL(refSourceRepo)
+		// Nil when the exported GenerateManifests is called without WithOCIPaths.
+		if ociPaths == nil {
+			return "", "", fmt.Errorf("OCI ref source %q was not successfully extracted", refSourceRepo)
+		}
 		root = ociPaths.GetPathIfExists(normalizedKey)
 		if root == "" {
 			// Log only the registered keys (repo URLs), not GetPaths(), which would leak the
@@ -389,48 +393,26 @@ type refSourceResolveRequest struct {
 	refSourceMapping  *v1alpha1.RefTarget
 	normalizedRepoURL string
 	refVar            string
-	// noCache and noRevisionCache carry the caller's cache preferences. They are passed explicitly
-	// rather than as a request object because ref sources are resolved both for manifest generation
-	// and for GetAppDetails, which use different request types.
-	noCache         bool
-	noRevisionCache bool
-	// appRepoURL and appRevision describe the primary (application) source. The git resolver uses
-	// them to reject referencing a different revision of the same repository.
+	noCache           bool
+	noRevisionCache   bool
+	// appRepoURL, appRevision and commitSHA describe the primary source.
 	appRepoURL  string
 	appRevision string
-	// commitSHA is the resolved commit of the primary (application) source. The git resolver uses it
-	// to reject referencing a different revision of the same repository and for the out-of-bounds
-	// symlink check.
-	commitSHA string
-	// sameRepoAndRevisionAsApp reports whether the referenced source points at the same Git
-	// repository and revision as the primary (application) source. When it does, the git resolver
-	// reuses commitSHA instead of resolving the revision again. It is always false when the primary
-	// source is not a Git repository, because commitSHA is then not a Git commit.
+	commitSHA   string
+	// Always false when the primary source is not Git, since commitSHA is then not a Git commit.
 	sameRepoAndRevisionAsApp bool
-	// ociRefPaths receives the extracted OCI directory (keyed by normalizedRepoURL) for later value
-	// file resolution. Only used by the OCI resolver.
-	ociRefPaths utilio.TempPaths
-	// resolvedRevision, when set, is the commit SHA (Git) or digest (OCI) the caller already
-	// resolved TargetRevision to and recorded in the cache key. The resolvers use it as-is instead
-	// of resolving the revision again, so a branch or tag moved between the two resolutions cannot
-	// store the new content under the revision recorded in the key.
+	ociRefPaths              utilio.TempPaths
+	// resolvedRevision is the SHA/digest already recorded in the cache key. Used as-is so a tag or
+	// branch moving mid-request cannot store new content under the old key.
 	resolvedRevision string
 }
 
-// resolveOCIRefSource resolves and extracts an OCI $ref source for the current request (manifest
-// generation or app details). It registers the extracted directory in req.ociRefPaths (keyed by
-// req.normalizedRepoURL) so value files can be resolved against it, and returns a repoRef
-// describing the resolution along with a closer that removes the extracted directory. The OCI
-// client's per-image lock is released inside Extract; the closer only owns the extracted copy, so
-// the caller must hold it until the referenced value files have been read. Errors returned for
-// external causes are redacted for surfacing to the client; the detailed cause is logged here.
+// resolveOCIRefSource extracts an OCI $ref source and registers it in req.ociRefPaths. The
+// returned closer removes the extraction and must be held until the value files are read. Errors
+// returned to the client are redacted; the cause is logged.
 //
-// Unlike resolveGitRefSource, there is deliberately no "same repository, different revision" guard.
-// That git check exists because a referenced git source and the primary source can share a single
-// checkout directory, making two revisions of one repo contradictory. OCI ref content is instead
-// extracted into a request-scoped directory of its own (ociRefPaths), so there is no shared-checkout
-// conflict to detect, and the primary source's revision (a git commit SHA) is not comparable to an
-// OCI digest.
+// There is no "same repository, different revision" guard as in resolveGitRefSource: OCI refs get
+// their own request-scoped directory, so they never share a checkout with the primary source.
 func (s *Service) resolveOCIRefSource(ctx context.Context, req refSourceResolveRequest) (repoRef, goio.Closer, error) {
 	refSourceMapping := req.refSourceMapping
 	ociClient, err := s.newOCIClient(refSourceMapping.Repo.Repo, refSourceMapping.Repo.GetOCICreds(), refSourceMapping.Repo.Proxy, refSourceMapping.Repo.NoProxy, s.initConstants.OCIMediaTypes, s.ociClientStandardOpts()...)
@@ -477,7 +459,9 @@ func (s *Service) resolveOCIRefSource(ctx context.Context, req refSourceResolveR
 				}).Warn("oci image contains out-of-bounds symlink")
 				return repoRef{}, nil, fmt.Errorf("oci image contains out-of-bounds symlinks. file: %s", oobError.File)
 			}
-			return repoRef{}, nil, err
+			// The walk error carries the randomized extraction path.
+			log.Errorf("Failed to check OCI image %s for out-of-bounds symlinks: %v", refSourceMapping.Repo.Repo, err)
+			return repoRef{}, nil, fmt.Errorf("failed to check OCI image %s for out-of-bounds symlinks", refSourceMapping.Repo.Repo)
 		}
 	}
 

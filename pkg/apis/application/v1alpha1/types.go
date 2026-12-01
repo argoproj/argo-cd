@@ -345,9 +345,9 @@ func IsOCIURL(url string) bool {
 }
 
 // NormalizeOCIURL returns a canonical representation of an OCI repository URL, suitable
-// for map keys and equality checks. The scheme and host are case-insensitive (RFC 3986)
-// and are lowercased; the repository path is preserved as-is because OCI repository
-// names are case-sensitive. The oci:// prefix is kept to avoid collisions with Git
+// for map keys and equality checks. Only a lowercase oci:// scheme is recognized. The host
+// is lowercased; the repository path is preserved as-is because OCI repository names are
+// case-sensitive. The oci:// prefix is kept to avoid collisions with Git
 // repository URLs. Non-OCI URLs are returned unchanged.
 func NormalizeOCIURL(repoURL string) string {
 	if !IsOCIURL(repoURL) {

@@ -1156,6 +1156,26 @@ func TestResolveOCIRefSource(t *testing.T) {
 		_, _, err := service.resolveOCIRefSource(t.Context(), req)
 		require.NoError(t, err)
 	})
+
+	t.Run("symlink walk failure does not leak the extraction path", func(t *testing.T) {
+		ociDir := t.TempDir()
+		locked := filepath.Join(ociDir, "locked")
+		require.NoError(t, os.Mkdir(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		service, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, _ *iomocks.TempPaths) {
+			ociClient.EXPECT().ResolveRevision(mock.Anything, "v1.0.0", mock.Anything).Return("sha256:abc", nil)
+			ociClient.EXPECT().Extract(mock.Anything, "sha256:abc").Return(ociDir, utilio.NopCloser, nil)
+		}, ".")
+
+		_, _, err := service.resolveOCIRefSource(t.Context(), ociRefRequest(t, repo))
+		require.ErrorContains(t, err, "failed to check OCI image")
+		assert.NotContains(t, err.Error(), ociDir)
+	})
+}
+
+func Test_resolveRefValueFile_NilOCIPaths(t *testing.T) {
+	_, _, err := resolveRefValueFile("$values/values.yaml", &v1alpha1.Env{}, nil, "oci://registry.example.com/values", utilio.NewRandomizedTempPaths(t.TempDir()), nil)
+	require.ErrorContains(t, err, "was not successfully extracted")
 }
 
 func TestResolveGitRefSource(t *testing.T) {
