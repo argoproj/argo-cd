@@ -43,6 +43,7 @@ type MetricsServer struct {
 	redisRequestHistogram             *prometheus.HistogramVec
 	resourceEventsProcessingHistogram *prometheus.HistogramVec
 	resourceEventsNumberGauge         *prometheus.GaugeVec
+	relistDriftCounter                *prometheus.CounterVec
 	registry                          *prometheus.Registry
 	hostname                          string
 	cron                              *cron.Cron
@@ -163,6 +164,11 @@ var (
 		descAppDefaultLabels,
 	)
 
+	relistDriftCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "argocd_cluster_cache_relist_drift_total",
+		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing, stale or extra. Extra also counts deletes made after the watch stopped or still queued for batch processing.",
+	}, []string{"server", "type"})
+
 	resourceEventsProcessingHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "argocd_resource_events_processing",
@@ -244,6 +250,7 @@ func NewMetricsServer(addr string, appLister applister.ApplicationLister, appFil
 	registry.MustRegister(redisRequestHistogram)
 	registry.MustRegister(resourceEventsProcessingHistogram)
 	registry.MustRegister(resourceEventsNumberGauge)
+	registry.MustRegister(relistDriftCounter)
 
 	kubectl.RegisterWithClientGo()
 	kubectl.RegisterWithPrometheus(registry)
@@ -266,6 +273,7 @@ func NewMetricsServer(addr string, appLister applister.ApplicationLister, appFil
 		redisRequestHistogram:             redisRequestHistogram,
 		resourceEventsProcessingHistogram: resourceEventsProcessingHistogram,
 		resourceEventsNumberGauge:         resourceEventsNumberGauge,
+		relistDriftCounter:                relistDriftCounter,
 		hostname:                          hostname,
 		// This cron is used to expire the metrics cache.
 		// Currently clearing the metrics cache is logging and deleting from the map
@@ -361,6 +369,13 @@ func (m *MetricsServer) ObserveResourceEventsProcessingDuration(server string, d
 	m.resourceEventsNumberGauge.WithLabelValues(server).Set(float64(processedEventsNumber))
 }
 
+// AddRelistDrift counts the resources a watch relist found differing from the cluster cache
+func (m *MetricsServer) AddRelistDrift(server string, missing, stale, extra int) {
+	m.relistDriftCounter.WithLabelValues(server, "missing").Add(float64(missing))
+	m.relistDriftCounter.WithLabelValues(server, "stale").Add(float64(stale))
+	m.relistDriftCounter.WithLabelValues(server, "extra").Add(float64(extra))
+}
+
 // IncReconcile increments the reconcile counter for an application
 func (m *MetricsServer) IncReconcile(app *argoappv1.Application, destServer string, duration time.Duration) {
 	m.reconcileHistogram.WithLabelValues(app.Namespace, destServer).Observe(duration.Seconds())
@@ -391,6 +406,7 @@ func (m *MetricsServer) SetExpiration(cacheExpiration time.Duration) error {
 		m.redisRequestHistogram.Reset()
 		m.resourceEventsProcessingHistogram.Reset()
 		m.resourceEventsNumberGauge.Reset()
+		m.relistDriftCounter.Reset()
 		kubectl.ResetAll()
 	})
 	if err != nil {

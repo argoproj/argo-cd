@@ -707,6 +707,10 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 		c.metricsServer.ObserveResourceEventsProcessingDuration(cluster.Server, duration, processedEventsNumber)
 	})
 
+	_ = clusterCache.OnRelistDrift(func(_ schema.GroupKind, missing, stale, extra int) {
+		c.metricsServer.AddRelistDrift(cluster.Server, missing, stale, extra)
+	})
+
 	c.clusters[cluster.Server] = clusterCache
 	c.hosts[cluster.Server] = &clusterHostsEntry{}
 

@@ -775,6 +775,27 @@ argocd_app_reconcile_count{dest_server="https://localhost:6443",namespace="argoc
 	assertMetricsPrinted(t, appReconcileMetrics, body)
 }
 
+func TestRelistDriftMetric(t *testing.T) {
+	cancel, appLister := newFakeLister(t.Context())
+	defer cancel()
+	metricsServ, err := NewMetricsServer("localhost:8082", appLister, appFilter, noOpHealthCheck, []string{}, []string{}, nil, false)
+	require.NoError(t, err)
+
+	metricsServ.AddRelistDrift("https://localhost:6443", 1, 2, 3)
+	metricsServ.AddRelistDrift("https://localhost:6443", 1, 0, 0)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
+	require.NoError(t, err)
+	rr := httptest.NewRecorder()
+	metricsServ.Handler.ServeHTTP(rr, req)
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assertMetricsPrinted(t, `
+argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="extra"} 3
+argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="missing"} 2
+argocd_cluster_cache_relist_drift_total{server="https://localhost:6443",type="stale"} 2
+`, rr.Body.String())
+}
+
 func TestOrphanedResourcesMetric(t *testing.T) {
 	cancel, appLister := newFakeLister(t.Context())
 	defer cancel()

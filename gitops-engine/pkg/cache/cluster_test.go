@@ -3534,3 +3534,90 @@ func TestAPIResourceLabelSelectorIsAppliedToList(t *testing.T) {
 	assert.Len(t, resources, 1)
 	assert.Contains(t, resources, kube.NewResourceKey("", "Pod", "default", "matching"))
 }
+
+func driftPod(name, rv string) *corev1.Pod {
+	pod := testPod1()
+	pod.SetName(name)
+	pod.SetUID(types.UID(name))
+	pod.SetResourceVersion(rv)
+	pod.SetOwnerReferences(nil)
+	return pod
+}
+
+func TestRelistDrift(t *testing.T) {
+	t.Parallel()
+	podGK := schema.GroupKind{Kind: kube.PodKind}
+	cluster := newCluster(t, driftPod("same", "100"), driftPod("stale", "100"), driftPod("updated-later", "100"))
+	require.NoError(t, cluster.EnsureSynced())
+	listed := []*Resource{
+		cluster.newResource(mustToUnstructured(driftPod("same", "100"))),
+		cluster.newResource(mustToUnstructured(driftPod("stale", "120"))),
+		cluster.newResource(mustToUnstructured(driftPod("missing", "110"))),
+		cluster.newResource(mustToUnstructured(driftPod("updated-later", "160"))),
+		cluster.newResource(mustToUnstructured(driftPod("created-later", "200"))),
+	}
+
+	cluster.lock.Lock()
+	defer cluster.lock.Unlock()
+	e := watchEngineOf(cluster)
+
+	missing, stale, ok := e.relistDrift(podGK, listed, "150")
+	assert.True(t, ok)
+	assert.Equal(t, 1, missing)
+	assert.Equal(t, 1, stale)
+
+	_, _, ok = e.relistDrift(podGK, listed, "")
+	assert.False(t, ok, "unknown applied version")
+	_, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
+	assert.False(t, ok, "Endpoints")
+	_, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
+	assert.False(t, ok, "non-numeric version")
+}
+
+func TestProcessEventAdvancesAppliedRV(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t)
+	require.NoError(t, cluster.EnsureSynced())
+	e := watchEngineOf(cluster)
+
+	appliedRV := "100"
+	e.recordEvent(watch.Added, mustToUnstructured(driftPod("a", "120")), &appliedRV)
+	assert.Equal(t, "120", appliedRV)
+	e.recordEvent(watch.Deleted, mustToUnstructured(driftPod("b", "110")), &appliedRV)
+	assert.Equal(t, "120", appliedRV)
+	e.recordEvent(watch.Error, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Status", "code": int64(410)}}, &appliedRV)
+	assert.Equal(t, "120", appliedRV, "a 410 Status must not stop the relist being measured")
+	e.recordEvent(watch.Modified, mustToUnstructured(driftPod("a", "abc")), &appliedRV)
+	assert.Empty(t, appliedRV)
+	e.recordEvent(watch.Modified, mustToUnstructured(driftPod("a", "130")), &appliedRV)
+	assert.Empty(t, appliedRV, "stays unknown until the next relist")
+}
+
+func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))
+	require.NoError(t, cluster.EnsureSynced())
+	var got [][3]int
+	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, extra int) {
+		got = append(got, [3]int{missing, stale, extra})
+	})
+
+	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"))
+	client.PrependReactor("list", "*", func(action testcore.Action) (bool, runtime.Object, error) {
+		_, ret, err := client.ReactionChain[1].React(action)
+		ret.(metav1.ListInterface).SetResourceVersion("300")
+		return true, ret, err
+	})
+	api := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Kind: kube.PodKind},
+		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+
+	appliedRV := "150"
+	rv, err := watchEngineOf(cluster).loadInitialState(t.Context(), api, client.Resource(api.GroupVersionResource), "", true, &appliedRV)
+	require.NoError(t, err)
+	assert.Equal(t, "300", rv)
+	assert.Equal(t, "300", appliedRV)
+	assert.Equal(t, [][3]int{{1, 0, 1}}, got, "missing, stale, extra")
+}
