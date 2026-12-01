@@ -908,7 +908,7 @@ func TestHelmChartReferencingOCIValues(t *testing.T) {
 		SourceType: "Helm",
 		// The OCI-extracted directory is redacted to "." (it is a randomized temp path in
 		// production), so the value file path is shown relative to the OCI extraction root.
-		Commands: []string{`helm template . --name-template "" --values ./testdata/oci-ref-values/values.yaml --include-crds`},
+		Commands: []string{`helm template . --values ./testdata/oci-ref-values/values.yaml --include-crds`},
 	}, response)
 }
 
