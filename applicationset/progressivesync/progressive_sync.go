@@ -509,7 +509,15 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			newAppStatus.LastTransitionTime = &now
 		}
 
-		if newAppStatus.Status == argov1alpha1.ProgressiveSyncWaiting {
+		// When specChanged is true, the desired spec has not been written to the live Application yet,
+		// so its Sync/Health status still reflects the previous spec. Similarly, if the Application has
+		// a ReconciledAt timestamp older than the pending-change transition time, wait until it reconciles.
+		awaitingSpecReconcile := specChanged || (hasPendingChanges(currentAppStatus) &&
+			app.Status.ReconciledAt != nil &&
+			currentAppStatus.LastTransitionTime != nil &&
+			app.Status.ReconciledAt.Before(currentAppStatus.LastTransitionTime))
+
+		if newAppStatus.Status == argov1alpha1.ProgressiveSyncWaiting && !awaitingSpecReconcile {
 			// App has changed to waiting because the TargetRevisions changed or it is a new selected app
 			// This does not mean we should always sync the app. The app may not be OutOfSync
 			// and may not require a sync if it does not have differences.
