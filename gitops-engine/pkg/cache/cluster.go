@@ -134,10 +134,9 @@ type OnEventHandler func(event watch.EventType, un *unstructured.Unstructured)
 // OnProcessEventsHandler handles process events event
 type OnProcessEventsHandler func(duration time.Duration, processedEventsNumber int)
 
-// OnRelistDriftHandler reports how a watch relist of gk differed from the cache: objects missing from the
-// cache, cached at a different resource version, and cached but no longer listed. Only missing and stale
-// are confirmed drift; extra also counts objects deleted after the watch stopped.
-type OnRelistDriftHandler func(gk schema.GroupKind, missing, stale, extra int)
+// OnRelistDriftHandler reports how a watch relist of gk differed from the cache: listed objects missing from
+// the cache or cached at a different resource version.
+type OnRelistDriftHandler func(gk schema.GroupKind, missing, stale int)
 
 // OnPopulateResourceInfoHandler returns additional resource metadata that should be stored in cache
 type OnPopulateResourceInfoHandler func(un *unstructured.Unstructured, isRoot bool) (info any, cacheManifest bool)

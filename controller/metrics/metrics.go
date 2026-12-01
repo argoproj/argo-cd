@@ -166,7 +166,7 @@ var (
 
 	relistDriftCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "argocd_cluster_cache_relist_drift_total",
-		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing, stale or extra. Extra also counts deletes made after the watch stopped or still queued for batch processing. Series appear once drift is seen.",
+		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing or stale. Series appear once drift is seen.",
 	}, []string{"server", "group", "kind", "type"})
 
 	resourceEventsProcessingHistogram = prometheus.NewHistogramVec(
@@ -371,15 +371,12 @@ func (m *MetricsServer) ObserveResourceEventsProcessingDuration(server string, d
 
 // AddRelistDrift counts the resources a watch relist found differing from the cluster cache. Zero counts
 // create no series, which keeps the per group/kind labels sparse.
-func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stale, extra int) {
+func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stale int) {
 	if missing > 0 {
 		m.relistDriftCounter.WithLabelValues(server, group, kind, "missing").Add(float64(missing))
 	}
 	if stale > 0 {
 		m.relistDriftCounter.WithLabelValues(server, group, kind, "stale").Add(float64(stale))
-	}
-	if extra > 0 {
-		m.relistDriftCounter.WithLabelValues(server, group, kind, "extra").Add(float64(extra))
 	}
 }
 

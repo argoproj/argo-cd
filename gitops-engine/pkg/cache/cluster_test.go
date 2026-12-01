@@ -3600,7 +3600,7 @@ func TestCancelledRelistLeavesCacheAlone(t *testing.T) {
 	cluster := newCluster(t, driftPod("cached", "100"))
 	require.NoError(t, cluster.EnsureSynced())
 	var calls int
-	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int) { calls++ })
+	cluster.OnRelistDrift(func(schema.GroupKind, int, int) { calls++ })
 
 	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("deleted-since", "110"))
 	api := kube.APIResourceInfo{
@@ -3632,9 +3632,9 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))
 	require.NoError(t, cluster.EnsureSynced())
-	var got [][3]int
-	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, extra int) {
-		got = append(got, [3]int{missing, stale, extra})
+	var got [][2]int
+	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale int) {
+		got = append(got, [2]int{missing, stale})
 	})
 
 	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"))
@@ -3654,5 +3654,5 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "300", rv)
 	assert.Equal(t, "300", appliedRV)
-	assert.Equal(t, [][3]int{{1, 0, 1}}, got, "missing, stale, extra")
+	assert.Equal(t, [][2]int{{1, 0}}, got, "missing, stale")
 }

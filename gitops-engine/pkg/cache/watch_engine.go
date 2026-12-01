@@ -345,12 +345,12 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 			if !measured {
 				return nil
 			}
-			// extra alone is usually deletes made after the watch stopped.
+			// extra is only logged: a missed delete looks the same as one made after the watch stopped.
 			if missing+stale > 0 {
 				c.log.Info("Relist differs from cache", "groupKind", api.GroupKind.String(), "namespace", ns, "missing", missing, "stale", stale, "extra", extra)
 			}
 			for _, h := range c.getRelistDriftHandlers() {
-				h(api.GroupKind, missing, stale, extra)
+				h(api.GroupKind, missing, stale)
 			}
 			return nil
 		})
