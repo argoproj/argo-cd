@@ -408,6 +408,10 @@ func (f authFilePaths) Close() error {
 // proxy URL from SSHProxyURLEnv. It is a constant on purpose: nothing from the repository
 // configuration ends up in this shell-interpreted string. env sets ARGOCD_BINARY_NAME explicitly
 // because the Argo CD component running git may have it set to its own name.
+//
+// Like GIT_ASKPASS (see askpass.Server), it runs whichever argocd binary comes first on PATH, which
+// must be one that has the argocd-ssh-proxy command. The Argo CD images always have the right one;
+// when running components locally, make sure a stale argocd binary doesn't shadow it.
 const sshProxyCommand = "env ARGOCD_BINARY_NAME=" + common.CommandSSHProxy + " argocd %h %p"
 
 func (c SSHCreds) Environ() (io.Closer, []string, error) {
