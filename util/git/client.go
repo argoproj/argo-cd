@@ -1600,7 +1600,11 @@ var gpgKeyIdRegexp = regexp.MustCompile("[0-9a-zA-Z]{16}")
 func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) (*RevisionSignatureInfo, error) {
 	// Unlike for commits, there is no elegant way to slurp all signature info for tag. So this extracts details needed
 	// for RevisionSignatureInfo from 2 different git invocations.
-	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate),%(taggername) "%(taggeremail)"`)
+	tagRef := tagRevision
+	if !strings.HasPrefix(tagRef, "refs/tags/") {
+		tagRef = "refs/tags/" + tagRef
+	}
+	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", tagRef, `--format=%(taggerdate),%(taggername) "%(taggeremail)"`)
 	tagOut, err := m.runCmdOutput(cmd, runOpts{})
 	if err != nil {
 		return nil, err

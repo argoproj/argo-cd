@@ -994,24 +994,28 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 							ch.errCh <- fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", refVar, refSourceMapping.TargetRevision, referencedCommitSHA, q.Revision, commitSHA)
 							return
 						}
-						closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
-							// Use the referenced source's own depth instead of the primary source's depth.
-							// For multi-source Applications where the primary source is a Helm/OCI artifact,
-							// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
-							// referenced git repository regardless of its configured depth.
-							return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, clean)
-						})
-						if err != nil {
-							log.Errorf("failed to acquire lock for referenced source %s", normalizedRepoURL)
-							ch.errCh <- err
-							return
-						}
-						defer func(closer goio.Closer) {
-							err := closer.Close()
+						// The caller already holds this repository's lock at the same commit, possibly exclusively, so
+						// acquiring it again would wait on ourselves.
+						if gitClient.Root() != repoRoot {
+							closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
+								// Use the referenced source's own depth instead of the primary source's depth.
+								// For multi-source Applications where the primary source is a Helm/OCI artifact,
+								// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
+								// referenced git repository regardless of its configured depth.
+								return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, clean)
+							})
 							if err != nil {
-								log.Errorf("Failed to release repo lock: %v", err)
+								log.Errorf("failed to acquire lock for referenced source %s", normalizedRepoURL)
+								ch.errCh <- err
+								return
 							}
-						}(closer)
+							defer func(closer goio.Closer) {
+								err := closer.Close()
+								if err != nil {
+									log.Errorf("Failed to release repo lock: %v", err)
+								}
+							}(closer)
+						}
 
 						// Symlink check must happen after acquiring lock.
 						if !s.initConstants.AllowOutOfBoundsSymlinks {

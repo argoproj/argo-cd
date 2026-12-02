@@ -55,6 +55,12 @@ spec:
 
 If a newer tag wins on the same commit, Argo CD renders the new value during reconciliation.
 
+> [!WARNING]
+> Reference `$ARGOCD_APP_GIT_TAG` inline in the Application's `spec.source.helm` (or `spec.sources[*].helm`)
+> parameters, file parameters, or value files. References that only appear in
+> [`.argocd-source.yaml` or `.argocd-source-<appname>.yaml`](parameters.md#store-overrides-in-git) are not
+> detected, so no tag is selected and the variable expands to an empty string.
+
 ## Escape a variable
 
 In case you don't want a variable to be interpolated, `$` can be escaped via `$$`.
