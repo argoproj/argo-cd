@@ -6,6 +6,7 @@ import {
     HealthStatus,
     HealthStatuses,
     OperationPhases,
+    ResourceRef,
     ResourceResult,
     ResultCodes,
     State,
@@ -33,6 +34,7 @@ import {
     formatCreationTimestamp,
     nameConfirmationError,
     OperationState,
+    ResourceActionConfirmation,
     ResourceResultIcon,
     toggleFavorite
 } from './utils';
@@ -1138,6 +1140,22 @@ describe('nameConfirmationError', () => {
         expect(nameConfirmationError('', 'guestbook', appEmpty, appMismatch)).toBe(appEmpty);
         expect(nameConfirmationError('guestbook-typo', 'guestbook', appEmpty, appMismatch)).toBe(appMismatch);
         expect(nameConfirmationError('guestbook', 'guestbook', appEmpty, appMismatch)).toBe(false);
+    });
+});
+
+describe('ResourceActionConfirmation', () => {
+    it('shows the namespace of a namespaced resource', () => {
+        const resource = {kind: 'Deployment', name: 'guestbook-ui', namespace: 'default'} as ResourceRef;
+        const markup = renderMarkup(<ResourceActionConfirmation actionLabel='restart' resource={resource} />);
+
+        expect(markup).toBe('<div>Are you sure you want to perform the <strong>restart</strong> action on <strong>Deployment</strong> <kbd>guestbook-ui</kbd> in namespace default?</div>');
+    });
+
+    it('marks a resource without a namespace as cluster-scoped', () => {
+        const resource = {kind: 'ClusterRole', name: 'viewer', namespace: ''} as ResourceRef;
+        const markup = renderMarkup(<ResourceActionConfirmation actionLabel='restart' resource={resource} />);
+
+        expect(markup).toBe('<div>Are you sure you want to perform the <strong>restart</strong> action on <strong>ClusterRole</strong> <kbd>viewer</kbd> (cluster-scoped)?</div>');
     });
 });
 
