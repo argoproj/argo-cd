@@ -210,24 +210,6 @@ func ReferencesGitTagBuildEnv(value string) bool {
 	return found
 }
 
-func (source *ApplicationSource) UsesGitTagBuildEnv() bool {
-	if source == nil || source.Helm == nil || source.IsHelm() || source.IsOCI() {
-		return false
-	}
-
-	for _, parameter := range source.Helm.Parameters {
-		if ReferencesGitTagBuildEnv(parameter.Value) {
-			return true
-		}
-	}
-	for _, parameter := range source.Helm.FileParameters {
-		if ReferencesGitTagBuildEnv(parameter.Path) {
-			return true
-		}
-	}
-	return slices.ContainsFunc(source.Helm.ValueFiles, ReferencesGitTagBuildEnv)
-}
-
 // ApplicationSource contains all required information about the source of an application
 type ApplicationSource struct {
 	// RepoURL is the URL to the repository (Git or Helm) that contains the application manifests
@@ -359,6 +341,24 @@ func (spec *ApplicationSpec) GetSourcePtrByIndex(sourceIndex int) *ApplicationSo
 		return &spec.Sources[0]
 	}
 	return spec.Source
+}
+
+func (source *ApplicationSource) UsesGitTagBuildEnv() bool {
+	if source == nil || source.Helm == nil || source.IsHelm() || source.IsOCI() {
+		return false
+	}
+
+	for _, parameter := range source.Helm.Parameters {
+		if ReferencesGitTagBuildEnv(parameter.Value) {
+			return true
+		}
+	}
+	for _, parameter := range source.Helm.FileParameters {
+		if ReferencesGitTagBuildEnv(parameter.Path) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(source.Helm.ValueFiles, ReferencesGitTagBuildEnv)
 }
 
 // AllowsConcurrentProcessing returns true if given application source can be processed concurrently
