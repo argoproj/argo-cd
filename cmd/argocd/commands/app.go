@@ -301,9 +301,9 @@ func parentChildDetails(ctx context.Context, appIf application.ApplicationServic
 	return mapUIDToNode, mapParentToChild, parentNode
 }
 
-func printHeader(ctx context.Context, acdClient argocdclient.Client, app *argoappv1.Application, windows *application.ApplicationSyncWindowsResponse, showOperation bool, showParams bool, sourcePosition int) {
+func printHeader(ctx context.Context, acdClient argocdclient.Client, app *argoappv1.Application, windows *application.ApplicationSyncWindowsResponse, windowsErr error, showOperation bool, showParams bool, sourcePosition int) {
 	appURL := getAppURL(ctx, acdClient, app.Name)
-	printAppSummaryTable(app, appURL, windows)
+	printAppSummaryTable(app, appURL, windows, windowsErr)
 
 	if len(app.Status.Conditions) > 0 {
 		fmt.Println()
@@ -466,14 +466,17 @@ func NewApplicationGetCommand(clientOpts *argocdclient.ClientOptions) *cobra.Com
 				}
 			}
 
-			getWindows := func() *application.ApplicationSyncWindowsResponse {
+			printAppHeader := func() {
 				windows, err := appIf.GetApplicationSyncWindows(ctx, &application.ApplicationSyncWindowsQuery{
 					Name:         &appName,
 					AppNamespace: &appNs,
 					Project:      &app.Spec.Project,
 				})
-				errors.CheckError(err)
-				return windows
+				// e.g. an invalid sync window; the rest of the app is still worth showing
+				if err != nil {
+					log.Warnf("Failed to get sync windows: %v", err)
+				}
+				printHeader(ctx, acdClient, app, windows, err, showOperation, showParams, sourcePosition)
 			}
 
 			switch output {
@@ -481,7 +484,7 @@ func NewApplicationGetCommand(clientOpts *argocdclient.ClientOptions) *cobra.Com
 				err := PrintResource(app, output)
 				errors.CheckError(err)
 			case "wide", "":
-				printHeader(ctx, acdClient, app, getWindows(), showOperation, showParams, sourcePosition)
+				printAppHeader()
 				if len(app.Status.Resources) > 0 {
 					fmt.Println()
 					w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -489,14 +492,14 @@ func NewApplicationGetCommand(clientOpts *argocdclient.ClientOptions) *cobra.Com
 					_ = w.Flush()
 				}
 			case "tree":
-				printHeader(ctx, acdClient, app, getWindows(), showOperation, showParams, sourcePosition)
+				printAppHeader()
 				mapUIDToNode, mapParentToChild, parentNode, mapNodeNameToResourceState := resourceParentChild(ctx, acdClient, appName, appNs)
 				if len(mapUIDToNode) > 0 {
 					fmt.Println()
 					printTreeView(mapUIDToNode, mapParentToChild, parentNode, mapNodeNameToResourceState)
 				}
 			case "tree=detailed":
-				printHeader(ctx, acdClient, app, getWindows(), showOperation, showParams, sourcePosition)
+				printAppHeader()
 				mapUIDToNode, mapParentToChild, parentNode, mapNodeNameToResourceState := resourceParentChild(ctx, acdClient, appName, appNs)
 				if len(mapUIDToNode) > 0 {
 					fmt.Println()
@@ -657,7 +660,8 @@ func NewApplicationLogsCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 }
 
 // windows is the server-evaluated sync window state, including resolved SyncWindow refs.
-func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *application.ApplicationSyncWindowsResponse) {
+// windowsErr is set when that state could not be fetched.
+func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *application.ApplicationSyncWindowsResponse, windowsErr error) {
 	fmt.Printf(printOpFmtStr, "Name:", app.QualifiedName())
 	fmt.Printf(printOpFmtStr, "Project:", app.Spec.GetProject())
 	fmt.Printf(printOpFmtStr, "Server:", getServer(app))
@@ -705,6 +709,9 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ap
 	// CanSync is the server's two-tier manual-sync verdict. An unresolved ref denies without any assigned window.
 	if windows != nil && !windows.GetCanSync() {
 		status = "Sync Denied"
+	}
+	if windowsErr != nil {
+		status = "Unknown"
 	}
 	fmt.Printf(printOpFmtStr, "SyncWindow:", status)
 	if len(wds) > 0 {
@@ -2481,7 +2488,7 @@ func waitOnApplicationStatus(ctx context.Context, acdClient argocdclient.Client,
 
 		if printSummary {
 			fmt.Println()
-			printAppSummaryTable(app, appURL, nil)
+			printAppSummaryTable(app, appURL, nil, nil)
 			fmt.Println()
 			if watch.operation {
 				printOperationResult(app.Status.OperationState)

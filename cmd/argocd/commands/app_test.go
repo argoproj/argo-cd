@@ -741,7 +741,7 @@ func TestPrintAppSummaryTable(t *testing.T) {
 			},
 		}
 
-		printAppSummaryTable(app, "url", deniedSyncWindowsResponse())
+		printAppSummaryTable(app, "url", deniedSyncWindowsResponse(), nil)
 		return nil
 	})
 
@@ -804,7 +804,7 @@ func TestPrintAppSummaryTable_MultipleSources(t *testing.T) {
 			},
 		}
 
-		printAppSummaryTable(app, "url", deniedSyncWindowsResponse())
+		printAppSummaryTable(app, "url", deniedSyncWindowsResponse(), nil)
 		return nil
 	})
 
@@ -844,11 +844,18 @@ func deniedSyncWindowsResponse() *applicationpkg.ApplicationSyncWindowsResponse 
 func TestPrintAppSummaryTable_SyncWindowStatus(t *testing.T) {
 	allow, deny := syncWindow("allow"), syncWindow("deny")
 	tests := []struct {
-		name     string
-		windows  *applicationpkg.ApplicationSyncWindowsResponse
-		expected string
+		name       string
+		windows    *applicationpkg.ApplicationSyncWindowsResponse
+		windowsErr error
+		expected   string
 	}{
 		{name: "no windows", windows: nil, expected: "Sync Allowed"},
+		{
+			// e.g. the server rejects a SyncWindow with an invalid duration
+			name:       "windows could not be fetched",
+			windowsErr: errors.New("invalid sync windows"),
+			expected:   "Unknown",
+		},
 		{
 			// an unresolved SyncWindow ref blocks syncs without contributing a window
 			name:     "denied without assigned windows",
@@ -893,7 +900,7 @@ func TestPrintAppSummaryTable_SyncWindowStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			output, _ := captureOutput(func() error {
 				app := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: &v1alpha1.ApplicationSource{}}}
-				printAppSummaryTable(app, "url", tt.windows)
+				printAppSummaryTable(app, "url", tt.windows, tt.windowsErr)
 				return nil
 			})
 			assert.Contains(t, output, "SyncWindow:         "+tt.expected+"\n")

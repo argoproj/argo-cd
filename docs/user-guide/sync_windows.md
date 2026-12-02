@@ -108,6 +108,9 @@ Sync Status:        Synced to  (5c2d89b)
 Health Status:      Healthy
 ```
 
+If the sync window state cannot be retrieved, for example because a window has an invalid duration, the CLI logs a warning
+and shows `SyncWindow: Unknown`.
+
 Windows can be created using the CLI:
 
 ```bash
