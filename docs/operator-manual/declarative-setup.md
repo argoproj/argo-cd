@@ -1393,7 +1393,7 @@ stringData:
 Resources can be excluded from discovery and sync so that Argo CD is unaware of them. For example, the apiGroup/kind `events.k8s.io/*`, `metrics.k8s.io/*` and `coordination.k8s.io/Lease` are always excluded. Use cases:
 
 * You have temporal issues and you want to exclude problematic resources.
-* There are many of a kind of resources that impacts Argo CD's performance.
+* A cluster has a large number of resources of one kind, which impacts Argo CD's performance.
 * Restrict Argo CD's access to certain kinds of resources, e.g. secrets. See [security.md#cluster-rbac](security.md#cluster-rbac).
 
 To configure this, edit the `argocd-cm` config map:
