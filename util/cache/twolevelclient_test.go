@@ -262,8 +262,7 @@ func TestTwoLevelClient_SetAfterKeyOverwrittenByAnotherClient(t *testing.T) {
 	assert.Equal(t, "healthy", got.Bar)
 }
 
-// newCountingTwoLevelClient returns a client over a counting in-memory external cache, with the marker write at
-// start-up left out of the count.
+// newCountingTwoLevelClient leaves the start-up marker write out of the count.
 func newCountingTwoLevelClient() (*twoLevelClient, *countingCacheClient, *InMemoryCache) {
 	inner := NewInMemoryCache(time.Hour)
 	external := &countingCacheClient{CacheClient: inner}
@@ -272,7 +271,6 @@ func newCountingTwoLevelClient() (*twoLevelClient, *countingCacheClient, *InMemo
 	return client, external, inner
 }
 
-// An identical Set of an entry with less than half of its expiration left writes through and restamps both tiers.
 func TestTwoLevelClient_IdenticalSetRefreshesTTLs(t *testing.T) {
 	t.Parallel()
 	client, external, inner := newCountingTwoLevelClient()
@@ -293,7 +291,6 @@ func TestTwoLevelClient_IdenticalSetRefreshesTTLs(t *testing.T) {
 	}
 }
 
-// While an entry is younger than half of its expiration, or has no per-item expiration, an identical Set skips the external cache.
 func TestTwoLevelClient_IdenticalSetWithinFreshWindowSkipsExternalWrite(t *testing.T) {
 	t.Parallel()
 	client, external, _ := newCountingTwoLevelClient()
@@ -305,22 +302,18 @@ func TestTwoLevelClient_IdenticalSetWithinFreshWindowSkipsExternalWrite(t *testi
 	require.NoError(t, client.Set(item))
 	assert.Equal(t, 1, external.sets, "identical Sets within the fresh window must not hit the external cache")
 
-	// Items without a per-item expiration always skip identical Sets.
 	noExpiry := &Item{Key: "no-expiry", Object: &foo{Bar: "stable"}}
 	require.NoError(t, client.Set(noExpiry))
 	require.NoError(t, client.Set(noExpiry))
 	assert.Equal(t, 2, external.sets, "identical Sets without per-item expiration must not hit the external cache")
 }
 
-// The first identical Set after Get loads an entry from the external cache writes through, even when the
-// in-memory default expiration leaves the read-through entry more than half of the item expiration.
 func TestTwoLevelClient_ReadThroughDoesNotTrustExternalTTL(t *testing.T) {
 	t.Parallel()
 	client, external, inner := newCountingTwoLevelClient()
 	key := "app|managed-resources|my-app"
 	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: 15 * time.Minute}}
 
-	// The value exists only in the external cache, eg after the controller restarts.
 	require.NoError(t, inner.Set(item))
 	require.NoError(t, client.Get(key, &foo{}))
 	require.NoError(t, client.Set(item))

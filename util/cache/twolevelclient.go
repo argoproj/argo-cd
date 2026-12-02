@@ -58,12 +58,8 @@ func (c *twoLevelClient) Rename(oldKey string, newKey string, expiration time.Du
 	return c.externalCache.Rename(oldKey, newKey, expiration)
 }
 
-// Set stores the given value in both in-memory and external cache.
-// Skip storing the value in external cache if the same value already exists in memory to avoid requesting external
-// cache. The skip only applies while the in-memory entry has used less than half of the item expiration, so repeated
-// Sets of a stable value keep refreshing the TTL in both tiers. It also stops once externalCacheWasReset finds that the
-// external cache lost its data. If the external write fails, the value is removed from memory so that the next Set with
-// the same value writes it again.
+// Set stores the given value in both in-memory and external cache. An unchanged value skips the external write while
+// it is fresh and the external cache has not been reset.
 func (c *twoLevelClient) Set(item *Item) error {
 	has, err := c.inMemoryCache.HasSame(item.Key, item.Object)
 	if has && c.isFresh(item) && !c.externalCacheWasReset() {
@@ -85,13 +81,8 @@ func (c *twoLevelClient) Set(item *Item) error {
 	return err
 }
 
-// isFresh reports whether the in-memory entry for the item's key has used less than half of the item's expiration.
-// Set stamps both tiers on every write-through and drops the in-memory entry when the external write fails, so while
-// the external cache keeps its data, a fresh in-memory entry means the external entry has at least as much of its TTL
-// left. If the external cache loses its data (eg Redis restarts without persistence), the in-memory entry stays fresh
-// until externalCacheWasReset detects the loss and flushes it. Entries loaded by Get were not stamped by Set and are
-// never fresh. Items without a per-item expiration give no basis to infer the external TTL,
-// so they are always treated as fresh.
+// isFresh reports whether the in-memory entry has used less than half of the item's expiration. Entries loaded by Get
+// are never fresh since their external TTL is unknown, and items without an expiration always are.
 func (c *twoLevelClient) isFresh(item *Item) bool {
 	expiration := item.CacheActionOpts.Expiration
 	if expiration == 0 {

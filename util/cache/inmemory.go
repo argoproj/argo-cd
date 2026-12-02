@@ -80,8 +80,7 @@ func (i *InMemoryCache) Get(key string, obj any) error {
 	return gob.NewDecoder(&buf).Decode(obj)
 }
 
-// GetExpiration returns the time at which the entry for the given key expires.
-// It returns ErrCacheMiss if the key is not in the cache, and the zero time if the entry never expires.
+// GetExpiration returns when the key expires, or the zero time if it never does.
 func (i *InMemoryCache) GetExpiration(key string) (time.Time, error) {
 	_, expiration, found := i.memCache.GetWithExpiration(key)
 	if !found {
