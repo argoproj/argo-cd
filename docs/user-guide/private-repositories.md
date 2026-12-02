@@ -344,8 +344,15 @@ The Pod's AWS identity is only used when all of the following are true:
   `git-codecommit-fips.<region>.amazonaws.com`, or the `amazonaws.com.cn` and `amazonaws.eu` equivalents.
   The region is taken from the host, so repositories in different regions work.
 
-VPC interface endpoint host names are not supported. All repositories use the same IAM role, so to access
-repositories in several AWS accounts, the role needs access to each of them.
+Interface VPC endpoints with private DNS enabled work without changes, because the repository URL keeps the standard
+`git-codecommit[-fips].<region>.amazonaws.com` host. Endpoint-specific host names (`vpce-….vpce.amazonaws.com`) are
+not supported. All repositories use the same IAM role, so to access repositories in several AWS accounts, the role
+needs access to each of them.
+
+With a `git-codecommit-fips` URL, the Git password is signed for the FIPS host and all Git traffic goes to it. When
+using IRSA, the AWS SDK fetches credentials from AWS STS, which uses the standard regional endpoint by default. To use
+the FIPS STS endpoint as well, set `AWS_USE_FIPS_ENDPOINT=true` on the `argocd-repo-server` (and
+`argocd-commit-server`) Deployment.
 
 > [!WARNING]
 > Enabling this feature works like a credential template that matches every CodeCommit URL. Any Application whose

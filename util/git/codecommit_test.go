@@ -171,6 +171,23 @@ func TestCodeCommitCreds_Environ(t *testing.T) {
 	assert.True(t, store.removed)
 }
 
+// A FIPS URL must be signed for the FIPS host itself, so Git requests stay on the FIPS endpoint.
+func TestCodeCommitCreds_FIPSHostIsSigned(t *testing.T) {
+	t.Setenv(common.EnvGitCodeCommitIAMEnabled, "true")
+	useCodeCommitTestProvider(t, "us-west-2", staticProvider(codeCommitTestCreds))
+	store := &recordingCredsStore{}
+
+	creds, ok := NewCodeCommitCreds("https://git-codecommit-fips.us-west-2.amazonaws.com/v1/repos/test_repo", store)
+	require.True(t, ok)
+	closer, _, err := creds.Environ()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+	fipsHost := "git-codecommit-fips.us-west-2.amazonaws.com"
+	assert.Equal(t, codeCommitPassword(codeCommitTestCreds, fipsHost, "/v1/repos/test_repo", "us-west-2", codeCommitTestTime), store.password)
+	assert.NotEqual(t, codeCommitTestPassword, store.password, "password must not be signed for the non-FIPS host")
+}
+
 func TestCodeCommitCreds_EnvironProviderError(t *testing.T) {
 	useCodeCommitTestProvider(t, "us-west-2", aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{}, errors.New("no identity")
