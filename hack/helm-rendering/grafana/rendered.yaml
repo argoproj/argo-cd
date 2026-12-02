@@ -1,7 +1,5 @@
 # This is an auto-generated file. DO NOT EDIT
 # Chart: oci://ghcr.io/grafana-community/helm-charts/grafana:14.7.0
-Pulled: ghcr.io/grafana-community/helm-charts/grafana:14.7.0
-Digest: sha256:6494f69e4311f70cfa355aacb9986f054149d792cecaa4b3a560c971c59a9257
 ---
 # Source: grafana/templates/poddisruptionbudget.yaml
 apiVersion: policy/v1
@@ -170,6 +168,8 @@ data:
         "refresh": "30s",
         "panels": []
       }
+      
+
 ---
 # Source: grafana/templates/extra-manifests.yaml
 apiVersion: v1
@@ -179,6 +179,8 @@ data:
 kind: ConfigMap
 metadata:
   name: 'grafana-rendering-check'
+
+
 ---
 # Source: grafana/templates/extra-manifests.yaml
 apiVersion: v1

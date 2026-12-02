@@ -1,7 +1,5 @@
 # This is an auto-generated file. DO NOT EDIT
 # Chart: oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack:94.4.0
-Pulled: ghcr.io/prometheus-community/charts/kube-prometheus-stack:94.4.0
-Digest: sha256:e7ca07e11caf1ff7db5196ca3b2472e87554eb3439721160716b34e66dc3a9d9
 ---
 # Source: kube-prometheus-stack/charts/grafana/templates/serviceaccount.yaml
 apiVersion: v1

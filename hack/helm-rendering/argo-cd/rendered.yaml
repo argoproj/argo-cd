@@ -1,7 +1,5 @@
 # This is an auto-generated file. DO NOT EDIT
 # Chart: oci://ghcr.io/argoproj/argo-helm/argo-cd:10.20.2
-Pulled: ghcr.io/argoproj/argo-helm/argo-cd:10.20.2
-Digest: sha256:60b836e40d33ca7294c991ff9190db9b2ce7fc8df445a7eec8f118a8b46af83f
 ---
 # Source: argo-cd/templates/argocd-application-controller/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -816,6 +814,8 @@ metadata:
   labels:
     chart-version: '10.20.2'
   name: 'argocd-rendering-check'
+
+
 ---
 # Source: argo-cd/templates/redis/health-configmap.yaml
 apiVersion: v1
