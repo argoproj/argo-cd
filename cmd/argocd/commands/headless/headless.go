@@ -363,6 +363,8 @@ func newClientConfig(overrides *clientcmd.ConfigOverrides, kubeConfigPath string
 
 // ConfigureKubeConfig selects the kubeconfig for a core-mode command. An explicit
 // flag takes precedence over the path saved in the selected Argo CD context.
+// Selecting a saved path requires valid local configuration, even with --core.
+// Explicit --core and --kubeconfig bypass saved-path lookup together.
 func ConfigureKubeConfig(opts *apiclient.ClientOptions, cmd *cobra.Command) error {
 	flag := cmd.Flag("kubeconfig")
 	if flag == nil {

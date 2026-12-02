@@ -293,6 +293,54 @@ func TestConfigureKubeConfigErrors(t *testing.T) {
 	})
 }
 
+// TestConfigureKubeConfigExplicitCore verifies saved-path lookup fails safely and explicit files bypass local config.
+func TestConfigureKubeConfigExplicitCore(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		context string
+		wantErr string
+	}{
+		{name: "malformed configuration", content: "contexts: [\n", wantErr: "error reading local config"},
+		{name: "unreadable configuration", wantErr: "error reading local config"},
+		{name: "dangling current context", content: "current-context: missing\n", wantErr: "local config invalid"},
+		{name: "unknown selected context", content: "{}\n", context: "missing", wantErr: "error resolving context"},
+	} {
+		for _, explicit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/explicit=%t", tc.name, explicit), func(t *testing.T) {
+				path := t.TempDir()
+				if tc.content != "" {
+					path = filepath.Join(path, "config")
+					require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				}
+				environment := writeTestKubeConfig(t, "environment")
+				override := writeTestKubeConfig(t, "override")
+				t.Setenv("KUBECONFIG", environment)
+				cmd := &cobra.Command{}
+				clientConfig := cli.AddKubectlFlagsToSet(cmd.Flags())
+				initialize.MarkCoreKubeConfigFlag(cmd.Flag("kubeconfig"))
+				if explicit {
+					require.NoError(t, cmd.Flags().Set("kubeconfig", override))
+				}
+				opts := &apiclient.ClientOptions{Core: true, ConfigPath: path, Context: tc.context}
+				err := ConfigureKubeConfig(opts, cmd)
+				if explicit {
+					require.NoError(t, err)
+					assert.Equal(t, override, opts.KubeConfigPath)
+					config, err := clientConfig.ClientConfig()
+					require.NoError(t, err)
+					assert.Equal(t, "https://override.example.com", config.Host)
+				} else {
+					require.ErrorContains(t, err, tc.wantErr)
+					assert.Empty(t, opts.KubeConfigPath)
+				}
+				assert.True(t, opts.Core)
+				assert.Equal(t, environment, os.Getenv("KUBECONFIG"))
+			})
+		}
+	}
+}
+
 // TestMaybeStartLocalServerKubeConfig verifies path selection and failures before core server startup.
 func TestMaybeStartLocalServerKubeConfig(t *testing.T) {
 	t.Run("invalid environment path", func(t *testing.T) {

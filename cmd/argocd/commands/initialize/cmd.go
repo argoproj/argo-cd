@@ -61,6 +61,7 @@ func InitCommand(cmd *cobra.Command) *cobra.Command {
 		}
 		// Core-mode subcommands must be able to override a saved kubeconfig path.
 		if flag.Name == "kubeconfig" {
+			flag.Usage = "Path to a kube config. Only used in core mode"
 			MarkCoreKubeConfigFlag(flag)
 			cmd.PersistentFlags().AddFlag(flag)
 			return

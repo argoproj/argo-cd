@@ -122,6 +122,7 @@ func TestInitCommandKubeConfigInheritedBySubcommands(t *testing.T) {
 					called = true
 					kubeconfig := child.Flag("kubeconfig")
 					require.NotNil(t, kubeconfig)
+					assert.Contains(t, kubeconfig.Usage, "Only used in core mode")
 					assert.Equal(t, len(args) > 1, kubeconfig.Changed)
 					if kubeconfig.Changed {
 						assert.Equal(t, "custom.yaml", kubeconfig.Value.String())
