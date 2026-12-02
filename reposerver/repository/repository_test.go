@@ -1010,7 +1010,7 @@ func TestRunManifestGenAsync_NoRefSourcesSendsOneError(t *testing.T) {
 	ch := &generateManifestCh{responseCh: make(chan *apiclient.ManifestResponse), tarDoneCh: make(chan bool), errCh: errCh}
 	opContextSrc := func() (*operationContext, error) { return &operationContext{appPath: "."}, nil }
 
-	go service.runManifestGenAsync(t.Context(), ".", "sha", "HEAD", opContextSrc, q, nil, ch)
+	go service.runManifestGenAsync(t.Context(), ".", "sha", "HEAD", "", opContextSrc, q, nil, ch)
 
 	err := <-errCh
 	require.ErrorContains(t, err, "but no source has a 'ref' field defined")
@@ -1740,6 +1740,131 @@ func TestGenerateHelmWithEnvVars(t *testing.T) {
 		}
 	}
 	assert.True(t, replicasVerified)
+}
+
+func TestGenerateHelmWithResolvedGitTag(t *testing.T) {
+	const constraint = ">=0.1.0-0 <0.2.0"
+	const firstTag = "v0.1.902-dev"
+	const nextTag = "v0.1.903-dev"
+
+	repoPath := t.TempDir()
+	repoURL := "file://" + repoPath
+	initGitRepo(t, newGitRepoOptions{path: repoPath})
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return strings.TrimSpace(string(output))
+	}
+	runGit("config", "user.name", "Argo CD Test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "commit.gpgSign", "false")
+	runGit("config", "tag.gpgSign", "false")
+	require.NoError(t, os.CopyFS(repoPath, os.DirFS("../../test/e2e/testdata/helm-git-tag")))
+	runGit("add", ".")
+	runGit("commit", "-m", "Helm chart")
+	sha := runGit("rev-parse", "HEAD")
+	runGit("branch", "deploy/dev")
+	runGit("tag", firstTag)
+	runGit("tag", "v0.2.1")
+
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	service := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{}, &git.NoopCredsStore{}, t.TempDir())
+	service.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+	req := &apiclient.ManifestRequest{
+		Repo:            &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+		AppName:         "helm-git-tag",
+		NoRevisionCache: true,
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL: repoURL, TargetRevision: constraint, Path: ".",
+			Helm: &v1alpha1.ApplicationSourceHelm{Parameters: []v1alpha1.HelmParameter{
+				{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true},
+				{Name: "revision", Value: "$ARGOCD_APP_REVISION", ForceString: true},
+				{Name: "targetRevision", Value: "$ARGOCD_APP_SOURCE_TARGET_REVISION", ForceString: true},
+			}},
+		},
+	}
+	assertRender := func(request *apiclient.ManifestRequest, tag, imageTag string) {
+		t.Helper()
+		result, err := service.GenerateManifest(t.Context(), request)
+		require.NoError(t, err)
+		assert.Equal(t, sha, result.Revision)
+		assert.Equal(t, tag, result.ResolvedGitTag)
+		require.Len(t, result.Manifests, 1)
+		var deployment appsv1.Deployment
+		require.NoError(t, json.Unmarshal([]byte(result.Manifests[0]), &deployment))
+		require.Len(t, deployment.Spec.Template.Spec.Containers, 1)
+		assert.Equal(t, "example.invalid/app:"+imageTag, deployment.Spec.Template.Spec.Containers[0].Image)
+		assert.Equal(t, sha, deployment.Annotations["revision"])
+		assert.Equal(t, request.ApplicationSource.TargetRevision, deployment.Annotations["target-revision"])
+	}
+	assertRender(req, firstTag, firstTag)
+	resolved, err := service.ResolveRevision(t.Context(), &apiclient.ResolveRevisionRequest{
+		Repo: req.Repo, AmbiguousRevision: constraint, NoRevisionCache: true,
+		App: &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: req.ApplicationSource}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, sha, resolved.Revision)
+	assert.Equal(t, firstTag, resolved.ResolvedGitTag)
+
+	runGit("tag", "-a", nextTag, "-m", nextTag)
+	pathReq := &apiclient.UpdateRevisionForPathsRequest{
+		Repo: req.Repo, ApplicationSource: req.ApplicationSource, AppName: req.AppName,
+		Revision: constraint, SyncedRevision: sha, SyncedGitTag: firstTag,
+		Paths: []string{"templates"}, NoRevisionCache: true,
+	}
+	updated, err := service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.True(t, updated.Changes)
+	assert.Equal(t, sha, updated.Revision)
+	assert.Equal(t, nextTag, updated.ResolvedGitTag)
+
+	client, err := service.newClient(req.Repo)
+	require.NoError(t, err)
+	ref, err := ensureSelectedTag(t.Context(), client, nextTag, sha, 0, false)
+	require.NoError(t, err)
+	assert.Equal(t, "refs/tags/"+nextTag, ref)
+	_, err = ensureSelectedTag(t.Context(), client, nextTag, strings.Repeat("a", 40), 0, false)
+	require.ErrorContains(t, err, "resolves to "+sha)
+
+	pinned := *req
+	pinned.Revision, pinned.ResolvedGitTag = updated.Revision, updated.ResolvedGitTag
+	assertRender(&pinned, nextTag, nextTag)
+	assertRender(req, nextTag, nextTag)
+	pinned.ResolvedGitTag = resolved.ResolvedGitTag
+	pinned.NoCache = true
+	assertRender(&pinned, firstTag, firstTag)
+	pinned.NoCache = false
+	pinned.ResolvedGitTag = ""
+	assertRender(&pinned, "", "")
+	pinned.Revision = "deploy/dev"
+	assertRender(&pinned, "", "")
+	pinned.ApplicationSource = req.ApplicationSource.DeepCopy()
+	pinned.ApplicationSource.TargetRevision = "deploy/dev"
+	assertRender(&pinned, "", "")
+
+	pathReq.SyncedGitTag = nextTag
+	updated, err = service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.False(t, updated.Changes)
+	assert.Equal(t, nextTag, updated.ResolvedGitTag)
+
+	escaped := *req
+	escaped.ApplicationSource = req.ApplicationSource.DeepCopy()
+	escaped.ApplicationSource.Helm.Parameters[0].Value = "$$ARGOCD_APP_GIT_TAG"
+	pathReq.ApplicationSource = escaped.ApplicationSource
+	pathReq.SyncedGitTag = ""
+	updated, err = service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.False(t, updated.Changes)
+	assert.Empty(t, updated.ResolvedGitTag)
+	assertRender(&escaped, "", "$ARGOCD_APP_GIT_TAG")
+
+	runGit("tag", "v0.1.903")
+	assertRender(req, "v0.1.903", "v0.1.903")
 }
 
 // The requested value file (`../minio/values.yaml`) is outside the app path (`./util/helm/testdata/redis`), however

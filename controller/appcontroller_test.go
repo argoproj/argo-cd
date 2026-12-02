@@ -4305,6 +4305,73 @@ func TestProcessRequestedAppOperation_RunningPreviouslyFailed(t *testing.T) {
 	assert.Truef(t, patchedApp.Status.OperationState.FinishedAt.After(failedAttemptFinisedAt), "finishedAt was expected to be updated. The retry was not performed.")
 }
 
+func TestProcessRequestedAppOperation_RetryResolvedGitTag(t *testing.T) {
+	const commit = "632039659e542ed7de0c170a4fcc1c571b288fc0"
+	const constraint = ">=0.1.0-0 <0.2.0"
+	const firstTag = "v0.1.902-dev"
+	const nextTag = "v0.1.903-dev"
+	tests := []struct {
+		refresh          bool
+		expectedRevision string
+		expectedTag      string
+		resolvedTag      string
+	}{
+		{refresh: false, expectedRevision: commit, expectedTag: firstTag, resolvedTag: firstTag},
+		{refresh: true, expectedRevision: constraint, expectedTag: "", resolvedTag: nextTag},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("refresh=%t", tt.refresh), func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.Source.TargetRevision = constraint
+			app.Spec.Source.Helm = &v1alpha1.ApplicationSourceHelm{
+				Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+			}
+			app.Operation = &v1alpha1.Operation{
+				Sync:  &v1alpha1.SyncOperation{Revision: constraint, Source: app.Spec.Source.DeepCopy()},
+				Retry: v1alpha1.RetryStrategy{Limit: 1, Refresh: tt.refresh},
+			}
+			app.Status.OperationState.Operation = *app.Operation
+			app.Status.OperationState.Phase = synccommon.OperationRunning
+			app.Status.OperationState.RetryCount = 1
+			app.Status.OperationState.FinishedAt = &metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
+			app.Status.OperationState.SyncResult = &v1alpha1.SyncOperationResult{
+				Revision:        commit,
+				Source:          *app.Spec.Source.DeepCopy(),
+				ResolvedGitTags: []string{firstTag},
+			}
+
+			var request *apiclient.ManifestRequest
+			data := &fakeData{
+				apps: []runtime.Object{app, &defaultProj},
+				manifestResponse: &apiclient.ManifestResponse{
+					Manifests:      []string{},
+					Namespace:      test.FakeDestNamespace,
+					Server:         test.FakeClusterURL,
+					Revision:       commit,
+					ResolvedGitTag: tt.resolvedTag,
+				},
+				onGenerateManifest: func(req *apiclient.ManifestRequest) { request = req },
+			}
+			ctrl := newFakeController(t.Context(), data, nil)
+
+			ctrl.processRequestedAppOperation(app)
+
+			require.NotNil(t, request)
+			assert.Equal(t, tt.expectedRevision, request.Revision)
+			assert.Equal(t, tt.expectedTag, request.ResolvedGitTag)
+			patchedApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, patchedApp.Status.OperationState)
+			assert.Equal(t, synccommon.OperationSucceeded, patchedApp.Status.OperationState.Phase)
+			assert.Equal(t, []string{tt.resolvedTag}, patchedApp.Status.OperationState.SyncResult.ResolvedGitTags)
+			require.NotEmpty(t, patchedApp.Status.History)
+			lastHistory := patchedApp.Status.History.LastRevisionHistory()
+			assert.Equal(t, commit, lastHistory.Revision)
+			assert.Equal(t, []string{tt.resolvedTag}, lastHistory.ResolvedGitTags)
+		})
+	}
+}
+
 func TestProcessRequestedAppOperation_RunningPreviouslyFailedBackoff(t *testing.T) {
 	failedAttemptFinisedAt := time.Now().Add(-time.Second)
 	app := newFakeApp()
@@ -5584,6 +5651,31 @@ func TestAlreadyAttemptSync(t *testing.T) {
 			assert.False(t, attempted)
 		})
 	})
+}
+
+func TestAlreadyAttemptedSyncWithResolvedGitTags(t *testing.T) {
+	const commit = "632039659e542ed7de0c170a4fcc1c571b288fc0"
+	helmSource := v1alpha1.ApplicationSource{Path: "chart", TargetRevision: ">=0.1.0-0 <0.2.0"}
+	app := &v1alpha1.Application{
+		Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{{Path: "directory"}, helmSource}},
+	}
+	app.Status.OperationState = &v1alpha1.OperationState{
+		Phase: synccommon.OperationSucceeded,
+		SyncResult: &v1alpha1.SyncOperationResult{
+			Revisions:       []string{commit, commit},
+			Sources:         app.Spec.Sources,
+			ResolvedGitTags: []string{"", "v0.1.902-dev"},
+		},
+	}
+
+	attempted, _, _ := alreadyAttemptedSync(app, []string{commit, commit}, true, "", "v0.1.903-dev")
+	assert.False(t, attempted)
+	attempted, _, _ = alreadyAttemptedSync(app, []string{commit, commit}, true, "", "v0.1.902-dev")
+	assert.True(t, attempted)
+
+	app.Status.OperationState.SyncResult.ResolvedGitTags = nil
+	attempted, _, _ = alreadyAttemptedSync(app, []string{commit, commit}, false)
+	assert.True(t, attempted)
 }
 
 func assertDurationAround(t *testing.T, expected time.Duration, actual time.Duration) {

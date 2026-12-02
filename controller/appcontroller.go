@@ -1718,6 +1718,11 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 				extraMsg += " with latest revisions"
 				state.Operation.Sync.Revision = ""
 				state.Operation.Sync.Revisions = nil
+				state.Operation.Sync.ResolvedGitTags = nil
+			} else if result := state.SyncResult; result != nil && len(result.ResolvedGitTags) > 0 {
+				state.Operation.Sync.Revision = result.Revision
+				state.Operation.Sync.Revisions = result.Revisions
+				state.Operation.Sync.ResolvedGitTags = result.ResolvedGitTags
 			}
 
 			// Get rid of sync results and null out previous operation completion time
@@ -2301,6 +2306,7 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 
 	revisions := make([]string, 0)
 	sources := make([]appv1.ApplicationSource, 0)
+	var gitTags []string
 
 	hasMultipleSources := app.Spec.HasMultipleSources()
 
@@ -2325,12 +2331,15 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 		revisions = append(revisions, revision)
 		sources = append(sources, app.Spec.GetSource())
 	}
+	if comparisonLevel == CompareWithRecent && currentSourceEqualsSyncedSource(app) {
+		gitTags = app.Status.Sync.ResolvedGitTags
+	}
 
 	// useDiffCache judges expiry on reconciledAt, which the heartbeat lets lag;
 	// CompareAppState writes conditions into app.Status, so swap rather than copy.
 	persistedReconciledAt := app.Status.ReconciledAt
 	app.Status.ReconciledAt = ctrl.statusWithEffectiveReconciledAt(app).ReconciledAt
-	compareResult, err := ctrl.appStateManager.CompareAppState(ctx, app, project, revisions, sources, refreshType == appv1.RefreshTypeHard, comparisonLevel == CompareWithLatestForceResolve, localManifests, hasMultipleSources)
+	compareResult, err := ctrl.appStateManager.CompareAppState(ctx, app, project, revisions, sources, refreshType == appv1.RefreshTypeHard, comparisonLevel == CompareWithLatestForceResolve, localManifests, hasMultipleSources, gitTags...)
 	app.Status.ReconciledAt = persistedReconciledAt
 
 	ts.AddCheckpoint("compare_app_state_ms")
@@ -3070,12 +3079,13 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 
 	op := appv1.Operation{
 		Sync: &appv1.SyncOperation{
-			Source:      source,
-			Revision:    syncStatus.Revision,
-			Prune:       app.Spec.SyncPolicy.Automated.GetPrune(),
-			SyncOptions: app.Spec.SyncPolicy.SyncOptions,
-			Sources:     app.Spec.Sources,
-			Revisions:   syncStatus.Revisions,
+			Source:          source,
+			Revision:        syncStatus.Revision,
+			Prune:           app.Spec.SyncPolicy.Automated.GetPrune(),
+			SyncOptions:     app.Spec.SyncPolicy.SyncOptions,
+			Sources:         app.Spec.Sources,
+			Revisions:       syncStatus.Revisions,
+			ResolvedGitTags: syncStatus.ResolvedGitTags,
 		},
 		InitiatedBy: appv1.OperationInitiator{Automated: true},
 		Retry:       appv1.RetryStrategy{Limit: 5},
@@ -3088,7 +3098,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	// auto-sync with pruning disabled). We need to ensure that we do not keep Syncing an
 	// application in an infinite loop. To detect this, we only attempt the Sync if the revision
 	// and parameter overrides are different from our most recent sync operation.
-	alreadyAttempted, lastAttemptedRevisions, lastAttemptedPhase := alreadyAttemptedSync(app, desiredRevisions, shouldCompareRevisions)
+	alreadyAttempted, lastAttemptedRevisions, lastAttemptedPhase := alreadyAttemptedSync(app, desiredRevisions, shouldCompareRevisions, syncStatus.ResolvedGitTags...)
 	ts.AddCheckpoint("already_attempted_sync_ms")
 	if alreadyAttempted {
 		if !lastAttemptedPhase.Successful() {
@@ -3171,7 +3181,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 // it will return false, indicating that a new sync should be attempted.
 // When newRevisionHasChanges is false, due to commits not having direct changes on the application, it will not compare the revision(s), but only the sources.
 // It also returns the last synced revisions if any, and the result of that last sync operation.
-func alreadyAttemptedSync(app *appv1.Application, desiredRevisions []string, newRevisionHasChanges bool) (bool, []string, synccommon.OperationPhase) {
+func alreadyAttemptedSync(app *appv1.Application, desiredRevisions []string, newRevisionHasChanges bool, desiredGitTags ...string) (bool, []string, synccommon.OperationPhase) {
 	if app.Status.OperationState == nil {
 		// The operation state may be removed when new operations are triggered
 		return false, []string{}, ""
@@ -3184,6 +3194,13 @@ func alreadyAttemptedSync(app *appv1.Application, desiredRevisions []string, new
 		return app.Status.OperationState.Phase.Completed(), []string{}, app.Status.OperationState.Phase
 	}
 
+	result := app.Status.OperationState.SyncResult
+	if !slices.Equal(result.ResolvedGitTags, desiredGitTags) {
+		if app.Spec.HasMultipleSources() {
+			return false, result.Revisions, app.Status.OperationState.Phase
+		}
+		return false, []string{result.Revision}, app.Status.OperationState.Phase
+	}
 	if newRevisionHasChanges {
 		log.WithFields(applog.GetAppLogFields(app)).Infof("Already attempted sync: comparing synced revisions to %s", desiredRevisions)
 		if app.Spec.HasMultipleSources() {

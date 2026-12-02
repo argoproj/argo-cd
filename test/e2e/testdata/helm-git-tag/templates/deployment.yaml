@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: helm-git-tag
+  annotations:
+    revision: {{ .Values.revision | quote }}
+    target-revision: {{ .Values.targetRevision | quote }}
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: helm-git-tag
+  template:
+    metadata:
+      labels:
+        app: helm-git-tag
+    spec:
+      containers:
+        - name: app
+          image: {{ printf "example.invalid/app:%s" .Values.image.tag | quote }}

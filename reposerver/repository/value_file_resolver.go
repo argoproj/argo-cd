@@ -311,6 +311,9 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 
 		refSourceMapping, ok := refSources[refVar]
 		if !ok {
+			if v1alpha1.ReferencesGitTagBuildEnv(refVar) {
+				continue
+			}
 			if len(refSources) == 0 {
 				return nil, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refVar)
 			}

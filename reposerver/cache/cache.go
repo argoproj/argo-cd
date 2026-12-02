@@ -363,7 +363,8 @@ type manifestKey struct {
 	// cached at the same revision (since they were rendered against a different
 	// working-tree subset). Empty for non-sparse repos preserves the legacy key
 	// shape (no suffix) so post-upgrade caches remain readable.
-	SparsePaths []string
+	SparsePaths    []string
+	ResolvedGitTag string
 }
 
 func NewManifestKey(
@@ -402,6 +403,9 @@ func (d manifestKey) String() string {
 	}
 	if pathsSHA := git.ComputePathHash(d.SparsePaths); pathsSHA != "" {
 		key = fmt.Sprintf("%s|sparse:%s", key, pathsSHA)
+	}
+	if d.AppSource.UsesGitTagBuildEnv() {
+		key = fmt.Sprintf("mfst-git-tag|%q|%q|%s", d.ResolvedGitTag, d.AppSource.TargetRevision, key)
 	}
 	return key
 }
