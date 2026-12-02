@@ -59,9 +59,20 @@ export HELM_DATA_HOME="${HELM_HOME_DIR}/data"
 render() {
   local dir="$1" release="$2" namespace="$3" chart="$4" version="$5"
   local out="${RENDER_DIR}/${dir}/rendered.yaml"
+
+  echo "Rendering ${chart}:${version} into ${out#"${SRCROOT}/"}"
+
+  # Pull the chart first and render the local copy, like the Argo CD repo-server does. Rendering the OCI reference
+  # directly would let Helm's pull messages (Pulled:, Digest:) end up in the output, which some Helm versions print
+  # to stdout.
+  local pull_dir="${HELM_HOME_DIR}/charts/${dir}"
+  mkdir -p "${pull_dir}"
+  "${HELM}" pull "${chart}" --version "${version}" --untar --untardir "${pull_dir}" > /dev/null
+  local chart_path
+  chart_path="$(find "${pull_dir}" -mindepth 1 -maxdepth 1 -type d)"
+
   local args=(
-    template "${release}" "${chart}"
-    --version "${version}"
+    template "${release}" "${chart_path}"
     --namespace "${namespace}"
     --values "${RENDER_DIR}/${dir}/values.yaml"
     --kube-version "${KUBE_VERSION}"
@@ -72,7 +83,6 @@ render() {
     args+=(--api-versions "${api_version}")
   done
 
-  echo "Rendering ${chart}:${version} into ${out#"${SRCROOT}/"}"
   {
     echo "${AUTOGENMSG}"
     echo "# Chart: ${chart}:${version}"
