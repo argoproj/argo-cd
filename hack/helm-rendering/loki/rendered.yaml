@@ -1,6 +1,26 @@
 # This is an auto-generated file. DO NOT EDIT
 # Chart: oci://ghcr.io/grafana-community/helm-charts/loki:18.3.0
 ---
+# Source: loki/templates/chunks-cache/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: release-name-loki-chunks-cache
+  namespace: loki
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: "memcached-chunks-cache"
+spec:
+  maxUnavailable: 1
+  minAvailable: null
+  unhealthyPodEvictionPolicy: null
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: "memcached-chunks-cache"
+---
 # Source: loki/templates/results-cache/pdb.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -2384,7 +2404,7 @@ metadata:
   namespace: "loki"
 spec:
   podManagementPolicy: Parallel
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: loki
