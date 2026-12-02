@@ -72,9 +72,9 @@ func TestListenUsesMetricsHost(t *testing.T) {
 	require.NoError(t, err)
 
 	server := &ArgoCDServer{
-		ListenHost:  "127.0.0.1",
+		ListenHost:  "0.0.0.0",
 		ListenPort:  mainPort,
-		MetricsHost: "127.0.0.2",
+		MetricsHost: "127.0.0.1",
 		MetricsPort: metricsPort,
 		Insecure:    true,
 	}
@@ -85,7 +85,7 @@ func TestListenUsesMetricsHost(t *testing.T) {
 
 	host, _, err := net.SplitHostPort(listeners.Metrics.Addr().String())
 	require.NoError(t, err)
-	assert.Equal(t, "127.0.0.2", host)
+	assert.Equal(t, "127.0.0.1", host)
 }
 
 func fakeServer(t *testing.T) (*FakeArgoCDServer, func()) {
