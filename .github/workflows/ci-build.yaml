@@ -500,6 +500,18 @@ jobs:
           make codegen-local
         # generalizing repo name for forks:  ${{ github.event.repository.name }}
         working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
+      - name: Check Helm rendering of the reference charts has not changed
+        run: |
+          if ! git diff --exit-code -- hack/helm-rendering/; then
+            . hack/tool-versions.sh
+            message="The reference charts in hack/helm-rendering render differently with Helm v${HELM_VERSION}. Run 'make codegen' locally, commit the files in hack/helm-rendering/, and describe the rendering changes in the upgrade notes in docs/operator-manual/upgrading/. See hack/helm-rendering/README.md."
+            echo "::error title=Helm rendering changed::${message}"
+            echo "## Helm rendering changed" >> "$GITHUB_STEP_SUMMARY"
+            echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+        # generalizing repo name for forks:  ${{ github.event.repository.name }}
+        working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
       - name: Check nothing has changed
         run: |
           set -xo pipefail
