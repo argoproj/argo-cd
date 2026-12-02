@@ -9,6 +9,10 @@ const ReactRefreshWebpackPlugin = require('@pmmmwh/react-refresh-webpack-plugin'
 const webpack = require('webpack');
 
 const isProd = process.env.NODE_ENV === 'production';
+// css-loader and sass-loader follow `devtool`, which is 'source-map' in production. style-loader injects CSS from JS,
+// so their source maps (with the full SCSS sources) would be compiled into the production bundles. Keep them in
+// development only; production JS keeps its separate .map files.
+const cssSourceMap = !isProd;
 
 // React Compiler is on by default; set REACT_COMPILER=0 for a no-compiler
 // baseline build (used for A/B measurement). REACT_COMPILER_LOG=1 turns on the
@@ -139,12 +143,12 @@ const config = {
             {
                 enforce: 'pre',
                 test: /\.js$/,
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 use: ['source-map-loader'],
             },
             {
                 enforce: 'pre',
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 test: /\.js$/,
                 use: ['esbuild-loader'],
             },
@@ -154,11 +158,12 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     },
                     {
                         loader: 'sass-loader',
                         options: {
+                            sourceMap: cssSourceMap,
                             sassOptions: {
                                 includePaths: ['node_modules'],
                                 quietDeps: true,
@@ -174,7 +179,7 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     }
                 ]
             }
@@ -223,6 +228,8 @@ const config = {
         }),
         new MonacoWebpackPlugin({
             // https://github.com/microsoft/monaco-editor-webpack-plugin#options
+            // This only applies because monaco-editor.tsx imports monaco-editor/esm/vs/editor/editor.api:
+            // importing 'monaco-editor' itself pulls in every language regardless.
             languages: ['yaml', 'json']
         }),
         codecovWebpackPlugin({
@@ -271,8 +278,9 @@ const config = {
 if (isProd) {
     config.performance = {
         hints: 'error',
-        // Sizes are raw bytes before gzip.
-        maxEntrypointSize: 1.75 * 1024 * 1024,
+        // Sizes are raw bytes before gzip. The entrypoint includes the applications page, the landing page for nearly
+        // every session (see app.tsx), at about 2.6 MiB.
+        maxEntrypointSize: 2.75 * 1024 * 1024,
         maxAssetSize: 6 * 1024 * 1024,
     };
 }
