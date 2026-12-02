@@ -68,11 +68,11 @@ func (c *twoLevelClient) Set(item *Item) error {
 	if err != nil {
 		log.Warnf("Failed to check key '%s' in in-memory cache: %v", item.Key, err)
 	}
+	c.readThrough.Delete(item.Key)
 	err = c.inMemoryCache.Set(item)
 	if err != nil {
 		log.Warnf("Failed to save key '%s' in in-memory cache: %v", item.Key, err)
 	}
-	c.readThrough.Delete(item.Key)
 	err = c.externalCache.Set(item)
 	if err != nil {
 		// Drop the in-memory copy so that a retry with the same value is not skipped.
