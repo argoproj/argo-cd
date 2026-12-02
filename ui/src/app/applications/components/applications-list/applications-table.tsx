@@ -31,22 +31,27 @@ export const ApplicationsTable = (props: {
             return selectedApp > -1 ? true : false;
         }
     });
-    registerKeybinding({
-        keys: Key.ENTER,
-        action: () => {
-            if (selectedApp > -1) {
-                const appLink = AppUtils.getAppListLink(ctxh, props.applications[selectedApp]);
-                const kbEvent = window.event as KeyboardEvent;
-                if (kbEvent && (kbEvent.ctrlKey || kbEvent.metaKey)) {
-                    window.open(appLink.href, '_blank');
-                } else {
-                    ctxh.navigation.goto(appLink.path);
-                }
-                return true;
-            }
-            return false;
+    const selectedApplication = props.applications[selectedApp];
+    React.useEffect(() => {
+        if (!selectedApplication) {
+            return;
         }
-    });
+        const navigate = (event: KeyboardEvent) => {
+            // Match the provider's body-only shortcuts and document bubbling phase.
+            if (event.keyCode !== Key.ENTER || event.target !== document.body) {
+                return;
+            }
+            const {href, path} = AppUtils.getAppListLink(ctxh, selectedApplication);
+            if (event.ctrlKey || event.metaKey) {
+                window.open(href, '_blank');
+            } else {
+                ctxh.navigation.goto(path);
+            }
+            event.preventDefault();
+        };
+        document.addEventListener('keydown', navigate);
+        return () => document.removeEventListener('keydown', navigate);
+    }, [ctxh, selectedApplication]);
 
     return (
         <Consumer>
