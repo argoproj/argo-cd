@@ -86,9 +86,11 @@ func (c *twoLevelClient) Set(item *Item) error {
 }
 
 // isFresh reports whether the in-memory entry for the item's key has used less than half of the item's expiration.
-// Set stamps both tiers on every write-through and drops the in-memory entry when the external write fails, so a fresh
-// in-memory entry implies the external cache entry has at least as much of its TTL left. Entries loaded by Get were
-// not stamped by Set and are never fresh. Items without a per-item expiration give no basis to infer the external TTL,
+// Set stamps both tiers on every write-through and drops the in-memory entry when the external write fails, so while
+// the external cache keeps its data, a fresh in-memory entry means the external entry has at least as much of its TTL
+// left. If the external cache loses its data (eg Redis restarts without persistence), the in-memory entry stays fresh
+// until externalCacheWasReset detects the loss and flushes it. Entries loaded by Get were not stamped by Set and are
+// never fresh. Items without a per-item expiration give no basis to infer the external TTL,
 // so they are always treated as fresh.
 func (c *twoLevelClient) isFresh(item *Item) bool {
 	expiration := item.CacheActionOpts.Expiration
