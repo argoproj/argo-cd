@@ -84,12 +84,12 @@ func (c *twoLevelClient) Set(item *Item) error {
 // isFresh reports whether the in-memory entry has used less than half of the item's expiration. Entries loaded by Get
 // are never fresh since their external TTL is unknown, and items without an expiration always are.
 func (c *twoLevelClient) isFresh(item *Item) bool {
+	if _, found := c.readThrough.Get(item.Key); found {
+		return false
+	}
 	expiration := item.CacheActionOpts.Expiration
 	if expiration == 0 {
 		return true
-	}
-	if _, found := c.readThrough.Get(item.Key); found {
-		return false
 	}
 	expiresAt, err := c.inMemoryCache.GetExpiration(item.Key)
 	if err != nil || expiresAt.IsZero() {

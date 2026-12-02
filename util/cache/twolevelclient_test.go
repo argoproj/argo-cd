@@ -310,14 +310,16 @@ func TestTwoLevelClient_IdenticalSetWithinFreshWindowSkipsExternalWrite(t *testi
 
 func TestTwoLevelClient_ReadThroughDoesNotTrustExternalTTL(t *testing.T) {
 	t.Parallel()
-	client, external, inner := newCountingTwoLevelClient()
-	key := "app|managed-resources|my-app"
-	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: 15 * time.Minute}}
+	for _, expiration := range []time.Duration{15 * time.Minute, 0} {
+		client, external, inner := newCountingTwoLevelClient()
+		key := "app|managed-resources|my-app"
+		item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: expiration}}
 
-	require.NoError(t, inner.Set(item))
-	require.NoError(t, client.Get(key, &foo{}))
-	require.NoError(t, client.Set(item))
-	require.NoError(t, client.Set(item))
+		require.NoError(t, inner.Set(item))
+		require.NoError(t, client.Get(key, &foo{}))
+		require.NoError(t, client.Set(item))
+		require.NoError(t, client.Set(item))
 
-	assert.Equal(t, 1, external.sets)
+		assert.Equal(t, 1, external.sets, "expiration %v", expiration)
+	}
 }
