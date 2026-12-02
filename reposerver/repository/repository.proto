@@ -44,6 +44,8 @@ message ManifestRequest {
     string installationID = 27;
     // Source integrity constrains to verify the sources before use
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrity sourceIntegrity = 28;
+    string resolvedGitTag = 29;
+    bool disableGitTagTracking = 30;
 }
 
 message ManifestRequestWithFiles {
@@ -90,6 +92,7 @@ message ResolveRevisionResponse {
     // returns the resolved revision
     string revision = 1;
     string ambiguousRevision = 2;
+    string resolvedGitTag = 3;
 }
 
 message ManifestResponse {
@@ -104,6 +107,7 @@ message ManifestResponse {
     // Commands is the list of commands used to hydrate the manifests
     repeated string commands = 8;
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrityCheckResult sourceIntegrityResult = 9;
+    string resolvedGitTag = 10;
 }
 
 message ListRefsRequest {
@@ -326,6 +330,9 @@ message UpdateRevisionForPathsRequest {
     map<string, github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.RefTarget> syncedRefSources = 16;
 
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrity sourceIntegrity = 17;
+    string syncedGitTag = 18;
+    string resolvedGitTag = 19;
+    bool disableGitTagTracking = 20;
 }
 
 message UpdateRevisionForPathsResponse {
@@ -334,6 +341,7 @@ message UpdateRevisionForPathsResponse {
     // that new manifests should be generated.
     bool changes = 1;
     string revision = 2;
+    string resolvedGitTag = 3;
 }
 
 // ManifestService

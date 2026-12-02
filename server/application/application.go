@@ -2173,7 +2173,7 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
 	}
 
-	revision, displayRevision, sourceRevisions, displayRevisions, err := s.resolveSourceRevisions(ctx, a, syncReq)
+	revision, displayRevision, sourceRevisions, displayRevisions, gitTags, err := s.resolveSourceRevisions(ctx, a, syncReq)
 	if err != nil {
 		return nil, err
 	}
@@ -2231,16 +2231,17 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 
 	op := v1alpha1.Operation{
 		Sync: &v1alpha1.SyncOperation{
-			Source:       source,
-			Revision:     revision,
-			Prune:        prune,
-			DryRun:       dryRun,
-			SyncOptions:  syncOptions,
-			SyncStrategy: strategy,
-			Resources:    resources,
-			Manifests:    syncReq.Manifests,
-			Sources:      a.Spec.Sources,
-			Revisions:    sourceRevisions,
+			Source:          source,
+			Revision:        revision,
+			Prune:           prune,
+			DryRun:          dryRun,
+			SyncOptions:     syncOptions,
+			SyncStrategy:    strategy,
+			Resources:       resources,
+			Manifests:       syncReq.Manifests,
+			Sources:         a.Spec.Sources,
+			Revisions:       sourceRevisions,
+			ResolvedGitTags: gitTags,
 		},
 		InitiatedBy: v1alpha1.OperationInitiator{Username: session.Username(ctx)},
 		Info:        syncReq.Infos,
@@ -2273,11 +2274,11 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 	return a, nil
 }
 
-func (s *Server) resolveSourceRevisions(ctx context.Context, a *v1alpha1.Application, syncReq *application.ApplicationSyncRequest) (string, string, []string, []string, error) {
+func (s *Server) resolveSourceRevisions(ctx context.Context, a *v1alpha1.Application, syncReq *application.ApplicationSyncRequest) (string, string, []string, []string, []string, error) {
 	requireOverridePrivilegeForRevisionSync, err := s.settingsMgr.RequireOverridePrivilegeForRevisionSync()
 	if err != nil {
 		// give up, and return the error
-		return "", "", nil, nil,
+		return "", "", nil, nil, nil,
 			fmt.Errorf("error getting setting 'RequireOverridePrivilegeForRevisionSync' from configmap: : %w", err)
 	}
 	if a.Spec.HasMultipleSources() {
@@ -2287,33 +2288,40 @@ func (s *Server) resolveSourceRevisions(ctx context.Context, a *v1alpha1.Applica
 		desiredRevisions := make([]string, numOfSources)
 		for i, pos := range syncReq.SourcePositions {
 			if pos <= 0 || pos > numOfSources {
-				return "", "", nil, nil, errors.New("source position is out of range")
+				return "", "", nil, nil, nil, errors.New("source position is out of range")
 			}
 			desiredRevisions[pos-1] = syncReq.Revisions[i]
 		}
+		var gitTags []string
 		for index, desiredRevision := range desiredRevisions {
 			if desiredRevision != "" && desiredRevision != text.FirstNonEmpty(a.Spec.GetSources()[index].TargetRevision, "HEAD") {
 				// User is trying to sync to a different revision than the ones specified in the app sources
 				// Enforce that they have the 'override' privilege if the setting is enabled
 				if requireOverridePrivilegeForRevisionSync {
 					if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionOverride, a.RBACName(s.ns)); err != nil {
-						return "", "", nil, nil, err
+						return "", "", nil, nil, nil, err
 					}
 				}
 				if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !effectiveSyncRequestDryRun(a, syncReq) {
-					return "", "", nil, nil, status.Errorf(codes.FailedPrecondition,
+					return "", "", nil, nil, nil, status.Errorf(codes.FailedPrecondition,
 						"Cannot sync source %s to %s: auto-sync currently set to %s",
 						a.Spec.GetSources()[index].RepoURL, desiredRevision, a.Spec.Sources[index].TargetRevision)
 				}
 			}
-			revision, displayRevision, err := s.resolveRevision(ctx, a, syncReq, index)
+			revision, displayRevision, gitTag, err := s.resolveRevision(ctx, a, syncReq, index)
 			if err != nil {
-				return "", "", nil, nil, status.Error(codes.FailedPrecondition, err.Error())
+				return "", "", nil, nil, nil, status.Error(codes.FailedPrecondition, err.Error())
 			}
 			sourceRevisions[index] = revision
 			displayRevisions[index] = displayRevision
+			if gitTag != "" {
+				if gitTags == nil {
+					gitTags = make([]string, numOfSources)
+				}
+				gitTags[index] = gitTag
+			}
 		}
-		return "", "", sourceRevisions, displayRevisions, nil
+		return "", "", sourceRevisions, displayRevisions, gitTags, nil
 	}
 	source := a.Spec.GetSource()
 	if syncReq.GetRevision() != "" &&
@@ -2322,20 +2330,24 @@ func (s *Server) resolveSourceRevisions(ctx context.Context, a *v1alpha1.Applica
 		// Enforce that they have the 'override' privilege if the setting is enabled
 		if requireOverridePrivilegeForRevisionSync {
 			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionOverride, a.RBACName(s.ns)); err != nil {
-				return "", "", nil, nil, err
+				return "", "", nil, nil, nil, err
 			}
 		}
 		if a.Spec.SyncPolicy != nil &&
 			a.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !effectiveSyncRequestDryRun(a, syncReq) {
 			// If the app has auto-sync enabled, we cannot allow syncing to a different revision
-			return "", "", nil, nil, status.Errorf(codes.FailedPrecondition, "Cannot sync to %s: auto-sync currently set to %s", syncReq.GetRevision(), source.TargetRevision)
+			return "", "", nil, nil, nil, status.Errorf(codes.FailedPrecondition, "Cannot sync to %s: auto-sync currently set to %s", syncReq.GetRevision(), source.TargetRevision)
 		}
 	}
-	revision, displayRevision, err := s.resolveRevision(ctx, a, syncReq, -1)
+	revision, displayRevision, gitTag, err := s.resolveRevision(ctx, a, syncReq, -1)
 	if err != nil {
-		return "", "", nil, nil, status.Error(codes.FailedPrecondition, err.Error())
+		return "", "", nil, nil, nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
-	return revision, displayRevision, nil, nil, nil
+	var gitTags []string
+	if gitTag != "" {
+		gitTags = []string{gitTag}
+	}
+	return revision, displayRevision, nil, nil, gitTags, nil
 }
 
 func (s *Server) Rollback(ctx context.Context, rollbackReq *application.ApplicationRollbackRequest) (*v1alpha1.Application, error) {
@@ -2386,14 +2398,15 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 	// Rollback is just a convenience around Sync
 	op := v1alpha1.Operation{
 		Sync: &v1alpha1.SyncOperation{
-			Revision:     deploymentInfo.Revision,
-			Revisions:    deploymentInfo.Revisions,
-			DryRun:       rollbackReq.GetDryRun(),
-			Prune:        rollbackReq.GetPrune(),
-			SyncOptions:  syncOptions,
-			SyncStrategy: &v1alpha1.SyncStrategy{Apply: &v1alpha1.SyncStrategyApply{}},
-			Source:       &deploymentInfo.Source,
-			Sources:      deploymentInfo.Sources,
+			Revision:        deploymentInfo.Revision,
+			Revisions:       deploymentInfo.Revisions,
+			ResolvedGitTags: deploymentInfo.ResolvedGitTags,
+			DryRun:          rollbackReq.GetDryRun(),
+			Prune:           rollbackReq.GetPrune(),
+			SyncOptions:     syncOptions,
+			SyncStrategy:    &v1alpha1.SyncStrategy{Apply: &v1alpha1.SyncStrategyApply{}},
+			Source:          &deploymentInfo.Source,
+			Sources:         deploymentInfo.Sources,
 		},
 		InitiatedBy: v1alpha1.OperationInitiator{Username: session.Username(ctx)},
 	}
@@ -2545,9 +2558,9 @@ func getAmbiguousRevision(app *v1alpha1.Application, syncReq *application.Applic
 
 // resolveRevision resolves the revision specified either in the sync request, or the
 // application source, into a concrete revision that will be used for a sync operation.
-func (s *Server) resolveRevision(ctx context.Context, app *v1alpha1.Application, syncReq *application.ApplicationSyncRequest, sourceIndex int) (string, string, error) {
+func (s *Server) resolveRevision(ctx context.Context, app *v1alpha1.Application, syncReq *application.ApplicationSyncRequest, sourceIndex int) (string, string, string, error) {
 	if syncReq.Manifests != nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 
 	ambiguousRevision := getAmbiguousRevision(app, syncReq, sourceIndex)
@@ -2559,11 +2572,11 @@ func (s *Server) resolveRevision(ctx context.Context, app *v1alpha1.Application,
 
 	repo, err := s.db.GetRepository(ctx, repoURL, app.Spec.Project)
 	if err != nil {
-		return "", "", fmt.Errorf("error getting repository by URL: %w", err)
+		return "", "", "", fmt.Errorf("error getting repository by URL: %w", err)
 	}
 	conn, repoClient, err := s.repoClientset.NewRepoServerClient()
 	if err != nil {
-		return "", "", fmt.Errorf("error getting repo server client: %w", err)
+		return "", "", "", fmt.Errorf("error getting repo server client: %w", err)
 	}
 	defer utilio.Close(conn)
 
@@ -2571,7 +2584,7 @@ func (s *Server) resolveRevision(ctx context.Context, app *v1alpha1.Application,
 	if !source.IsHelm() {
 		if git.IsCommitSHA(ambiguousRevision) {
 			// If it's already a commit SHA, then no need to look it up
-			return ambiguousRevision, ambiguousRevision, nil
+			return ambiguousRevision, ambiguousRevision, "", nil
 		}
 	}
 
@@ -2584,9 +2597,9 @@ func (s *Server) resolveRevision(ctx context.Context, app *v1alpha1.Application,
 		NoRevisionCache:   true,
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("error resolving repo revision: %w", err)
+		return "", "", "", fmt.Errorf("error resolving repo revision: %w", err)
 	}
-	return resolveRevisionResponse.Revision, resolveRevisionResponse.AmbiguousRevision, nil
+	return resolveRevisionResponse.Revision, resolveRevisionResponse.AmbiguousRevision, resolveRevisionResponse.ResolvedGitTag, nil
 }
 
 func (s *Server) TerminateOperation(ctx context.Context, termOpReq *application.OperationTerminateRequest) (*application.OperationTerminateResponse, error) {

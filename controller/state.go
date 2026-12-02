@@ -94,10 +94,10 @@ type managedResource struct {
 
 // AppStateManager defines methods which allow to compare application spec and actual application state.
 type AppStateManager interface {
-	CompareAppState(ctx context.Context, app *v1alpha1.Application, project *v1alpha1.AppProject, revisions []string, sources []v1alpha1.ApplicationSource, noCache bool, noRevisionCache bool, localObjects []string, hasMultipleSources bool) (*comparisonResult, error)
+	CompareAppState(ctx context.Context, app *v1alpha1.Application, project *v1alpha1.AppProject, revisions []string, sources []v1alpha1.ApplicationSource, noCache bool, noRevisionCache bool, localObjects []string, hasMultipleSources bool, gitTags ...string) (*comparisonResult, error)
 	SyncAppState(ctx context.Context, app *v1alpha1.Application, project *v1alpha1.AppProject, state *v1alpha1.OperationState)
 	EvaluateAppRevisionsChanges(ctx context.Context, app *v1alpha1.Application, sources []v1alpha1.ApplicationSource, revisions []string, proj *v1alpha1.AppProject, sendRuntimeState bool, noRevisionCache bool) (bool, []string, error)
-	GetRepoObjs(ctx context.Context, app *v1alpha1.Application, sources []v1alpha1.ApplicationSource, appLabelKey string, revisions []string, noCache, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity, proj *v1alpha1.AppProject, sendRuntimeState bool) ([]*unstructured.Unstructured, []*apiclient.ManifestResponse, bool, error)
+	GetRepoObjs(ctx context.Context, app *v1alpha1.Application, sources []v1alpha1.ApplicationSource, appLabelKey string, revisions []string, noCache, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity, proj *v1alpha1.AppProject, sendRuntimeState bool, gitTags ...string) ([]*unstructured.Unstructured, []*apiclient.ManifestResponse, bool, error)
 }
 
 // comparisonResult holds the state of an application after the reconciliation
@@ -208,7 +208,7 @@ func (m *appStateManager) EvaluateAppRevisionsChanges(ctx context.Context, app *
 		if len(revisions) < len(sources) || revisions[i] == "" {
 			revisions[i] = source.TargetRevision
 		}
-		resolvedRev, revisionsMayHaveChanges, err := m.evaluateRevisionChanges(ctx, app, source, i, revisions[i], refSources, syncedRefSources, noRevisionCache, trackingMethod, appLabelKey, installationID, serverVersion, apiVersions, proj, repoClient, proj.EffectiveSourceIntegrity())
+		resolvedRev, _, revisionsMayHaveChanges, err := m.evaluateRevisionChanges(ctx, app, source, i, revisions[i], "", refSources, syncedRefSources, noRevisionCache, trackingMethod, appLabelKey, installationID, serverVersion, apiVersions, proj, repoClient, proj.EffectiveSourceIntegrity())
 		if err != nil {
 			return false, nil, fmt.Errorf("failed to evaluate revision changes for source %d of %d: %w", i+1, len(sources), err)
 		}
@@ -226,7 +226,7 @@ func (m *appStateManager) EvaluateAppRevisionsChanges(ctx context.Context, app *
 // task to the repo-server. It returns the list of generated manifests as unstructured
 // objects. It also returns the full response from all calls to the repo server as the
 // second argument.
-func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Application, sources []v1alpha1.ApplicationSource, appLabelKey string, revisions []string, noCache, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity, proj *v1alpha1.AppProject, sendRuntimeState bool) (_ []*unstructured.Unstructured, _ []*apiclient.ManifestResponse, _ bool, retErr error) {
+func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Application, sources []v1alpha1.ApplicationSource, appLabelKey string, revisions []string, noCache, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity, proj *v1alpha1.AppProject, sendRuntimeState bool, gitTags ...string) (_ []*unstructured.Unstructured, _ []*apiclient.ManifestResponse, _ bool, retErr error) {
 	// This span is the parent the otelgrpc client handler propagates onto the repo-server
 	// GenerateManifest RPCs below, joining the repo-server trace to this reconcile.
 	ctx, span := tracer.Start(ctx, "controller.GetRepoObjs")
@@ -358,7 +358,7 @@ func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Applica
 			defer func() { traceutil.EndSpan(srcSpan, retErr) }()
 
 			// Use evaluateRevisionChanges to check for changes and get resolved revision
-			resolvedRevision, hasChanges, err := m.evaluateRevisionChanges(srcCtx, app, source, i, revision, refSources, syncedRefSources, noRevisionCache, trackingMethod, appLabelKey, installationID, serverVersion, apiVersions, proj, repoClient, sourceIntegrity)
+			resolvedRevision, gitTag, hasChanges, err := m.evaluateRevisionChanges(srcCtx, app, source, i, revision, gitTagAt(gitTags, i), refSources, syncedRefSources, noRevisionCache, trackingMethod, appLabelKey, installationID, serverVersion, apiVersions, proj, repoClient, sourceIntegrity)
 			if err != nil {
 				return fmt.Errorf("failed to evaluate revision changes for source %d of %d: %w", i+1, len(sources), err)
 			}
@@ -396,6 +396,8 @@ func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Applica
 				Repo:                            repo,
 				Repos:                           repos,
 				Revision:                        revision,
+				ResolvedGitTag:                  gitTag,
+				DisableGitTagTracking:           app.Spec.SourceHydrator != nil,
 				NoCache:                         noCache,
 				NoRevisionCache:                 noRevisionCache,
 				AppLabelKey:                     appLabelKey,
@@ -460,9 +462,16 @@ func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Applica
 	return targetObjs, manifestInfos, revisionsMayHaveChanges, nil
 }
 
+func gitTagAt(tags []string, index int) string {
+	if index < len(tags) {
+		return tags[index]
+	}
+	return ""
+}
+
 // evaluateRevisionChanges checks if a single source revision has changes without generating manifests.
 // Returns the resolved revision and whether changes were detected.
-func (m *appStateManager) evaluateRevisionChanges(ctx context.Context, app *v1alpha1.Application, source v1alpha1.ApplicationSource, sourceIndex int, revision string, refSources v1alpha1.RefTargetRevisionMapping, syncedRefSources v1alpha1.RefTargetRevisionMapping, noRevisionCache bool, trackingMethod string, appLabelKey string, installationID string, serverVersion string, apiVersions []string, proj *v1alpha1.AppProject, repoClient apiclient.RepoServerServiceClient, sourceIntegrity *v1alpha1.SourceIntegrity) (string, bool, error) {
+func (m *appStateManager) evaluateRevisionChanges(ctx context.Context, app *v1alpha1.Application, source v1alpha1.ApplicationSource, sourceIndex int, revision, gitTag string, refSources v1alpha1.RefTargetRevisionMapping, syncedRefSources v1alpha1.RefTargetRevisionMapping, noRevisionCache bool, trackingMethod string, appLabelKey string, installationID string, serverVersion string, apiVersions []string, proj *v1alpha1.AppProject, repoClient apiclient.RepoServerServiceClient, sourceIntegrity *v1alpha1.SourceIntegrity) (string, string, bool, error) {
 	alwaysResolveRevision := false
 	if revision == "" {
 		revision = source.TargetRevision
@@ -470,6 +479,12 @@ func (m *appStateManager) evaluateRevisionChanges(ctx context.Context, app *v1al
 
 	// Determine the synced revision and source type for comparison
 	syncedRevision := app.Status.Sync.Revision
+	var syncedGitTag string
+	if app.Spec.SourceHydrator == nil && source.UsesGitTagBuildEnv() {
+		syncedGitTag = gitTagAt(app.Status.Sync.ResolvedGitTags, sourceIndex)
+	} else {
+		gitTag = ""
+	}
 	if app.Spec.SourceHydrator != nil {
 		if drySource := app.Spec.SourceHydrator.GetDrySource(); source.Equals(&drySource) {
 			// Always resolve the revision even if UpdateRevisionForPaths is not called so we can
@@ -490,51 +505,55 @@ func (m *appStateManager) evaluateRevisionChanges(ctx context.Context, app *v1al
 	if source.IsRef() {
 		// For ref source specifically, we always return false since their change are evaluated as part of the source
 		// referencing them.
-		return revision, false, nil
+		return revision, gitTag, false, nil
 	}
 
-	if syncedRevision == revision && revision != "" && len(refSources) == 0 {
+	if syncedRevision == revision && syncedGitTag == gitTag && revision != "" && len(refSources) == 0 {
 		// if revisions are the same (and we are not using reference sources), we know there is no changes
 		// TODO: Could be optimized to not call the repo server at all if we know this specific source does not use reference.
-		return revision, false, nil
+		return revision, gitTag, false, nil
 	}
 	repo, err := m.db.GetRepository(ctx, source.RepoURL, proj.Name)
 	if err != nil {
-		return "", false, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(source.RepoURL), err)
+		return "", "", false, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(source.RepoURL), err)
 	}
 
 	keyManifestGenerateAnnotationVal := app.Annotations[v1alpha1.AnnotationKeyManifestGeneratePaths]
 
 	if syncedRevision != "" && keyManifestGenerateAnnotationVal != "" {
 		updateRevisionResult, err := repoClient.UpdateRevisionForPaths(ctx, &apiclient.UpdateRevisionForPathsRequest{
-			Repo:               repo,
-			Revision:           revision,
-			SyncedRevision:     syncedRevision,
-			NoRevisionCache:    noRevisionCache,
-			Paths:              path.GetSourceRefreshPaths(app, source),
-			AppLabelKey:        appLabelKey,
-			AppName:            app.InstanceName(m.namespace),
-			Namespace:          app.Spec.Destination.Namespace,
-			ApplicationSource:  &source,
-			KubeVersion:        serverVersion,
-			ApiVersions:        apiVersions,
-			TrackingMethod:     trackingMethod,
-			RefSources:         refSources,
-			SyncedRefSources:   syncedRefSources,
-			HasMultipleSources: app.Spec.HasMultipleSources(),
-			InstallationID:     installationID,
-			SourceIntegrity:    sourceIntegrity,
+			Repo:                  repo,
+			Revision:              revision,
+			SyncedRevision:        syncedRevision,
+			SyncedGitTag:          syncedGitTag,
+			ResolvedGitTag:        gitTag,
+			DisableGitTagTracking: app.Spec.SourceHydrator != nil,
+			NoRevisionCache:       noRevisionCache,
+			Paths:                 path.GetSourceRefreshPaths(app, source),
+			AppLabelKey:           appLabelKey,
+			AppName:               app.InstanceName(m.namespace),
+			Namespace:             app.Spec.Destination.Namespace,
+			ApplicationSource:     &source,
+			KubeVersion:           serverVersion,
+			ApiVersions:           apiVersions,
+			TrackingMethod:        trackingMethod,
+			RefSources:            refSources,
+			SyncedRefSources:      syncedRefSources,
+			HasMultipleSources:    app.Spec.HasMultipleSources(),
+			InstallationID:        installationID,
+			SourceIntegrity:       sourceIntegrity,
 		})
 		if err != nil {
-			return "", false, fmt.Errorf("failed to update revision for paths: %w", err)
+			return "", "", false, fmt.Errorf("failed to update revision for paths: %w", err)
 		}
 
 		resolvedRevision := revision
 		if updateRevisionResult.Revision != "" {
 			resolvedRevision = updateRevisionResult.Revision
+			gitTag = updateRevisionResult.ResolvedGitTag
 		}
 
-		return resolvedRevision, updateRevisionResult.Changes, nil
+		return resolvedRevision, gitTag, updateRevisionResult.Changes, nil
 	} else if alwaysResolveRevision {
 		resp, err := repoClient.ResolveRevision(ctx, &apiclient.ResolveRevisionRequest{
 			Repo:              repo,
@@ -544,19 +563,19 @@ func (m *appStateManager) evaluateRevisionChanges(ctx context.Context, app *v1al
 			NoRevisionCache:   noRevisionCache,
 		})
 		if err != nil {
-			return "", false, fmt.Errorf("failed to resolve revision: %w", err)
+			return "", "", false, fmt.Errorf("failed to resolve revision: %w", err)
 		}
 		revision = resp.Revision
 
 		if syncedRevision == revision && revision != "" && len(refSources) == 0 {
 			// if revisions are the same (and we are not using reference sources), we know there is no changes
-			return revision, false, nil
+			return revision, gitTag, false, nil
 		}
-		return revision, true, nil
+		return revision, gitTag, true, nil
 	}
 
 	// For any types of sources where we cannot know if revision has changed, we return true as we cannot make assumptions.
-	return revision, true, nil
+	return revision, gitTag, true, nil
 }
 
 func unmarshalManifests(manifests []string) ([]*unstructured.Unstructured, error) {
@@ -679,7 +698,7 @@ func partitionTargetObjsForSync(targetObjs []*unstructured.Unstructured) (syncOb
 // CompareAppState compares application git state to the live app state, using the specified
 // revision and supplied source. If revision or overrides are empty, then compares against
 // revision and overrides in the app spec.
-func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.Application, project *v1alpha1.AppProject, revisions []string, sources []v1alpha1.ApplicationSource, noCache bool, noRevisionCache bool, localManifests []string, hasMultipleSources bool) (_ *comparisonResult, retErr error) {
+func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.Application, project *v1alpha1.AppProject, revisions []string, sources []v1alpha1.ApplicationSource, noCache bool, noRevisionCache bool, localManifests []string, hasMultipleSources bool, gitTags ...string) (_ *comparisonResult, retErr error) {
 	ctx, span := tracer.Start(ctx, "controller.CompareAppState")
 	setAppTraceAttrs(span, app)
 	defer func() { traceutil.EndSpan(span, retErr) }()
@@ -738,13 +757,14 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		// If the length of revisions is not same as the length of sources,
 		// we take the revisions from the sources directly for all the sources.
 		if len(revisions) != len(sources) {
+			gitTags = nil
 			revisions = make([]string, 0)
 			for _, source := range sources {
 				revisions = append(revisions, source.TargetRevision)
 			}
 		}
 
-		targetObjs, manifestInfos, revisionsMayHaveChanges, err = m.GetRepoObjs(ctx, app, sources, appLabelKey, revisions, noCache, noRevisionCache, project.EffectiveSourceIntegrity(), project, true)
+		targetObjs, manifestInfos, revisionsMayHaveChanges, err = m.GetRepoObjs(ctx, app, sources, appLabelKey, revisions, noCache, noRevisionCache, project.EffectiveSourceIntegrity(), project, true, gitTags...)
 		if err != nil {
 			targetObjs = make([]*unstructured.Unstructured, 0)
 			msg := "Failed to load target state: " + err.Error()
@@ -928,8 +948,15 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 	}
 	manifestRevisions := make([]string, 0)
 
-	for _, manifestInfo := range manifestInfos {
+	var manifestGitTags []string
+	for i, manifestInfo := range manifestInfos {
 		manifestRevisions = append(manifestRevisions, manifestInfo.Revision)
+		if manifestInfo.ResolvedGitTag != "" {
+			if manifestGitTags == nil {
+				manifestGitTags = make([]string, len(manifestInfos))
+			}
+			manifestGitTags[i] = manifestInfo.ResolvedGitTag
+		}
 	}
 
 	serverSideDiff := shouldUseServerSideDiff(app, m.serverSideDiff)
@@ -949,7 +976,8 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		}
 		return targetsMatchCachedDiff(cachedDiff, reconciliation.Target, reconciliation.Live)
 	}
-	useDiffCache := useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, manifestPathsUnchanged, targetsMatchCache, m.statusRefreshTimeout, serverSideDiff, logCtx)
+	useDiffCache := slices.Equal(app.Status.Sync.ResolvedGitTags, manifestGitTags) &&
+		useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, manifestPathsUnchanged, targetsMatchCache, m.statusRefreshTimeout, serverSideDiff, logCtx)
 
 	diffConfigBuilder := argodiff.NewDiffConfigBuilder().
 		WithDiffSettings(app.Spec.IgnoreDifferences, resourceOverrides, compareOptions.IgnoreAggregatedRoles, m.ignoreNormalizerOpts).
@@ -1123,6 +1151,7 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 	}
 
 	syncStatus.Status = syncCode
+	syncStatus.ResolvedGitTags = manifestGitTags
 
 	// Update the initial revision to the resolved manifest SHA
 	if hasMultipleSources {
@@ -1366,6 +1395,7 @@ func (m *appStateManager) persistRevisionHistory(
 	hasMultipleSources bool,
 	startedAt metav1.Time,
 	initiatedBy v1alpha1.OperationInitiator,
+	gitTags ...string,
 ) error {
 	var nextID int64
 	if len(app.Status.History) > 0 {
@@ -1380,6 +1410,7 @@ func (m *appStateManager) persistRevisionHistory(
 			Sources:         sources,
 			Revisions:       revisions,
 			InitiatedBy:     initiatedBy,
+			ResolvedGitTags: gitTags,
 		})
 	} else {
 		app.Status.History = append(app.Status.History, v1alpha1.RevisionHistory{
@@ -1389,6 +1420,7 @@ func (m *appStateManager) persistRevisionHistory(
 			ID:              nextID,
 			Source:          source,
 			InitiatedBy:     initiatedBy,
+			ResolvedGitTags: gitTags,
 		})
 	}
 

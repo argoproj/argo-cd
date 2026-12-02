@@ -1102,6 +1102,60 @@ func TestAppRevisionsMultiSource(t *testing.T) {
 	assert.Equal(t, "ghi789", compRes.syncStatus.Revisions[2])
 }
 
+func TestCompareAppStateResolvedGitTags(t *testing.T) {
+	const tag = "v0.1.902-dev"
+	gitTagHelm := &v1alpha1.ApplicationSourceHelm{
+		Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+	}
+	response := func(revision, gitTag string) *apiclient.ManifestResponse {
+		return &apiclient.ManifestResponse{
+			Manifests: []string{}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL,
+			Revision: revision, ResolvedGitTag: gitTag,
+		}
+	}
+
+	t.Run("multi-source tags align with source positions", func(t *testing.T) {
+		var requests []*apiclient.ManifestRequest
+		data := fakeData{
+			manifestResponses: []*apiclient.ManifestResponse{
+				response("abc123", ""), response("def456", tag), response("ghi789", ""),
+			},
+			managedLiveObjs:    make(map[kube.ResourceKey]*unstructured.Unstructured),
+			onGenerateManifest: func(req *apiclient.ManifestRequest) { requests = append(requests, req) },
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		app := newFakeMultiSourceApp()
+		app.Spec.Sources[1].TargetRevision = ">=0.1.0-0 <0.2.0"
+		app.Spec.Sources[1].Helm = gitTagHelm
+		revisions := []string{"abc123", "def456", "ghi789"}
+
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions,
+			app.Spec.GetSources(), false, false, nil, true, "ignored", tag, "ignored")
+		require.NoError(t, err)
+		require.Len(t, requests, 3)
+		assert.Empty(t, requests[0].ResolvedGitTag)
+		assert.Equal(t, tag, requests[1].ResolvedGitTag)
+		assert.Equal(t, "def456", requests[1].Revision)
+		assert.Empty(t, requests[2].ResolvedGitTag)
+		assert.Equal(t, []string{"", tag, ""}, compRes.syncStatus.ResolvedGitTags)
+	})
+
+	t.Run("tags are omitted when no source selected one", func(t *testing.T) {
+		data := fakeData{
+			manifestResponse: response("abc123", ""),
+			managedLiveObjs:  make(map[kube.ResourceKey]*unstructured.Unstructured),
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		app := newFakeApp()
+		app.Spec.Source.Helm = gitTagHelm
+
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""},
+			app.Spec.GetSources(), false, false, nil, false)
+		require.NoError(t, err)
+		assert.Nil(t, compRes.syncStatus.ResolvedGitTags)
+	})
+}
+
 func toJSON(t *testing.T, obj *unstructured.Unstructured) string {
 	t.Helper()
 	data, err := json.Marshal(obj)

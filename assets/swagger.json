@@ -6334,6 +6334,9 @@
         "namespace": {
           "type": "string"
         },
+        "resolvedGitTag": {
+          "type": "string"
+        },
         "revision": {
           "type": "string",
           "title": "resolved revision"
@@ -10496,6 +10499,12 @@
         "initiatedBy": {
           "$ref": "#/definitions/v1alpha1OperationInitiator"
         },
+        "resolvedGitTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "revision": {
           "type": "string",
           "title": "Revision holds the revision the sync was performed against"
@@ -11038,6 +11047,12 @@
           "type": "boolean",
           "title": "Prune specifies to delete resources from the cluster that are no longer tracked in git"
         },
+        "resolvedGitTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "resources": {
           "type": "array",
           "title": "Resources describes which resources shall be part of the sync",
@@ -11102,6 +11117,12 @@
       "properties": {
         "managedNamespaceMetadata": {
           "$ref": "#/definitions/v1alpha1ManagedNamespaceMetadata"
+        },
+        "resolvedGitTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "resources": {
           "type": "array",
@@ -11226,6 +11247,12 @@
       "properties": {
         "comparedTo": {
           "$ref": "#/definitions/v1alpha1ComparedTo"
+        },
+        "resolvedGitTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "revision": {
           "type": "string",

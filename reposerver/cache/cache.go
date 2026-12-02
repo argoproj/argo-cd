@@ -343,6 +343,7 @@ type manifestKey struct {
 	RefSourceCommitSHAs ResolvedRevisions
 	InstallationID      string
 	SourceIntegrity     *appv1.SourceIntegrity
+	ResolvedGitTag      string
 }
 
 func NewManifestKey(
@@ -378,6 +379,9 @@ func (d manifestKey) String() string {
 	key := fmt.Sprintf("mfst|%s|%s|%s|%s|%d|%s", trackingKey, d.AppName, d.Revision, d.Namespace, appSourceKey(d.AppSource, d.RefSources, d.RefSourceCommitSHAs)+clusterRuntimeInfoKey(d.ClusterInfo), d.SourceIntegrity.CacheKey())
 	if d.InstallationID != "" {
 		key = fmt.Sprintf("%s|%s", key, d.InstallationID)
+	}
+	if d.AppSource.UsesGitTagBuildEnv() {
+		key = fmt.Sprintf("mfst-git-tag|%q|%q|%s", d.ResolvedGitTag, d.AppSource.TargetRevision, key)
 	}
 	return key
 }

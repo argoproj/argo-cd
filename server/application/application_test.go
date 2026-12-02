@@ -3080,6 +3080,60 @@ func TestSync_WithRefresh(t *testing.T) {
 	assert.True(t, app.Operation.Retry.Refresh)
 }
 
+func TestSync_ResolvedGitTag(t *testing.T) {
+	const commit = "632039659e542ed7de0c170a4fcc1c571b288fc0"
+	const tag = "v0.1.902-dev"
+	gitTagHelm := &v1alpha1.ApplicationSourceHelm{
+		Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+	}
+	tagRepoClient := func(t *testing.T) *mocks.RepoServerServiceClient {
+		t.Helper()
+		client := mocks.NewRepoServerServiceClient(t)
+		client.EXPECT().ResolveRevision(mock.Anything, mock.Anything).Return(&apiclient.ResolveRevisionResponse{
+			Revision:          commit,
+			AmbiguousRevision: fmt.Sprintf(">=0.1.0-0 <0.2.0 (%s)", commit),
+			ResolvedGitTag:    tag,
+		}, nil)
+		return client
+	}
+
+	t.Run("single source", func(t *testing.T) {
+		ctx := t.Context()
+		appServer := newTestAppServer(t)
+		testApp := newTestApp()
+		testApp.Spec.Source.TargetRevision = ">=0.1.0-0 <0.2.0"
+		testApp.Spec.Source.Helm = gitTagHelm
+		app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+		require.NoError(t, err)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: tagRepoClient(t)}
+
+		app, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+		require.NoError(t, err)
+		require.NotNil(t, app.Operation)
+		assert.Equal(t, commit, app.Operation.Sync.Revision)
+		assert.Equal(t, []string{tag}, app.Operation.Sync.ResolvedGitTags)
+	})
+
+	t.Run("multi-source tags align with source positions", func(t *testing.T) {
+		appServer := newTestAppServer(t)
+		client := mocks.NewRepoServerServiceClient(t)
+		client.EXPECT().ResolveRevision(mock.Anything, mock.Anything).
+			Return(&apiclient.ResolveRevisionResponse{Revision: commit, AmbiguousRevision: "main"}, nil).Once()
+		client.EXPECT().ResolveRevision(mock.Anything, mock.Anything).
+			Return(&apiclient.ResolveRevisionResponse{Revision: commit, AmbiguousRevision: "range", ResolvedGitTag: tag}, nil).Once()
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: client}
+		a := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Sources: []v1alpha1.ApplicationSource{
+			{RepoURL: "https://github.com/example/repo.git", TargetRevision: "main", Ref: "values"},
+			{RepoURL: "https://github.com/example/repo.git", TargetRevision: ">=0.1.0-0 <0.2.0", Helm: gitTagHelm},
+		}}}
+
+		_, _, sourceRevisions, _, gitTags, err := appServer.resolveSourceRevisions(t.Context(), a, &application.ApplicationSyncRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{commit, commit}, sourceRevisions)
+		assert.Equal(t, []string{"", tag}, gitTags)
+	})
+}
+
 func TestGetManifests_WithNoCache(t *testing.T) {
 	testApp := newTestApp()
 	appServer := newTestAppServer(t, testApp)
@@ -3134,11 +3188,12 @@ func TestGetManifests_SourceHydrator(t *testing.T) {
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
-		ID:        1,
-		Revision:  "abc",
-		Revisions: []string{"abc"},
-		Source:    *testApp.Spec.Source.DeepCopy(),
-		Sources:   []v1alpha1.ApplicationSource{*testApp.Spec.Source.DeepCopy()},
+		ID:              1,
+		Revision:        "abc",
+		Revisions:       []string{"abc"},
+		Source:          *testApp.Spec.Source.DeepCopy(),
+		Sources:         []v1alpha1.ApplicationSource{*testApp.Spec.Source.DeepCopy()},
+		ResolvedGitTags: []string{"v0.1.902-dev"},
 	}}
 	appServer := newTestAppServer(t, testApp)
 
@@ -3156,6 +3211,7 @@ func TestRollbackApp(t *testing.T) {
 	assert.Equal(t, testApp.Status.History[0].Sources, updatedApp.Operation.Sync.Sources)
 	assert.Equal(t, testApp.Status.History[0].Revision, updatedApp.Operation.Sync.Revision)
 	assert.Equal(t, testApp.Status.History[0].Revisions, updatedApp.Operation.Sync.Revisions)
+	assert.Equal(t, testApp.Status.History[0].ResolvedGitTags, updatedApp.Operation.Sync.ResolvedGitTags)
 }
 
 func TestRollbackApp_WithRefresh(t *testing.T) {
@@ -4476,7 +4532,7 @@ func TestServer_ResolveSourceRevisions_MultiSource(t *testing.T) {
 		Revisions:       []string{"HEAD"},
 	}
 
-	revision, displayRevision, sourceRevisions, displayRevisions, err := s.resolveSourceRevisions(ctx, a, syncReq)
+	revision, displayRevision, sourceRevisions, displayRevisions, _, err := s.resolveSourceRevisions(ctx, a, syncReq)
 
 	require.NoError(t, err)
 	assert.Empty(t, revision)
@@ -4501,7 +4557,7 @@ func TestServer_ResolveSourceRevisions_SingleSource(t *testing.T) {
 		Revision: new("HEAD"),
 	}
 
-	revision, displayRevision, sourceRevisions, displayRevisions, err := s.resolveSourceRevisions(ctx, a, syncReq)
+	revision, displayRevision, sourceRevisions, displayRevisions, _, err := s.resolveSourceRevisions(ctx, a, syncReq)
 
 	require.NoError(t, err)
 	assert.Equal(t, fakeResolveRevisionResponse().Revision, revision)
