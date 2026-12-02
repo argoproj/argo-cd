@@ -1719,7 +1719,7 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 				state.Operation.Sync.Revision = ""
 				state.Operation.Sync.Revisions = nil
 				state.Operation.Sync.ResolvedGitTags = nil
-			} else if result := state.SyncResult; result != nil && len(result.ResolvedGitTags) > 0 {
+			} else if result := state.SyncResult; syncResultPinsGitTags(result) {
 				state.Operation.Sync.Revision = result.Revision
 				state.Operation.Sync.Revisions = result.Revisions
 				state.Operation.Sync.ResolvedGitTags = result.ResolvedGitTags
@@ -3174,6 +3174,18 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ctrl.logAppEvent(context.TODO(), app, argo.EventInfo{Reason: argo.EventReasonOperationStarted, Type: corev1.EventTypeNormal}, message)
 	logCtx.Info(message)
 	return nil, setOpTime
+}
+
+// A multi-source result whose target state failed to load keeps its Git tags but has no revisions, so it must
+// not replace the revisions and tags the operation already pins.
+func syncResultPinsGitTags(result *appv1.SyncOperationResult) bool {
+	if result == nil || len(result.ResolvedGitTags) == 0 {
+		return false
+	}
+	if len(result.Sources) > 0 {
+		return len(result.Revisions) == len(result.Sources)
+	}
+	return result.Revision != ""
 }
 
 // alreadyAttemptedSync returns whether the most recently synced revision(s) exactly match the given desiredRevisions

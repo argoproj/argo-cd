@@ -4372,6 +4372,56 @@ func TestProcessRequestedAppOperation_RetryResolvedGitTag(t *testing.T) {
 	}
 }
 
+func TestProcessRequestedAppOperation_RetryKeepsPinnedMultiSourceRevisionsAfterFailedLoad(t *testing.T) {
+	const tag = "v0.1.902-dev"
+	app := newFakeMultiSourceApp()
+	app.Spec.Sources[1].TargetRevision = ">=0.1.0-0 <0.2.0"
+	app.Spec.Sources[1].Helm = &v1alpha1.ApplicationSourceHelm{
+		Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+	}
+	pinnedRevisions := []string{"abc123", "def456", "ghi789"}
+	pinnedTags := []string{"", tag, ""}
+	app.Operation = &v1alpha1.Operation{
+		Sync: &v1alpha1.SyncOperation{
+			Sources: app.Spec.Sources, Revisions: pinnedRevisions, ResolvedGitTags: pinnedTags,
+		},
+		Retry: v1alpha1.RetryStrategy{Limit: 1},
+	}
+	app.Status.OperationState.Operation = *app.Operation
+	app.Status.OperationState.Phase = synccommon.OperationRunning
+	app.Status.OperationState.RetryCount = 1
+	app.Status.OperationState.FinishedAt = &metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
+	app.Status.OperationState.SyncResult = &v1alpha1.SyncOperationResult{
+		Sources:         app.Spec.Sources,
+		Revisions:       []string{},
+		ResolvedGitTags: pinnedTags,
+	}
+
+	response := func(revision, gitTag string) *apiclient.ManifestResponse {
+		return &apiclient.ManifestResponse{
+			Manifests: []string{}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL,
+			Revision: revision, ResolvedGitTag: gitTag,
+		}
+	}
+	var requests []*apiclient.ManifestRequest
+	data := &fakeData{
+		apps: []runtime.Object{app, &defaultProj},
+		manifestResponses: []*apiclient.ManifestResponse{
+			response("abc123", ""), response("def456", tag), response("ghi789", ""),
+		},
+		onGenerateManifest: func(req *apiclient.ManifestRequest) { requests = append(requests, req) },
+	}
+	ctrl := newFakeController(t.Context(), data, nil)
+
+	ctrl.processRequestedAppOperation(app)
+
+	require.Len(t, requests, 3)
+	for i, req := range requests {
+		assert.Equal(t, pinnedRevisions[i], req.Revision)
+		assert.Equal(t, pinnedTags[i], req.ResolvedGitTag)
+	}
+}
+
 func TestProcessRequestedAppOperation_RunningPreviouslyFailedBackoff(t *testing.T) {
 	failedAttemptFinisedAt := time.Now().Add(-time.Second)
 	app := newFakeApp()
