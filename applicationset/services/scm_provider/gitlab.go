@@ -1,6 +1,7 @@
 package scm_provider
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -155,21 +156,32 @@ func (g *GitlabProvider) RepoHasPath(ctx context.Context, repo *Repository, repo
 	}
 
 	repoPath = strings.TrimPrefix(path.Clean("/"+repoPath), "/")
+	ref := cmp.Or(repo.SHA, repo.Branch)
+	treeOptions := gitlab.ListTreeOptions{Ref: &ref}
 	if repoPath != "" {
-		options := gitlab.GetFileOptions{Ref: &repo.Branch}
+		options := gitlab.GetFileOptions{Ref: &ref}
 		_, _, err := g.client.RepositoryFiles.GetFile(p.ID, repoPath, &options, gitlab.WithContext(ctx))
 		if !errors.Is(err, gitlab.ErrNotFound) {
 			return err == nil, err
 		}
+		treeOptions.Path = &repoPath
 	}
 
-	// A 404 can mean a missing path or an unavailable repository. Look for
-	// the entry in its parent, walking up if the parent also returns 404.
+	nodes, _, err := g.client.Repositories.ListTree(p.ID, &treeOptions, gitlab.WithContext(ctx))
+	if err != nil && (repoPath == "" || !errors.Is(err, gitlab.ErrNotFound)) {
+		return false, fmt.Errorf("error listing tree %q at ref %q: %w", repoPath, ref, err)
+	}
+	if err == nil && (repoPath == "" || len(nodes) > 0) {
+		return true, nil
+	}
+
+	// Older GitLab versions also return an empty list for a missing path.
+	// Check the parent to distinguish absence from an unavailable repository.
 	for entry := repoPath; ; {
 		parent, name := path.Split(entry)
 		parent = strings.TrimSuffix(parent, "/")
 		options := gitlab.ListTreeOptions{
-			Ref:     &repo.Branch,
+			Ref:     &ref,
 			PerPage: 100,
 		}
 		if parent != "" {
@@ -183,10 +195,7 @@ func (g *GitlabProvider) RepoHasPath(ctx context.Context, repo *Repository, repo
 					entry = parent
 					break
 				}
-				return false, fmt.Errorf("error listing tree %q at ref %q: %w", parent, repo.Branch, err)
-			}
-			if name == "" {
-				return true, nil // repository root
+				return false, fmt.Errorf("error listing tree %q at ref %q: %w", parent, ref, err)
 			}
 			for _, node := range nodes {
 				if node.Name == name {
@@ -196,7 +205,7 @@ func (g *GitlabProvider) RepoHasPath(ctx context.Context, repo *Repository, repo
 					if node.Type == "blob" || node.Type == "commit" {
 						return false, nil // a file or submodule cannot contain this path in this repository
 					}
-					return false, fmt.Errorf("cannot verify path %q at ref %q: directory %q was listed but could not be read", repoPath, repo.Branch, entry)
+					return false, fmt.Errorf("cannot verify path %q at ref %q: directory %q was listed but could not be read", repoPath, ref, entry)
 				}
 			}
 			page, _ = gitlab.WithNext(resp)
@@ -230,13 +239,6 @@ func (g *GitlabProvider) listBranches(ctx context.Context, repo *Repository) ([]
 	listedBranches := false
 	for {
 		gitlabBranches, resp, err := g.client.Branches.ListBranches(repo.RepositoryId, opt, gitlab.WithContext(ctx), page)
-		if page == nil && errors.Is(err, gitlab.ErrNotFound) {
-			// An uninitialized project may not have a repository to list.
-			project, _, projectErr := g.client.Projects.GetProject(repo.RepositoryId, nil, gitlab.WithContext(ctx))
-			if projectErr == nil && project.EmptyRepo {
-				return branches, nil
-			}
-		}
 		if err != nil {
 			return nil, err
 		}

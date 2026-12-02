@@ -1724,10 +1724,25 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 	cases := []struct {
 		name    string
 		path    string
+		sha     string
 		trees   map[string]string
 		exists  bool
 		wantErr bool
 	}{
+		{
+			name:   "directory found by the direct tree lookup",
+			path:   "app/charts",
+			trees:  map[string]string{"app/charts:": `[{"name":"Chart.yaml","type":"blob"}]`},
+			exists: true,
+		},
+		{
+			name: "empty direct listing does not prove a path exists",
+			path: "app/deploy.yaml",
+			trees: map[string]string{
+				"app/deploy.yaml:": `[]`,
+				"app:":             `[{"name":"README.md","type":"blob"}]`,
+			},
+		},
 		{
 			name:  "missing path in a readable parent",
 			path:  "app/deploy.yaml",
@@ -1740,8 +1755,9 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 			exists: true,
 		},
 		{
-			name: "existing directory on second page",
+			name: "directory on the second page at the discovered commit",
 			path: "app/charts",
+			sha:  "8898d7999fc99dd0fd578650b58b244fc63f6b53",
 			trees: map[string]string{
 				"app:":  `[{"name":"README.md","type":"blob"}]`,
 				"app:2": `[{"name":"charts","type":"tree"}]`,
@@ -1780,6 +1796,10 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			ref := "main"
+			if c.sha != "" {
+				ref = c.sha
+			}
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -1788,7 +1808,7 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 					assert.NoError(t, err)
 				case "/api/v4/projects/1/repository/tree":
 					query := r.URL.Query()
-					assert.Equal(t, "main", query.Get("ref"))
+					assert.Equal(t, ref, query.Get("ref"))
 					parent, page := query.Get("path"), query.Get("page")
 					body := c.trees[parent+":"+page]
 					if body == "" {
@@ -1801,6 +1821,8 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 					_, err := io.WriteString(w, body)
 					assert.NoError(t, err)
 				default:
+					assert.Contains(t, r.URL.Path, "/repository/files/")
+					assert.Equal(t, ref, r.URL.Query().Get("ref"))
 					http.NotFound(w, r)
 				}
 			}))
@@ -1808,7 +1830,7 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 
 			provider, err := NewGitlabProvider("group", "test-token", ts.URL, false, false, false, false, false, "", "", nil, "", "")
 			require.NoError(t, err)
-			exists, err := provider.RepoHasPath(t.Context(), &Repository{Organization: "group", Repository: "repo", Branch: "main"}, c.path)
+			exists, err := provider.RepoHasPath(t.Context(), &Repository{Organization: "group", Repository: "repo", Branch: "main", SHA: c.sha}, c.path)
 			if c.wantErr {
 				require.Error(t, err)
 			} else {
@@ -1880,6 +1902,11 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			pages:      map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}}]`},
 		},
 		{
+			name:       "branch flagged default selected when no name is configured",
+			pages:      map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}},{"name":"main","default":true,"commit":{"id":"def"}}]`},
+			wantBranch: true,
+		},
+		{
 			name:  "empty repository with default-only discovery",
 			pages: map[string]string{"": `[]`},
 		},
@@ -1889,14 +1916,15 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:        "empty repository confirmed by project metadata",
+			name:        "branch listing 404 even when project metadata says empty",
 			allBranches: true,
 			project:     `{"id":1,"empty_repo":true}`,
+			wantErr:     true,
 		},
 		{
-			name:       "empty repository with a configured default branch name",
+			name:       "empty branch listing with a configured default branch name",
 			defaultRef: "main",
-			project:    `{"id":1,"empty_repo":true}`,
+			pages:      map[string]string{"": `[]`},
 		},
 		{
 			name:        "all branches listing 404 with no confirmed empty repository",
