@@ -3,7 +3,7 @@
 Argo CD bundles Helm and renders Helm charts with `helm template`. When a Helm upgrade changes how a chart renders,
 applications that use the chart can become OutOfSync after users upgrade Argo CD, even though nothing changed in Git.
 
-This directory catches these rendering changes before a release. `generate.sh` renders three popular charts with the
+This directory catches these rendering changes before a release. `generate.sh` renders five popular charts with the
 Helm version that is bundled in Argo CD (`HELM_VERSION` in [`hack/tool-versions.sh`](../tool-versions.sh)), and the
 output is committed in `<chart>/rendered.yaml`:
 
@@ -12,6 +12,8 @@ output is committed in `<chart>/rendered.yaml`:
 | `argo-cd/` | `oci://ghcr.io/argoproj/argo-helm/argo-cd` |
 | `kube-prometheus-stack/` | `oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack` |
 | `cert-manager/` | `oci://quay.io/jetstack/charts/cert-manager` |
+| `grafana/` | `oci://ghcr.io/grafana-community/helm-charts/grafana` |
+| `loki/` | `oci://ghcr.io/grafana-community/helm-charts/loki` (pinned to 18.3.0, see [`loki/values.yaml`](loki/values.yaml)) |
 
 Each `<chart>/values.yaml` sets values that exercise areas of Helm rendering known to be sensitive to Helm upgrades:
 

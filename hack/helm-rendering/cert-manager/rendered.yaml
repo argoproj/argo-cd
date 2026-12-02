@@ -1,5 +1,7 @@
 # This is an auto-generated file. DO NOT EDIT
 # Chart: oci://quay.io/jetstack/charts/cert-manager:1.21.3
+Pulled: quay.io/jetstack/charts/cert-manager:1.21.3
+Digest: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240
 ---
 # Source: cert-manager/templates/cainjector-poddisruptionbudget.yaml
 apiVersion: policy/v1
@@ -13012,7 +13014,6 @@ rules:
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch", "update", "patch"]
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Issuer controller role
@@ -13043,7 +13044,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # ClusterIssuer controller role
@@ -13074,8 +13074,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Certificates controller role
@@ -13115,8 +13113,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Orders controller role
@@ -13162,8 +13158,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Challenges controller role
@@ -13228,8 +13222,6 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # ingress-shim controller role
@@ -13272,8 +13264,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13295,7 +13285,6 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["clusterissuers"]
     verbs: ["get", "list", "watch"]
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13323,9 +13312,6 @@ rules:
   - apiGroups: ["acme.cert-manager.io"]
     resources: ["challenges", "orders"]
     verbs: ["get", "list", "watch"]
-
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13357,8 +13343,6 @@ rules:
   - apiGroups: ["acme.cert-manager.io"]
     resources: ["orders"]
     verbs: ["delete", "deletecollection"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Permission to approve CertificateRequests referencing cert-manager.io Issuers and ClusterIssuers
@@ -13383,8 +13367,6 @@ rules:
     resourceNames:
     - "issuers.cert-manager.io/*"
     - "clusterissuers.cert-manager.io/*"
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 # Permission to:
@@ -13418,8 +13400,6 @@ rules:
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
     verbs: ["create"]
-
-
 ---
 # Source: cert-manager/templates/webhook-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13440,7 +13420,6 @@ rules:
 - apiGroups: ["authorization.k8s.io"]
   resources: ["subjectaccessreviews"]
   verbs: ["create"]
-
 ---
 # Source: cert-manager/templates/cainjector-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13465,8 +13444,6 @@ subjects:
   - name: cert-manager-cainjector
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13491,8 +13468,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13517,8 +13492,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13543,8 +13516,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13569,8 +13540,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13595,8 +13564,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13621,7 +13588,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13646,8 +13612,6 @@ subjects:
   - name: cert-manager
     namespace: cert-manager
     kind: ServiceAccount
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13729,8 +13693,6 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create"]
-
-
 ---
 # Source: cert-manager/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13756,8 +13718,6 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create"]
-
-
 ---
 # Source: cert-manager/templates/webhook-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13785,7 +13745,6 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["create"]
-
 ---
 # Source: cert-manager/templates/cainjector-rbac.yaml
 # grant cert-manager permission to manage the leaderelection configmap in the
@@ -13841,8 +13800,6 @@ subjects:
   - kind: ServiceAccount
     name: cert-manager
     namespace: cert-manager
-
-
 ---
 # Source: cert-manager/templates/webhook-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13868,8 +13825,6 @@ subjects:
 - kind: ServiceAccount
   name: cert-manager-webhook
   namespace: cert-manager
-
-
 ---
 # Source: cert-manager/templates/cainjector-service.yaml
 apiVersion: v1
@@ -14419,7 +14374,6 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificaterequests"]
     verbs: ["create"]
-
 ---
 # Source: cert-manager/templates/startupapicheck-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1

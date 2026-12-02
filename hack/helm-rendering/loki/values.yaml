@@ -1,0 +1,26 @@
+# Values for rendering the loki chart (grafana-community/helm-charts) in hack/helm-rendering/generate.sh.
+#
+# This chart reproduces https://github.com/argoproj/argo-cd/issues/29068: Helm versions coalesce null chart defaults
+# differently, which changes the rendered PodDisruptionBudget of the results cache. The chart is pinned to 18.3.0
+# on purpose: later versions fix the PDB template (grafana-community/helm-charts#723), and no longer show the
+# difference. Do not bump it.
+#
+# The values come from the issue (resultsCache) and from the test added by
+# grafana-community/helm-charts#723 (the settings Loki needs to render).
+
+deploymentMode: Distributed
+loki:
+  useTestSchema: true
+  storage:
+    bucketNames:
+      chunks: chunks
+      ruler: ruler
+memcached:
+  enabled: true
+
+# From the issue. The chart defaults set minAvailable, maxUnavailable and unhealthyPodEvictionPolicy to null.
+resultsCache:
+  enabled: true
+  replicas: 2
+  podDisruptionBudget:
+    maxUnavailable: 1

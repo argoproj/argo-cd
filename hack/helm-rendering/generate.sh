@@ -35,8 +35,12 @@ API_VERSIONS=(
 ARGO_CD_CHART_VERSION=10.20.2
 KUBE_PROMETHEUS_STACK_CHART_VERSION=94.4.0
 CERT_MANAGER_CHART_VERSION=1.21.3
+GRAFANA_CHART_VERSION=14.7.0
+# Pinned on purpose to a version with the PDB template affected by null coalescing changes. See loki/values.yaml.
+LOKI_CHART_VERSION=18.3.0
 
 actual_helm_version="$("${HELM}" version --template '{{.Version}}')"
+echo "Helm: $(command -v "${HELM}") ${actual_helm_version} (bundled: v${HELM_VERSION})"
 if [[ "${actual_helm_version}" != "v${HELM_VERSION}" ]]; then
   echo "ERROR: ${HELM} is ${actual_helm_version}, but Argo CD bundles Helm v${HELM_VERSION} (hack/tool-versions.sh)." >&2
   echo "Run 'make codegen' (uses the test-tools image), or install the bundled version with './hack/install.sh helm'." >&2
@@ -79,3 +83,5 @@ render() {
 render argo-cd argocd argocd oci://ghcr.io/argoproj/argo-helm/argo-cd "${ARGO_CD_CHART_VERSION}"
 render kube-prometheus-stack monitoring monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack "${KUBE_PROMETHEUS_STACK_CHART_VERSION}"
 render cert-manager cert-manager cert-manager oci://quay.io/jetstack/charts/cert-manager "${CERT_MANAGER_CHART_VERSION}"
+render grafana grafana monitoring oci://ghcr.io/grafana-community/helm-charts/grafana "${GRAFANA_CHART_VERSION}"
+render loki release-name loki oci://ghcr.io/grafana-community/helm-charts/loki "${LOKI_CHART_VERSION}"
