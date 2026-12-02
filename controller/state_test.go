@@ -1156,6 +1156,19 @@ func TestCompareAppStateResolvedGitTags(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, compRes.syncStatus.ResolvedGitTags)
 	})
+
+	t.Run("pinned tags are kept when the target state fails to load", func(t *testing.T) {
+		data := fakeData{manifestResponses: make([]*apiclient.ManifestResponse, 1)}
+		ctrl := newFakeController(t.Context(), &data, errors.New("test repo error"))
+		app := newFakeApp()
+		app.Spec.Source.Helm = gitTagHelm
+
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{"abc123"},
+			app.Spec.GetSources(), false, true, nil, false, tag)
+		require.NoError(t, err)
+		assert.Equal(t, v1alpha1.SyncStatusCodeUnknown, compRes.syncStatus.Status)
+		assert.Equal(t, []string{tag}, compRes.syncStatus.ResolvedGitTags)
+	})
 }
 
 func toJSON(t *testing.T, obj *unstructured.Unstructured) string {

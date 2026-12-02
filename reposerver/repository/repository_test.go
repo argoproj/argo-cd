@@ -847,6 +847,72 @@ func TestHelmChartReferencingSameRepoAndRevision_ResolvesRevisionOnce(t *testing
 	gitClient.AssertExpectations(t)
 }
 
+func TestHelmChartReferencingSameRepoWithVerifiedGitTag_DoesNotDeadlock(t *testing.T) {
+	const (
+		repoURL    = "https://git.example.com/test/repo"
+		sha        = "2222222222222222222222222222222222222222"
+		constraint = ">=1.0.0"
+		tag        = "v1.0.0"
+	)
+	root, err := filepath.Abs(".")
+	require.NoError(t, err)
+	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+		gitClient.EXPECT().LsRemote(constraint).Return(sha, nil)
+		gitClient.EXPECT().ResolveLocalTag(mock.Anything, tag).Return(sha, nil)
+		gitClient.EXPECT().Root().Return(root)
+		gitClient.EXPECT().RepoURL().Return(repoURL)
+		gitClient.EXPECT().IsAnnotatedTag(mock.Anything, mock.Anything).Return(false)
+		gitClient.EXPECT().LsSignatures(mock.Anything, "refs/tags/"+tag, true).RunAndReturn(LsSignaturesMockOk)
+		gitClient.EXPECT().VerifyCommitSignature(mock.Anything, mock.Anything).Return("", nil)
+
+		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
+		paths.EXPECT().GetPaths().Return(map[string]string{"fake-nonce": root})
+	}, root)
+
+	spec := v1alpha1.ApplicationSpec{
+		Sources: []v1alpha1.ApplicationSource{
+			{RepoURL: repoURL, Path: "testdata/my-chart", TargetRevision: constraint, Helm: &v1alpha1.ApplicationSourceHelm{
+				ValueFiles: []string{"$ref/testdata/my-chart/my-chart-values.yaml"},
+				Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+			}},
+			{Ref: "ref", RepoURL: repoURL, TargetRevision: constraint},
+		},
+	}
+	refSources, err := argo.GetRefSources(t.Context(), spec.Sources, spec.Project, func(_ context.Context, _ string, _ string) (*v1alpha1.Repository, error) {
+		return &v1alpha1.Repository{Repo: repoURL}, nil
+	}, []string{})
+	require.NoError(t, err)
+	request := &apiclient.ManifestRequest{
+		Repo: &v1alpha1.Repository{Repo: repoURL}, ApplicationSource: &spec.Sources[0], Revision: sha, ResolvedGitTag: tag,
+		NoCache: true, RefSources: refSources, HasMultipleSources: true, SourceIntegrity: sourceIntegrityReqStrict,
+		ProjectName: "something", ProjectSourceRepos: []string{"*"},
+	}
+
+	type result struct {
+		response *apiclient.ManifestResponse
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := service.GenerateManifest(t.Context(), request)
+		done <- result{response, err}
+	}()
+	select {
+	case res := <-done:
+		require.NoError(t, res.err)
+		assert.Equal(t, tag, res.response.ResolvedGitTag)
+		assert.True(t, res.response.SourceIntegrityResult.IsValid())
+	case <-time.After(10 * time.Second):
+		t.Fatal("GenerateManifest did not complete; the same-repository ref source waits on the primary source's lock")
+	}
+	gitClient.AssertExpectations(t)
+}
+
 func TestHelmChartReferencingExternalValues_OutOfBounds_Symlink(t *testing.T) {
 	service := newService(t, ".")
 	err := os.Mkdir("testdata/oob-symlink", 0o755)

@@ -3523,6 +3523,28 @@ func Test_nativeGitClient_HasFileChanged(t *testing.T) {
 	require.True(t, changed, "expected modified file to be reported as changed")
 }
 
+func Test_LsSignatures_AnnotatedTagFullRef(t *testing.T) {
+	ctx := t.Context()
+	client, err := NewClientExt("file://"+t.TempDir(), t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	_, err = client.SetAuthor(ctx, "Tagging user", "tagger@argo.io")
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "commit", "--allow-empty", "-m", "initial"))
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "tag", "-a", "v1.0.0", "-m", "release"))
+
+	for _, revision := range []string{"v1.0.0", "refs/tags/v1.0.0"} {
+		t.Run(revision, func(t *testing.T) {
+			signatures, _, err := client.LsSignatures(ctx, revision, false)
+			require.NoError(t, err)
+			require.Len(t, signatures, 1)
+			assert.Equal(t, revision, signatures[0].Revision)
+			assert.Equal(t, GPGVerificationResultUnsigned, signatures[0].VerificationResult)
+			assert.Equal(t, `Tagging user "<tagger@argo.io>"`, signatures[0].AuthorIdentity)
+		})
+	}
+}
+
 func Test_LsSignatures_Error(t *testing.T) {
 	ctx := t.Context()
 	tempDir, err := _createEmptyGitRepo(ctx)

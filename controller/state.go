@@ -1151,7 +1151,10 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 	}
 
 	syncStatus.Status = syncCode
-	syncStatus.ResolvedGitTags = manifestGitTags
+	syncStatus.ResolvedGitTags = gitTags
+	if len(manifestInfos) > 0 {
+		syncStatus.ResolvedGitTags = manifestGitTags
+	}
 
 	// Update the initial revision to the resolved manifest SHA
 	if hasMultipleSources {
