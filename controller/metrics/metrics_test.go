@@ -781,6 +781,13 @@ func TestRelistDriftMetric(t *testing.T) {
 	defer cancel()
 	metricsServ, err := NewMetricsServer("localhost:8082", appLister, appFilter, noOpHealthCheck, []string{}, []string{}, nil, false)
 	require.NoError(t, err)
+	// The counters are package-level, so earlier runs (-count=N) would otherwise add to them.
+	resetRelistCounters := func() {
+		metricsServ.relistDriftCounter.Reset()
+		metricsServ.relistCounter.Reset()
+	}
+	resetRelistCounters()
+	t.Cleanup(resetRelistCounters)
 
 	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2)
 	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0)
