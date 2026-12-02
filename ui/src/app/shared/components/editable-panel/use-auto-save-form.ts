@@ -7,7 +7,7 @@ function serializeValues(values: unknown): string {
     return JSON.stringify(values);
 }
 
-export function useAutoSaveForm<T extends {}>(values: T, noReadonlyMode?: boolean, save?: Save<T>, validate?: (values: T) => any) {
+export function useAutoSaveForm<T extends {}>(values: T, noReadonlyMode?: boolean, save?: Save<T>, validate?: (values: T) => any, onValidationChange?: (valid: boolean) => void) {
     const formApiRef = useRef<FormApi | null>(null);
     const lastInboundValuesRef = useRef(serializeValues(values));
     // Form.formDidUpdate also runs after programmatic value synchronization and
@@ -30,6 +30,9 @@ export function useAutoSaveForm<T extends {}>(values: T, noReadonlyMode?: boolea
         }
     }, [values, noReadonlyMode]);
 
+    const reportValidity = noReadonlyMode && save ? onValidationChange : undefined;
+    useEffect(() => () => reportValidity?.(true), [reportValidity]);
+
     const onFormDidUpdate = useCallback(
         async (form: FormState) => {
             if (!noReadonlyMode || !save) {
@@ -37,22 +40,27 @@ export function useAutoSaveForm<T extends {}>(values: T, noReadonlyMode?: boolea
             }
 
             const valuesString = serializeValues(form.values);
-            if (valuesString === lastHandledValuesRef.current) {
+            const changed = valuesString !== lastHandledValuesRef.current;
+            if (!changed && !reportValidity) {
                 return;
             }
 
-            if (validate) {
-                const errors = validate(form.values as T) || {};
-                const hasErrors = Object.values(errors).some(Boolean);
-                if (hasErrors) {
-                    return;
-                }
+            const valid = !Object.values(validate?.(form.values as T) || {}).some(Boolean);
+            if (!valid) {
+                reportValidity?.(false);
+                return;
             }
 
-            lastHandledValuesRef.current = valuesString;
-            await save(form.values as T, {});
+            if (changed) {
+                lastHandledValuesRef.current = valuesString;
+                const pendingSave = save(form.values as T, {});
+                reportValidity?.(true);
+                await pendingSave;
+            } else {
+                reportValidity?.(true);
+            }
         },
-        [noReadonlyMode, save, validate]
+        [noReadonlyMode, save, validate, reportValidity]
     );
 
     return {formApiRef, onFormDidUpdate};

@@ -167,6 +167,7 @@ export const ApplicationParameters = (props: {
     details?: models.RepoAppDetails;
     save?: (application: models.Application, query: {validate?: boolean}) => Promise<any>;
     noReadonlyMode?: boolean;
+    onValidationChange?: (valid: boolean) => void;
     pageNumber?: number;
     setPageNumber?: (x: number) => any;
     collapsedSources?: boolean[];
@@ -183,7 +184,9 @@ export const ApplicationParameters = (props: {
     const collapsible = props.collapsedSources !== undefined && props.handleCollapse !== undefined;
     const [createApi, setCreateApi] = React.useState(null);
     const [isAddingSource, setIsAddingSource] = React.useState(false);
+    const [sourceDraftKey, setSourceDraftKey] = React.useState(0);
     const [isSavingSource, setIsSavingSource] = React.useState(false);
+    const [sourceParametersValid, setSourceParametersValid] = React.useState(true);
     const [appParamsDeletedState, setAppParamsDeletedState] = React.useState([]);
 
     if (app.spec.sources?.length > 0 && !props.details) {
@@ -222,7 +225,7 @@ export const ApplicationParameters = (props: {
                             <button
                                 key={'source_panel_save_button'}
                                 className='argo-button argo-button--base'
-                                disabled={isSavingSource}
+                                disabled={isSavingSource || !sourceParametersValid}
                                 onClick={() => createApi && createApi.submitForm(null)}>
                                 <Spinner show={isSavingSource} style={{marginRight: '5px'}} />
                                 Save
@@ -232,6 +235,9 @@ export const ApplicationParameters = (props: {
                                 onClick={() => {
                                     setIsAddingSource(false);
                                     setIsSavingSource(false);
+                                    setCreateApi(null);
+                                    setSourceParametersValid(true);
+                                    setSourceDraftKey(key => key + 1);
                                 }}
                                 className='argo-button argo-button--base-o'>
                                 Cancel
@@ -239,7 +245,9 @@ export const ApplicationParameters = (props: {
                         </div>
                     }>
                     <SourcePanel
+                        key={sourceDraftKey}
                         appCurrent={props.application}
+                        onValidationChange={setSourceParametersValid}
                         getFormApi={api => {
                             setCreateApi(api);
                         }}
@@ -462,6 +470,7 @@ export const ApplicationParameters = (props: {
                     title={repoAppDetails?.type?.toLocaleUpperCase()}
                     items={items as EditablePanelItem[]}
                     noReadonlyMode={props.noReadonlyMode}
+                    onValidationChange={props.onValidationChange}
                     hasMultipleSources={false}
                 />
             </div>
