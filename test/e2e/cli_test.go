@@ -338,8 +338,8 @@ func TestCliLoginRejectsServerAddressWithScheme(t *testing.T) {
 		"--config", configPath,
 	)
 	require.Error(t, err, "login with a scheme in the server address should fail: %s", output)
-	assert.ErrorContains(t, err, "invalid server address")
-	assert.ErrorContains(t, err, "remove the")
+	require.ErrorContains(t, err, "invalid server address")
+	require.ErrorContains(t, err, "remove the")
 	assert.NotContains(t, err.Error(), "too many colons")
 	assert.NoFileExists(t, configPath)
 }
