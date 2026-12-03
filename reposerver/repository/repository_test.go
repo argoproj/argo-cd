@@ -4252,6 +4252,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				// No LsRemote expectation: the branch must not be resolved a second time.
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
+				client.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha2).Return(true)
 				client.EXPECT().Checkout(mock.Anything, refSha2, false, true).Return("", nil)
 				t.Cleanup(func() { client.AssertExpectations(t) })
@@ -4500,6 +4501,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client := gitmocks.Client{}
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
+				client.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", nil)
 				return &client, nil
@@ -4812,6 +4814,7 @@ func TestGetAppDetails_OCIRefResolvedAtConfiguredRevision(t *testing.T) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
 		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(primarySHA, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(primarySHA, nil)
@@ -4862,6 +4865,7 @@ func TestGetAppDetails_OCIRefMovedTagInvalidatesCache(t *testing.T) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
 		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(primarySHA, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(primarySHA, nil)
@@ -7129,6 +7133,7 @@ func TestHelmChartReferencingSameRepoAndRevision_TagPrefix(t *testing.T) {
 	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+		gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(revision).Return(sha, nil).Once()
 		gitClient.EXPECT().Root().Return(root)
