@@ -17,7 +17,10 @@ export function getLoginURL(returnURL: string): string {
 export const AuthOption: React.FC = () => {
     // The User Info page mounts its toolbar after loading this same query.
     const userInfo = useQuery({...userQueries.info(), refetchOnMount: false});
-    return userInfo.data?.loggedIn ? (
+    if (!userInfo.data) {
+        return null;
+    }
+    return userInfo.data.loggedIn ? (
         <button
             className='login-logout-button'
             onClick={() => {

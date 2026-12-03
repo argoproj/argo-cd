@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {act, fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 import {userQueries} from '../../queries';
@@ -37,6 +37,27 @@ describe('AuthOption', () => {
         await act(() => client.invalidateQueries({queryKey: userQueries.info().queryKey}));
         expect(await screen.findByRole('button', {name: 'Log in'})).toBeInTheDocument();
         expect(services.users.get).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not offer a session action on remount until the user info is known', async () => {
+        jest.mocked(services.users.get)
+            .mockResolvedValueOnce({loggedIn: true, username: 'alice', iss: 'argocd', groups: []})
+            .mockRejectedValueOnce(new Error('user info unavailable'))
+            .mockResolvedValue({loggedIn: false, username: '', iss: '', groups: []});
+        const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+        const {queryKey} = userQueries.info();
+        const first = renderAuth(client);
+        expect(await screen.findByRole('button', {name: 'Log out'})).toBeInTheDocument();
+        first.unmount();
+        await waitFor(() => expect(client.getQueryState(queryKey)).toBeUndefined());
+
+        renderAuth(client);
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe('error'));
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+
+        await act(() => client.invalidateQueries({queryKey}));
+        expect(await screen.findByRole('button', {name: 'Log in'})).toBeInTheDocument();
     });
 
     it('pauses SSO auto-login when the user logs out', async () => {
