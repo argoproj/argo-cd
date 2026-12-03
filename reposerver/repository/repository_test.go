@@ -460,8 +460,13 @@ func TestGenerateManifests_EmptyCache(t *testing.T) {
 func TestGenerateManifest_FailFastWhenAtCapacity(t *testing.T) {
 	service, _, mockCache := newServiceWithMocks(t, "../../manifests/base")
 	// newServiceWithMocks builds the service with ParallelismLimit 1, so the
-	// semaphore already exists; just turn on fail-fast.
+	// semaphore already exists; just turn on fail-fast. Enable generation pausing
+	// too (PauseGenerationAfterFailedGenerationAttempts > 0), which arms the
+	// error-caching path that records a failed generation attempt — without it
+	// that path is dead code and the "not counted as a failure" check below can
+	// never fail.
 	service.initConstants.ParallelismLimitFailFast = true
+	service.initConstants.PauseGenerationAfterFailedGenerationAttempts = 3
 
 	// Saturate the single slot so the next generation has nowhere to run.
 	require.True(t, service.parallelismLimitSemaphore.TryAcquire(1))
@@ -484,8 +489,9 @@ func TestGenerateManifest_FailFastWhenAtCapacity(t *testing.T) {
 	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
 	assert.Nil(t, res)
 
-	// 2) It is not recorded as a failed generation attempt: no manifest (error)
-	// entry is written to the cache.
+	// 2) It is not recorded as a failed generation attempt: generation pausing is
+	// enabled above, so a counted failure would SetManifests an error entry.
+	// Asserting zero cache writes proves the rejection was treated as backpressure.
 	mockCache.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{})
 }
 
