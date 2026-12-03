@@ -286,9 +286,18 @@ or [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-ident
 static Git credentials are needed. For every Git operation, Argo CD generates a short-lived Git password from the Pod's
 temporary AWS credentials, using the same scheme as the AWS CodeCommit credential helper.
 
-1. Associate an IAM role with the `argocd-repo-server` service account. The role needs `codecommit:GitPull` on the
-   repositories Argo CD should read. If you use the [Source Hydrator](./source-hydrator.md) or another feature that
-   pushes to CodeCommit, also associate a role with `codecommit:GitPush` with the `argocd-commit-server` service account.
+The permissions are granted in AWS, not in Argo CD: an IAM policy is attached to an IAM role, and the role is linked
+to the Kubernetes service account that the Argo CD component runs as.
+
+| Component              | Service account        | IAM action           | Needed when                                                                                  |
+|------------------------|------------------------|----------------------|----------------------------------------------------------------------------------------------|
+| `argocd-repo-server`   | `argocd-repo-server`   | `codecommit:GitPull` | Always                                                                                       |
+| `argocd-commit-server` | `argocd-commit-server` | `codecommit:GitPush` | Argo CD pushes to CodeCommit, for example with the [Source Hydrator](./source-hydrator.md) |
+
+The steps below set up the `argocd-repo-server`, assuming Argo CD is installed in the `argocd` namespace. Repeat steps
+1 and 2 for the `argocd-commit-server`, with `codecommit:GitPush`, if Argo CD pushes to CodeCommit.
+
+1. Create an IAM role with a policy that allows `codecommit:GitPull` on the repositories Argo CD should read:
 
     ```json
     {
@@ -303,7 +312,78 @@ temporary AWS credentials, using the same scheme as the AWS CodeCommit credentia
     }
     ```
 
-2. Enable the feature in the `argocd-cmd-params-cm` ConfigMap and restart the affected components:
+    The role's trust policy depends on how you link it to the service account in the next step.
+
+2. Link the role to the `argocd-repo-server` service account, with either IRSA or EKS Pod Identity.
+
+    **With IRSA**, the role's trust policy allows the service account to assume the role through the cluster's OIDC
+    provider:
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "Federated": "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-east-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE"
+          },
+          "Action": "sts:AssumeRoleWithWebIdentity",
+          "Condition": {
+            "StringEquals": {
+              "oidc.eks.us-east-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE:sub": "system:serviceaccount:argocd:argocd-repo-server",
+              "oidc.eks.us-east-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE:aud": "sts.amazonaws.com"
+            }
+          }
+        }
+      ]
+    }
+    ```
+
+    Then annotate the service account with the role ARN:
+
+    ```yaml
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-repo-server
+      namespace: argocd
+      annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/argocd-repo-server-codecommit
+    ```
+
+    **With EKS Pod Identity**, the cluster needs the EKS Pod Identity Agent add-on. The role's trust policy allows the
+    EKS Pod Identity service to assume it:
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "Service": "pods.eks.amazonaws.com"
+          },
+          "Action": [
+            "sts:AssumeRole",
+            "sts:TagSession"
+          ]
+        }
+      ]
+    }
+    ```
+
+    Then create the association. The service account needs no annotation:
+
+    ```shell
+    aws eks create-pod-identity-association \
+      --cluster-name my-cluster \
+      --namespace argocd \
+      --service-account argocd-repo-server \
+      --role-arn arn:aws:iam::123456789012:role/argocd-repo-server-codecommit
+    ```
+
+3. Enable the feature in the `argocd-cmd-params-cm` ConfigMap:
 
     ```yaml
     apiVersion: v1
@@ -317,7 +397,16 @@ temporary AWS credentials, using the same scheme as the AWS CodeCommit credentia
       commitserver.git.codecommit.iam.enabled: "true"
     ```
 
-3. Register the repository without credentials:
+4. Restart the affected components, so that they read the new setting and their Pods get the AWS credentials from the
+   linked role:
+
+    ```shell
+    kubectl -n argocd rollout restart deployment argocd-repo-server
+    # only needed when Argo CD pushes to CodeCommit
+    kubectl -n argocd rollout restart deployment argocd-commit-server
+    ```
+
+5. Register the repository without credentials:
 
     ```yaml
     apiVersion: v1
