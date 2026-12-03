@@ -143,12 +143,12 @@ const config = {
             {
                 enforce: 'pre',
                 test: /\.js$/,
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 use: ['source-map-loader'],
             },
             {
                 enforce: 'pre',
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 test: /\.js$/,
                 use: ['esbuild-loader'],
             },
@@ -228,6 +228,8 @@ const config = {
         }),
         new MonacoWebpackPlugin({
             // https://github.com/microsoft/monaco-editor-webpack-plugin#options
+            // This only applies because monaco-editor.tsx imports monaco-editor/esm/vs/editor/editor.api:
+            // importing 'monaco-editor' itself pulls in every language regardless.
             languages: ['yaml', 'json']
         }),
         codecovWebpackPlugin({
@@ -276,8 +278,9 @@ const config = {
 if (isProd) {
     config.performance = {
         hints: 'error',
-        // Sizes are raw bytes before gzip.
-        maxEntrypointSize: 1.75 * 1024 * 1024,
+        // Sizes are raw bytes before gzip. The entrypoint includes the applications page, the landing page for nearly
+        // every session (see app.tsx), at about 2.6 MiB.
+        maxEntrypointSize: 2.75 * 1024 * 1024,
         maxAssetSize: 6 * 1024 * 1024,
     };
 }

@@ -136,6 +136,11 @@ get the actual cluster state.
   not supported then the controller falls back to Kubernetes API query which slows down
   reconciliation. In this case, we advise to use the preferred resource version in Git.
 
+* The cluster cache holds every resource kind the controller can discover, not only the ones Argo CD manages. If a
+  cluster has a large number of resources of a kind that Argo CD does not need, exclude that kind with
+  [resource exclusions](declarative-setup.md#resource-exclusioninclusion) to reduce the controller's memory and CPU
+  usage.
+
 * The controller polls Git every 3m by default. You can change this duration using the `timeout.reconciliation` and
   `timeout.reconciliation.jitter` setting in the `argocd-cm` ConfigMap. The value of the fields is
   a [duration string](https://pkg.go.dev/time#ParseDuration) e.g `60s`, `1m` or `1h`.
