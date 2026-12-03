@@ -25,6 +25,16 @@ func TestNewCommand_HydrationProcessorsFlag(t *testing.T) {
 	assert.Equal(t, "5", f.DefValue, "default hydration processors should be greater than 1")
 }
 
+// TestNewCommand_AppResyncFlagDeprecated verifies --app-resync stays registered but is marked deprecated in
+// favor of timeout.reconciliation in argocd-cm.
+func TestNewCommand_AppResyncFlagDeprecated(t *testing.T) {
+	cmd := NewCommand()
+
+	f := cmd.Flags().Lookup("app-resync")
+	require.NotNil(t, f, "expected --app-resync flag to still be registered")
+	assert.Contains(t, f.Deprecated, "timeout.reconciliation")
+}
+
 // TestNewCommand_MetricsFlagsFromEnv verifies the metrics label/condition flags
 // default from their environment variables, so they can be configured through
 // argocd-cmd-params-cm like the other controller parameters.

@@ -15,6 +15,7 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	synccommon "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
@@ -312,6 +313,74 @@ func TestCompareAppStateServerSideDiffApplierError(t *testing.T) {
 	assert.True(t, comparisonErr, "expected a ComparisonError condition, got %v", app.Status.Conditions)
 }
 
+// TestCompareAppStateSchemaResolver verifies that CRD schemas are resolved through the cluster
+// cache resolver and that a schema fetch failure is reported without making the app look synced.
+func TestCompareAppStateSchemaResolver(t *testing.T) {
+	t.Parallel()
+	widget := func(replicas int64, managedFields bool) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.com/v1",
+			"kind":       "Widget",
+			"metadata":   map[string]any{"name": "w", "namespace": test.FakeDestNamespace},
+			"spec":       map[string]any{"replicas": replicas},
+		}}
+		if managedFields {
+			obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+				Manager:    "autoscaler",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "example.com/v1",
+				FieldsType: "FieldsV1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:replicas":{}}}`),
+			}})
+		}
+		return obj
+	}
+	compare := func(t *testing.T, client *kubetest.FakeOpenAPIClient) (*comparisonResult, *v1alpha1.Application) {
+		t.Helper()
+		app := newFakeApp()
+		app.Spec.IgnoreDifferences = []v1alpha1.ResourceIgnoreDifferences{{Group: "example.com", Kind: "Widget", ManagedFieldsManagers: []string{"autoscaler"}}}
+		live := widget(5, true)
+		data := fakeData{
+			manifestResponse: &apiclient.ManifestResponse{
+				Manifests: []string{toJSON(t, widget(1, false))},
+				Namespace: test.FakeDestNamespace,
+				Server:    test.FakeClusterURL,
+				Revision:  "abc123",
+			},
+			managedLiveObjs:       map[kube.ResourceKey]*unstructured.Unstructured{kube.GetResourceKey(live): live},
+			openAPISchemaResolver: client.NewOpenAPISchemaResolver(),
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, false, false, nil, false)
+		require.NoError(t, err)
+		require.NotNil(t, compRes)
+		return compRes, app
+	}
+
+	t.Run("resolves the CRD schema on demand", func(t *testing.T) {
+		t.Parallel()
+		client := &kubetest.FakeOpenAPIClient{V3: map[string][]byte{"apis/example.com/v1": []byte(`{"openapi": "3.0.0", "components": {"schemas": {"com.example.v1.Widget": {
+			"type": "object",
+			"x-kubernetes-group-version-kind": [{"group": "example.com", "version": "v1", "kind": "Widget"}],
+			"properties": {"apiVersion": {"type": "string"}, "kind": {"type": "string"}, "metadata": {"type": "object"}, "spec": {"type": "object", "properties": {"replicas": {"type": "integer"}}}}
+		}}}}`)}}
+		compRes, app := compare(t, client)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status, "replicas are owned by the trusted manager")
+		assert.Empty(t, app.Status.Conditions)
+		assert.Equal(t, int32(1), client.V3GVRequests.Load())
+	})
+
+	t.Run("schema fetch failure", func(t *testing.T) {
+		t.Parallel()
+		compRes, app := compare(t, &kubetest.FakeOpenAPIClient{Err: errors.New("connection refused")})
+		assert.Equal(t, v1alpha1.SyncStatusCodeUnknown, compRes.syncStatus.Status)
+		require.Len(t, app.Status.Conditions, 1)
+		assert.Equal(t, v1alpha1.ApplicationConditionComparisonError, app.Status.Conditions[0].Type)
+		assert.Contains(t, app.Status.Conditions[0].Message, "error resolving schema of Widget/w: failed to load OpenAPI schema for example.com/v1")
+		assert.Contains(t, app.Status.Conditions[0].Message, "connection refused")
+	})
+}
+
 // TestCompareAppStateRepoError tests the case when CompareAppState notices a repo error
 func TestCompareAppStateRepoError(t *testing.T) {
 	app := newFakeApp()
@@ -571,7 +640,7 @@ func TestCompareAppStateMissing(t *testing.T) {
 }
 
 // TestCompareAppStateResourceSelector tests that a managed resource filtered out by a configured
-// resource selector is reported with an ExcludedResourceWarning, as it will never have a live state
+// resource selector is excluded from the target state and reported with an ExcludedResourceWarning
 func TestCompareAppStateResourceSelector(t *testing.T) {
 	labeledPodManifest := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"my-pod","labels":{"app":"my-app"}}}`
 
@@ -597,16 +666,47 @@ func TestCompareAppStateResourceSelector(t *testing.T) {
 		return compRes, app
 	}
 
-	t.Run("resource not matching the selector is reported", func(t *testing.T) {
+	t.Run("resource not matching the selector is excluded", func(t *testing.T) {
 		// PodManifest has no labels, so it does not match
 		compRes, app := compare(t, PodManifest, "app=my-app")
 
 		require.Len(t, app.Status.Conditions, 1)
 		assert.Equal(t, v1alpha1.ApplicationConditionExcludedResourceWarning, app.Status.Conditions[0].Type)
 		assert.Contains(t, app.Status.Conditions[0].Message, `Resource /Pod my-pod does not match the resource selector "app=my-app" in the settings`)
-		// the resource stays managed, it is only unwatched
-		assert.Len(t, compRes.resources, 1)
-		assert.Len(t, compRes.managedResources, 1)
+		// an unwatched target would be OutOfSync forever and loop self-heal (#31038)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status)
+		assert.Empty(t, compRes.resources)
+		assert.Empty(t, compRes.managedResources)
+	})
+
+	t.Run("live resource still matching the selector is not pruned", func(t *testing.T) {
+		// the label was removed in Git, but the live pod still has it and so is still watched
+		livePod := NewPod()
+		livePod.SetNamespace(test.FakeDestNamespace)
+		livePod.SetLabels(map[string]string{"app": "my-app", common.LabelKeyAppInstance: "my-app"})
+		app := newFakeApp()
+		data := fakeData{
+			apps: []runtime.Object{app},
+			manifestResponse: &apiclient.ManifestResponse{
+				Manifests: []string{PodManifest},
+				Namespace: test.FakeDestNamespace,
+				Server:    test.FakeClusterURL,
+				Revision:  "abc123",
+			},
+			managedLiveObjs: map[kube.ResourceKey]*unstructured.Unstructured{
+				kube.GetResourceKey(livePod): livePod,
+			},
+			configMapData: map[string]string{
+				"resource.selectors": "- kinds: [\"Pod\"]\n  selector: \"app=my-app\"\n",
+			},
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, false, false, nil, false)
+		require.NoError(t, err)
+
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status)
+		assert.Empty(t, compRes.resources)
+		assert.Empty(t, compRes.managedResources)
 	})
 
 	t.Run("resource matching the selector is not reported", func(t *testing.T) {

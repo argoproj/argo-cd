@@ -578,6 +578,13 @@ export const deletePopup = async (
     );
 };
 
+export const ResourceActionConfirmation = ({actionLabel, resource}: {actionLabel: string; resource: appModels.ResourceRef}) => (
+    <div>
+        Are you sure you want to perform the <strong>{actionLabel}</strong> action on <strong>{resource.kind}</strong> <kbd>{resource.name}</kbd>
+        {resource.namespace ? ` in namespace ${resource.namespace}` : ' (cluster-scoped)'}?
+    </div>
+);
+
 export async function getResourceActionsMenuItems(resource: ResourceTreeNode, metadata: models.ObjectMeta, apis: ContextApis): Promise<ActionMenuItem[]> {
     // Don't call API for missing resources
     if (!resource.uid) {
@@ -601,7 +608,7 @@ export async function getResourceActionsMenuItems(resource: ResourceTreeNode, me
                             <div>
                                 {!action.params && (
                                     <div className='argo-form-row'>
-                                        <div> Are you sure you want to perform {actionLabel} action?</div>
+                                        <ResourceActionConfirmation actionLabel={actionLabel} resource={resource} />
                                     </div>
                                 )}
                                 {action.params &&
