@@ -1,10 +1,15 @@
 package pull_request
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-github/v69/github"
@@ -189,6 +194,173 @@ func TestGitHubListReturnsRepositoryNotFoundError(t *testing.T) {
 	// Should return RepositoryNotFoundError
 	require.Error(t, err)
 	assert.True(t, IsRepositoryNotFoundError(err), "Expected RepositoryNotFoundError but got: %v", err)
+}
+
+// fakeGitHubPulls serves a mutable list of open pull requests the way the GitHub REST API does: offset-based pages
+// computed from the list as it is at the time of each request, with no snapshot shared between requests.
+type fakeGitHubPulls struct {
+	mu       sync.Mutex
+	open     []int64
+	requests int
+	// afterRequest, when set, runs after each response has been computed, while the lock is still held. It lets a
+	// test change the list of open pull requests between two requests of the same listing.
+	afterRequest func(f *fakeGitHubPulls, page, perPage int)
+}
+
+// newFakeGitHubPulls returns a fake with pull requests numbered count..1, newest first like the GitHub default order.
+func newFakeGitHubPulls(count int) *fakeGitHubPulls {
+	f := &fakeGitHubPulls{}
+	for number := count; number >= 1; number-- {
+		f.open = append(f.open, int64(number))
+	}
+	return f
+}
+
+func (f *fakeGitHubPulls) closePullRequest(number int64) {
+	f.open = slices.DeleteFunc(f.open, func(n int64) bool { return n == number })
+}
+
+func (f *fakeGitHubPulls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests++
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page == 0 {
+		page = 1
+	}
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage == 0 {
+		perPage = 30
+	}
+
+	start := min((page-1)*perPage, len(f.open))
+	end := min(start+perPage, len(f.open))
+	pulls := []map[string]any{}
+	for _, number := range f.open[start:end] {
+		pulls = append(pulls, map[string]any{
+			"number": number,
+			"title":  fmt.Sprintf("PR %d", number),
+			"head":   map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": fmt.Sprintf("sha-%d", number)},
+			"base":   map[string]any{"ref": "main"},
+			"labels": []map[string]any{},
+			"user":   map[string]any{"login": "user"},
+		})
+	}
+
+	if end < len(f.open) {
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=%d&per_page=%d>; rel="next"`, r.Host, r.URL.Path, page+1, perPage))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(pulls)
+
+	if f.afterRequest != nil {
+		f.afterRequest(f, page, perPage)
+	}
+}
+
+func listGitHubPullRequestNumbers(t *testing.T, fake *fakeGitHubPulls) ([]int64, error) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/api/v3/repos/myorg/myrepo/pulls", fake)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	svc, err := NewGithubService("", server.URL, "myorg", "myrepo", []string{}, []string{}, nil)
+	require.NoError(t, err)
+
+	prs, err := svc.List(t.Context())
+	numbers := []int64{}
+	for _, pr := range prs {
+		numbers = append(numbers, pr.Number)
+	}
+	return numbers, err
+}
+
+func TestGitHubListPullRequestClosedDuringPagination(t *testing.T) {
+	t.Parallel()
+	// 101 open pull requests: #1 is the oldest and is the only one on the second page.
+	fake := newFakeGitHubPulls(101)
+	closed := false
+	fake.afterRequest = func(f *fakeGitHubPulls, page, perPage int) {
+		// An unrelated pull request is closed right after the first page has been read. Every later pull request
+		// moves up one position, so #1 moves onto the first page, which has already been read.
+		if !closed && page == 1 && perPage == 100 {
+			closed = true
+			f.closePullRequest(101)
+		}
+	}
+
+	numbers, err := listGitHubPullRequestNumbers(t, fake)
+	require.NoError(t, err)
+
+	assert.Contains(t, numbers, int64(1), "a pull request that is still open must not be dropped from the listing")
+	assert.NotContains(t, numbers, int64(101))
+	assert.Len(t, numbers, 100)
+}
+
+func TestGitHubListPullRequestOpenedDuringPagination(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHubPulls(101)
+	opened := false
+	fake.afterRequest = func(f *fakeGitHubPulls, page, perPage int) {
+		// A pull request is opened right after the first page has been read. Every other pull request moves down one
+		// position, so the last one of the first page is served again as the first one of the second page.
+		if !opened && page == 1 && perPage == 100 {
+			opened = true
+			f.open = append([]int64{102}, f.open...)
+		}
+	}
+
+	numbers, err := listGitHubPullRequestNumbers(t, fake)
+	require.NoError(t, err)
+
+	assert.Len(t, numbers, 102)
+	assert.Len(t, slices.Compact(slices.Sorted(slices.Values(numbers))), 102, "no pull request may be listed twice")
+}
+
+func TestGitHubListFailsWhenPaginationNeverSettles(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHubPulls(150)
+	fake.afterRequest = func(f *fakeGitHubPulls, page, perPage int) {
+		// The newest pull request is closed after every read of the first page, so no listing is ever consistent.
+		if page == 1 && perPage == 100 {
+			f.closePullRequest(f.open[0])
+		}
+	}
+
+	numbers, err := listGitHubPullRequestNumbers(t, fake)
+
+	// An error makes the ApplicationSet controller keep the Applications it has, where a short list would make it
+	// delete the Applications of the pull requests that are missing.
+	require.Error(t, err)
+	assert.Empty(t, numbers)
+}
+
+func TestGitHubListPaginationRequestCount(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		Name             string
+		PullRequests     int
+		ExpectedRequests int
+	}{
+		{Name: "a single page needs no extra request", PullRequests: 100, ExpectedRequests: 1},
+		{Name: "two pages need one extra request", PullRequests: 101, ExpectedRequests: 3},
+		{Name: "three pages need two extra requests", PullRequests: 250, ExpectedRequests: 5},
+	}
+
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHubPulls(c.PullRequests)
+
+			numbers, err := listGitHubPullRequestNumbers(t, fake)
+			require.NoError(t, err)
+
+			assert.Len(t, numbers, c.PullRequests)
+			assert.Equal(t, c.ExpectedRequests, fake.requests)
+		})
+	}
 }
 
 type mockRoundTripper struct {
