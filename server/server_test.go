@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -28,6 +29,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -2241,4 +2243,28 @@ func TestUnauthenticatedEmptyMessagesDoNotCrashServer(t *testing.T) {
 	resp, err := grpc_health_v1.NewHealthClient(conn).Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
+}
+func TestClientAddress(t *testing.T) {
+	t.Run("returns peer address when available", func(t *testing.T) {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{
+			Addr: &net.TCPAddr{IP: net.ParseIP("192.168.1.1"), Port: 12345},
+		})
+		assert.Equal(t, "192.168.1.1:12345", clientAddress(ctx))
+	})
+
+	t.Run("returns unknown when no peer", func(t *testing.T) {
+		assert.Equal(t, "unknown", clientAddress(context.Background()))
+	})
+
+	t.Run("returns unknown when peer has nil Addr", func(t *testing.T) {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: nil})
+		assert.Equal(t, "unknown", clientAddress(ctx))
+	})
+
+	t.Run("returns IPv6 address", func(t *testing.T) {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{
+			Addr: &net.TCPAddr{IP: net.ParseIP("::1"), Port: 443},
+		})
+		assert.Equal(t, "[::1]:443", clientAddress(ctx))
+	})
 }
