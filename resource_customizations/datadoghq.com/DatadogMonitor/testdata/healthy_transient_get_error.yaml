@@ -1,0 +1,39 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-errors
+  namespace: foo-namespace
+spec:
+  name: "[prod] [foo] has {{value}} errors"
+  type: log alert
+  query: logs("service:foo status:error env:prod").index("*").rollup("count").last("1h") > 10
+  message: "@slack-foo"
+status:
+  conditions:
+    - lastTransitionTime: "2024-05-24T18:06:07Z"
+      lastUpdateTime: "2024-05-24T18:06:07Z"
+      message: DatadogMonitor Created
+      status: "True"
+      type: Created
+    - lastTransitionTime: "2026-12-03T07:49:31Z"
+      lastUpdateTime: "2026-12-03T07:49:31Z"
+      status: "False"
+      type: Active
+    - lastTransitionTime: "2024-05-24T18:06:09Z"
+      lastUpdateTime: "2024-05-24T18:06:09Z"
+      message: DatadogMonitor Updated
+      status: "True"
+      type: Updated
+    - lastTransitionTime: "2026-12-03T07:49:31Z"
+      lastUpdateTime: "2026-12-03T07:49:31Z"
+      message: 'error getting monitor (url.Error): Get "https://api.datadoghq.com/api/v1/monitor/145640605?group_states=all": EOF'
+      status: "True"
+      type: Error
+  created: "2024-05-24T18:06:07Z"
+  currentHash: 39edff8802aed7d7ee566cf99a00456c
+  id: 145640605
+  monitorLastForceSyncTime: "2026-12-03T07:30:13Z"
+  monitorState: OK
+  monitorStateLastUpdateTime: "2026-12-03T07:40:47Z"
+  monitorStateSyncStatus: OK
+  primary: true
