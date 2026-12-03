@@ -5962,6 +5962,7 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 						Message: "test message",
 					}},
 					false,
+					1,
 				)
 			},
 		},
