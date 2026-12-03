@@ -82,8 +82,11 @@ func (g *GithubService) List(ctx context.Context) ([]*PullRequest, error) {
 // list reads the open pull requests once. It reports false when the pull requests moved between two page reads, in
 // which case the result may be missing a pull request that is open, or may contain one twice.
 func (g *GithubService) list(ctx context.Context) ([]*PullRequest, bool, error) {
+	// Oldest first, so that a pull request opened while the pages are being read is added after the last position
+	// and moves no other pull request. Only a closed or reopened pull request can then move the ones after it.
 	opts := &github.PullRequestListOptions{
-		PerPage: 100,
+		Direction: "asc",
+		PerPage:   100,
 	}
 	pullRequests := []*PullRequest{}
 	// The position and number of the last pull request of the previous page, when there is a previous page.
@@ -146,8 +149,9 @@ func (g *GithubService) list(ctx context.Context) ([]*PullRequest, bool, error) 
 // with the given number.
 func (g *GithubService) isPullRequestAtPosition(ctx context.Context, position int, number int) (bool, error) {
 	opts := &github.PullRequestListOptions{
-		Page:    position,
-		PerPage: 1,
+		Direction: "asc",
+		Page:      position,
+		PerPage:   1,
 	}
 	pulls, _, err := g.client.PullRequests.List(ctx, g.owner, g.repo, opts)
 	if err != nil {
