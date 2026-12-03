@@ -88,6 +88,18 @@ describe('ApplicationStatusPanel', () => {
         expect(screen.queryByText('SYNC STATUS')).toBeNull();
     });
 
+    it.each(['Succeeded', 'Failed', 'Running'])('does not color the sync status by a %s last sync result', phase => {
+        const withOperation = {
+            ...application,
+            status: {...application.status, operationState: {phase, startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z'}}
+        } as unknown as models.Application;
+        render(<ApplicationStatusPanel application={withOperation} />);
+        const syncStatus = screen.getByText('SYNC STATUS').closest('.application-status-panel__item');
+        const lastSync = screen.getByText('LAST SYNC').closest('.application-status-panel__item');
+        expect(syncStatus.querySelector(`.application-status-panel__item-value--${phase}`)).toBeNull();
+        expect(lastSync.querySelector(`.application-status-panel__item-value--${phase}`)).not.toBeNull();
+    });
+
     it('opens the diff when the collapsed sync status is clicked', () => {
         const showDiff = jest.fn();
         render(<ApplicationStatusPanel application={application} collapsed={true} showDiff={showDiff} />);
