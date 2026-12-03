@@ -142,7 +142,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Every status change this reconciliation makes is recorded on statusWriter and written once,
-	// on the way out. 	
+	// on the way out.
 	statusWriter := &applicationsetWriter{}
 	observedGeneration := applicationSetInfo.Generation
 
