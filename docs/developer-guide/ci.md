@@ -59,9 +59,9 @@ The e2e tests normally run in the same order every time. That can hide a problem
 
 The [`e2e-shuffle.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/e2e-shuffle.yaml) workflow runs the whole e2e suite in a random order, five times at once. Failed tests are not retried, because a retry runs the test on its own and would hide exactly this kind of problem. The summary of each run shows how to repeat a single order on your machine.
 
-To start it, add the `ci/e2e-shuffle` label to a pull request. Adding the label again replaces the run that is already going.
+To start it, add the `ci/e2e-shuffle` label to a pull request. Remove the label and add it again to replace the run that is already going.
 
-The check is not part of the normal PR run, because one run costs about 350 machine-minutes. It does not run on a schedule yet. Running it about once a week on master is recommended, so that a new test that depends on the tests around it is found within a week. It is also worth running on pull requests that add or change many e2e tests.
+The check is not part of the normal PR run, because one run costs about 320 machine-minutes. It does not run on a schedule yet. Running it about once a week on master is recommended, so that a new test that depends on the tests around it is found within a week. It is also worth running on pull requests that add or change many e2e tests.
 
 ## Updating The Builder Image
 

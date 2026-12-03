@@ -5,17 +5,17 @@ name: E2E shuffle check
 # state left behind by another passes in the usual fixed order and fails here. The same
 # dependency would break any run of only part of the suite, so this is what catches it.
 #
-# Not part of the normal PR run; it costs ~350 machine-minutes. Add the ci/e2e-shuffle
+# Not part of the normal PR run; it costs ~320 machine-minutes. Add the ci/e2e-shuffle
 # label to a pull request to run it against that PR's code.
 on:
   pull_request:
     types: [labeled]
   workflow_dispatch:
 
-# Adding the label again while a run is going replaces that run instead of starting a
-# second one next to it. Only the ci/e2e-shuffle label joins the per-PR group: this
-# workflow also starts for every other label, and those runs must not cancel a shuffle
-# that is already under way. Manual runs always get their own group.
+# Removing the label and adding it again while a run is going replaces that run instead
+# of starting a second one next to it. Only the ci/e2e-shuffle label joins the per-PR
+# group: this workflow also starts for every other label, and those runs must not cancel
+# a shuffle that is already under way. Manual runs always get their own group.
 concurrency:
   group: e2e-shuffle-${{ (github.event.label.name == 'ci/e2e-shuffle' && format('pr-{0}', github.event.pull_request.number)) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
