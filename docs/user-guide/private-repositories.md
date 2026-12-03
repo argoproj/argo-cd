@@ -412,7 +412,7 @@ The steps below set up the `argocd-repo-server`, assuming Argo CD is installed i
 The Pod's AWS identity is only used when all of the following are true:
 
 - The repository has no credentials configured, either directly or through a [credential template](#credential-templates).
-  Repositories with a username and password, SSH key or any other credential keep using it.
+  Repositories with a username and password, SSH key or any other credential keep using that credential.
 - The URL uses `https` and its host is a CodeCommit Git endpoint: `git-codecommit.<region>.amazonaws.com`,
   `git-codecommit-fips.<region>.amazonaws.com`, or the `amazonaws.com.cn` and `amazonaws.eu` equivalents.
   The region is taken from the host, so repositories in different regions work.
