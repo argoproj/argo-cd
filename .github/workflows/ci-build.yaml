@@ -504,7 +504,7 @@ jobs:
         run: |
           if ! git diff --exit-code -- hack/helm-rendering/; then
             . hack/tool-versions.sh
-            message="The reference charts in hack/helm-rendering render differently with Helm v${HELM_VERSION}. Run 'make codegen' locally, commit the files in hack/helm-rendering/, and describe the rendering changes in the upgrade notes in docs/operator-manual/upgrading/. See hack/helm-rendering/README.md."
+            message="The reference charts in hack/helm-rendering render differently than the committed files (Helm v${HELM_VERSION}). Run 'make codegen' locally and commit the regenerated files in hack/helm-rendering/. If this PR bumps Helm, also describe the rendering changes in the upgrade notes in docs/operator-manual/upgrading/. See hack/helm-rendering/README.md."
             echo "::error title=Helm rendering changed::${message}"
             echo "## Helm rendering changed" >> "$GITHUB_STEP_SUMMARY"
             echo "${message}" >> "$GITHUB_STEP_SUMMARY"

@@ -13,7 +13,7 @@ output is committed in `<chart>/rendered.yaml`:
 | `kube-prometheus-stack/` | `oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack` |
 | `cert-manager/` | `oci://quay.io/jetstack/charts/cert-manager` |
 | `grafana/` | `oci://ghcr.io/grafana-community/helm-charts/grafana` |
-| `loki/` | `oci://ghcr.io/grafana-community/helm-charts/loki` (pinned to 18.3.0, see [`loki/values.yaml`](loki/values.yaml)) |
+| `loki/` | `oci://ghcr.io/grafana-community/helm-charts/loki` (see [`loki/values.yaml`](loki/values.yaml)) |
 
 Each `<chart>/values.yaml` sets values that exercise areas of Helm rendering known to be sensitive to Helm upgrades:
 

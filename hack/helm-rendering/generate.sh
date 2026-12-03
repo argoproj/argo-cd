@@ -36,8 +36,8 @@ ARGO_CD_CHART_VERSION=10.20.2
 KUBE_PROMETHEUS_STACK_CHART_VERSION=94.4.0
 CERT_MANAGER_CHART_VERSION=1.21.3
 GRAFANA_CHART_VERSION=14.7.0
-# Pinned on purpose to a version with the PDB template affected by null coalescing changes. See loki/values.yaml.
-LOKI_CHART_VERSION=18.3.0
+# Versions before 18.11.6 render the memcached PDBs differently with Helm 3 and Helm 4. See loki/values.yaml.
+LOKI_CHART_VERSION=21.6.5
 
 actual_helm_version="$("${HELM}" version --template '{{.Version}}')"
 echo "Helm: $(command -v "${HELM}") ${actual_helm_version} (bundled: v${HELM_VERSION})"

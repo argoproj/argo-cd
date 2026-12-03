@@ -37,7 +37,7 @@ resultsCache:
 # There may be other configuration that causes unexpected null values with Helm 4
 # The following values, for Loki chart 18.3.0, produce an additional diff adding maxUnavailable: 1 both in the renderd manifests
 # and in Argo CD app, which is the only case of Argo CD out of sync I observed with this chart.
-# Loki chart 18.9.1 eliminates the diff with maxUnavailable: 1, regardless of the Helm and Argo CD version used.
+# Loki chart 18.11.6 eliminates the diff with maxUnavailable: 1, regardless of the Helm and Argo CD version used.
 chunksCache:
   replicas: 2
   podDisruptionBudget:

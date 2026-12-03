@@ -1,5 +1,5 @@
 # This is an auto-generated file. DO NOT EDIT
-# Chart: oci://ghcr.io/grafana-community/helm-charts/loki:18.3.0
+# Chart: oci://ghcr.io/grafana-community/helm-charts/loki:21.6.5
 ---
 # Source: loki/templates/chunks-cache/pdb.yaml
 apiVersion: policy/v1
@@ -8,18 +8,18 @@ metadata:
   name: release-name-loki-chunks-cache
   namespace: loki
   labels:
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: "memcached-chunks-cache"
+    app.kubernetes.io/version: "3.7.11"
+    app.kubernetes.io/component: memcached-chunks-cache
 spec:
   maxUnavailable: 1
-  minAvailable: null
-  unhealthyPodEvictionPolicy: null
   selector:
     matchLabels:
       app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: "memcached-chunks-cache"
+      app.kubernetes.io/component: memcached-chunks-cache
 ---
 # Source: loki/templates/results-cache/pdb.yaml
 apiVersion: policy/v1
@@ -28,16 +28,18 @@ metadata:
   name: release-name-loki-results-cache
   namespace: loki
   labels:
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: "memcached-results-cache"
+    app.kubernetes.io/version: "3.7.11"
+    app.kubernetes.io/component: memcached-results-cache
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: "memcached-results-cache"
+      app.kubernetes.io/component: memcached-results-cache
 
 ---
 # Source: loki/templates/gateway/serviceaccount.yaml
@@ -47,10 +49,10 @@ metadata:
   name: release-name-loki-gateway
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: gateway
 automountServiceAccountToken: false
 ---
@@ -61,10 +63,10 @@ metadata:
   name: release-name-loki-canary
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: canary
 automountServiceAccountToken: false
 
@@ -76,10 +78,10 @@ metadata:
   name: release-name-loki-memcached
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: memcached
 automountServiceAccountToken: false
 ---
@@ -90,10 +92,10 @@ metadata:
   name: release-name-loki
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
 automountServiceAccountToken: true
 
 ---
@@ -104,10 +106,10 @@ metadata:
   name: loki
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
 data:
   config.yaml: |
     
@@ -205,7 +207,7 @@ data:
         index:
           period: 24h
           prefix: index_
-        object_store: 'filesystem'
+        object_store: filesystem
         schema: v13
         store: tsdb
     server:
@@ -246,10 +248,10 @@ metadata:
   name: release-name-loki-gateway
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: gateway
 data:
   nginx.conf: |
@@ -310,6 +312,12 @@ data:
     
         location = / {
           
+          return 200 'OK';
+          auth_basic off;
+        }
+    
+        location = /livez {
+          access_log off;
           return 200 'OK';
           auth_basic off;
         }
@@ -584,9 +592,6 @@ data:
             buckets: [ .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10 ]
             help: "The time spent on receiving and response the response to the client"
             valueIndex: 4
-            math:
-              enabled: true
-              div: 1000
             labels:
               - name: "host"
                 lineIndex: 0
@@ -607,9 +612,6 @@ data:
             buckets: [ .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10 ]
             help: "The time spent on establishing a connection with the upstream server"
             valueIndex: 8
-            math:
-              enabled: true
-              div: 1000
             upstream:
               enabled: true
               addrLineIndex: 7
@@ -634,9 +636,6 @@ data:
             help: "The time spent on receiving the response header from the upstream server"
             buckets: [ .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10 ]
             valueIndex: 9
-            math:
-              enabled: true
-              div: 1000
             upstream:
               enabled: true
               addrLineIndex: 7
@@ -661,9 +660,6 @@ data:
             help: "The time spent on receiving the response from the upstream server"
             buckets: [ .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10 ]
             valueIndex: 10
-            math:
-              enabled: true
-              div: 1000
             upstream:
               enabled: true
               addrLineIndex: 7
@@ -688,13 +684,13 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: loki-runtime
+  name: release-name-loki-runtime
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
 data:
   runtime-config.yaml: |
     {}
@@ -705,10 +701,10 @@ kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
   name: release-name-loki-clusterrole
 rules:
 - apiGroups: [""] # "" indicates the core API group
@@ -722,10 +718,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: release-name-loki-clusterrolebinding
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
 subjects:
   - kind: ServiceAccount
     name: release-name-loki
@@ -741,10 +737,10 @@ kind: Service
 metadata:
   name: release-name-loki-chunks-cache
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "memcached-chunks-cache"
   annotations:
     {}
@@ -773,10 +769,10 @@ metadata:
   name: "release-name-loki-compactor"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "compactor"
   annotations:
 spec:
@@ -809,10 +805,10 @@ metadata:
   name: "release-name-loki-compactor-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "compactor"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -848,10 +844,10 @@ metadata:
   name: "release-name-loki-distributor"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "distributor"
   annotations:
 spec:
@@ -884,10 +880,10 @@ metadata:
   name: "release-name-loki-distributor-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "distributor"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -922,10 +918,10 @@ metadata:
   name: release-name-loki-gateway-exporter
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: gateway
   annotations:
 spec:
@@ -948,10 +944,10 @@ metadata:
   name: release-name-loki-gateway
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: gateway
     prometheus.io/service-monitor: "false"
   annotations:
@@ -975,10 +971,10 @@ metadata:
   name: "release-name-loki-index-gateway"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "index-gateway"
   annotations:
 spec:
@@ -1011,10 +1007,10 @@ metadata:
   name: "release-name-loki-index-gateway-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "index-gateway"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1050,10 +1046,10 @@ metadata:
   name: "release-name-loki-ingester"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ingester"
   annotations:
 spec:
@@ -1086,10 +1082,10 @@ metadata:
   name: "release-name-loki-ingester-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ingester"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1125,10 +1121,10 @@ metadata:
   name: "release-name-loki-ingester-zone-a-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ingester"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1165,10 +1161,10 @@ metadata:
   name: "release-name-loki-ingester-zone-b-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ingester"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1205,10 +1201,10 @@ metadata:
   name: "release-name-loki-ingester-zone-c-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ingester"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1244,10 +1240,10 @@ metadata:
   name: release-name-loki-canary
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: canary
 spec:
   type: ClusterIP
@@ -1268,10 +1264,10 @@ metadata:
   name: "release-name-loki-querier"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "querier"
   annotations:
 spec:
@@ -1304,10 +1300,10 @@ metadata:
   name: "release-name-loki-querier-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "querier"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1342,10 +1338,10 @@ metadata:
   name: "release-name-loki-query-frontend"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "query-frontend"
   annotations:
 spec:
@@ -1378,10 +1374,10 @@ metadata:
   name: "release-name-loki-query-frontend-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "query-frontend"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1416,10 +1412,10 @@ metadata:
   name: "release-name-loki-query-scheduler"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "query-scheduler"
   annotations:
 spec:
@@ -1452,10 +1448,10 @@ metadata:
   name: "release-name-loki-query-scheduler-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "query-scheduler"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1490,10 +1486,10 @@ kind: Service
 metadata:
   name: release-name-loki-results-cache
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "memcached-results-cache"
   annotations:
     {}
@@ -1522,10 +1518,10 @@ metadata:
   name: "release-name-loki-ruler"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ruler"
   annotations:
 spec:
@@ -1558,10 +1554,10 @@ metadata:
   name: "release-name-loki-ruler-headless"
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "ruler"
     prometheus.io/service-monitor: "false"
     variant: headless
@@ -1597,10 +1593,10 @@ metadata:
   name: release-name-loki-memberlist
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
   annotations:
 spec:
   type: ClusterIP
@@ -1623,10 +1619,10 @@ metadata:
   name: release-name-loki-canary
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: canary
 spec:
   selector:
@@ -1657,14 +1653,14 @@ spec:
           type: RuntimeDefault
       containers:
         - name: canary
-          image: docker.io/grafana/loki-canary:3.7.3
+          image: docker.io/grafana/loki-canary:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -addr=release-name-loki-gateway.loki.svc.cluster.local.:80
             - -labelname=pod
             - -labelvalue=$(POD_NAME)
-            - -user=self-monitoring
             - -tenant-id=self-monitoring
+            - -user=self-monitoring
             - -pass=
             - -push=true
           securityContext:
@@ -1705,10 +1701,10 @@ metadata:
   name: "release-name-loki-distributor"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: distributor
 spec:
   replicas: 0
@@ -1725,13 +1721,11 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "distributor"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: distributor
         app.kubernetes.io/part-of: memberlist
     spec:
@@ -1767,12 +1761,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: distributor
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -1840,10 +1834,10 @@ metadata:
   name: release-name-loki-gateway
   namespace: loki
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: gateway
 spec:
   replicas: 1
@@ -1858,7 +1852,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 883e4af471e66f581637e8c6ee6c425a85565d1a248d2f7ee769171817079ed3
+        checksum/config: 3ff2d0b951ae51f89b33d2e27fe6267a991de405a4442ff0b05766f50bc4f77e
       labels:
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
@@ -1878,7 +1872,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: nginx
-          image: docker.io/nginxinc/nginx-unprivileged:1.31-alpine
+          image: docker.io/nginx/nginx-unprivileged:1.31.10-alpine3.24
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -1906,7 +1900,7 @@ spec:
             - name: docker-entrypoint-d-override
               mountPath: /docker-entrypoint.d
         - name: exporter
-          image: ghcr.io/jkroepke/access-log-exporter:0.4.4
+          image: ghcr.io/jkroepke/access-log-exporter:1.0.4
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 4040
@@ -1979,10 +1973,10 @@ metadata:
   name: "release-name-loki-querier"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: querier
 spec:
   replicas: 0
@@ -2000,13 +1994,11 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "querier"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: querier
         app.kubernetes.io/part-of: memberlist
     spec:
@@ -2051,12 +2043,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: querier
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2124,10 +2116,10 @@ metadata:
   name: "release-name-loki-query-frontend"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: query-frontend
 spec:
   replicas: 0
@@ -2145,15 +2137,12 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "query-frontend"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: query-frontend
-        app.kubernetes.io/part-of: memberlist
     spec:
       serviceAccountName: release-name-loki
       enableServiceLinks: true
@@ -2187,12 +2176,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: query-frontend
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2259,10 +2248,10 @@ metadata:
   name: "release-name-loki-query-scheduler"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: query-scheduler
 spec:
   replicas: 0
@@ -2280,15 +2269,12 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "query-scheduler"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: query-scheduler
-        app.kubernetes.io/part-of: memberlist
     spec:
       serviceAccountName: release-name-loki
       enableServiceLinks: true
@@ -2322,12 +2308,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: query-scheduler
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2393,10 +2379,10 @@ kind: StatefulSet
 metadata:
   name: release-name-loki-chunks-cache
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "memcached-chunks-cache"
     name: "memcached-chunks-cache"
   annotations:
@@ -2405,6 +2391,7 @@ metadata:
 spec:
   podManagementPolicy: Parallel
   replicas: 2
+  revisionHistoryLimit: 10
   selector:
     matchLabels:
       app.kubernetes.io/name: loki
@@ -2444,7 +2431,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: memcached
-          image: memcached:1.6.42-alpine
+          image: docker.io/library/memcached:1.6.45-alpine
           imagePullPolicy: IfNotPresent
           resources:
             limits:
@@ -2488,7 +2475,7 @@ spec:
               port: client
             timeoutSeconds: 5
         - name: exporter
-          image: prom/memcached-exporter:v0.16.0
+          image: docker.io/prom/memcached-exporter:v0.18.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9150
@@ -2533,10 +2520,10 @@ metadata:
   name: "release-name-loki-compactor"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: compactor
 spec:
   replicas: 0
@@ -2554,13 +2541,11 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "compactor"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: compactor
         app.kubernetes.io/part-of: memberlist
     spec:
@@ -2596,12 +2581,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: compactor
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2668,10 +2653,10 @@ metadata:
   name: "release-name-loki-index-gateway"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: index-gateway
 spec:
   replicas: 0
@@ -2687,15 +2672,12 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "index-gateway"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: index-gateway
-        app.kubernetes.io/part-of: memberlist
     spec:
       serviceAccountName: release-name-loki
       enableServiceLinks: true
@@ -2729,12 +2711,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: index-gateway
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2794,19 +2776,18 @@ spec:
               mountPath: /tmp
 
 ---
-# Source: loki/templates/ingester/statefulset-zone.yaml
+# Source: loki/templates/ingester/workload.yaml
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: release-name-loki-ingester-zone-a
-  namespace: loki
+  name: "release-name-loki-ingester-zone-a"
+  namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: ingester
-    app.kubernetes.io/part-of: memberlist
     name: ingester-zone-a
     rollout-group: ingester
   annotations:
@@ -2814,6 +2795,8 @@ metadata:
 spec:
   replicas: 0
   podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
   serviceName: release-name-loki-ingester-zone-a-headless
   revisionHistoryLimit: 10
   selector:
@@ -2823,18 +2806,14 @@ spec:
       app.kubernetes.io/component: ingester
       name: ingester-zone-a
       rollout-group: ingester
-  updateStrategy:
-    type: RollingUpdate
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "ingester"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: ingester
         app.kubernetes.io/part-of: memberlist
         name: ingester-zone-a
@@ -2886,12 +2865,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: ingester
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -2954,19 +2933,18 @@ spec:
               mountPath: /tmp
 
 ---
-# Source: loki/templates/ingester/statefulset-zone.yaml
+# Source: loki/templates/ingester/workload.yaml
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: release-name-loki-ingester-zone-b
-  namespace: loki
+  name: "release-name-loki-ingester-zone-b"
+  namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: ingester
-    app.kubernetes.io/part-of: memberlist
     name: ingester-zone-b
     rollout-group: ingester
   annotations:
@@ -2974,6 +2952,8 @@ metadata:
 spec:
   replicas: 0
   podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
   serviceName: release-name-loki-ingester-zone-b-headless
   revisionHistoryLimit: 10
   selector:
@@ -2983,18 +2963,14 @@ spec:
       app.kubernetes.io/component: ingester
       name: ingester-zone-b
       rollout-group: ingester
-  updateStrategy:
-    type: RollingUpdate
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "ingester"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: ingester
         app.kubernetes.io/part-of: memberlist
         name: ingester-zone-b
@@ -3046,12 +3022,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: ingester
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -3114,19 +3090,18 @@ spec:
               mountPath: /tmp
 
 ---
-# Source: loki/templates/ingester/statefulset-zone.yaml
+# Source: loki/templates/ingester/workload.yaml
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: release-name-loki-ingester-zone-c
-  namespace: loki
+  name: "release-name-loki-ingester-zone-c"
+  namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: ingester
-    app.kubernetes.io/part-of: memberlist
     name: ingester-zone-c
     rollout-group: ingester
   annotations:
@@ -3134,6 +3109,8 @@ metadata:
 spec:
   replicas: 0
   podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
   serviceName: release-name-loki-ingester-zone-c-headless
   revisionHistoryLimit: 10
   selector:
@@ -3143,18 +3120,14 @@ spec:
       app.kubernetes.io/component: ingester
       name: ingester-zone-c
       rollout-group: ingester
-  updateStrategy:
-    type: RollingUpdate
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "ingester"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: ingester
         app.kubernetes.io/part-of: memberlist
         name: ingester-zone-c
@@ -3206,12 +3179,12 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: ingester
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -3280,10 +3253,10 @@ kind: StatefulSet
 metadata:
   name: release-name-loki-results-cache
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: "memcached-results-cache"
     name: "memcached-results-cache"
   annotations:
@@ -3292,6 +3265,7 @@ metadata:
 spec:
   podManagementPolicy: Parallel
   replicas: 2
+  revisionHistoryLimit: 10
   selector:
     matchLabels:
       app.kubernetes.io/name: loki
@@ -3331,7 +3305,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: memcached
-          image: memcached:1.6.42-alpine
+          image: docker.io/library/memcached:1.6.45-alpine
           imagePullPolicy: IfNotPresent
           resources:
             limits:
@@ -3375,7 +3349,7 @@ spec:
               port: client
             timeoutSeconds: 5
         - name: exporter
-          image: prom/memcached-exporter:v0.16.0
+          image: docker.io/prom/memcached-exporter:v0.18.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9150
@@ -3420,10 +3394,10 @@ metadata:
   name: "release-name-loki-ruler"
   namespace: "loki"
   labels:
-    helm.sh/chart: loki-18.3.0
+    helm.sh/chart: loki-21.6.5
     app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "3.7.3"
+    app.kubernetes.io/version: "3.7.11"
     app.kubernetes.io/component: ruler
 spec:
   replicas: 0
@@ -3437,13 +3411,11 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 9e3cc0cc95d7458f065a3ed93ecaba29fcd45c35632eb24df5d3c2b7721e1520
+        checksum/config: 5d3c092dbd7dbc437adae5b20a43fe9cdc0d0d68f687dafb3cb7e06046301740
         kubectl.kubernetes.io/default-container: "ruler"
       labels:
-        helm.sh/chart: loki-18.3.0
         app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
-        app.kubernetes.io/version: "3.7.3"
         app.kubernetes.io/component: ruler
         app.kubernetes.io/part-of: memberlist
     spec:
@@ -3479,18 +3451,19 @@ spec:
                 path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: loki-runtime
+            name: release-name-loki-runtime
         - name: data
           emptyDir: {}
       containers:
         - name: ruler
-          image: docker.io/grafana/loki:3.7.3
+          image: docker.io/grafana/loki:3.7.11
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
             - -config.expand-env=true
             - -memberlist.advertise-addr=$(POD_IP)
             - -target=ruler
+            - -distributor.zone-awareness-enabled=true
           ports:
             - name: http-metrics
               containerPort: 3100
@@ -3542,3 +3515,33 @@ spec:
               mountPath: /var/loki
             - name: temp
               mountPath: /tmp
+---
+# Source: loki/templates/tests/test-canary.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "release-name-loki-helm-test"
+  namespace: loki
+  labels:
+    helm.sh/chart: loki-21.6.5
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.7.11"
+    app.kubernetes.io/component: helm-test
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: loki-helm-test
+      image: docker.io/grafana/loki-helm-test:latest
+      env:
+        - name: CANARY_SERVICE_ADDRESS
+          value: "http://release-name-loki-canary.loki.svc.cluster.local:3500/metrics"
+        - name: CANARY_PROMETHEUS_ADDRESS
+          value: ""
+        - name: CANARY_TEST_TIMEOUT
+          value: "1m"
+      args:
+        - -test.v
+  restartPolicy: Never
+
