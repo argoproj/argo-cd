@@ -1,9 +1,10 @@
 name: E2E shuffle check
 
-# Runs the FULL e2e suite in randomised order, several orderings in parallel, to show
-# that the suite does not depend on the order its tests run in. A test that leans on
-# state left behind by another passes in the usual fixed order and fails here. The same
-# dependency would break any run of only part of the suite, so this is what catches it.
+# Runs the e2e suite in randomised order, several orderings in parallel, to show that the
+# suite does not depend on the order its tests run in. One test that fails on timing is
+# skipped (see the suite step below). A test that leans on state left behind by another
+# passes in the usual fixed order and fails here. The same dependency would break any run
+# of only part of the suite, so this is what catches it.
 #
 # Not part of the normal PR run; it costs ~320 machine-minutes. Add the ci/e2e-shuffle
 # label to a pull request to run it against that PR's code.

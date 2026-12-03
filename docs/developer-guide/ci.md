@@ -57,9 +57,11 @@ You should check for the cause of the failure in the check's detail page as desc
 
 The e2e tests normally run in the same order every time. That can hide a problem: a test may pass only because an earlier test left something behind for it, and then fail as soon as the order changes.
 
-The [`e2e-shuffle.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/e2e-shuffle.yaml) workflow runs the whole e2e suite in a random order, five times at once. Failed tests are not retried, because a retry runs the test on its own and would hide exactly this kind of problem. The summary of each run shows how to repeat a single order on your machine.
+The [`e2e-shuffle.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/e2e-shuffle.yaml) workflow runs the e2e suite in a random order, five times at once. It skips `TestProgressiveSyncRefreshAnnotationOnRevisionChange`, which fails on timing whatever the order is; the normal e2e run still covers it. Failed tests are not retried, because a retry runs the test on its own and would hide exactly this kind of problem. The summary of each run shows how to repeat a single order on your machine.
 
-To start it, add the `ci/e2e-shuffle` label to a pull request. Remove the label and add it again to replace the run that is already going.
+To run it on a pull request, add the `ci/e2e-shuffle` label. Adding labels needs triage access to the repository, so if you don't have it, ask a maintainer to add the label for you. Remove the label and add it again to replace the run that is already going.
+
+To run it on a branch instead, such as master, open the workflow on the Actions tab and use Run workflow. This needs write access to the repository.
 
 The check is not part of the normal PR run, because one run costs about 320 machine-minutes. It does not run on a schedule yet. Running it about once a week on master is recommended, so that a new test that depends on the tests around it is found within a week. It is also worth running on pull requests that add or change many e2e tests.
 
