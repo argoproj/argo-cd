@@ -142,9 +142,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Every status change this reconciliation makes is recorded on statusWriter and written once,
-	// on the way out. Registering the flush before the metrics defer means it runs first, so the
-	// reconcile duration covers the write. Reconcile has many early returns, and the status must
-	// be persisted on all of them, including the error paths.
+	// on the way out. 	
 	statusWriter := &applicationsetWriter{}
 	observedGeneration := applicationSetInfo.Generation
 
@@ -152,9 +150,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if flushErr := statusWriter.Flush(ctx, r.Client, &applicationSetInfo); flushErr != nil {
 			logCtx.Errorf("unable to write application set status: %v", flushErr)
 			if err == nil {
-				// Surface the failure so the request is retried; a reconciliation whose status
-				// never reached the API server has not finished. Clear the result because
-				// controller-runtime ignores RequeueAfter when an error is returned.
+				// Surface the failure so the request is retried
 				err = flushErr
 				result = ctrl.Result{}
 			}
