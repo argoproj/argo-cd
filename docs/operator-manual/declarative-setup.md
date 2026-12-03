@@ -1782,7 +1782,8 @@ The live example of self managed Argo CD config is available at [https://cd.apps
 stored at [argoproj/argoproj-deployments](https://github.com/argoproj/argoproj-deployments/tree/master/argocd).
 
 > [!NOTE]
-> You will need to sign-in using your GitHub account to get access to [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io)
+> Anyone can browse [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io) read-only without logging in.
+> Only Argo project approvers can log in with GitHub.
 
 ### Server-Side Apply Requirement
 
