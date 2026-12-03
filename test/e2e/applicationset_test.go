@@ -1575,7 +1575,7 @@ func githubPullMockHandler(t *testing.T) func(http.ResponseWriter, *http.Request
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.RequestURI {
-		case "/api/v3/repos/applicationset-test-org/argocd-example-apps/pulls?per_page=100":
+		case "/api/v3/repos/applicationset-test-org/argocd-example-apps/pulls?direction=asc&per_page=100":
 			_, err := io.WriteString(w, `[
   {
     "number": 1,
