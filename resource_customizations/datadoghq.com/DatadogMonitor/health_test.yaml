@@ -13,8 +13,12 @@ tests:
     inputPath: testdata/degraded_create_error.yaml
   - healthStatus:
       status: Degraded
-      message: 'The monitor could not be updated in Datadog: error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
+      message: 'The monitor could not be synced to Datadog: error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
     inputPath: testdata/degraded_update_error.yaml
+  - healthStatus:
+      status: Degraded
+      message: "The monitor could not be synced to Datadog: error creating monitor: 400 Bad Request: {\"errors\":[\"The value provided for parameter 'query' is invalid\"]}"
+    inputPath: testdata/degraded_recreate_error.yaml
   - healthStatus:
       status: Progressing
       message: "Waiting for the Datadog Operator to create the monitor"

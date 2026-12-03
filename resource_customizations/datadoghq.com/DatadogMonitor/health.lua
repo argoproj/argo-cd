@@ -2,8 +2,10 @@
 -- https://github.com/DataDog/helm-charts/blob/main/charts/datadog-crds/templates/datadoghq.com_datadogmonitors_v1.yaml
 --
 -- The Datadog Operator sets the Error condition to True whenever a reconcile fails, including
--- transient API errors while it polls the state of a monitor that already exists. Only failures
--- that leave Datadog without the monitor, or with an outdated definition of it, are Degraded.
+-- transient API errors while it reads a monitor that already exists ("error getting monitor").
+-- Every other error means Datadog doesn't have the monitor, or has an outdated definition of it:
+-- creating, validating or updating it failed. This includes recreating a monitor that was deleted
+-- in Datadog, where the operator keeps the old ID and reports the error of the failed create.
 -- The monitor's own alert state (status.monitorState) is not the health of the resource.
 
 local hs = {}
@@ -36,18 +38,18 @@ if orphaned ~= nil and orphaned.status == "True" then
 end
 
 local hasID = obj.status.id ~= nil and obj.status.id ~= 0
-local syncStatus = obj.status.monitorStateSyncStatus
 
 local errorCondition = getCondition(conditions, "Error")
 if errorCondition ~= nil and errorCondition.status == "True" then
+  local message = errorCondition.message or "unknown error"
   if not hasID then
     hs.status = "Degraded"
-    hs.message = "The monitor could not be created in Datadog: " .. (errorCondition.message or "unknown error")
+    hs.message = "The monitor could not be created in Datadog: " .. message
     return hs
   end
-  if syncStatus == "error validating monitor" or syncStatus == "error updating monitor" then
+  if string.find(message, "error getting monitor", 1, true) ~= 1 then
     hs.status = "Degraded"
-    hs.message = "The monitor could not be updated in Datadog: " .. (errorCondition.message or syncStatus)
+    hs.message = "The monitor could not be synced to Datadog: " .. message
     return hs
   end
 end
