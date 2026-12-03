@@ -17,6 +17,7 @@ import (
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
+	jsonpatch "github.com/evanphx/json-patch"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
@@ -7023,4 +7024,25 @@ func TestNewApplicationController_InvalidClusterCacheConfig(t *testing.T) {
 
 	require.ErrorContains(t, err, "invalid cluster cache configuration")
 	assert.Nil(t, ctrl)
+}
+
+func TestOperationStatePatchRemovesRequestedOperation(t *testing.T) {
+	for _, input := range []string{
+		`{"status":{"operationState":{"phase":"Terminating"}},"operation":{"sync":{}}}`,
+		`{"status":{"operationState":{"phase":"Terminating"}}}`,
+	} {
+		patch, err := operationStatePatch(&v1alpha1.OperationState{Phase: synccommon.OperationFailed}, synccommon.OperationTerminating)
+		require.NoError(t, err)
+		decoded, err := jsonpatch.DecodePatch(patch)
+		require.NoError(t, err)
+		result, err := decoded.Apply([]byte(input))
+		require.NoError(t, err)
+
+		var app map[string]any
+		require.NoError(t, json.Unmarshal(result, &app))
+		assert.NotContains(t, app, "operation")
+		phase, _, err := unstructured.NestedString(app, "status", "operationState", "phase")
+		require.NoError(t, err)
+		assert.Equal(t, string(synccommon.OperationFailed), phase)
+	}
 }

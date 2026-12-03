@@ -1833,9 +1833,18 @@ func operationStatePatch(state *appv1.OperationState, expectedPhase synccommon.O
 	patchOps = append(patchOps, map[string]any{"op": "add", "path": "/status/operationState", "value": state})
 	if state.Phase.Completed() {
 		// If operation is completed, clear the operation field to indicate no operation is in progress.
-		patchOps = append(patchOps, map[string]any{"op": "add", "path": "/operation", "value": nil})
+		patchOps = clearRequestedOperation(patchOps)
 	}
 	return json.Marshal(patchOps)
+}
+
+func clearRequestedOperation(patchOps []map[string]any) []map[string]any {
+	// JSON Patch remove requires the field to exist. Add it first so the same
+	// atomic patch also works when another update has already cleared it.
+	return append(patchOps,
+		map[string]any{"op": "add", "path": "/operation", "value": map[string]any{}},
+		map[string]any{"op": "remove", "path": "/operation"},
+	)
 }
 
 func (ctrl *ApplicationController) setOperationState(ctx context.Context, app *appv1.Application, state *appv1.OperationState) {
@@ -1988,7 +1997,7 @@ func (ctrl *ApplicationController) persistOperationStateFallback(app *appv1.Appl
 		// Mirrors the completed-phase handling above: once the operation has reached a
 		// terminal phase, clear the requested operation so the controller doesn't
 		// immediately re-attempt the same sync and hit the same size failure again.
-		fallbackPatchOps = append(fallbackPatchOps, map[string]any{"op": "add", "path": "/operation", "value": nil})
+		fallbackPatchOps = clearRequestedOperation(fallbackPatchOps)
 	}
 
 	fallbackPatchJSON, err := json.Marshal(fallbackPatchOps)
@@ -2023,10 +2032,9 @@ func (ctrl *ApplicationController) persistOperationStateFallback(app *appv1.Appl
 		// minimalStatus would omit `omitempty` fields (syncResult, retryCount, operation) and,
 		// under RFC 7396 merge semantics, leave the stale large values already on the server
 		// untouched - defeating the point of this minimal patch. A JSON Patch replace drops them.
-		minimalPatchOps := []map[string]any{
+		minimalPatchOps := clearRequestedOperation([]map[string]any{
 			{"op": "add", "path": "/status/operationState", "value": minimalStatus},
-			{"op": "add", "path": "/operation", "value": nil},
-		}
+		})
 		minimalPatchJSON, mErr := json.Marshal(minimalPatchOps)
 		if mErr != nil {
 			logCtx.WithError(mErr).Error("Error marshaling minimal fallback patch")
