@@ -104,13 +104,68 @@ func TestParseCodeCommitURL(t *testing.T) {
 	}
 }
 
+// useIRSAEnv sets the environment variables EKS injects for IRSA.
+func useIRSAEnv(t *testing.T) {
+	t.Helper()
+	isolateAWSConfig(t)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/argocd-repo-server")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", tokenFile)
+}
+
+// usePodIdentityEnv sets the environment variables EKS injects for EKS Pod Identity, pointing at agentURL.
+func usePodIdentityEnv(t *testing.T, agentURL string) {
+	t.Helper()
+	isolateAWSConfig(t)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", agentURL)
+	t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokenFile)
+}
+
 func TestNewCodeCommitCreds(t *testing.T) {
-	t.Run("CodeCommit URL", func(t *testing.T) {
-		creds, ok := NewCodeCommitCreds("https://git-codecommit.us-east-2.amazonaws.com/v1/repos/config", NoopCredsStore{})
+	const repoURL = "https://git-codecommit.us-east-2.amazonaws.com/v1/repos/config"
+	want := CodeCommitCreds{host: "git-codecommit.us-east-2.amazonaws.com", path: "/v1/repos/config", region: "us-east-2", store: NoopCredsStore{}}
+
+	t.Run("IRSA", func(t *testing.T) {
+		useIRSAEnv(t)
+		creds, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
 		require.True(t, ok)
-		assert.Equal(t, CodeCommitCreds{host: "git-codecommit.us-east-2.amazonaws.com", path: "/v1/repos/config", region: "us-east-2", store: NoopCredsStore{}}, creds)
+		assert.Equal(t, want, creds)
+	})
+	t.Run("EKS Pod Identity", func(t *testing.T) {
+		usePodIdentityEnv(t, "http://169.254.170.23/v1/credentials")
+		creds, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+		require.True(t, ok)
+		assert.Equal(t, want, creds)
+	})
+	t.Run("no linked role", func(t *testing.T) {
+		isolateAWSConfig(t)
+		_, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+		assert.False(t, ok)
+	})
+	t.Run("static keys are not a linked role", func(t *testing.T) {
+		isolateAWSConfig(t)
+		t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+		_, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+		assert.False(t, ok)
+	})
+	t.Run("incomplete IRSA environment", func(t *testing.T) {
+		isolateAWSConfig(t)
+		t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/argocd-repo-server")
+		_, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+		assert.False(t, ok)
+	})
+	t.Run("incomplete EKS Pod Identity environment", func(t *testing.T) {
+		isolateAWSConfig(t)
+		t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://169.254.170.23/v1/credentials")
+		_, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+		assert.False(t, ok)
 	})
 	t.Run("non-CodeCommit URL", func(t *testing.T) {
+		useIRSAEnv(t)
 		_, ok := NewCodeCommitCreds("https://github.com/argoproj/argo-cd", NoopCredsStore{})
 		assert.False(t, ok)
 	})
@@ -167,6 +222,7 @@ func TestCodeCommitCreds_Environ(t *testing.T) {
 
 // A FIPS URL must be signed for the FIPS host itself, so Git requests stay on the FIPS endpoint.
 func TestCodeCommitCreds_FIPSHostIsSigned(t *testing.T) {
+	useIRSAEnv(t)
 	useCodeCommitTestProvider(t, "us-west-2", staticProvider(codeCommitTestCreds))
 	store := &recordingCredsStore{}
 
@@ -244,8 +300,7 @@ func podIdentityAgent(t *testing.T) *httptest.Server {
 func TestCodeCommitCredentialsProvider_PodIdentity(t *testing.T) {
 	const region = "test-pod-identity-1"
 	t.Cleanup(func() { codeCommitProviders.Delete(region) })
-	isolateAWSConfig(t)
-	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", podIdentityAgent(t).URL)
+	usePodIdentityEnv(t, podIdentityAgent(t).URL)
 
 	p1, err := codeCommitCredentialsProvider(t.Context(), region)
 	require.NoError(t, err)
@@ -261,11 +316,7 @@ func TestCodeCommitCredentialsProvider_PodIdentity(t *testing.T) {
 func TestCodeCommitCredentialsProvider_IRSA(t *testing.T) {
 	const region = "test-irsa-1"
 	t.Cleanup(func() { codeCommitProviders.Delete(region) })
-	isolateAWSConfig(t)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
-	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/argocd-repo-server")
-	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", tokenFile)
+	useIRSAEnv(t)
 
 	// Retrieve is not called: it would contact AWS STS.
 	_, err := codeCommitCredentialsProvider(t.Context(), region)

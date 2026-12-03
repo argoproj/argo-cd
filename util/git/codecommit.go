@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,6 +24,16 @@ import (
 
 // codeCommitHostRegexp matches the HTTPS Git endpoints of AWS CodeCommit. The first capture group is the region.
 var codeCommitHostRegexp = regexp.MustCompile(`^git-codecommit(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.(?:com|com\.cn|eu)$`)
+
+// Environment variables that EKS injects into a Pod whose service account is linked to an IAM role.
+const (
+	// IRSA, set by the EKS Pod Identity webhook.
+	envAWSRoleARN              = "AWS_ROLE_ARN"
+	envAWSWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE"
+	// EKS Pod Identity, set by the EKS Pod Identity webhook for the Pod Identity agent.
+	envAWSContainerCredentialsFullURI     = "AWS_CONTAINER_CREDENTIALS_FULL_URI"
+	envAWSContainerAuthorizationTokenFile = "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+)
 
 // codeCommitRetrieveTimeout bounds how long fetching AWS credentials may take for a single Git operation.
 const codeCommitRetrieveTimeout = 30 * time.Second
@@ -50,13 +61,28 @@ type CodeCommitCreds struct {
 }
 
 // NewCodeCommitCreds returns CodeCommit IAM credentials for repoURL. The second return value is false
-// when repoURL is not an HTTPS AWS CodeCommit URL, in which case the credentials must not be used.
+// when the Pod has no IRSA or EKS Pod Identity role, or repoURL is not an HTTPS AWS CodeCommit URL, in
+// which case the credentials must not be used.
+//
+// The preconditions are checked before anything else, cheapest first, so that Pods without a linked
+// role never parse the URL, load AWS configuration or sign anything.
 func NewCodeCommitCreds(repoURL string, store CredsStore) (CodeCommitCreds, bool) {
+	if !hasPodIdentityEnv() {
+		return CodeCommitCreds{}, false
+	}
 	host, path, region, ok := parseCodeCommitURL(repoURL)
 	if !ok {
 		return CodeCommitCreds{}, false
 	}
 	return CodeCommitCreds{host: host, path: path, region: region, store: store}, true
+}
+
+// hasPodIdentityEnv returns whether EKS linked an IAM role to this Pod's service account, through IRSA
+// or EKS Pod Identity. It only reads environment variables.
+func hasPodIdentityEnv() bool {
+	irsa := os.Getenv(envAWSRoleARN) != "" && os.Getenv(envAWSWebIdentityTokenFile) != ""
+	podIdentity := os.Getenv(envAWSContainerCredentialsFullURI) != "" && os.Getenv(envAWSContainerAuthorizationTokenFile) != ""
+	return irsa || podIdentity
 }
 
 // parseCodeCommitURL returns the host, repository path and region of an HTTPS AWS CodeCommit URL.
@@ -138,10 +164,10 @@ func codeCommitCredentialsProvider(ctx context.Context, region string) (aws.Cred
 }
 
 // isPodIdentityProvider returns whether provider gets its credentials from IRSA (web identity) or
-// EKS Pod Identity (container credentials endpoint). Other sources of the AWS default chain, such as
-// the EC2 node role from the instance metadata service, static keys or shared config files, are not
-// used: they were not set up for this Pod and must not become a Git credential without the admin
-// associating a role with the service account.
+// EKS Pod Identity (container credentials endpoint). hasPodIdentityEnv has already been checked, but
+// the AWS default chain gives precedence to other sources, such as static keys in the environment, so
+// the resolved provider is checked too: only the role linked to the service account may become a Git
+// credential.
 func isPodIdentityProvider(provider aws.CredentialsProvider) bool {
 	if provider == nil {
 		return false
