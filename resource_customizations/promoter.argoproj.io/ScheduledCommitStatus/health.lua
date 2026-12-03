@@ -79,18 +79,21 @@ for _, env in ipairs(envs) do
     end
 end
 
-if #failureBranches > 0 then
-    hs.status = "Degraded"
-    hs.message = "Scheduled commit gate failed for branch(es): " .. table.concat(failureBranches, ", ")
-    return hs
-end
-
-if #pendingBranches > 0 then
-    hs.status = "Progressing"
-    hs.message = "Scheduled commit gate pending for branch(es): " .. table.concat(pendingBranches, ", ")
-    return hs
-end
-
+-- Environment gate state (pending, failure) is reported in the message only. The resource itself is healthy as long as
+-- it is being reconciled correctly (Ready condition is not False/Unknown); the gate's outcome is surfaced by the
+-- PromotionStrategy and CommitStatus resources.
 hs.status = "Healthy"
-hs.message = "Scheduled commit gate satisfied for " .. tostring(successCount) .. " environment(s)"
+if #failureBranches == 0 and #pendingBranches == 0 then
+    hs.message = "Scheduled commit gate satisfied for " .. tostring(successCount) .. " environment(s)"
+    return hs
+end
+
+local details = {}
+if #failureBranches > 0 then
+    table.insert(details, "failed for branch(es): " .. table.concat(failureBranches, ", "))
+end
+if #pendingBranches > 0 then
+    table.insert(details, "pending for branch(es): " .. table.concat(pendingBranches, ", "))
+end
+hs.message = "Scheduled commit gate reconciled; " .. table.concat(details, "; ")
 return hs

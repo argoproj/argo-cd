@@ -24,16 +24,16 @@ tests:
     message: Dependents gate reconciled
   inputPath: testdata/empty-environments.yaml
 - healthStatus:
-    status: Progressing
-    message: "Dependents gate pending for branch(es): environment/prod"
+    status: Healthy
+    message: "Dependents gate reconciled; pending for branch(es): environment/prod"
   inputPath: testdata/environment-pending.yaml
 - healthStatus:
-    status: Progressing
-    message: "Dependents gate waiting on upstreams for branch(es): environment/prod"
+    status: Healthy
+    message: "Dependents gate reconciled; waiting on upstreams for branch(es): environment/prod"
   inputPath: testdata/upstream-waiting.yaml
 - healthStatus:
-    status: Degraded
-    message: "Dependents gate failed for branch(es): environment/prod"
+    status: Healthy
+    message: "Dependents gate reconciled; failed for branch(es): environment/prod"
   inputPath: testdata/environment-failure.yaml
 - healthStatus:
     status: Healthy

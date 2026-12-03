@@ -96,24 +96,24 @@ for _, env in ipairs(envs) do
     end
 end
 
-if #failureBranches > 0 then
-    hs.status = "Degraded"
-    hs.message = "Dependents gate failed for branch(es): " .. table.concat(failureBranches, ", ")
-    return hs
-end
-
-if #pendingBranches > 0 then
-    hs.status = "Progressing"
-    hs.message = "Dependents gate pending for branch(es): " .. table.concat(pendingBranches, ", ")
-    return hs
-end
-
-if #waitingBranches > 0 then
-    hs.status = "Progressing"
-    hs.message = "Dependents gate waiting on upstreams for branch(es): " .. table.concat(waitingBranches, ", ")
-    return hs
-end
-
+-- Environment gate state (pending, waiting, failure) is reported in the message only. The resource itself is healthy as
+-- long as it is being reconciled correctly (Ready condition is not False/Unknown); the gate's outcome is surfaced by
+-- the PromotionStrategy and CommitStatus resources.
 hs.status = "Healthy"
-hs.message = "Dependents gate satisfied for " .. tostring(successCount) .. " environment(s)"
+if #failureBranches == 0 and #pendingBranches == 0 and #waitingBranches == 0 then
+    hs.message = "Dependents gate satisfied for " .. tostring(successCount) .. " environment(s)"
+    return hs
+end
+
+local details = {}
+if #failureBranches > 0 then
+    table.insert(details, "failed for branch(es): " .. table.concat(failureBranches, ", "))
+end
+if #pendingBranches > 0 then
+    table.insert(details, "pending for branch(es): " .. table.concat(pendingBranches, ", "))
+end
+if #waitingBranches > 0 then
+    table.insert(details, "waiting on upstreams for branch(es): " .. table.concat(waitingBranches, ", "))
+end
+hs.message = "Dependents gate reconciled; " .. table.concat(details, "; ")
 return hs

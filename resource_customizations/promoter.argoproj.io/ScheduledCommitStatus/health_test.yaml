@@ -24,12 +24,12 @@ tests:
     message: Scheduled commit gate reconciled
   inputPath: testdata/empty-environments.yaml
 - healthStatus:
-    status: Progressing
-    message: "Scheduled commit gate pending for branch(es): environment/staging"
+    status: Healthy
+    message: "Scheduled commit gate reconciled; pending for branch(es): environment/staging"
   inputPath: testdata/environment-pending.yaml
 - healthStatus:
-    status: Degraded
-    message: "Scheduled commit gate failed for branch(es): environment/production"
+    status: Healthy
+    message: "Scheduled commit gate reconciled; failed for branch(es): environment/production"
   inputPath: testdata/environment-failure.yaml
 - healthStatus:
     status: Healthy
