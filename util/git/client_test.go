@@ -1424,9 +1424,9 @@ func TestRunLsRemoteIgnoresDiscoveredRepositoryConfig(t *testing.T) {
 	nativeClient := client.(*nativeGitClient)
 	refs, err := nativeClient.runLsRemote("ls-remote", "--heads", "--tags", sourceURL)
 	require.NoError(t, err)
-	resolvedSHA, err := nativeClient.resolveRevisionWithoutTruncatedSHAFallback("main", refs)
+	resolved, err := nativeClient.resolveRevisionWithOptions("main", refs, false)
 	require.NoError(t, err)
-	assert.Equal(t, sourceSHA, resolvedSHA)
+	assert.Equal(t, sourceSHA, resolved.SHA)
 }
 
 func TestOptimizedLsRemoteCachesHeadWithBranchesAndTags(t *testing.T) {
@@ -1793,29 +1793,35 @@ func TestOptimizedLsRemoteAnnotatedTagMatchesDefault(t *testing.T) {
 	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "config", "tag.gpgSign", "false"))
 	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "checkout", "-b", "main"))
 	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "commit", "-m", "main", "--allow-empty"))
-	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "tag", "-a", "annotated", "-m", "annotated"))
+	const tag = "team/v0.1.902-dev"
+	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "tag", "-a", tag, "-m", "annotated"))
 
-	tagObjectSHABytes, err := outputCmd(ctx, sourceRepoPath, "git", "rev-parse", "annotated")
+	tagObjectSHABytes, err := outputCmd(ctx, sourceRepoPath, "git", "rev-parse", "refs/tags/"+tag)
 	require.NoError(t, err)
-	commitSHABytes, err := outputCmd(ctx, sourceRepoPath, "git", "rev-parse", "annotated^{}")
+	commitSHABytes, err := outputCmd(ctx, sourceRepoPath, "git", "rev-parse", "refs/tags/"+tag+"^{}")
 	require.NoError(t, err)
 	tagObjectSHA := strings.TrimSpace(string(tagObjectSHABytes))
 	commitSHA := strings.TrimSpace(string(commitSHABytes))
 	require.NotEqual(t, tagObjectSHA, commitSHA)
 
 	repoURL := "file://" + sourceRepoPath
-	defaultClient, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "default"), NopCreds{}, true, false, "", "")
+	defaultClient, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "default"), NopCreds{}, true, false, "", "", WithTagPrefix("team/"))
 	require.NoError(t, err)
-	optimizedClient, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "optimized"), NopCreds{}, true, false, "", "", WithOptimizedLsRemote(true))
-	require.NoError(t, err)
-
-	defaultSHA, err := defaultClient.LsRemote("annotated")
-	require.NoError(t, err)
-	optimizedSHA, err := optimizedClient.LsRemote("annotated")
+	optimizedClient, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "optimized"), NopCreds{}, true, false, "", "",
+		WithOptimizedLsRemote(true), WithTagPrefix("team/"))
 	require.NoError(t, err)
 
-	assert.Equal(t, commitSHA, defaultSHA)
-	assert.Equal(t, defaultSHA, optimizedSHA)
+	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "checkout", "-b", tag))
+	require.NoError(t, runCmd(ctx, sourceRepoPath, "git", "commit", "-m", "branch tip", "--allow-empty"))
+	for _, client := range []Client{defaultClient, optimizedClient} {
+		pinned, err := client.LsRemoteWithTag("refs/tags/" + tag)
+		require.NoError(t, err)
+		assert.Equal(t, ResolvedRevision{SHA: commitSHA}, pinned)
+
+		selected, err := client.LsRemoteWithTag(">=0.1.0-0 <0.2.0")
+		require.NoError(t, err)
+		assert.Equal(t, ResolvedRevision{SHA: commitSHA, Tag: tag}, selected)
+	}
 }
 
 func TestOptimizedLsRemoteAnnotatedTagHeadMatchesDefault(t *testing.T) {
@@ -1872,7 +1878,7 @@ func TestOptimizedLsRemoteIgnoresUnusableClientRoot(t *testing.T) {
 	sha, handled, err := client.(*nativeGitClient).lsRemoteOptimized(strings.TrimSpace(string(branchBytes)))
 	require.NoError(t, err)
 	assert.True(t, handled)
-	assert.Equal(t, strings.TrimSpace(string(expectedSHABytes)), sha)
+	assert.Equal(t, strings.TrimSpace(string(expectedSHABytes)), sha.SHA)
 }
 
 func TestOptimizedLsRemoteCoveredFullRefMissDoesNotFallback(t *testing.T) {
@@ -3437,6 +3443,28 @@ func Test_nativeGitClient_HasFileChanged(t *testing.T) {
 	changed, err = client.HasFileChanged(t.Context(), filePath)
 	require.NoError(t, err)
 	require.True(t, changed, "expected modified file to be reported as changed")
+}
+
+func Test_LsSignatures_AnnotatedTagFullRef(t *testing.T) {
+	ctx := t.Context()
+	client, err := NewClientExt("file://"+t.TempDir(), t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	_, err = client.SetAuthor(ctx, "Tagging user", "tagger@argo.io")
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "commit", "--allow-empty", "-m", "initial"))
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "tag", "-a", "v1.0.0", "-m", "release"))
+
+	for _, revision := range []string{"v1.0.0", "refs/tags/v1.0.0"} {
+		t.Run(revision, func(t *testing.T) {
+			signatures, _, err := client.LsSignatures(ctx, revision, false)
+			require.NoError(t, err)
+			require.Len(t, signatures, 1)
+			assert.Equal(t, revision, signatures[0].Revision)
+			assert.Equal(t, GPGVerificationResultUnsigned, signatures[0].VerificationResult)
+			assert.Equal(t, `Tagging user "<tagger@argo.io>"`, signatures[0].AuthorIdentity)
+		})
+	}
 }
 
 func Test_LsSignatures_Error(t *testing.T) {

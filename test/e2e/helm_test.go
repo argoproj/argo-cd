@@ -11,7 +11,9 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
@@ -19,6 +21,60 @@ import (
 	projectFixture "github.com/argoproj/argo-cd/v3/test/e2e/fixture/project"
 	"github.com/argoproj/argo-cd/v3/util/errors"
 )
+
+func TestHelmGitTagAutoSyncAtSameCommit(t *testing.T) {
+	const constraint = ">=0.1.0-0 <0.2.0"
+	const firstTag = "v0.1.902-dev"
+	const nextTag = "v0.1.903-dev"
+	ctx := Given(t).Path("helm-git-tag")
+
+	var sha string
+	assertDeployment := func(tag string) {
+		t.Helper()
+		deploy, err := fixture.KubeClientset.AppsV1().Deployments(ctx.DeploymentNamespace()).
+			Get(t.Context(), "helm-git-tag", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Len(t, deploy.Spec.Template.Spec.Containers, 1)
+		assert.Equal(t, "example.invalid/app:"+tag, deploy.Spec.Template.Spec.Containers[0].Image)
+		assert.Equal(t, sha, deploy.Annotations["revision"])
+		assert.Equal(t, constraint, deploy.Annotations["target-revision"])
+	}
+	ctx.When().
+		AddTag(firstTag).
+		CreateFromFile(func(app *Application) {
+			app.Annotations = map[string]string{AnnotationKeyManifestGeneratePaths: "."}
+			app.Spec.Source.TargetRevision = constraint
+			app.Spec.Source.Helm = &ApplicationSourceHelm{Parameters: []HelmParameter{
+				{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true},
+				{Name: "revision", Value: "$ARGOCD_APP_REVISION", ForceString: true},
+				{Name: "targetRevision", Value: "$ARGOCD_APP_SOURCE_TARGET_REVISION", ForceString: true},
+			}}
+			app.Spec.SyncPolicy = &SyncPolicy{Automated: &SyncPolicyAutomated{SelfHeal: new(false)}}
+		}).
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(App(func(app *Application) bool { return len(app.Status.History) == 1 })).
+		And(func(app *Application) {
+			revision, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "rev-parse", firstTag+"^{commit}")
+			require.NoError(t, err)
+			sha = strings.TrimSpace(revision)
+			assert.Equal(t, sha, app.Status.Sync.Revision)
+			assert.Equal(t, []string{firstTag}, app.Status.History[0].ResolvedGitTags)
+			assertDeployment(firstTag)
+		}).
+		When().
+		AddAnnotatedTag(nextTag, nextTag).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(App(func(app *Application) bool { return len(app.Status.History) == 2 })).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			assert.Equal(t, sha, app.Status.Sync.Revision)
+			assert.Equal(t, sha, app.Status.History[1].Revision)
+			assert.Equal(t, []string{nextTag}, app.Status.History[1].ResolvedGitTags)
+			assertDeployment(nextTag)
+		})
+}
 
 func TestHelmHooksAreCreated(t *testing.T) {
 	ctx := Given(t)

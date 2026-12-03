@@ -32,6 +32,11 @@ func IsCommitSHA(sha string) bool {
 	return commitSHARegex.MatchString(sha)
 }
 
+func TagRef(tag string) (string, error) {
+	ref := plumbing.NewTagReferenceName(tag)
+	return ref.String(), ref.Validate()
+}
+
 var truncatedCommitSHARegex = regexp.MustCompile("^[0-9A-Fa-f]{7,}$")
 
 // IsTruncatedCommitSHA returns whether or not a string is a truncated  SHA-1
