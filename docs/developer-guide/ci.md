@@ -53,6 +53,16 @@ Your code failed to lint correctly, or modifications were performed by the `gola
 
 You should check for the cause of the failure in the check's detail page as described above. This will give you the name of the test that has failed, and details about why. If your test is passing locally (using the virtualized toolchain), chances are that the test might be flaky and will pass the next time it is run. Please retrigger the CI pipeline as described above and see if the test step now passes.
 
+## E2E shuffle check
+
+The e2e tests normally run in the same order every time. That can hide a problem: a test may pass only because an earlier test left something behind for it, and then fail as soon as the order changes.
+
+The [`e2e-shuffle.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/e2e-shuffle.yaml) workflow runs the whole e2e suite in a random order, five times at once. Failed tests are not retried, because a retry runs the test on its own and would hide exactly this kind of problem. The summary of each run shows how to repeat a single order on your machine.
+
+To start it, add the `ci/e2e-shuffle` label to a pull request. Adding the label again replaces the run that is already going.
+
+The check is not part of the normal PR run, because one run costs about 350 machine-minutes. It does not run on a schedule yet. Running it about once a week on master is recommended, so that a new test that depends on the tests around it is found within a week. It is also worth running on pull requests that add or change many e2e tests.
+
 ## Updating The Builder Image
 
 Login to Docker Hub:
