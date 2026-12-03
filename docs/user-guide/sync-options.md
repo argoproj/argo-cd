@@ -424,12 +424,14 @@ spec:
 
 When client-side apply migration is enabled:
 
-1. Argo CD will use the specified field manager (or default if not specified) to perform migration
+1. Argo CD will use the specified field managers (a single name or a comma-separated list), or the default if none is specified, to perform migration
 2. During a server-side apply sync operation, it will:
-   - Check if the specified field manager exists in the resource's `managedFields` with `operation: Update` (indicating client-side apply)
-   - Patch the `managedFields`, transferring field ownership from the client-side apply manager to Argo CD's server-side apply manager (`argocd-controller`)
-   - Remove the client-side apply manager entry from `managedFields`
+   - Check if any of the specified field managers exists in the resource's `managedFields` with `operation: Update` (indicating client-side apply)
+   - Patch the `managedFields`, transferring field ownership from each of the listed client-side apply managers to Argo CD's server-side apply manager (`argocd-controller`)
+   - Remove the entry of each listed client-side apply manager from `managedFields`
    - Perform the server-side apply with the migrated field ownership
+
+Note: an entry is merged into the `argocd-controller` entry only when both have the same `apiVersion`. If the listed managers have `Update` entries on different API versions, only the matching entries are merged, and the others are removed without transferring their fields. This is tracked in [#30088](https://github.com/argoproj/argo-cd/issues/30088).
 
 This feature is based on Kubernetes' [client-side to server-side apply migration](https://kubernetes.io/docs/reference/using-api/server-side-apply/#migration-between-client-side-and-server-side-apply).
 

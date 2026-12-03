@@ -53,9 +53,10 @@ controller will remove this annotation at the end of reconciliation.
 - **Target resource(s):** Application
 - **Possible values:** a field manager name, or a comma-separated list of names (default `kubectl-client-side-apply`)
 
-Specifies a custom field manager to use for client-side apply migration during a server-side apply
-sync. Useful when another operator owns fields that Argo CD should take over. Must be set on the
-Application; it has no effect on the resources the Application manages. See
+Specifies a custom field manager, or each of the managers in a comma-separated list, to use for
+client-side apply migration during a server-side apply sync. Useful when another operator owns fields
+that Argo CD should take over. Must be set on the Application; it has no effect on the resources the
+Application manages. See
 [client-side apply migration docs](sync-options.md#client-side-apply-migration).
 
 ### `argocd.argoproj.io/compare-options` { #compare-options }
