@@ -460,7 +460,7 @@ describe('ApplicationStatusPanel rolled back revision', () => {
         expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
     });
 
-    it('stays silent while an operation runs and the controller has no pause condition', () => {
+    it('stays silent when the controller reports no pause, as it does during an operation', () => {
         const app = withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp', conditions: []});
         const {container} = render(<ApplicationStatusPanel application={app} />);
         expect(pauseLine(container)).toBeNull();
