@@ -2,7 +2,7 @@ import * as React from 'react';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import * as models from '../../../shared/models';
 import {COLORS} from '../../../shared/components/colors';
-import {AuthSettingsCtx, Context} from '../../../shared/context';
+import {Context} from '../../../shared/context';
 import {services} from '../../../shared/services';
 import {ApplicationStatusPanel} from './application-status-panel';
 import {ApplicationSetStatusPanel} from './appset-status-panel';
@@ -368,11 +368,13 @@ describe('ApplicationStatusPanel', () => {
     });
 });
 
-const withRolledBack = (status: Partial<models.ApplicationStatus>, automated: Record<string, unknown> = {}) =>
+const pausedCondition = {type: 'AutoSyncPausedWarning', message: 'Skipping auto-sync: revision was rolled back', lastTransitionTime: '2026-01-01T00:00:00Z'};
+
+const withRolledBack = (status: Partial<models.ApplicationStatus>) =>
     ({
         ...application,
-        spec: {...application.spec, syncPolicy: {automated: {prune: false, selfHeal: false, enabled: true, rollbackAware: true, ...automated}}},
-        status: {...application.status, ...status}
+        spec: {...application.spec, syncPolicy: {automated: {prune: false, selfHeal: false, enabled: true, rollbackAware: true}}},
+        status: {...application.status, conditions: [pausedCondition], ...status}
     }) as unknown as models.Application;
 
 const rolledBackSha = '9639592aa0f1e2d3c4b5a6978899aabbccddeeff';
@@ -433,36 +435,14 @@ describe('ApplicationStatusPanel rolled back revision', () => {
         expect(pauseLine(container)).toBeNull();
     });
 
-    it('stays silent when rollback-aware automated sync does not apply', () => {
-        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]}, {rollbackAware: undefined})} />);
+    it('stays silent when the record outlives the pause and the controller reports none', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], sync: {status: 'Synced', revision: 'abc123def456'}, conditions: []} as Partial<models.ApplicationStatus>);
+        const {container} = render(<ApplicationStatusPanel application={app} />);
         expect(pauseLine(container)).toBeNull();
     });
 
-    it('speaks up when the instance-wide default enables the feature', () => {
-        const {container} = render(
-            <AuthSettingsCtx.Provider value={{rollbackAwareAutoSyncEnabled: true} as models.AuthSettings}>
-                <ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]}, {rollbackAware: undefined})} />
-            </AuthSettingsCtx.Provider>
-        );
-        expect(pauseLine(container)).toContain('Auto sync skips rolled back revision');
-    });
-
-    it('lets an explicit opt-out beat the instance-wide default', () => {
-        const {container} = render(
-            <AuthSettingsCtx.Provider value={{rollbackAwareAutoSyncEnabled: true} as models.AuthSettings}>
-                <ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]}, {rollbackAware: false})} />
-            </AuthSettingsCtx.Provider>
-        );
-        expect(pauseLine(container)).toBeNull();
-    });
-
-    it('stays silent while automated sync itself is turned off', () => {
-        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]}, {enabled: false})} />);
-        expect(pauseLine(container)).toBeNull();
-    });
-
-    it('stays silent once the application is Synced again', () => {
-        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], sync: {status: 'Synced', revision: 'abc123def456'}} as Partial<models.ApplicationStatus>);
+    it('ignores other conditions', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], conditions: application.status.conditions});
         const {container} = render(<ApplicationStatusPanel application={app} />);
         expect(pauseLine(container)).toBeNull();
     });
@@ -480,21 +460,13 @@ describe('ApplicationStatusPanel rolled back revision', () => {
         expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
     });
 
-    it('shows no trailer once automated sync is no longer paused', () => {
-        const app = withRolledBack({
-            rolledBackRevisions: [rolledBackSha],
-            autoSyncResumeCode: 'k3v9x2m7q4t8w1zp',
-            sync: {status: 'Synced', revision: 'abc123def456'}
-        } as Partial<models.ApplicationStatus>);
+    it('stays silent while an operation runs and the controller has no pause condition', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp', conditions: []});
         const {container} = render(<ApplicationStatusPanel application={app} />);
+        expect(pauseLine(container)).toBeNull();
         expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
     });
 
-    it('speaks up when the desired revision cannot be established', () => {
-        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], sync: {status: 'Unknown', revision: ''}} as Partial<models.ApplicationStatus>);
-        const {container} = render(<ApplicationStatusPanel application={app} />);
-        expect(pauseLine(container)).toContain('Auto sync skips rolled back revision');
-    });
 });
 
 describe('ApplicationSetStatusPanel', () => {

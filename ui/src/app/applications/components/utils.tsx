@@ -936,20 +936,17 @@ export function isRollbackAwareAutoSync(app: appModels.Application, rollbackAwar
 /** The key of the commit trailer that carries the resume code of a rollback. */
 export const AUTO_SYNC_RESUME_TRAILER_KEY = 'Argocd-Resume';
 
+/** The condition the controller sets while automated sync skips a rolled back revision. */
+export const AUTO_SYNC_PAUSED_WARNING_CONDITION = 'AutoSyncPausedWarning';
+
 /**
- * Whether automated sync is currently paused because the application was rolled back. This mirrors the
- * controller: a recorded revision only pauses automated sync while the feature applies, and only while the
- * desired revision is still the recorded one (OutOfSync) or cannot be established at all (Unknown). The record
- * itself outlives the pause — it is kept when the feature is off, when automated sync is off, and once the
- * application is Synced — so it is not on its own evidence that anything is being skipped.
+ * Whether automated sync is currently paused because the application was rolled back. The controller decides
+ * this and reports it with the AutoSyncPausedWarning condition, which the CLI reads too. The record of the
+ * rolled back revision outlives the pause, so it is not on its own evidence that anything is being skipped.
  */
-export function isAutoSyncPausedByRollback(app: appModels.Application, rollbackAwareDefault?: boolean): boolean {
+export function isAutoSyncPausedByRollback(app: appModels.Application): boolean {
     const hasRecord = !!app.status.rolledBackRevisions?.length || !!app.status.rolledBackRevision;
-    if (!hasRecord || !isAutomatedSyncEnabled(app) || !isRollbackAwareAutoSync(app, rollbackAwareDefault)) {
-        return false;
-    }
-    const status = app.status.sync?.status;
-    return status === appModels.SyncStatuses.OutOfSync || status === appModels.SyncStatuses.Unknown;
+    return hasRecord && !!app.status.conditions?.some(condition => condition.type === AUTO_SYNC_PAUSED_WARNING_CONDITION);
 }
 
 export function syncStatusMessage(app: appModels.Application) {
