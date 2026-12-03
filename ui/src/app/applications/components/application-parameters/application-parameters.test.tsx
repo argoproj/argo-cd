@@ -6,21 +6,21 @@ import {services} from '../../../shared/services';
 import {Context} from '../../../shared/context';
 import {ApplicationParameters} from './application-parameters';
 
-jest.mock('../../../shared/services', () => ({
-    services: {
-        repos: {
-            appDetails: jest.fn()
-        },
-        authService: {
-            plugins: jest.fn().mockResolvedValue([]),
-            settings: jest.fn().mockResolvedValue({kustomizeVersions: []})
-        },
-        viewPreferences: {
-            getPreferences: jest.fn().mockResolvedValue({pageSizes: {'5': 10}, sortOptions: {}}),
-            updatePreferences: jest.fn()
+jest.mock('../../../shared/services', () => {
+    const {ViewPreferencesService} = jest.requireActual('../../../shared/services/view-preferences-service');
+    return {
+        services: {
+            repos: {appDetails: jest.fn()},
+            authService: {
+                plugins: jest.fn().mockResolvedValue([]),
+                settings: jest.fn().mockResolvedValue({kustomizeVersions: []})
+            },
+            viewPreferences: new ViewPreferencesService()
         }
-    }
-}));
+    };
+});
+
+beforeAll(() => services.viewPreferences.init());
 
 jest.mock('lodash-es', () => ({
     cloneDeep: (value: unknown) => JSON.parse(JSON.stringify(value))
