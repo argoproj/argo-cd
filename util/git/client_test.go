@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1407,6 +1408,74 @@ exit 1
 
 	for _, entry := range hook.AllEntries() {
 		assert.NotContains(t, entry.Message, "user:secret")
+	}
+}
+
+func TestWipeAndCloneWithGitLFS(t *testing.T) {
+	tests := []struct {
+		name         string
+		isLFSEnabled bool
+	}{
+		{name: "does not fetch large files when lfs is disabled", isLFSEnabled: false},
+		{name: "fetches large files when lfs is enabled", isLFSEnabled: true},
+	}
+
+	const repoURL = "https://github.com/argoproj-labs/argocd-testrepo-lfs" // contains 3 LFS files and a README.md
+	const LFSFilesCountInRepo = 3
+
+	countUndownloadedLFSFiles := func(t *testing.T, ctx context.Context, root string) int {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", "lfs", "ls-files", "--json")
+		cmd.Dir = root
+		out, err := cmd.Output()
+		require.NoError(t, err, "git lfs ls-files --json: %s", out)
+
+		var listing struct {
+			Files []struct {
+				Downloaded bool `json:"downloaded"`
+			} `json:"files"`
+		}
+		require.NoError(t, json.Unmarshal(out, &listing), "git lfs ls-files --json: %s", out)
+
+		undownloaded := 0
+		for _, f := range listing.Files {
+			if !f.Downloaded {
+				undownloaded++
+			}
+		}
+		return undownloaded
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setupGitEnv(t)
+			ctx := t.Context()
+
+			root := t.TempDir()
+			client, err := NewClientExt(repoURL, root, NopCreds{}, true, test.isLFSEnabled, "", "")
+			require.NoError(t, err)
+			nativeClient := client.(*nativeGitClient)
+
+			// Mimic repo-server cache before EnsureNotShallow wipe: init + shallow fetch.
+			require.NoError(t, nativeClient.Init())
+			require.NoError(t, nativeClient.Fetch(ctx, "", 1))
+			canary := filepath.Join(root, "canary")
+			require.NoError(t, os.WriteFile(canary, []byte("wipe-me"), 0o644))
+
+			require.NoError(t, nativeClient.wipeAndClone(ctx))
+			assert.NoFileExists(t, canary)
+
+			largeFiles, err := nativeClient.lsLargeFiles(ctx)
+			require.NoError(t, err)
+			require.Len(t, largeFiles, LFSFilesCountInRepo)
+
+			pending := countUndownloadedLFSFiles(t, ctx, root)
+			if test.isLFSEnabled {
+				assert.Zero(t, pending, "LFS objects should already be present locally after wipeAndClone when LFS is enabled on the client")
+			} else {
+				assert.Equal(t, LFSFilesCountInRepo, pending, "LFS objects should still need fetching when LFS is disabled on the client")
+			}
+		})
 	}
 }
 
