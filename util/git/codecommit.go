@@ -15,9 +15,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 
-	"github.com/argoproj/argo-cd/v3/common"
-	"github.com/argoproj/argo-cd/v3/util/env"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 )
 
@@ -38,10 +38,10 @@ var (
 
 var _ Creds = CodeCommitCreds{}
 
-// CodeCommitCreds authenticates to AWS CodeCommit over HTTPS with the AWS identity of the running
-// process (IRSA, EKS Pod Identity, instance profile, ...). For every Git operation it derives a
-// short-lived Git password from a SigV4 signature, the same scheme used by git-remote-codecommit
-// and the AWS CLI credential helper, so no static credential is ever stored.
+// CodeCommitCreds authenticates to AWS CodeCommit over HTTPS with the AWS identity of the Pod, from
+// IRSA or EKS Pod Identity. For every Git operation it derives a short-lived Git password from a
+// SigV4 signature, the same scheme used by git-remote-codecommit and the AWS CLI credential helper,
+// so no static credential is ever stored.
 type CodeCommitCreds struct {
 	host   string
 	path   string
@@ -49,19 +49,9 @@ type CodeCommitCreds struct {
 	store  CredsStore
 }
 
-// IsCodeCommitIAMEnabled returns whether this process may use its AWS identity to authenticate
-// to AWS CodeCommit repositories that have no credentials configured.
-func IsCodeCommitIAMEnabled() bool {
-	return env.ParseBoolFromEnv(common.EnvGitCodeCommitIAMEnabled, false)
-}
-
 // NewCodeCommitCreds returns CodeCommit IAM credentials for repoURL. The second return value is false
-// when the feature is disabled or repoURL is not an HTTPS AWS CodeCommit URL, in which case the
-// credentials must not be used.
+// when repoURL is not an HTTPS AWS CodeCommit URL, in which case the credentials must not be used.
 func NewCodeCommitCreds(repoURL string, store CredsStore) (CodeCommitCreds, bool) {
-	if !IsCodeCommitIAMEnabled() {
-		return CodeCommitCreds{}, false
-	}
 	host, path, region, ok := parseCodeCommitURL(repoURL)
 	if !ok {
 		return CodeCommitCreds{}, false
@@ -136,8 +126,8 @@ func codeCommitCredentialsProvider(ctx context.Context, region string) (aws.Cred
 	if err != nil {
 		return nil, fmt.Errorf("failed to load AWS config for CodeCommit in region %q: %w", region, err)
 	}
-	if cfg.Credentials == nil {
-		return nil, fmt.Errorf("no AWS credentials available for CodeCommit in region %q", region)
+	if !isPodIdentityProvider(cfg.Credentials) {
+		return nil, fmt.Errorf("no IRSA or EKS Pod Identity credentials found for CodeCommit in region %q", region)
 	}
 	provider := cfg.Credentials
 	if _, cached := provider.(*aws.CredentialsCache); !cached {
@@ -145,6 +135,19 @@ func codeCommitCredentialsProvider(ctx context.Context, region string) (aws.Cred
 	}
 	p, _ := codeCommitProviders.LoadOrStore(region, provider)
 	return p.(aws.CredentialsProvider), nil
+}
+
+// isPodIdentityProvider returns whether provider gets its credentials from IRSA (web identity) or
+// EKS Pod Identity (container credentials endpoint). Other sources of the AWS default chain, such as
+// the EC2 node role from the instance metadata service, static keys or shared config files, are not
+// used: they were not set up for this Pod and must not become a Git credential without the admin
+// associating a role with the service account.
+func isPodIdentityProvider(provider aws.CredentialsProvider) bool {
+	if provider == nil {
+		return false
+	}
+	return aws.IsCredentialsProvider(provider, (*stscreds.WebIdentityRoleProvider)(nil)) ||
+		aws.IsCredentialsProvider(provider, (*endpointcreds.Provider)(nil))
 }
 
 // codeCommitPassword computes the Git password AWS CodeCommit accepts for HTTPS access: the signing

@@ -2,7 +2,12 @@ package git
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,8 +15,6 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/argoproj/argo-cd/v3/common"
 )
 
 // Test vectors from aws/git-remote-codecommit (test/git_url_test.py, commit 80bad9b).
@@ -102,21 +105,12 @@ func TestParseCodeCommitURL(t *testing.T) {
 }
 
 func TestNewCodeCommitCreds(t *testing.T) {
-	const repoURL = "https://git-codecommit.us-east-2.amazonaws.com/v1/repos/config"
-
-	t.Run("disabled by default", func(t *testing.T) {
-		t.Setenv(common.EnvGitCodeCommitIAMEnabled, "")
-		_, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
-		assert.False(t, ok)
-	})
-	t.Run("enabled with a CodeCommit URL", func(t *testing.T) {
-		t.Setenv(common.EnvGitCodeCommitIAMEnabled, "true")
-		creds, ok := NewCodeCommitCreds(repoURL, NoopCredsStore{})
+	t.Run("CodeCommit URL", func(t *testing.T) {
+		creds, ok := NewCodeCommitCreds("https://git-codecommit.us-east-2.amazonaws.com/v1/repos/config", NoopCredsStore{})
 		require.True(t, ok)
 		assert.Equal(t, CodeCommitCreds{host: "git-codecommit.us-east-2.amazonaws.com", path: "/v1/repos/config", region: "us-east-2", store: NoopCredsStore{}}, creds)
 	})
-	t.Run("enabled with a non-CodeCommit URL", func(t *testing.T) {
-		t.Setenv(common.EnvGitCodeCommitIAMEnabled, "true")
+	t.Run("non-CodeCommit URL", func(t *testing.T) {
 		_, ok := NewCodeCommitCreds("https://github.com/argoproj/argo-cd", NoopCredsStore{})
 		assert.False(t, ok)
 	})
@@ -173,7 +167,6 @@ func TestCodeCommitCreds_Environ(t *testing.T) {
 
 // A FIPS URL must be signed for the FIPS host itself, so Git requests stay on the FIPS endpoint.
 func TestCodeCommitCreds_FIPSHostIsSigned(t *testing.T) {
-	t.Setenv(common.EnvGitCodeCommitIAMEnabled, "true")
 	useCodeCommitTestProvider(t, "us-west-2", staticProvider(codeCommitTestCreds))
 	store := &recordingCredsStore{}
 
@@ -216,22 +209,88 @@ func TestNewAuth_CodeCommit(t *testing.T) {
 	assert.Equal(t, &githttp.BasicAuth{Username: "access", Password: codeCommitTestPassword}, auth)
 }
 
-func TestCodeCommitCredentialsProvider_Cached(t *testing.T) {
-	const region = "test-cache-region-1"
-	t.Cleanup(func() { codeCommitProviders.Delete(region) })
-	// Static credentials from the environment keep LoadDefaultConfig away from any real AWS identity.
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+// isolateAWSConfig keeps the AWS default credential chain away from any real AWS identity, files or
+// instance metadata on the machine running the tests.
+func isolateAWSConfig(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+		"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+	} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+// podIdentityAgent serves credentials the way the EKS Pod Identity agent does.
+func podIdentityAgent(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"AccessKeyId":     "ASIAPODIDENTITY",
+			"SecretAccessKey": "secret",
+			"Token":           "token",
+			"Expiration":      time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestCodeCommitCredentialsProvider_PodIdentity(t *testing.T) {
+	const region = "test-pod-identity-1"
+	t.Cleanup(func() { codeCommitProviders.Delete(region) })
+	isolateAWSConfig(t)
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", podIdentityAgent(t).URL)
 
 	p1, err := codeCommitCredentialsProvider(t.Context(), region)
 	require.NoError(t, err)
 	p2, err := codeCommitCredentialsProvider(t.Context(), region)
 	require.NoError(t, err)
-	assert.Same(t, p1, p2)
+	assert.Same(t, p1, p2, "the provider must be cached per region")
 
 	creds, err := p1.Retrieve(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, "AKIDEXAMPLE", creds.AccessKeyID)
+	assert.Equal(t, "ASIAPODIDENTITY", creds.AccessKeyID)
+}
+
+func TestCodeCommitCredentialsProvider_IRSA(t *testing.T) {
+	const region = "test-irsa-1"
+	t.Cleanup(func() { codeCommitProviders.Delete(region) })
+	isolateAWSConfig(t)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/argocd-repo-server")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", tokenFile)
+
+	// Retrieve is not called: it would contact AWS STS.
+	_, err := codeCommitCredentialsProvider(t.Context(), region)
+	require.NoError(t, err)
+}
+
+func TestCodeCommitCredentialsProvider_RejectsOtherSources(t *testing.T) {
+	t.Run("static keys", func(t *testing.T) {
+		const region = "test-static-1"
+		t.Cleanup(func() { codeCommitProviders.Delete(region) })
+		isolateAWSConfig(t)
+		t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+
+		_, err := codeCommitCredentialsProvider(t.Context(), region)
+		require.ErrorContains(t, err, "no IRSA or EKS Pod Identity credentials found")
+		_, cached := codeCommitProviders.Load(region)
+		assert.False(t, cached, "a rejected provider must not be cached")
+	})
+	t.Run("nothing configured falls back to the node role", func(t *testing.T) {
+		const region = "test-imds-1"
+		t.Cleanup(func() { codeCommitProviders.Delete(region) })
+		isolateAWSConfig(t)
+
+		_, err := codeCommitCredentialsProvider(t.Context(), region)
+		require.ErrorContains(t, err, "no IRSA or EKS Pod Identity credentials found")
+	})
 }

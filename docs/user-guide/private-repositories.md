@@ -383,22 +383,7 @@ The steps below set up the `argocd-repo-server`, assuming Argo CD is installed i
       --role-arn arn:aws:iam::123456789012:role/argocd-repo-server-codecommit
     ```
 
-3. Enable the feature in the `argocd-cmd-params-cm` ConfigMap:
-
-    ```yaml
-    apiVersion: v1
-    kind: ConfigMap
-    metadata:
-      name: argocd-cmd-params-cm
-      namespace: argocd
-    data:
-      reposerver.git.codecommit.iam.enabled: "true"
-      # only needed when Argo CD pushes to CodeCommit
-      commitserver.git.codecommit.iam.enabled: "true"
-    ```
-
-4. Restart the affected components, so that they read the new setting and their Pods get the AWS credentials from the
-   linked role:
+3. Restart the component, so that its Pods get the AWS credentials from the linked role:
 
     ```shell
     kubectl -n argocd rollout restart deployment argocd-repo-server
@@ -406,7 +391,7 @@ The steps below set up the `argocd-repo-server`, assuming Argo CD is installed i
     kubectl -n argocd rollout restart deployment argocd-commit-server
     ```
 
-5. Register the repository without credentials:
+4. Register the repository without credentials:
 
     ```yaml
     apiVersion: v1
@@ -426,12 +411,13 @@ The steps below set up the `argocd-repo-server`, assuming Argo CD is installed i
 
 The Pod's AWS identity is only used when all of the following are true:
 
-- The feature is enabled for the component.
 - The repository has no credentials configured, either directly or through a [credential template](#credential-templates).
   Repositories with a username and password, SSH key or any other credential keep using it.
 - The URL uses `https` and its host is a CodeCommit Git endpoint: `git-codecommit.<region>.amazonaws.com`,
   `git-codecommit-fips.<region>.amazonaws.com`, or the `amazonaws.com.cn` and `amazonaws.eu` equivalents.
   The region is taken from the host, so repositories in different regions work.
+- The Pod has AWS credentials from IRSA or EKS Pod Identity. Other AWS credential sources are ignored, including the
+  EC2 node's instance role, static access keys in environment variables, and shared configuration files.
 
 Interface VPC endpoints with private DNS enabled work without changes, because the repository URL keeps the standard
 `git-codecommit[-fips].<region>.amazonaws.com` host. Endpoint-specific host names (`vpce-….vpce.amazonaws.com`) are
@@ -443,11 +429,35 @@ using IRSA, the AWS SDK fetches credentials from AWS STS, which uses the standar
 the FIPS STS endpoint as well, set `AWS_USE_FIPS_ENDPOINT=true` on the `argocd-repo-server` (and
 `argocd-commit-server`) Deployment.
 
+#### Securing access for Argo CD admins
+
+There is no setting to turn this on or off. As soon as the `argocd-repo-server` or `argocd-commit-server` service
+account is linked to an IAM role, the role works like a [credential template](#credential-templates) that matches every
+CodeCommit URL. Any Argo CD user who can create or change an Application in a project that allows a CodeCommit URL can
+read that repository if the role can, whether or not the repository is registered in Argo CD. This is similar to adding
+a cluster: whoever can deploy to it through a project uses Argo CD's credentials, not their own.
+
 > [!WARNING]
-> Enabling this feature works like a credential template that matches every CodeCommit URL. Any Application whose
-> project allows a CodeCommit URL in its `sourceRepos` can read that repository if the IAM role can, whether or not
-> the repository is registered in Argo CD. Grant the role access only to the repositories Argo CD should use, and
-> restrict `sourceRepos` in your [projects](./projects.md).
+> The [default project](./projects.md#the-default-project) allows every source repository (`sourceRepos: ['*']`).
+> Restrict it, or make sure users cannot create Applications in it, before linking an IAM role with CodeCommit
+> permissions to Argo CD.
+
+To keep access limited to what each team should use:
+
+- **Scope the IAM policy.** Grant `codecommit:GitPull` and `codecommit:GitPush` only on the repositories Argo CD
+  needs, never on `*`.
+- **Restrict `sourceRepos`** in every [project](./projects.md) to the CodeCommit URLs that project's users may deploy
+  from.
+- **Restrict [RBAC](../operator-manual/rbac.md)** so that only trusted users can create and update Applications and
+  repositories in projects that allow CodeCommit URLs.
+- **Check roles shared with other tools.** If the repo-server's role also serves other purposes, such as KMS for SOPS,
+  Amazon ECR or a config management plugin sidecar, any CodeCommit permissions it has become usable by Argo CD users.
+  Remove them, or give those tools a separate role.
+- **Grant push access only when needed.** Link a role with `codecommit:GitPush` to the `argocd-commit-server` service
+  account only if Argo CD pushes to CodeCommit.
+
+To stop Argo CD from using the Pod's identity for CodeCommit, remove the CodeCommit permissions from the role linked to
+the service account.
 
 ## Credential templates
 
