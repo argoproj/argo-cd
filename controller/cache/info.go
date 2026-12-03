@@ -471,11 +471,17 @@ func populateGatewayInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	}
 }
 
-func gatewayRoutePath(un *unstructured.Unstructured) string {
+// gatewayRoutePath returns the first literal path match for an HTTPRoute and
+// whether a URL can be generated from it. A rule without matches matches the
+// root path, so it keeps a root link. A regex-only match has no usable path, so
+// no link is generated for it.
+func gatewayRoutePath(un *unstructured.Unstructured) (string, bool) {
 	rules, ok, err := unstructured.NestedSlice(un.Object, "spec", "rules")
 	if !ok || err != nil {
-		return ""
+		return "", true
 	}
+	rootMatches := false
+	regexOnly := false
 	for _, rule := range rules {
 		ruleMap, ok := rule.(map[string]any)
 		if !ok {
@@ -483,6 +489,7 @@ func gatewayRoutePath(un *unstructured.Unstructured) string {
 		}
 		matches, ok, err := unstructured.NestedSlice(ruleMap, "matches")
 		if !ok || err != nil {
+			rootMatches = true
 			continue
 		}
 		for _, match := range matches {
@@ -490,16 +497,26 @@ func gatewayRoutePath(un *unstructured.Unstructured) string {
 			if !ok {
 				continue
 			}
-			pathType, _, _ := unstructured.NestedString(matchMap, "path", "type")
-			if pathType == "RegularExpression" {
+			path, ok, err := unstructured.NestedMap(matchMap, "path")
+			if !ok || err != nil {
+				rootMatches = true
 				continue
 			}
-			if value, ok, err := unstructured.NestedString(matchMap, "path", "value"); ok && err == nil {
-				return value
+			pathType, _, _ := unstructured.NestedString(path, "type")
+			if pathType == "RegularExpression" {
+				regexOnly = true
+				continue
 			}
+			if value, ok, err := unstructured.NestedString(path, "value"); ok && err == nil && value != "" {
+				return value, true
+			}
+			rootMatches = true
 		}
 	}
-	return ""
+	if rootMatches {
+		return "", true
+	}
+	return "", !regexOnly
 }
 
 func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInfo) {
@@ -615,12 +632,15 @@ func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInf
 	urlsSet := make(map[string]bool)
 	if un.GetKind() == "HTTPRoute" {
 		if hostnames, ok, err := unstructured.NestedStringSlice(un.Object, "spec", "hostnames"); ok && err == nil {
-			path := gatewayRoutePath(un)
-			for _, hostname := range hostnames {
-				if hostname == "" || strings.HasPrefix(hostname, "*.") {
-					continue
+			if path, canGenerateURL := gatewayRoutePath(un); canGenerateURL {
+				// The UI splits external URLs on "|", so encode it to keep the path as the destination.
+				path = strings.ReplaceAll(path, "|", "%7C")
+				for _, hostname := range hostnames {
+					if hostname == "" || strings.HasPrefix(hostname, "*.") {
+						continue
+					}
+					urlsSet["https://"+hostname+path] = true
 				}
-				urlsSet["https://"+hostname+path] = true
 			}
 		}
 	}
