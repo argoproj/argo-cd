@@ -203,8 +203,8 @@ type fakeGitHubPulls struct {
 	// open holds the numbers of the open pull requests, oldest first.
 	open     []int64
 	requests int
-	// failPositionCheck makes every request for a single pull request (per_page=1) fail with a server error.
-	failPositionCheck bool
+	// positionCheckStatus, when set, makes every request for a single pull request (per_page=1) fail with this status.
+	positionCheckStatus int
 	// afterRequest, when set, runs after each response has been computed, while the lock is still held. It lets a
 	// test change the list of open pull requests between two requests of the same listing.
 	afterRequest func(f *fakeGitHubPulls, page, perPage int)
@@ -244,9 +244,9 @@ func (f *fakeGitHubPulls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		perPage = 30
 	}
 
-	if f.failPositionCheck && perPage == 1 {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"message": "Server Error"}`))
+	if f.positionCheckStatus != 0 && perPage == 1 {
+		w.WriteHeader(f.positionCheckStatus)
+		_, _ = w.Write([]byte(`{"message": "` + http.StatusText(f.positionCheckStatus) + `"}`))
 		return
 	}
 
@@ -387,12 +387,27 @@ func TestGitHubListFailsWhenPaginationNeverSettles(t *testing.T) {
 func TestGitHubListFailsWhenPositionCheckFails(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHubPulls(101)
-	fake.failPositionCheck = true
+	fake.positionCheckStatus = http.StatusInternalServerError
 
 	numbers, err := listGitHubPullRequestNumbers(t, fake)
 
 	// The pages were read, but the list cannot be verified. Returning them anyway could drop an open pull request.
 	require.Error(t, err)
+	assert.False(t, IsRepositoryNotFoundError(err))
+	assert.Empty(t, numbers)
+}
+
+func TestGitHubListReturnsRepositoryNotFoundErrorFromPositionCheck(t *testing.T) {
+	t.Parallel()
+	// The repository is removed after its pages have been read, so only the position check gets a 404.
+	fake := newFakeGitHubPulls(101)
+	fake.positionCheckStatus = http.StatusNotFound
+
+	numbers, err := listGitHubPullRequestNumbers(t, fake)
+
+	// The caller needs the same error as for a page request to apply continueOnRepoNotFoundError.
+	require.Error(t, err)
+	assert.True(t, IsRepositoryNotFoundError(err), "Expected RepositoryNotFoundError but got: %v", err)
 	assert.Empty(t, numbers)
 }
 

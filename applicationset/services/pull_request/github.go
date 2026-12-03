@@ -107,6 +107,11 @@ func (g *GithubService) list(ctx context.Context) ([]*PullRequest, bool, error) 
 			// same position now that this page has been read.
 			unchanged, err := g.isPullRequestAtPosition(ctx, boundaryPosition, boundaryNumber)
 			if err != nil {
+				if IsRepositoryNotFoundError(err) {
+					// The repository was removed while its pull requests were being read. As for a page request, return
+					// the empty result with the custom error and let the caller decide whether to continue.
+					return []*PullRequest{}, true, err
+				}
 				return nil, false, err
 			}
 			if !unchanged {
@@ -153,8 +158,11 @@ func (g *GithubService) isPullRequestAtPosition(ctx context.Context, position in
 		Page:      position,
 		PerPage:   1,
 	}
-	pulls, _, err := g.client.PullRequests.List(ctx, g.owner, g.repo, opts)
+	pulls, resp, err := g.client.PullRequests.List(ctx, g.owner, g.repo, opts)
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return false, NewRepositoryNotFoundError(err)
+		}
 		return false, fmt.Errorf("error listing pull requests for %s/%s: %w", g.owner, g.repo, err)
 	}
 	return len(pulls) == 1 && pulls[0].GetNumber() == number, nil
