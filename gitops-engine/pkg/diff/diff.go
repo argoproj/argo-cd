@@ -9,16 +9,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/jsonmergepatch"
-	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -183,7 +184,7 @@ func serverSideDiff(ctx context.Context, config, live *unstructured.Unstructured
 	}
 
 	if o.ignoreMutationWebhook {
-		predictedLive, err = removeWebhookMutation(predictedLive, live, o.gvkParser, o.manager)
+		predictedLive, err = removeWebhookMutation(predictedLive, live, o.typeResolver, o.manager)
 		if err != nil {
 			return nil, fmt.Errorf("error removing non config mutations for resource %s/%s: %w", config.GetKind(), config.GetName(), err)
 		}
@@ -195,11 +196,13 @@ func serverSideDiff(ctx context.Context, config, live *unstructured.Unstructured
 	Normalize(predictedLive, opts...)
 	unstructured.RemoveNestedField(predictedLive.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(predictedLive.Object, "metadata", "resourceVersion")
+	unstructured.RemoveNestedField(predictedLive.Object, "metadata", "generation")
 	unstructured.RemoveNestedField(predictedLive.Object, "metadata", "annotations", AnnotationLastAppliedConfig)
 
 	Normalize(live, opts...)
 	unstructured.RemoveNestedField(live.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(live.Object, "metadata", "resourceVersion")
+	unstructured.RemoveNestedField(live.Object, "metadata", "generation")
 	unstructured.RemoveNestedField(live.Object, "metadata", "annotations", AnnotationLastAppliedConfig)
 
 	predictedLiveBytes, err := json.Marshal(predictedLive)
@@ -220,13 +223,19 @@ func serverSideDiff(ctx context.Context, config, live *unstructured.Unstructured
 // It is then merged with the live state and re-assigned to predictedLive. This means that any
 // fields not managed by the specified manager will be reverted with their state from live, including any webhook mutations.
 // If the given predictedLive does not have the managedFields, an error will be returned.
-func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, gvkParser *managedfields.GvkParser, manager string) (*unstructured.Unstructured, error) {
+func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, typeResolver gescheme.TypeResolver, manager string) (*unstructured.Unstructured, error) {
 	plManagedFields := predictedLive.GetManagedFields()
 	if len(plManagedFields) == 0 {
 		return nil, fmt.Errorf("predictedLive for resource %s/%s must have the managedFields", predictedLive.GetKind(), predictedLive.GetName())
 	}
 	gvk := predictedLive.GetObjectKind().GroupVersionKind()
-	pt := gvkParser.Type(gvk)
+	if typeResolver == nil {
+		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind %s: no schema resolver", gvk)
+	}
+	pt, err := typeResolver.Type(gvk)
+	if err != nil {
+		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind %s: %w", gvk, err)
+	}
 	if pt == nil {
 		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind: %s", gvk)
 	}
@@ -241,20 +250,9 @@ func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, gvkPa
 		return nil, fmt.Errorf("error converting live state from unstructured to %s: %w", gvk, err)
 	}
 
-	// Initialize an empty fieldpath.Set to aggregate managed fields for the specified manager
-	managerFieldsSet := &fieldpath.Set{}
-
-	// Iterate over all ManagedFields entries in predictedLive
-	for _, mfEntry := range plManagedFields {
-		managedFieldsSet := &fieldpath.Set{}
-		err := managedFieldsSet.FromJSON(bytes.NewReader(mfEntry.FieldsV1.Raw))
-		if err != nil {
-			return nil, fmt.Errorf("error building managedFields set: %w", err)
-		}
-		if mfEntry.Manager == manager {
-			// Union the fields with the aggregated set
-			managerFieldsSet = managerFieldsSet.Union(managedFieldsSet)
-		}
+	managerFieldsSet, err := managerFieldSet(plManagedFields, manager)
+	if err != nil {
+		return nil, err
 	}
 
 	if managerFieldsSet.Empty() {
@@ -286,6 +284,16 @@ func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, gvkPa
 	if comparison.Removed != nil && !comparison.Removed.Empty() {
 		// exclude the removed fields not owned by this manager from the comparison
 		comparison.Removed = comparison.Removed.Difference(nonArgoFieldsSet)
+
+		// SSA only removes fields the applier owned. Anything else missing from predictedLive was
+		// removed by another actor after live was read from the cache, so it is not a diff.
+		liveManagerFieldsSet, err := managerFieldSet(live.GetManagedFields(), manager)
+		if err != nil {
+			return nil, err
+		}
+		// A path counts as owned if it or a descendant is owned (see excludeManagerOwnedAncestors).
+		notOwned := excludeManagerOwnedAncestors(comparison.Removed.Difference(liveManagerFieldsSet), liveManagerFieldsSet)
+		comparison.Removed = comparison.Removed.Difference(notOwned)
 	}
 
 	// In case any of the removed fields cause schema violations, we will keep those fields
@@ -309,6 +317,22 @@ func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, gvkPa
 		return nil, fmt.Errorf("error converting live typedValue: expected map got %T", plu)
 	}
 	return &unstructured.Unstructured{Object: pl}, nil
+}
+
+// managerFieldSet returns the union of the fields owned by manager across entries.
+func managerFieldSet(entries []metav1.ManagedFieldsEntry, manager string) (*fieldpath.Set, error) {
+	managerFieldsSet := &fieldpath.Set{}
+	for _, mfEntry := range entries {
+		if mfEntry.Manager != manager {
+			continue
+		}
+		managedFieldsSet := &fieldpath.Set{}
+		if err := managedFieldsSet.FromJSON(bytes.NewReader(mfEntry.FieldsV1.Raw)); err != nil {
+			return nil, fmt.Errorf("error building managedFields set: %w", err)
+		}
+		managerFieldsSet = managerFieldsSet.Union(managedFieldsSet)
+	}
+	return managerFieldsSet, nil
 }
 
 // excludeManagerOwnedAncestors removes any path from toRemove that has at
@@ -1077,10 +1101,10 @@ func remarshal(obj *unstructured.Unstructured, o options) *unstructured.Unstruct
 	// This will drop any omitempty fields, perform resource conversion etc...
 	unmarshalledObj := reflect.New(reflect.TypeOf(item).Elem()).Interface()
 	// Unmarshal data into unmarshalledObj, but detect if there are any unknown fields that are not
-	// found in the target GVK object.
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&unmarshalledObj); err != nil {
+	// found in the target GVK object. The v2 API is faster than v1 and matches field names
+	// case-sensitively, like the API server. Its stricter defaults (no duplicate names, valid
+	// UTF-8) hold because data is json.Marshal output.
+	if err := jsonv2.Unmarshal(data, unmarshalledObj, jsonv2.RejectUnknownMembers(true)); err != nil {
 		// Likely a field present in obj that is not present in the GVK type, or user
 		// may have specified an invalid spec in git, so return original object
 		o.log.V(1).Info(fmt.Sprintf(couldNotMarshalErrMsg, gvk, err))

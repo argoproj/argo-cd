@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"crypto/x509"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
@@ -13,6 +15,8 @@ import (
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	. "github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 	. "github.com/argoproj/argo-cd/v3/test/e2e/fixture/app"
+	"github.com/argoproj/argo-cd/v3/util/localconfig"
+	tlsutil "github.com/argoproj/argo-cd/v3/util/tls"
 )
 
 // createTestPlugin creates a temporary Argo CD CLI plugin script for testing purposes.
@@ -265,4 +269,77 @@ func TestCliPluginStdinHandling(t *testing.T) {
 			assert.Contains(t, NormalizeOutput(output), tc.expected)
 		})
 	}
+}
+
+// TestCliLoginPersistsClientCert verifies that a client certificate passed to `argocd login` is
+// recorded in the CLI context and reused by subsequent commands without repeating the flags.
+func TestCliLoginPersistsClientCert(t *testing.T) {
+	EnsureCleanState(t)
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config")
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
+
+	clientCert, err := tlsutil.GenerateX509KeyPair(tlsutil.CertOptions{
+		Hosts:        []string{"localhost"},
+		Organization: "Argo CD E2E",
+		ECDSACurve:   "P256",
+		ValidFor:     24 * time.Hour,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	require.NoError(t, err)
+	certPEM, keyPEM := tlsutil.EncodeX509KeyPair(*clientCert)
+	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
+
+	args := []string{
+		"login", GetApiServerAddress(),
+		"--username", "admin",
+		"--password", AdminPassword,
+		"--config", configPath,
+		"--insecure",
+		"--client-crt", certPath,
+		"--client-crt-key", keyPath,
+	}
+	if IsPlainText() {
+		args = append(args, "--plaintext")
+	}
+	output, err := Run("", "../../dist/argocd", args...)
+	require.NoError(t, err, "login with a client certificate should succeed: %s", output)
+
+	localCfg, err := localconfig.ReadLocalConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, localCfg)
+	server, err := localCfg.GetServer(GetApiServerAddress())
+	require.NoError(t, err)
+	assert.Equal(t, certPath, server.ClientCertificate)
+	assert.Equal(t, keyPath, server.ClientCertificateKey)
+
+	// The persisted certificate is picked up without passing the flags again.
+	output, err = RunCliWithConfigFile(configPath, "account", "get-user-info")
+	require.NoError(t, err, "output: %s", output)
+	assert.Contains(t, NormalizeOutput(output), "Logged In: true")
+}
+
+// TestCliLoginRejectsServerAddressWithScheme checks that `argocd login` rejects a
+// server address that starts with a URL scheme before it dials the server
+// (https://github.com/argoproj/argo-cd/issues/10884). It runs without
+// --skip-test-tls, so the check has to come before the TLS probe: without it,
+// login fails inside the dialer with "too many colons in address" instead.
+func TestCliLoginRejectsServerAddressWithScheme(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config")
+	server := "https://" + GetApiServerAddress()
+
+	output, err := Run("", "../../dist/argocd",
+		"login", server,
+		"--username", "admin",
+		"--password", AdminPassword,
+		"--config", configPath,
+	)
+	require.Error(t, err, "login with a scheme in the server address should fail: %s", output)
+	require.ErrorContains(t, err, "invalid server address")
+	require.ErrorContains(t, err, "remove the")
+	assert.NotContains(t, err.Error(), "too many colons")
+	assert.NoFileExists(t, configPath)
 }

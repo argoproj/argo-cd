@@ -379,6 +379,7 @@ func TestHydrator_getTemplatedCommitMessage(t *testing.T) {
 	type args struct {
 		repoURL           string
 		revision          string
+		targetBranch      string
 		dryCommitMetadata *v1alpha1.RevisionMetadata
 		template          string
 	}
@@ -429,10 +430,23 @@ Co-authored-by: test test@test.com
 			},
 			want: "",
 		},
+		{
+			name: "test template with target branch",
+			args: args{
+				repoURL:      "https://github.com/test/argocd-example-apps",
+				revision:     "3ff41cc5247197a6caf50216c4c76cc29d78a97d",
+				targetBranch: "environment/dev-next",
+				dryCommitMetadata: &v1alpha1.RevisionMetadata{
+					Message: "test subject",
+				},
+				template: "{{ .metadata.drySha | trunc 7 }}: {{ .metadata.subject }}\n\nTarget-branch: {{ .metadata.targetBranch }}",
+			},
+			want: "3ff41cc: test subject\n\nTarget-branch: environment/dev-next",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := getTemplatedCommitMessage(tt.args.repoURL, tt.args.revision, tt.args.template, tt.args.dryCommitMetadata)
+			got, err := getTemplatedCommitMessage(tt.args.repoURL, tt.args.revision, tt.args.targetBranch, tt.args.template, tt.args.dryCommitMetadata)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Hydrator.getHydratorCommitMessage() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -1026,6 +1040,29 @@ func TestValidateApplications_DuplicateDestination(t *testing.T) {
 	require.Len(t, errs, 2)
 	require.ErrorContains(t, errs[app1.QualifiedName()], "app default/app2 hydrator uses the same destination")
 	require.ErrorContains(t, errs[app2.QualifiedName()], "app default/app1 hydrator uses the same destination")
+}
+
+func TestValidateApplications_DuplicateDestination_EquivalentPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"app/", "./app", "other/../app", "app//"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			d := mocks.NewDependencies(t)
+			app1 := newTestApp("app1")
+			app2 := newTestApp("app2")
+			app2.Spec.SourceHydrator.SyncSource.Path = path // same directory as app1's "app"
+			proj := newTestProject()
+			d.EXPECT().GetProcessableAppProj(app1).Return(proj, nil).Once()
+			d.EXPECT().GetProcessableAppProj(app2).Return(proj, nil).Once()
+			h := &Hydrator{dependencies: d}
+
+			projects, errs := h.validateApplications([]*v1alpha1.Application{app1, app2})
+			require.Nil(t, projects)
+			require.Len(t, errs, 2)
+			require.ErrorContains(t, errs[app1.QualifiedName()], "app default/app2 hydrator uses the same destination")
+			require.ErrorContains(t, errs[app2.QualifiedName()], "app default/app1 hydrator uses the same destination")
+		})
+	}
 }
 
 func TestValidateApplications_DifferentDestinationRepo_Success(t *testing.T) {

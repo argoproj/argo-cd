@@ -21,10 +21,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/klog/v2/textlogger"
 	openapiproto "k8s.io/kube-openapi/pkg/util/proto"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v6/typed"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff/mocks"
@@ -200,7 +202,7 @@ func TestDiffServerSideApplyAnnotation(t *testing.T) {
 		dryRunner.EXPECT().Run(mock.Anything, mock.AnythingOfType("*unstructured.Unstructured"), "argocd-controller").
 			Return(testdata.ServicePredictedLiveJSONSSD, nil)
 		opts := []Option{
-			WithGVKParser(buildGVKParser(t)),
+			WithTypeResolver(buildTypeResolver(t)),
 			WithManager("argocd-controller"),
 			WithServerSideDryRunner(dryRunner),
 		}
@@ -847,7 +849,16 @@ func TestUnsortedEndpoints(t *testing.T) {
 	}
 }
 
-func buildGVKParser(t *testing.T) *managedfields.GvkParser {
+// gvkParserTypeResolver adapts a GvkParser to a scheme.TypeResolver.
+type gvkParserTypeResolver struct {
+	parser *managedfields.GvkParser
+}
+
+func (r gvkParserTypeResolver) Type(gvk schema.GroupVersionKind) (*typed.ParseableType, error) {
+	return r.parser.Type(gvk), nil
+}
+
+func buildTypeResolver(t *testing.T) gvkParserTypeResolver {
 	t.Helper()
 	document := &openapi_v2.Document{}
 	require.NoErrorf(t, proto.Unmarshal(testdata.OpenAPIV2Doc, document), "error unmarshaling openapi doc")
@@ -856,19 +867,19 @@ func buildGVKParser(t *testing.T) *managedfields.GvkParser {
 
 	gvkParser, err := managedfields.NewGVKParser(models, false)
 	require.NoErrorf(t, err, "error building gvkParser: %s", err)
-	return gvkParser
+	return gvkParserTypeResolver{parser: gvkParser}
 }
 
 func TestServerSideDiff(t *testing.T) {
 	buildOpts := func(predictedLive string) []Option {
-		gvkParser := buildGVKParser(t)
+		typeResolver := buildTypeResolver(t)
 		manager := "argocd-controller"
 		dryRunner := mocks.NewServerSideDryRunner(t)
 
 		dryRunner.EXPECT().Run(mock.Anything, mock.AnythingOfType("*unstructured.Unstructured"), manager).
 			Return(predictedLive, nil)
 		opts := []Option{
-			WithGVKParser(gvkParser),
+			WithTypeResolver(typeResolver),
 			WithManager(manager),
 			WithServerSideDryRunner(dryRunner),
 		}
@@ -1187,6 +1198,62 @@ func TestServerSideDiff(t *testing.T) {
 		assert.NotContains(t, string(result.NormalizedLive), "resourceVersion")
 	})
 
+	t.Run("will not report diff for generation bumped by the dry-run of an ignored field", func(t *testing.T) {
+		// given
+		t.Parallel()
+		// An HPA holds 1 replica, git has 2, and spec.replicas is ignored. The dry-run
+		// changes the spec, so the API server increments metadata.generation. With
+		// IncludeMutationWebhook=true, removeWebhookMutation does not take it from live.
+		predictedLiveJSON := `{
+			"apiVersion": "apps/v1",
+			"kind": "Deployment",
+			"metadata": {
+				"name": "my-deploy",
+				"namespace": "default",
+				"generation": 496,
+				"managedFields": [{"manager":"argocd-controller","operation":"Apply","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:replicas":{}}}}]
+			},
+			"spec": {"replicas": 2}
+		}`
+		liveState := StrToUnstructured(`{
+			"apiVersion": "apps/v1",
+			"kind": "Deployment",
+			"metadata": {
+				"name": "my-deploy",
+				"namespace": "default",
+				"generation": 495,
+				"managedFields": [{"manager":"argocd-controller","operation":"Apply","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:replicas":{}}}}]
+			},
+			"spec": {"replicas": 1}
+		}`)
+		desiredState := StrToUnstructured(`{
+			"apiVersion": "apps/v1",
+			"kind": "Deployment",
+			"metadata": {
+				"name": "my-deploy",
+				"namespace": "default"
+			},
+			"spec": {"replicas": 2}
+		}`)
+		normalizer := &testIgnoreDifferencesNormalizer{
+			fieldsToRemove: [][]string{
+				{"spec", "replicas"},
+			},
+		}
+		opts := buildOptsWithNormalizer(predictedLiveJSON, normalizer)
+		opts = append(opts, WithIgnoreMutationWebhook(false))
+
+		// when
+		result, err := serverSideDiff(t.Context(), desiredState, liveState, opts...)
+
+		// then
+		require.NoError(t, err)
+		assert.NotNil(t, result)
+		assert.False(t, result.Modified, "a generation bumped by the dry-run should not cause a diff")
+		assert.NotContains(t, string(result.PredictedLive), "generation")
+		assert.NotContains(t, string(result.NormalizedLive), "generation")
+	})
+
 	t.Run("will detect ConfigMap data key removal", func(t *testing.T) {
 		// given
 		t.Parallel()
@@ -1226,6 +1293,62 @@ func TestServerSideDiff(t *testing.T) {
 		assert.Contains(t, liveData, "key1")
 		assert.Contains(t, liveData, "key2")
 		assert.Contains(t, liveData, "key3", "key3 should still be in live state")
+	})
+
+	t.Run("will not report removal of a field another manager deleted after live was cached", func(t *testing.T) {
+		// given
+		t.Parallel()
+		// The cached live still has an annotation written by another manager, but
+		// it was removed before the dry-run reached the API server.
+		liveState := StrToUnstructured(`
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-cm
+  namespace: default
+  annotations:
+    argocd.argoproj.io/hydrate: normal
+  managedFields:
+  - manager: argocd-controller
+    operation: Apply
+    apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1: {"f:data": {"f:key1": {}}}
+  - manager: argocd-server
+    operation: Update
+    apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1: {"f:metadata": {"f:annotations": {"f:argocd.argoproj.io/hydrate": {}}}}
+data:
+  key1: value1
+`)
+		desiredState := StrToUnstructured(`
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-cm
+  namespace: default
+data:
+  key1: value1
+`)
+		predictedLiveJSON := `{
+			"apiVersion": "v1",
+			"kind": "ConfigMap",
+			"metadata": {
+				"name": "my-cm",
+				"namespace": "default",
+				"managedFields": [{"manager":"argocd-controller","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:key1":{}}}}]
+			},
+			"data": {"key1": "value1"}
+		}`
+		opts := buildOpts(predictedLiveJSON)
+
+		// when
+		result, err := serverSideDiff(t.Context(), desiredState, liveState, opts...)
+
+		// then
+		require.NoError(t, err)
+		assert.False(t, result.Modified, "a field removed by another manager must not show as a diff")
 	})
 
 	t.Run("will strip last-applied-configuration annotation from a non-Secret resource on both sides", func(t *testing.T) {
@@ -1439,7 +1562,7 @@ const preserveUnknownFieldsWidgetSwagger = `{
   }
 }`
 
-func buildPreserveUnknownFieldsGVKParser(t *testing.T) *managedfields.GvkParser {
+func buildPreserveUnknownFieldsTypeResolver(t *testing.T) gvkParserTypeResolver {
 	t.Helper()
 	doc, err := openapi_v2.ParseDocument([]byte(preserveUnknownFieldsWidgetSwagger))
 	require.NoError(t, err, "error parsing widget swagger")
@@ -1447,7 +1570,7 @@ func buildPreserveUnknownFieldsGVKParser(t *testing.T) *managedfields.GvkParser 
 	require.NoErrorf(t, err, "error building openapi data: %s", err)
 	gvkParser, err := managedfields.NewGVKParser(models, false)
 	require.NoErrorf(t, err, "error building gvkParser: %s", err)
-	return gvkParser
+	return gvkParserTypeResolver{parser: gvkParser}
 }
 
 // TestServerSideDiffPreservesManagerOwnedFieldUnderWebhookMutation drives the
@@ -1460,7 +1583,7 @@ func buildPreserveUnknownFieldsGVKParser(t *testing.T) *managedfields.GvkParser 
 // against a refactor of removeWebhookMutation silently reintroducing the bug.
 func TestServerSideDiffPreservesManagerOwnedFieldUnderWebhookMutation(t *testing.T) {
 	manager := "argocd-controller"
-	gvkParser := buildPreserveUnknownFieldsGVKParser(t)
+	typeResolver := buildPreserveUnknownFieldsTypeResolver(t)
 
 	live := StrToUnstructured(`
 apiVersion: example.com/v1
@@ -1505,7 +1628,7 @@ spec:
 		Return(predictedLive, nil)
 
 	opts := []Option{
-		WithGVKParser(gvkParser),
+		WithTypeResolver(typeResolver),
 		WithManager(manager),
 		WithServerSideDryRunner(dryRunner),
 	}
@@ -1530,6 +1653,73 @@ spec:
 	assert.False(t, unrelatedFound, "webhook-injected .spec.unrelated must be stripped from the diff")
 
 	assert.True(t, result.Modified, "the desired value change must be reflected in the diff")
+}
+
+// TestServerSideDiffDetectsRemovalOfManagerOwnedPreserveUnknownSubtree covers
+// a removal reported on a container (.spec.configuration) whose ownership is
+// recorded only on its leaf (.spec.configuration.value). The removal must still
+// show up as a diff even though the container path itself is not owned.
+func TestServerSideDiffDetectsRemovalOfManagerOwnedPreserveUnknownSubtree(t *testing.T) {
+	manager := "argocd-controller"
+
+	live := StrToUnstructured(`
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: test-widget
+  managedFields:
+  - manager: argocd-controller
+    operation: Apply
+    apiVersion: example.com/v1
+    fieldsType: FieldsV1
+    fieldsV1: {"f:spec": {"f:configuration": {"f:value": {}}, "f:replicas": {}}}
+spec:
+  replicas: 1
+  configuration:
+    value: old
+`)
+	config := StrToUnstructured(`
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: test-widget
+spec:
+  replicas: 1
+`)
+	predictedLive := `{
+  "apiVersion": "example.com/v1",
+  "kind": "Widget",
+  "metadata": {
+    "name": "test-widget",
+    "managedFields": [
+      {"manager": "argocd-controller", "operation": "Apply", "apiVersion": "example.com/v1",
+       "fieldsType": "FieldsV1",
+       "fieldsV1": {"f:spec": {"f:replicas": {}}}}
+    ]
+  },
+  "spec": {"replicas": 1}
+}`
+
+	dryRunner := mocks.NewServerSideDryRunner(t)
+	dryRunner.EXPECT().Run(mock.Anything, mock.AnythingOfType("*unstructured.Unstructured"), manager).
+		Return(predictedLive, nil)
+	opts := []Option{
+		WithTypeResolver(buildPreserveUnknownFieldsTypeResolver(t)),
+		WithManager(manager),
+		WithServerSideDryRunner(dryRunner),
+	}
+
+	// when
+	result, err := serverSideDiff(t.Context(), config, live, opts...)
+
+	// then
+	require.NoError(t, err)
+	var predicted map[string]any
+	require.NoError(t, json.Unmarshal(result.PredictedLive, &predicted))
+	_, found, err := unstructured.NestedFieldNoCopy(predicted, "spec", "configuration")
+	require.NoError(t, err)
+	assert.False(t, found, "removed manager-owned .spec.configuration must be absent from predicted live")
+	assert.True(t, result.Modified)
 }
 
 func TestHideSecretData(t *testing.T) {
@@ -2055,6 +2245,32 @@ metadata:
 	metadata := newUn.Object["metadata"].(map[string]any)
 	_, ok = metadata["creationTimestamp"]
 	assert.False(t, ok)
+}
+
+// Field names match case-sensitively, like the API server, so a mis-cased field is unknown and
+// remarshal falls back to the unstructured object instead of normalizing it away.
+func TestRemarshalMisCasedField(t *testing.T) {
+	manifest := []byte(`
+apiVersion: v1
+kind: ServiceAccount
+ImagePullSecrets: []
+metadata:
+  name: my-sa
+`)
+	var un unstructured.Unstructured
+	require.NoError(t, yaml.Unmarshal(manifest, &un))
+	newUn := remarshal(&un, applyOptions(diffOptionsForTest()))
+	_, ok := newUn.Object["ImagePullSecrets"]
+	assert.True(t, ok)
+}
+
+func BenchmarkRemarshal(b *testing.B) {
+	un := unmarshalFile("testdata/deployment-live.json")
+	opts := applyOptions(diffOptionsForTest())
+	b.ReportAllocs()
+	for b.Loop() {
+		remarshal(un, opts)
+	}
 }
 
 func TestRemarshalStatefulSetCreationTimestamp(t *testing.T) {
