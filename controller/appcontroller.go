@@ -3438,6 +3438,12 @@ func (ctrl *ApplicationController) applicationEventHandlerFuncs() cache.Resource
 		UpdateFunc: func(old, new any) {
 			oldApp, oldOK := old.(*appv1.Application)
 			newApp, newOK := new.(*appv1.Application)
+			// Only the destination or skip-reconcile annotation can make old unprocessable here, so
+			// skip resolving it again on every other update.
+			// Resolve old before the sharding update below, which can move its cluster to this shard.
+			arrived := oldOK && newOK &&
+				(oldApp.Spec.Destination != newApp.Spec.Destination || oldApp.Annotations[common.AnnotationKeyAppSkipReconcile] != newApp.Annotations[common.AnnotationKeyAppSkipReconcile]) &&
+				!ctrl.canProcessApp(old)
 			// Keep the sharding cache in sync on every shard (before the
 			// canProcessApp gate) so all shards observe the same application
 			// count and compute the same cluster->shard mapping (#24515).
@@ -3453,11 +3459,7 @@ func (ctrl *ApplicationController) applicationEventHandlerFuncs() cache.Resource
 				}
 				return
 			}
-			// Only the destination or skip-reconcile annotation can make old unprocessable here, so
-			// skip resolving it again on every other update.
-			if oldOK && newOK &&
-				(oldApp.Spec.Destination != newApp.Spec.Destination || oldApp.Annotations[common.AnnotationKeyAppSkipReconcile] != newApp.Annotations[common.AnnotationKeyAppSkipReconcile]) &&
-				!ctrl.canProcessApp(old) {
+			if arrived {
 				// Another controller may have written the app's cached state while it handled the app.
 				ctrl.invalidateAppLocalCache(new)
 			}
