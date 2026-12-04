@@ -205,19 +205,19 @@ func SetProjSpecOptions(flags *pflag.FlagSet, spec *v1alpha1.AppProjectSpec, pro
 			log.Warn("Warning: --signature-keys option is deprecated. Configure Source Integrity instead with: argocd proj source-integrity git policies ...")
 			spec.SignatureKeys = projOpts.GetSignatureKeys() // nolint:staticcheck
 		case "allow-cluster-resource":
-			EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) {
+			EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) { //nolint:staticcheck // legacy field kept for backward compatibility
 				*list = projOpts.GetAllowedClusterResources()
 			})
 		case "deny-cluster-resource":
-			EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) {
+			EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) { //nolint:staticcheck // legacy field kept for backward compatibility
 				*list = projOpts.GetDeniedClusterResources()
 			})
 		case "allow-namespaced-resource":
-			EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, func(list *[]metav1.GroupKind) {
+			EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, func(list *[]metav1.GroupKind) { //nolint:staticcheck // legacy field kept for backward compatibility
 				*list = projOpts.GetAllowedNamespacedResources()
 			})
 		case "deny-namespaced-resource":
-			EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, func(list *[]metav1.GroupKind) {
+			EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, func(list *[]metav1.GroupKind) { //nolint:staticcheck // legacy field kept for backward compatibility
 				*list = projOpts.GetDeniedNamespacedResources()
 			})
 		case "source-namespaces":

@@ -163,13 +163,13 @@ func TestProjectServer(t *testing.T) {
 		edit func(*v1alpha1.AppProjectSpec)
 	}{
 		{"legacy cluster allowlist", func(s *v1alpha1.AppProjectSpec) {
-			s.ClusterResourceWhitelist = []v1alpha1.ClusterResourceRestrictionItem{{Kind: "Namespace"}}
+			s.ClusterResourceWhitelist = []v1alpha1.ClusterResourceRestrictionItem{{Kind: "Namespace"}} //nolint:staticcheck
 		}},
 		{"replacement cluster allowlist", func(s *v1alpha1.AppProjectSpec) {
 			s.ClusterResourceAllowlist = []v1alpha1.ClusterResourceRestrictionItem{{Kind: "Namespace"}}
 		}},
 		{"legacy namespace denylist", func(s *v1alpha1.AppProjectSpec) {
-			s.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}}
+			s.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
 		}},
 		{"replacement namespace denylist", func(s *v1alpha1.AppProjectSpec) {
 			s.NamespaceResourceDenylist = []metav1.GroupKind{{Kind: "ConfigMap"}}
@@ -195,7 +195,7 @@ func TestProjectServer(t *testing.T) {
 		_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
 		argoDB := db.NewDB("default", settingsMgr, kubeclientset)
 		stored := existingProj.DeepCopy()
-		stored.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Kind: "ConfigMap"}}
+		stored.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
 		client := apps.NewSimpleClientset(stored)
 		projectServer := NewServer("default", fake.NewSimpleClientset(), client, enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
 
@@ -211,19 +211,19 @@ func TestProjectServer(t *testing.T) {
 		var decoded v1alpha1.AppProject
 		require.NoError(t, json.Unmarshal(encoded, &decoded))
 		assert.Nil(t, decoded.Spec.NamespaceResourceAllowlist)
-		assert.Equal(t, stored.Spec.NamespaceResourceWhitelist, decoded.Spec.GetNamespaceResourceAllowlist())
+		assert.Equal(t, stored.Spec.NamespaceResourceWhitelist, decoded.Spec.GetNamespaceResourceAllowlist()) //nolint:staticcheck
 	})
 
 	t.Run("create is idempotent across resource list spellings", func(t *testing.T) {
 		enforcer.SetDefaultRole("role:projects")
 		require.NoError(t, enforcer.SetBuiltinPolicy("p, role:projects, projects, create, *, allow\np, role:projects, clusters, update, *, allow\np, role:projects, repositories, update, *, allow"))
 		stored := existingProj.DeepCopy()
-		stored.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}}
+		stored.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
 		argoDB := db.NewDB(testNamespace, settingsMgr, kubeclientset)
 		projectServer := NewServer(testNamespace, fake.NewSimpleClientset(), apps.NewSimpleClientset(stored), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
 		requested := stored.DeepCopy()
-		requested.Spec.NamespaceResourceDenylist = requested.Spec.NamespaceResourceBlacklist
-		requested.Spec.NamespaceResourceBlacklist = nil
+		requested.Spec.NamespaceResourceDenylist = requested.Spec.NamespaceResourceBlacklist //nolint:staticcheck
+		requested.Spec.NamespaceResourceBlacklist = nil                                      //nolint:staticcheck
 		_, err := projectServer.Create(t.Context(), &project.ProjectCreateRequest{Project: requested})
 		require.NoError(t, err)
 		requested.Spec.NamespaceResourceDenylist = []metav1.GroupKind{{Kind: "Service"}}

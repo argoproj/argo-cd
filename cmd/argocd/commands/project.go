@@ -697,18 +697,18 @@ func modifyResourceListCmd(getProjIf func(*cobra.Command) (io.Closer, projectpkg
 					changed, message = modifyNamespacedResourcesList(list, add, listAction, group, kind)
 				}
 				if editAllowlist {
-					cmdutil.EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, edit)
+					cmdutil.EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, edit) //nolint:staticcheck // legacy field kept for backward compatibility
 				} else {
-					cmdutil.EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, edit)
+					cmdutil.EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, edit) //nolint:staticcheck // legacy field kept for backward compatibility
 				}
 			} else {
 				edit := func(list *[]v1alpha1.ClusterResourceRestrictionItem) {
 					changed, message = modifyClusterResourcesList(list, add, listAction, group, kind, name)
 				}
 				if editAllowlist {
-					cmdutil.EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, edit)
+					cmdutil.EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, edit) //nolint:staticcheck // legacy field kept for backward compatibility
 				} else {
-					cmdutil.EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, edit)
+					cmdutil.EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, edit) //nolint:staticcheck // legacy field kept for backward compatibility
 				}
 			}
 			if changed {

@@ -378,8 +378,8 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 	q.Project.NormalizePolicies()
 	q.Project.NormalizeJWTTokens()
 	// Match the Kubernetes client encoding before comparing the requested restrictions.
-	if len(q.Project.Spec.NamespaceResourceWhitelist) == 0 {
-		q.Project.Spec.NamespaceResourceWhitelist = nil
+	if len(q.Project.Spec.NamespaceResourceWhitelist) == 0 { //nolint:staticcheck // legacy field kept for backward compatibility
+		q.Project.Spec.NamespaceResourceWhitelist = nil //nolint:staticcheck // legacy field kept for backward compatibility
 	}
 	err := validateProject(q.Project)
 	if err != nil {

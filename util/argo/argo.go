@@ -1298,10 +1298,10 @@ func mergeVirtualProject(proj *argoappv1.AppProject, globalProj *argoappv1.AppPr
 		return proj
 	}
 	proj.Spec = proj.Spec.WithEffectiveResourceLists()
-	proj.Spec.ClusterResourceWhitelist = append(proj.Spec.ClusterResourceWhitelist, globalProj.Spec.GetClusterResourceAllowlist()...)
-	proj.Spec.ClusterResourceBlacklist = append(proj.Spec.ClusterResourceBlacklist, globalProj.Spec.GetClusterResourceDenylist()...)
-	proj.Spec.NamespaceResourceWhitelist = append(proj.Spec.NamespaceResourceWhitelist, globalProj.Spec.GetNamespaceResourceAllowlist()...)
-	proj.Spec.NamespaceResourceBlacklist = append(proj.Spec.NamespaceResourceBlacklist, globalProj.Spec.GetNamespaceResourceDenylist()...)
+	proj.Spec.ClusterResourceWhitelist = append(proj.Spec.ClusterResourceWhitelist, globalProj.Spec.GetClusterResourceAllowlist()...)       //nolint:staticcheck // legacy field kept for backward compatibility
+	proj.Spec.ClusterResourceBlacklist = append(proj.Spec.ClusterResourceBlacklist, globalProj.Spec.GetClusterResourceDenylist()...)        //nolint:staticcheck // legacy field kept for backward compatibility
+	proj.Spec.NamespaceResourceWhitelist = append(proj.Spec.NamespaceResourceWhitelist, globalProj.Spec.GetNamespaceResourceAllowlist()...) //nolint:staticcheck // legacy field kept for backward compatibility
+	proj.Spec.NamespaceResourceBlacklist = append(proj.Spec.NamespaceResourceBlacklist, globalProj.Spec.GetNamespaceResourceDenylist()...)  //nolint:staticcheck // legacy field kept for backward compatibility
 
 	proj.Spec.SyncWindows = append(proj.Spec.SyncWindows, globalProj.Spec.SyncWindows...)
 

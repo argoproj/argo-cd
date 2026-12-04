@@ -913,7 +913,7 @@ func TestNewStyleResourceActionPermitted(t *testing.T) {
 		ProjectSpec(AppProjectSpec{
 			SourceRepos:  []string{"*"},
 			Destinations: []ApplicationDestination{{Namespace: "*", Server: "*"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{
+			NamespaceResourceWhitelist: []metav1.GroupKind{ //nolint:staticcheck
 				{Group: "batch", Kind: "Job"},
 				{Group: "batch", Kind: "CronJob"},
 			},
@@ -1026,7 +1026,7 @@ func TestNewStyleResourceActionMixedOk(t *testing.T) {
 		ProjectSpec(AppProjectSpec{
 			SourceRepos:  []string{"*"},
 			Destinations: []ApplicationDestination{{Namespace: "*", Server: "*"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{
+			NamespaceResourceWhitelist: []metav1.GroupKind{ //nolint:staticcheck
 				{Group: "batch", Kind: "Job"},
 				{Group: "batch", Kind: "CronJob"},
 			},
@@ -1379,7 +1379,7 @@ func TestPermissions(t *testing.T) {
 				AddDestination("*", "*").
 				AddSource("*").
 				UpdateProject(func(proj *AppProject) {
-					proj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Group: "*", Kind: "Deployment"}}
+					proj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Group: "*", Kind: "Deployment"}} //nolint:staticcheck
 				})
 		}).
 		Refresh(RefreshTypeNormal).
@@ -1932,7 +1932,7 @@ func TestNotPermittedResources(t *testing.T) {
 	ctx.ProjectSpec(AppProjectSpec{
 		SourceRepos:  []string{"*"},
 		Destinations: []ApplicationDestination{{Namespace: ctx.DeploymentNamespace(), Server: "*"}},
-		NamespaceResourceBlacklist: []metav1.GroupKind{
+		NamespaceResourceBlacklist: []metav1.GroupKind{ //nolint:staticcheck
 			{Group: "", Kind: "Service"},
 		},
 	}).

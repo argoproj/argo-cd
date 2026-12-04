@@ -2557,7 +2557,7 @@ func TestValidateSyncPermissions(t *testing.T) {
 				Destinations: []v1alpha1.ApplicationDestination{
 					{Namespace: "*", Server: "*"},
 				},
-				ClusterResourceBlacklist: []v1alpha1.ClusterResourceRestrictionItem{
+				ClusterResourceBlacklist: []v1alpha1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 					{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"},
 				},
 			},
@@ -2591,7 +2591,7 @@ func TestValidateSyncPermissions(t *testing.T) {
 				Destinations: []v1alpha1.ApplicationDestination{
 					{Namespace: "default", Server: "*"},
 				},
-				ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{
+				ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 					{Group: "*", Kind: "*"},
 				},
 			},
