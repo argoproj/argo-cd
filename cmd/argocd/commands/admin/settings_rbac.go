@@ -194,7 +194,7 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				log.Fatalf("could not create k8s client: %v", err)
 			}
 
-			userPolicy, newDefaultRole, matchMode := getPolicy(ctx, policyFile, realClientset, namespace)
+			userPolicy, newDefaultRole, matchMode, caseInsensitiveSubjects := getPolicy(ctx, policyFile, realClientset, namespace)
 
 			// Use built-in policy as augmentation if requested
 			builtinPolicy := ""
@@ -208,7 +208,7 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				defaultRole = newDefaultRole
 			}
 
-			res := checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode, strict)
+			res := checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode, caseInsensitiveSubjects, strict)
 			if res {
 				if !quiet {
 					fmt.Println("Yes")
@@ -281,7 +281,7 @@ argocd admin settings rbac validate --namespace argocd
 				log.Fatalf("could not create k8s client: %v", err)
 			}
 
-			userPolicy, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
+			userPolicy, _, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
 			if userPolicy != "" {
 				if err := rbac.ValidatePolicy(userPolicy); err == nil {
 					fmt.Printf("Policy is valid.\n")
@@ -302,11 +302,11 @@ argocd admin settings rbac validate --namespace argocd
 
 // Load user policy file if requested or use Kubernetes client to get the
 // appropriate ConfigMap from the current context
-func getPolicy(ctx context.Context, policyFile string, kubeClient kubernetes.Interface, namespace string) (userPolicy string, defaultRole string, matchMode string) {
+func getPolicy(ctx context.Context, policyFile string, kubeClient kubernetes.Interface, namespace string) (userPolicy string, defaultRole string, matchMode string, caseInsensitiveSubjects bool) {
 	var err error
 	if policyFile != "" {
 		// load from file
-		userPolicy, defaultRole, matchMode, err = getPolicyFromFile(policyFile)
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects, err = getPolicyFromFile(policyFile)
 		if err != nil {
 			log.Fatalf("could not read policy file: %v", err)
 		}
@@ -315,25 +315,26 @@ func getPolicy(ctx context.Context, policyFile string, kubeClient kubernetes.Int
 		if err != nil {
 			log.Fatalf("could not get configmap: %v", err)
 		}
-		userPolicy, defaultRole, matchMode = getPolicyFromConfigMap(cm)
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects = getPolicyFromConfigMap(cm)
 	}
 
-	return userPolicy, defaultRole, matchMode
+	return userPolicy, defaultRole, matchMode, caseInsensitiveSubjects
 }
 
 // getPolicyFromFile loads a RBAC policy from given path
 // nolint:unparam // complains about the error being always nil which is false-positive
-func getPolicyFromFile(policyFile string) (string, string, string, error) {
+func getPolicyFromFile(policyFile string) (string, string, string, bool, error) {
 	var (
-		userPolicy  string
-		defaultRole string
-		matchMode   string
+		userPolicy              string
+		defaultRole             string
+		matchMode               string
+		caseInsensitiveSubjects bool
 	)
 
 	upol, err := os.ReadFile(policyFile)
 	if err != nil {
 		log.Fatalf("error opening policy file: %v", err)
-		return "", "", "", err
+		return "", "", "", false, err
 	}
 
 	// Try to unmarshal the input file as ConfigMap first. If it succeeds, we
@@ -343,14 +344,14 @@ func getPolicyFromFile(policyFile string) (string, string, string, error) {
 	if err != nil {
 		userPolicy = string(upol)
 	} else {
-		userPolicy, defaultRole, matchMode = getPolicyFromConfigMap(upolCM)
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects = getPolicyFromConfigMap(upolCM)
 	}
 
-	return userPolicy, defaultRole, matchMode, nil
+	return userPolicy, defaultRole, matchMode, caseInsensitiveSubjects, nil
 }
 
 // Retrieve policy information from a ConfigMap
-func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string) {
+func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string, bool) {
 	var (
 		defaultRole string
 		ok          bool
@@ -361,7 +362,7 @@ func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string) {
 		defaultRole = ""
 	}
 
-	return rbac.PolicyCSV(cm.Data), defaultRole, cm.Data[rbac.ConfigMapMatchModeKey]
+	return rbac.PolicyCSV(cm.Data), defaultRole, cm.Data[rbac.ConfigMapMatchModeKey], rbac.ParseCaseInsensitiveSubjects(cm.Data[rbac.ConfigMapCaseInsensitiveSubjectsKey])
 }
 
 // getPolicyConfigMap fetches the RBAC config map from K8s cluster
@@ -375,10 +376,11 @@ func getPolicyConfigMap(ctx context.Context, client kubernetes.Interface, namesp
 
 // checkPolicy checks whether given subject is allowed to execute specified
 // action against specified resource
-func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode string, strict bool) bool {
+func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode string, caseInsensitiveSubjects, strict bool) bool {
 	enf := rbac.NewEnforcer(nil, "argocd", "argocd-rbac-cm", nil)
 	enf.SetDefaultRole(defaultRole)
 	enf.SetMatchMode(matchMode)
+	enf.SetCaseInsensitiveSubjects(caseInsensitiveSubjects)
 	if builtinPolicy != "" {
 		if err := enf.SetBuiltinPolicy(builtinPolicy); err != nil {
 			log.Fatalf("could not set built-in policy: %v", err)
