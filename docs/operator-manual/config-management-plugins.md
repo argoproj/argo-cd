@@ -282,7 +282,7 @@ Plugin commands have access to
    [OpenTelemetry tracing](observability.md#config-management-plugin-commands)): `TRACEPARENT` and, when set,
    `TRACESTATE`, as defined by the
    [OpenTelemetry environment carrier specification](https://opentelemetry.io/docs/specs/otel/context/env-carriers/).
-   They replace variables of the same name from the sidecar environment.
+   They replace any `TRACEPARENT` and `TRACESTATE` inherited from the sidecar environment.
    
 > [!WARNING]
 > **Sanitize/escape user input**

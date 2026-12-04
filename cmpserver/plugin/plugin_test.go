@@ -456,6 +456,19 @@ func TestWithTraceContext(t *testing.T) {
 		"TRACESTATE=vendor=value",
 	}, got)
 	assert.Equal(t, []string{"FOO=bar"}, env, "the input must not be modified")
+
+	inherited := []string{"FOO=bar", "TRACEPARENT=00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01", "TRACESTATE=vendor=old"}
+	assert.Equal(t, inherited, withTraceContext(t.Context(), inherited), "no span context, inherited context kept")
+
+	stateless := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+	assert.ElementsMatch(t, []string{
+		"FOO=bar",
+		"TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+	}, withTraceContext(stateless, inherited), "inherited trace state must not outlive its trace parent")
 }
 
 // TestRunCommandPassesTraceContext makes sure the plugin command can continue the trace of its plugin.runCommand span,
@@ -464,9 +477,10 @@ func TestRunCommandPassesTraceContext(t *testing.T) {
 	useTraceContextPropagator(t)
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
-	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// The package tracer binds to the first global provider for good, so point it at this test's provider directly.
+	previous := tracer
+	tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/cmpserver/plugin")
+	t.Cleanup(func() { tracer = previous })
 
 	ctx, parent := provider.Tracer("test").Start(t.Context(), "parent")
 	defer parent.End()

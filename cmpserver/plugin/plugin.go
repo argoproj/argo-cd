@@ -83,15 +83,30 @@ func randExecID() (string, error) {
 // environment variables (TRACEPARENT and, when set, TRACESTATE), following the
 // OpenTelemetry environment carrier specification
 // (https://opentelemetry.io/docs/specs/otel/context/env-carriers/), so that a
-// plugin can continue the trace of the command span. The added variables come
-// last and therefore override inherited values. Nothing is added when tracing
-// is disabled or ctx carries no valid span context.
+// plugin can continue the trace of the command span. The added context
+// replaces every inherited trace context variable, including those it leaves
+// unset. Nothing changes when tracing is disabled or ctx carries no valid span
+// context.
 func withTraceContext(ctx context.Context, env []string) []string {
-	out := slices.Clone(env)
-	otel.GetTextMapPropagator().Inject(ctx, &envcar.Carrier{SetEnvFunc: func(key, value string) {
-		out = append(out, key+"="+value)
+	propagator := otel.GetTextMapPropagator()
+	var injected []string
+	propagator.Inject(ctx, &envcar.Carrier{SetEnvFunc: func(key, value string) {
+		injected = append(injected, key+"="+value)
 	}})
-	return out
+	if len(injected) == 0 {
+		return slices.Clone(env)
+	}
+	// Name the variables the same way the injection does.
+	fields := map[string]bool{}
+	names := &envcar.Carrier{SetEnvFunc: func(key, _ string) { fields[key] = true }}
+	for _, field := range propagator.Fields() {
+		names.Set(field, "")
+	}
+	out := slices.DeleteFunc(slices.Clone(env), func(variable string) bool {
+		key, _, _ := strings.Cut(variable, "=")
+		return fields[key]
+	})
+	return append(out, injected...)
 }
 
 func runCommand(ctx context.Context, command Command, path string, env []string) (string, error) {

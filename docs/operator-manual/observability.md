@@ -72,8 +72,9 @@ dynamic parameters announcement) runs with the trace context of its `plugin.runC
 A plugin that extracts them, for example with
 [`envcar`](https://pkg.go.dev/go.opentelemetry.io/contrib/propagators/envcar) in Go, records its
 spans as children of that span, so with tracing enabled on the repo server too they are part of the
-same trace as the repo server request. A sidecar without `ARGOCD_CMP_SERVER_OTLP_ADDRESS` passes no
-trace context to its commands.
+same trace as the repo server request. These variables replace any trace context the sidecar itself
+inherited. A sidecar without an OTLP address (`--otlp-address` or `ARGOCD_CMP_SERVER_OTLP_ADDRESS`)
+adds no trace context and leaves inherited `TRACEPARENT` and `TRACESTATE` values unchanged.
 
 ## Pushing metrics via OTLP
 
