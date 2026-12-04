@@ -81,10 +81,12 @@ message AppProjectSpec {
   repeated ProjectRole roles = 4;
 
   // ClusterResourceWhitelist contains list of whitelisted cluster level resources
+  //
   // Deprecated: Use ClusterResourceAllowlist instead.
   repeated ClusterResourceRestrictionItem clusterResourceWhitelist = 5;
 
   // NamespaceResourceBlacklist contains list of blacklisted namespace level resources
+  //
   // Deprecated: Use NamespaceResourceDenylist instead.
   repeated .k8s.io.apimachinery.pkg.apis.meta.v1.GroupKind namespaceResourceBlacklist = 6;
 
@@ -95,6 +97,7 @@ message AppProjectSpec {
   repeated InlineSyncWindow syncWindows = 8;
 
   // NamespaceResourceWhitelist contains list of whitelisted namespace level resources
+  //
   // Deprecated: Use NamespaceResourceAllowlist instead.
   repeated .k8s.io.apimachinery.pkg.apis.meta.v1.GroupKind namespaceResourceWhitelist = 9;
 
@@ -104,6 +107,7 @@ message AppProjectSpec {
   repeated SignatureKey signatureKeys = 10;
 
   // ClusterResourceBlacklist contains list of blacklisted cluster level resources
+  //
   // Deprecated: Use ClusterResourceDenylist instead.
   repeated ClusterResourceRestrictionItem clusterResourceBlacklist = 11;
 

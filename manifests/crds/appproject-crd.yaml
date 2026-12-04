@@ -72,6 +72,7 @@ spec:
               clusterResourceBlacklist:
                 description: |-
                   ClusterResourceBlacklist contains list of blacklisted cluster level resources
+
                   Deprecated: Use ClusterResourceDenylist instead.
                 items:
                   description: ClusterResourceRestrictionItem is a cluster resource
@@ -115,6 +116,7 @@ spec:
               clusterResourceWhitelist:
                 description: |-
                   ClusterResourceWhitelist contains list of whitelisted cluster level resources
+
                   Deprecated: Use ClusterResourceAllowlist instead.
                 items:
                   description: ClusterResourceRestrictionItem is a cluster resource
@@ -208,6 +210,7 @@ spec:
               namespaceResourceBlacklist:
                 description: |-
                   NamespaceResourceBlacklist contains list of blacklisted namespace level resources
+
                   Deprecated: Use NamespaceResourceDenylist instead.
                 items:
                   description: |-
@@ -243,6 +246,7 @@ spec:
               namespaceResourceWhitelist:
                 description: |-
                   NamespaceResourceWhitelist contains list of whitelisted namespace level resources
+
                   Deprecated: Use NamespaceResourceAllowlist instead.
                 items:
                   description: |-
