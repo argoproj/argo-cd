@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	argoexec "github.com/argoproj/argo-cd/v3/util/exec"
 	"github.com/argoproj/argo-cd/v3/util/io/files"
 
+	"go.opentelemetry.io/contrib/propagators/envcar"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -77,6 +79,21 @@ func randExecID() (string, error) {
 	return hex.EncodeToString(execIDBytes)[0:execIDLen], nil
 }
 
+// withTraceContext returns a copy of env with the trace context of ctx added as
+// environment variables (TRACEPARENT and, when set, TRACESTATE), following the
+// OpenTelemetry environment carrier specification
+// (https://opentelemetry.io/docs/specs/otel/context/env-carriers/), so that a
+// plugin can continue the trace of the command span. The added variables come
+// last and therefore override inherited values. Nothing is added when tracing
+// is disabled or ctx carries no valid span context.
+func withTraceContext(ctx context.Context, env []string) []string {
+	out := slices.Clone(env)
+	otel.GetTextMapPropagator().Inject(ctx, &envcar.Carrier{SetEnvFunc: func(key, value string) {
+		out = append(out, key+"="+value)
+	}})
+	return out
+}
+
 func runCommand(ctx context.Context, command Command, path string, env []string) (string, error) {
 	ctx, span := tracer.Start(ctx, "plugin.runCommand")
 	defer span.End()
@@ -86,7 +103,7 @@ func runCommand(ctx context.Context, command Command, path string, env []string)
 	}
 	cmd := exec.CommandContext(ctx, command.Command[0], append(command.Command[1:], command.Args...)...)
 
-	cmd.Env = env
+	cmd.Env = withTraceContext(ctx, env)
 	cmd.Dir = path
 
 	execId, err := randExecID()
