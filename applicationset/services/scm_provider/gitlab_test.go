@@ -1660,6 +1660,39 @@ func TestGitlabListRepos(t *testing.T) {
 	}
 }
 
+func TestGitlabListReposSkipsDisabledRepository(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body string
+		switch r.URL.Path {
+		case "/api/v4/groups/group/projects":
+			body = `[
+				{"id":1,"path":"disabled","namespace":{"full_path":"group"},"repository_access_level":"disabled"},
+				{"id":2,"path":"private","namespace":{"full_path":"group"},"repository_access_level":"private"},
+				{"id":3,"path":"unspecified","namespace":{"full_path":"group"}}
+			]`
+		case "/api/v4/projects/2/repository/branches", "/api/v4/projects/3/repository/branches":
+			body = `[{"name":"main","default":true,"commit":{"id":"abc"}}]`
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, err := io.WriteString(w, body)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(ts.Close)
+
+	provider, err := NewGitlabProvider("group", "test-token", ts.URL, true, false, false, false, false, "", "", nil, "", "")
+	require.NoError(t, err)
+	repos, err := ListRepos(t.Context(), provider, nil, "")
+	require.NoError(t, err)
+	require.Len(t, repos, 2)
+	assert.Equal(t, "private", repos[0].Repository)
+	assert.Equal(t, "unspecified", repos[1].Repository)
+}
+
 func TestGitlabHasPath(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1865,8 +1898,9 @@ func TestGitlabGetBranches(t *testing.T) {
 	}
 	t.Run("unknown branch", func(t *testing.T) {
 		t.Parallel()
-		_, err := host.GetBranches(t.Context(), repo2)
+		repos, err := host.GetBranches(t.Context(), repo2)
 		require.NoError(t, err)
+		assert.Empty(t, repos)
 	})
 }
 
@@ -1897,9 +1931,9 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			wantBranch: true,
 		},
 		{
-			name:       "default branch confirmed absent",
+			name:       "configured branch confirmed absent despite a different default branch",
 			defaultRef: "main",
-			pages:      map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}}]`},
+			pages:      map[string]string{"": `[{"name":"dev","default":true,"commit":{"id":"abc"}}]`},
 		},
 		{
 			name:       "branch flagged default selected when no name is configured",

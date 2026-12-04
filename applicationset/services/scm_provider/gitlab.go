@@ -112,6 +112,9 @@ func (g *GitlabProvider) ListRepos(_ context.Context, cloneProtocol string) ([]*
 			return nil, fmt.Errorf("error listing projects for %s: %w", g.organization, err)
 		}
 		for _, gitlabRepo := range gitlabRepos {
+			if gitlabRepo.RepositoryAccessLevel == gitlab.DisabledAccessControl {
+				continue
+			}
 			var url string
 			switch cloneProtocol {
 			// Default to SSH if unspecified (i.e. if "").
