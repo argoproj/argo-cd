@@ -33,6 +33,7 @@ type SyncWindowDefinition struct {
 	// Schedule is the time the window will begin, specified in cron format.
 	Schedule string `json:"schedule" protobuf:"bytes,2,opt,name=schedule"`
 	// Duration is the amount of time the sync window will be open (e.g. "1h", "30m").
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$`
 	Duration string `json:"duration" protobuf:"bytes,3,opt,name=duration"`
 	// Applications contains a list of applications that the window will apply to (glob patterns supported).
 	// Ignored when the SyncWindow is referenced directly from an Application.

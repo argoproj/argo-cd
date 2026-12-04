@@ -35404,6 +35404,7 @@ spec:
                     duration:
                       description: Duration is the amount of time the sync window
                         will be open (e.g. "1h", "30m").
+                      pattern: ^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$
                       type: string
                     kind:
                       description: Kind defines if the window allows or blocks syncs.

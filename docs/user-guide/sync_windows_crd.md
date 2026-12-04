@@ -165,9 +165,14 @@ namespace, so Tier 2 refs resolve from there and behavior is unchanged.
 
 #### Invalid windows
 
+The CRD schema checks the format of `duration` when a `SyncWindow` is created or updated. It must
+be one or more decimal numbers, each followed by a `ns`, `us`, `ms`, `s`, `m` or `h` unit, for
+example `1h`, `30m` or `1h30m`. A value such as `duration: tomorrow` is rejected by the Kubernetes
+API server.
+
 > [!WARNING]
-> The API server does not check `schedule` or `duration` in a `SyncWindow`. If a referenced window
-> has a value that cannot be parsed, for example `duration: tomorrow`, the window is still applied
+> The `schedule` is not checked when a `SyncWindow` is created or updated. If a referenced window
+> has a value that cannot be parsed, for example `schedule: tomorrow`, the window is still applied
 > and blocks every sync it affects, including manual syncs. The Application gets a
 > `SyncWindowRefWarning` condition that names the `SyncWindow` and the index of the invalid window.
 > The condition is cleared once the window is fixed.

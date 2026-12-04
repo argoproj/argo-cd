@@ -3034,6 +3034,7 @@ message SyncWindowDefinition {
   optional string schedule = 2;
 
   // Duration is the amount of time the sync window will be open (e.g. "1h", "30m").
+  // +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$`
   optional string duration = 3;
 
   // Applications contains a list of applications that the window will apply to (glob patterns supported).
