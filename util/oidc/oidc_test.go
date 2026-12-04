@@ -1053,6 +1053,46 @@ func TestGenerateAppState_XSS(t *testing.T) {
 	})
 }
 
+// Reloading /auth/callback after a successful state check must not surface a raw crypto error (#9076).
+func TestVerifyAppState_ReusedStateCookie(t *testing.T) {
+	signature, err := util.MakeSignature(32)
+	require.NoError(t, err)
+	app, err := NewClientApp(&settings.ArgoCDSettings{ServerSignature: signature}, "", nil, "/argo-cd", cache.NewInMemoryCache(24*time.Hour))
+	require.NoError(t, err)
+
+	generateResponse := httptest.NewRecorder()
+	state, err := app.generateAppState("", "", generateResponse)
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	for _, cookie := range generateResponse.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	verifyResponse := httptest.NewRecorder()
+	_, _, err = app.verifyAppState(req, verifyResponse, state)
+	require.NoError(t, err)
+
+	cleared := verifyResponse.Result().Cookies()
+	require.Len(t, cleared, 1)
+	assert.Equal(t, common.StateCookieName, cleared[0].Name)
+	assert.Negative(t, cleared[0].MaxAge, "state cookie must be deleted, not just emptied")
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie deleted":         nil,
+		"cookie left empty":      {{Name: common.StateCookieName, Value: ""}},
+		"cookie not hex":         {{Name: common.StateCookieName, Value: "zz"}},
+		"cookie not decryptable": {{Name: common.StateCookieName, Value: hex.EncodeToString([]byte("garbage-garbage-garbage"))}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reload := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			for _, c := range cookies {
+				reload.AddCookie(c)
+			}
+			_, _, err := app.verifyAppState(reload, httptest.NewRecorder(), state)
+			require.ErrorIs(t, err, ErrInvalidStateCookie)
+		})
+	}
+}
+
 func TestGenerateAppState_NoReturnURL(t *testing.T) {
 	signature, err := util.MakeSignature(32)
 	require.NoError(t, err)
