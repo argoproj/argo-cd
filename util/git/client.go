@@ -69,6 +69,10 @@ const (
 
 const headRevision = "HEAD"
 
+// shallowFetchTipRef is the local ref that depth-limited fetches update, so that later fetches can
+// negotiate against the last fetched commit.
+const shallowFetchTipRef = "refs/argocd/shallow-fetch-tip"
+
 // builtinGitConfig configuration contains statements that are needed
 // for correct ArgoCD operation. These settings will override any
 // user-provided configuration of same options.
@@ -609,11 +613,21 @@ func (m *nativeGitClient) IsLFSEnabled() bool {
 func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int64) error {
 	args := []string{"fetch", "origin"}
 	if revision != "" {
+		if depth > 0 && IsCommitSHA(revision) {
+			// Record the shallow tip in a local ref. Without one, the next depth-limited fetch has no
+			// local refs to send as "have" lines, so the server sends the whole tree of the new commit
+			// every time instead of the delta since the last fetched commit. Only for a full SHA:
+			// with --prune, a short ref name as the source makes git delete the destination ref.
+			revision = revision + ":" + shallowFetchTipRef
+		}
 		args = append(args, revision)
 	}
 
 	if depth > 0 {
-		args = append(args, "--depth", strconv.FormatInt(depth, 10))
+		// --no-tags: with a destination ref, tag auto-following would list refs/tags/* on the
+		// remote and store the tags that point at fetched commits. A depth fetch needs neither, and
+		// without it git skips the ls-refs round trip entirely.
+		args = append(args, "--depth", strconv.FormatInt(depth, 10), "--no-tags")
 	} else {
 		args = append(args, "--tags")
 	}
