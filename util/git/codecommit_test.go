@@ -495,7 +495,7 @@ func TestValidatePodIdentityAgentURL(t *testing.T) {
 		"http://169.254.170.23/v1/credentials",
 		"http://[fd00:ec2::23]/v1/credentials",
 	} {
-		assert.NoErrorf(t, validatePodIdentityAgentURL(u), "%s should be accepted", u)
+		require.NoErrorf(t, validatePodIdentityAgentURL(u), "%s should be accepted", u)
 	}
 	for _, u := range []string{
 		"http://credentials.example.com/v1/credentials",
@@ -507,6 +507,6 @@ func TestValidatePodIdentityAgentURL(t *testing.T) {
 		"ftp://169.254.170.23/v1/credentials",
 		"not a url",
 	} {
-		assert.Errorf(t, validatePodIdentityAgentURL(u), "%s should be rejected", u)
+		require.Errorf(t, validatePodIdentityAgentURL(u), "%s should be rejected", u)
 	}
 }
