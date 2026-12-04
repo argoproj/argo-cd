@@ -57,7 +57,7 @@ webhook UUID, not a signature, so treat that UUID as a secret.
 > `ARGOCD_WEBHOOK_ALLOW_UNAUTHENTICATED=true` environment variable on `argocd-server`, and on
 > `argocd-applicationset-controller` for the
 > [ApplicationSet webhook](applicationset/Generators-Git.md#webhook-configuration). A provider that
-> has a secret configured still verifies its events. This does not apply to the Harbor and Docker Hub
+> has a secret configured still verifies its events. This does not apply to the Harbor, Docker Hub and ACR
 > webhooks, which always require a secret, or to a GitLab webhook that sends a secret token, which is
 > rejected unless the same token is configured. If Argo CD is publicly accessible, anyone can then send
 > forged events, so this is not recommended.
