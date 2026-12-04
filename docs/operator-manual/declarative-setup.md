@@ -1783,7 +1783,7 @@ stored at [argoproj/argoproj-deployments](https://github.com/argoproj/argoproj-d
 
 > [!NOTE]
 > Anyone can browse [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io) read-only without logging in.
-> Only Argo project approvers can log in with GitHub.
+> Argo project approvers can log in with GitHub.
 
 ### Server-Side Apply Requirement
 
