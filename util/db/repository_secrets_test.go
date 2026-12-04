@@ -1349,3 +1349,18 @@ func TestCreateReadAndWriteRepoCredsSecretForSameURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, common.LabelValueSecretTypeRepoCredsWrite, writeSecret.Labels[common.LabelKeySecretType])
 }
+
+func TestToSecret_OmittedDepthClearsStoredDepth(t *testing.T) {
+	backend := &secretsRepositoryBackend{}
+
+	repoSecret := &corev1.Secret{Data: map[string][]byte{"depth": []byte("5")}}
+	repoSecret = backend.repositoryToSecret(&appsv1.Repository{Repo: "https://example.com/org/repo.git"}, repoSecret)
+	assert.NotContains(t, repoSecret.Data, "depth", "an update without depth must not keep a stale depth override")
+
+	repoSecret = backend.repositoryToSecret(&appsv1.Repository{Repo: "https://example.com/org/repo.git", Depth: int64ptr(0)}, repoSecret)
+	assert.Equal(t, []byte("0"), repoSecret.Data["depth"], "an explicit depth, including 0, is still written")
+
+	credsSecret := &corev1.Secret{Data: map[string][]byte{"depth": []byte("5")}}
+	credsSecret = backend.repoCredsToSecret(&appsv1.RepoCreds{URL: "https://example.com/org"}, credsSecret)
+	assert.NotContains(t, credsSecret.Data, "depth", "an update without depth must not keep a stale template depth")
+}

@@ -456,6 +456,8 @@ func (s *secretsRepositoryBackend) repositoryToSecret(repository *appsv1.Reposit
 	updateSecretBool(secretCopy, "useAzureWorkloadIdentity", repository.UseAzureWorkloadIdentity)
 	if repository.Depth != nil {
 		secretCopy.Data["depth"] = []byte(strconv.FormatInt(*repository.Depth, 10))
+	} else {
+		delete(secretCopy.Data, "depth")
 	}
 	updateSecretBool(secretCopy, "webhookManifestCacheWarmDisabled", repository.WebhookManifestCacheWarmDisabled)
 	updateSecretString(secretCopy, "azureServicePrincipalClientId", repository.AzureServicePrincipalClientId)
@@ -574,6 +576,8 @@ func (s *secretsRepositoryBackend) repoCredsToSecret(repoCreds *appsv1.RepoCreds
 	updateSecretBool(secretCopy, "useAzureWorkloadIdentity", repoCreds.UseAzureWorkloadIdentity)
 	if repoCreds.Depth != nil {
 		secretCopy.Data["depth"] = []byte(strconv.FormatInt(*repoCreds.Depth, 10))
+	} else {
+		delete(secretCopy.Data, "depth")
 	}
 	updateSecretString(secretCopy, "azureServicePrincipalClientID", repoCreds.AzureServicePrincipalClientId)
 	updateSecretString(secretCopy, "azureServicePrincipalClientSecret", repoCreds.AzureServicePrincipalClientSecret)
