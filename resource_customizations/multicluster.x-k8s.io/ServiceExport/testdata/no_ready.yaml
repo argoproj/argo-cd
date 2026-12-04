@@ -1,0 +1,9 @@
+apiVersion: multicluster.x-k8s.io/v1beta1
+kind: ServiceExport
+metadata:
+  name: example
+status:
+  conditions:
+    - type: Valid
+      status: "True"
+      reason: Valid
