@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gocache "github.com/patrickmn/go-cache"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -26,6 +27,7 @@ func NewTwoLevelClient(client CacheClient, inMemoryExpiration time.Duration) *tw
 		externalCache:              client,
 		externalCacheMarkerKey:     "twolevelclient|marker|" + uuid.NewString(),
 		externalCacheCheckInterval: defaultExternalCacheCheckInterval,
+		readThrough:                gocache.New(inMemoryExpiration, time.Minute),
 	}
 	// Write the marker now, so that the first check finds it unless the external cache lost it since.
 	c.saveExternalCacheMarker()
@@ -35,6 +37,8 @@ func NewTwoLevelClient(client CacheClient, inMemoryExpiration time.Duration) *tw
 type twoLevelClient struct {
 	inMemoryCache *InMemoryCache
 	externalCache CacheClient
+	// readThrough holds keys that Get loaded from the external cache and Set has not written since.
+	readThrough *gocache.Cache
 	// externalCacheMarkerKey is a key unique to this client that is kept in the external cache. If it disappears,
 	// the external cache lost its data (e.g. Redis restarted without persistence) and the in-memory cache no longer
 	// reflects what the external cache holds.
@@ -54,18 +58,17 @@ func (c *twoLevelClient) Rename(oldKey string, newKey string, expiration time.Du
 	return c.externalCache.Rename(oldKey, newKey, expiration)
 }
 
-// Set stores the given value in both in-memory and external cache.
-// Skip storing the value in external cache if the same value already exists in memory to avoid requesting external cache,
-// unless the external cache lost its data since the value was stored. If the external write fails, the value is
-// removed from memory so that the next Set with the same value writes it again.
+// Set stores the given value in both in-memory and external cache. An unchanged value skips the external write while
+// it is fresh and the external cache has not been reset.
 func (c *twoLevelClient) Set(item *Item) error {
 	has, err := c.inMemoryCache.HasSame(item.Key, item.Object)
-	if has && !c.externalCacheWasReset() {
+	if has && c.isFresh(item) && !c.externalCacheWasReset() {
 		return nil
 	}
 	if err != nil {
 		log.Warnf("Failed to check key '%s' in in-memory cache: %v", item.Key, err)
 	}
+	c.readThrough.Delete(item.Key)
 	err = c.inMemoryCache.Set(item)
 	if err != nil {
 		log.Warnf("Failed to save key '%s' in in-memory cache: %v", item.Key, err)
@@ -76,6 +79,23 @@ func (c *twoLevelClient) Set(item *Item) error {
 		_ = c.inMemoryCache.Delete(item.Key)
 	}
 	return err
+}
+
+// isFresh reports whether the in-memory entry has used less than half of the item's expiration. Entries loaded by Get
+// are never fresh since their external TTL is unknown, and items without an expiration always are.
+func (c *twoLevelClient) isFresh(item *Item) bool {
+	if _, found := c.readThrough.Get(item.Key); found {
+		return false
+	}
+	expiration := item.CacheActionOpts.Expiration
+	if expiration == 0 {
+		return true
+	}
+	expiresAt, err := c.inMemoryCache.GetExpiration(item.Key)
+	if err != nil || expiresAt.IsZero() {
+		return false
+	}
+	return time.Until(expiresAt) > expiration/2
 }
 
 // externalCacheWasReset reports whether the external cache lost the marker key, which means it no longer holds the
@@ -142,6 +162,7 @@ func (c *twoLevelClient) Get(key string, obj any) error {
 	err = c.externalCache.Get(key, obj)
 	if err == nil {
 		_ = c.inMemoryCache.Set(&Item{Key: key, Object: obj})
+		c.readThrough.SetDefault(key, struct{}{})
 	}
 	return err
 }
