@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,17 +289,31 @@ func isolateAWSConfig(t *testing.T) {
 // Authorization header of the last request.
 func podIdentityAgent(t *testing.T, gotAuth *string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return podIdentityAgentFunc(t, func(w http.ResponseWriter, r *http.Request) {
 		*gotAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"AccessKeyId":     "ASIAPODIDENTITY",
-			"SecretAccessKey": "secret",
-			"Token":           "token",
-			"Expiration":      time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-		})
-	}))
+		writePodIdentityCreds(w)
+	})
+}
+
+func writePodIdentityCreds(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"AccessKeyId":     "ASIAPODIDENTITY",
+		"SecretAccessKey": "secret",
+		"Token":           "token",
+		"Expiration":      time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	})
+}
+
+// podIdentityAgentFunc starts a fake EKS Pod Identity agent and allows its loopback address as an
+// agent address for the duration of the test.
+func podIdentityAgentFunc(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
+	allowed := eksPodIdentityAgentIPs
+	eksPodIdentityAgentIPs = append(slices.Clone(allowed), net.ParseIP("127.0.0.1"))
+	t.Cleanup(func() { eksPodIdentityAgentIPs = allowed })
 	return srv
 }
 
@@ -356,6 +373,55 @@ func TestCodeCommitCredentialsProvider_IRSA(t *testing.T) {
 	assert.Equal(t, "token", gotToken, "the service account token must be exchanged with STS")
 }
 
+// A shared config profile Argo CD does not use must not prevent EKS Pod Identity from working.
+func TestCodeCommitCredentialsProvider_PodIdentityIgnoresMissingProfile(t *testing.T) {
+	const region = "test-pod-identity-profile-1"
+	t.Cleanup(func() { codeCommitProviders.Delete(region) })
+	var gotAuth string
+	usePodIdentityEnv(t, podIdentityAgent(t, &gotAuth).URL)
+	t.Setenv("AWS_PROFILE", "does-not-exist")
+
+	p, err := codeCommitCredentialsProvider(t.Context(), region)
+	require.NoError(t, err)
+	creds, err := p.Retrieve(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "ASIAPODIDENTITY", creds.AccessKeyID)
+}
+
+// A request that never gets a response must time out, so that later Git operations retry instead of
+// waiting on the same shared refresh.
+func TestCodeCommitCredentialsProvider_HungRefreshTimesOut(t *testing.T) {
+	const region = "test-pod-identity-hang-1"
+	t.Cleanup(func() { codeCommitProviders.Delete(region) })
+	refreshTimeout := codeCommitRefreshTimeout
+	codeCommitRefreshTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { codeCommitRefreshTimeout = refreshTimeout })
+
+	var hang atomic.Bool
+	hang.Store(true)
+	srv := podIdentityAgentFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			<-r.Context().Done()
+			return
+		}
+		writePodIdentityCreds(w)
+	})
+	usePodIdentityEnv(t, srv.URL)
+
+	p, err := codeCommitCredentialsProvider(t.Context(), region)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = p.Retrieve(ctx)
+	require.Error(t, err)
+	require.NoError(t, ctx.Err(), "the refresh must time out on its own, before the caller gives up")
+
+	hang.Store(false)
+	creds, err := p.Retrieve(t.Context())
+	require.NoError(t, err, "the next operation must retry the refresh")
+	assert.Equal(t, "ASIAPODIDENTITY", creds.AccessKeyID)
+}
+
 // Static keys come first in the AWS default chain. They must neither be used nor block IRSA.
 func TestCodeCommitCredentialsProvider_IRSAWinsOverStaticKeys(t *testing.T) {
 	const region = "test-irsa-static-1"
@@ -399,7 +465,7 @@ func TestCodeCommitCredentialsProvider_RejectsOtherSources(t *testing.T) {
 				"AWS_CONTAINER_CREDENTIALS_FULL_URI":     "http://credentials.example.com/v1/credentials",
 				"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token",
 			},
-			wantErr: "is not the EKS Pod Identity agent or loopback",
+			wantErr: "is not the EKS Pod Identity agent",
 		},
 	}
 	for i, tt := range tests {
@@ -423,13 +489,15 @@ func TestValidatePodIdentityAgentURL(t *testing.T) {
 	for _, u := range []string{
 		"http://169.254.170.23/v1/credentials",
 		"http://[fd00:ec2::23]/v1/credentials",
-		"http://127.0.0.1:2703/v1/credentials",
-		"https://credentials.example.com/v1/credentials",
 	} {
 		assert.NoErrorf(t, validatePodIdentityAgentURL(u), "%s should be accepted", u)
 	}
 	for _, u := range []string{
 		"http://credentials.example.com/v1/credentials",
+		"https://credentials.example.com/v1/credentials",
+		"https://169.254.170.23/v1/credentials",
+		"http://127.0.0.1:2703/v1/credentials",
+		"http://[::1]/v1/credentials",
 		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
 		"ftp://169.254.170.23/v1/credentials",
 		"not a url",

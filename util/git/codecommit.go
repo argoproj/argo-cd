@@ -40,11 +40,18 @@ const (
 	envAWSContainerAuthorizationTokenFile = "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
 )
 
-// eksPodIdentityAgentIPs are the addresses of the EKS Pod Identity agent on the node.
+// eksPodIdentityAgentIPs are the addresses of the EKS Pod Identity agent on the node. It is a variable
+// so tests can add the address of a local fake agent.
 var eksPodIdentityAgentIPs = []net.IP{net.ParseIP("169.254.170.23"), net.ParseIP("fd00:ec2::23")}
 
 // codeCommitRetrieveTimeout bounds how long fetching AWS credentials may take for a single Git operation.
 const codeCommitRetrieveTimeout = 30 * time.Second
+
+// codeCommitRefreshTimeout bounds a single request to STS or the EKS Pod Identity agent. The credentials
+// cache shares one refresh between callers and ignores their cancellation, so without this bound a
+// request that never gets a response would block every later Git operation for the region. It is a
+// variable so tests can shorten it.
+var codeCommitRefreshTimeout = codeCommitRetrieveTimeout
 
 var (
 	// codeCommitProviders caches one AWS credentials provider per region, so that STS (IRSA) or the
@@ -156,17 +163,11 @@ func codeCommitCredentialsProvider(ctx context.Context, region string) (aws.Cred
 	if p, ok := codeCommitProviders.Load(region); ok {
 		return p.(aws.CredentialsProvider), nil
 	}
-	// The default config is only used for the STS client settings, such as AWS_USE_FIPS_ENDPOINT.
-	// Anonymous credentials skip the default credential chain, which prefers other sources, such as
-	// static keys, and may fail on settings Argo CD does not use. AssumeRoleWithWebIdentity is unsigned.
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithCredentialsProvider(aws.AnonymousCredentials{}))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load AWS config for CodeCommit in region %q: %w", region, err)
-	}
-	provider, err := podIdentityProvider(cfg)
+	provider, err := podIdentityProvider(ctx, region)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up AWS credentials for CodeCommit in region %q: %w", region, err)
 	}
+	provider = timeoutProvider{provider: provider, timeout: codeCommitRefreshTimeout}
 	p, _ := codeCommitProviders.LoadOrStore(region, aws.NewCredentialsCache(provider, func(o *aws.CredentialsCacheOptions) {
 		o.ExpiryWindow = 5 * time.Minute
 	}))
@@ -177,9 +178,16 @@ func codeCommitCredentialsProvider(ctx context.Context, region string) (aws.Cred
 // account, built only from the environment variables EKS injects for it. IRSA is used when both
 // IRSA and EKS Pod Identity are set, as in the AWS default chain. No other credential source, such
 // as static keys, shared config files or the EC2 node role, is ever used.
-func podIdentityProvider(cfg aws.Config) (aws.CredentialsProvider, error) {
+func podIdentityProvider(ctx context.Context, region string) (aws.CredentialsProvider, error) {
 	roleARN, tokenFile := os.Getenv(envAWSRoleARN), os.Getenv(envAWSWebIdentityTokenFile)
 	if roleARN != "" && tokenFile != "" {
+		// The default config is only used for the STS client settings, such as AWS_USE_FIPS_ENDPOINT.
+		// Anonymous credentials skip the default credential chain, which prefers other sources, such
+		// as static keys. AssumeRoleWithWebIdentity is unsigned.
+		cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithCredentialsProvider(aws.AnonymousCredentials{}))
+		if err != nil {
+			return nil, fmt.Errorf("failed to load AWS config for STS: %w", err)
+		}
 		return stscreds.NewWebIdentityRoleProvider(sts.NewFromConfig(cfg), roleARN, stscreds.IdentityTokenFile(tokenFile),
 			func(o *stscreds.WebIdentityRoleOptions) {
 				o.RoleSessionName = os.Getenv(envAWSRoleSessionName)
@@ -205,24 +213,29 @@ func podIdentityProvider(cfg aws.Config) (aws.CredentialsProvider, error) {
 	return nil, errors.New("no IRSA or EKS Pod Identity role is linked to the Pod's service account")
 }
 
-// validatePodIdentityAgentURL accepts https URLs, and http URLs only on the EKS Pod Identity agent
-// addresses or loopback, matching the restriction the AWS SDK applies to container credential endpoints.
+// validatePodIdentityAgentURL accepts only the http endpoint of the EKS Pod Identity agent on the node,
+// so credentials never come from an endpoint that is not backed by an EKS Pod Identity association.
 func validatePodIdentityAgentURL(agentURL string) error {
 	u, err := url.Parse(agentURL)
-	if err != nil || u.Hostname() == "" {
-		return fmt.Errorf("invalid %s %q", envAWSContainerCredentialsFullURI, agentURL)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" {
+		return fmt.Errorf("%s %q is not an http URL", envAWSContainerCredentialsFullURI, agentURL)
 	}
-	switch u.Scheme {
-	case "https":
-		return nil
-	case "http":
-		if ip := net.ParseIP(u.Hostname()); ip != nil && (ip.IsLoopback() || slices.ContainsFunc(eksPodIdentityAgentIPs, ip.Equal)) {
-			return nil
-		}
-		return fmt.Errorf("%s host %q is not the EKS Pod Identity agent or loopback", envAWSContainerCredentialsFullURI, u.Hostname())
-	default:
-		return fmt.Errorf("invalid %s scheme %q", envAWSContainerCredentialsFullURI, u.Scheme)
+	if ip := net.ParseIP(u.Hostname()); ip == nil || !slices.ContainsFunc(eksPodIdentityAgentIPs, ip.Equal) {
+		return fmt.Errorf("%s host %q is not the EKS Pod Identity agent", envAWSContainerCredentialsFullURI, u.Hostname())
 	}
+	return nil
+}
+
+// timeoutProvider gives every Retrieve call of the wrapped provider its own timeout.
+type timeoutProvider struct {
+	provider aws.CredentialsProvider
+	timeout  time.Duration
+}
+
+func (p timeoutProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	return p.provider.Retrieve(ctx)
 }
 
 // codeCommitPassword computes the Git password AWS CodeCommit accepts for HTTPS access: the signing
