@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
@@ -200,6 +202,7 @@ func podIdentityProvider(ctx context.Context, region string) (aws.CredentialsPro
 			return nil, err
 		}
 		return endpointcreds.New(agentURL, func(o *endpointcreds.Options) {
+			o.HTTPClient = podIdentityAgentHTTPClient()
 			o.AuthorizationTokenProvider = endpointcreds.TokenProviderFunc(func() (string, error) {
 				token, err := os.ReadFile(authTokenFile)
 				if err != nil {
@@ -224,6 +227,15 @@ func validatePodIdentityAgentURL(agentURL string) error {
 		return fmt.Errorf("%s host %q is not the EKS Pod Identity agent", envAWSContainerCredentialsFullURI, u.Hostname())
 	}
 	return nil
+}
+
+// podIdentityAgentHTTPClient returns the HTTP client for the EKS Pod Identity agent. The agent is
+// always on the node, so the request never goes through HTTP_PROXY: a proxy would receive the Pod
+// Identity token over plain HTTP, and usually cannot reach the agent anyway.
+func podIdentityAgentHTTPClient() *awshttp.BuildableClient {
+	return awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.Proxy = nil
+	})
 }
 
 // timeoutProvider gives every Retrieve call of the wrapped provider its own timeout.

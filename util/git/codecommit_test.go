@@ -485,6 +485,11 @@ func TestCodeCommitCredentialsProvider_RejectsOtherSources(t *testing.T) {
 	}
 }
 
+// The EKS Pod Identity agent is on the node, so its token must never be sent to an HTTP proxy.
+func TestPodIdentityAgentHTTPClient_NoProxy(t *testing.T) {
+	assert.Nil(t, podIdentityAgentHTTPClient().GetTransport().Proxy, "requests to the EKS Pod Identity agent must not use a proxy")
+}
+
 func TestValidatePodIdentityAgentURL(t *testing.T) {
 	for _, u := range []string{
 		"http://169.254.170.23/v1/credentials",

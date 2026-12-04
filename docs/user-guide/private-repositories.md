@@ -427,8 +427,9 @@ Argo CD reads AWS credentials only from those variables. Other AWS credential so
 don't prevent IRSA or EKS Pod Identity from working, including the EC2 node's instance role, static access keys in
 environment variables, and shared configuration files. For EKS Pod Identity, `AWS_CONTAINER_CREDENTIALS_FULL_URI` must
 be the EKS Pod Identity agent on the node, `http://169.254.170.23` or `http://[fd00:ec2::23]`; any other endpoint is
-rejected. For IRSA, the STS client still reads the standard AWS settings, such as `AWS_USE_FIPS_ENDPOINT`, so an
-`AWS_PROFILE` set on the Pod must name an existing profile.
+rejected. Requests to the agent never go through `HTTP_PROXY`, so the Pod Identity token isn't sent to a proxy. For
+IRSA, the STS client still reads the standard AWS settings, such as `AWS_USE_FIPS_ENDPOINT`, so an `AWS_PROFILE` set
+on the Pod must name an existing profile.
 
 Interface VPC endpoints with private DNS enabled work without changes, because the repository URL keeps the standard
 `git-codecommit[-fips].<region>.amazonaws.com` host. Endpoint-specific host names (`vpce-….vpce.amazonaws.com`) are
