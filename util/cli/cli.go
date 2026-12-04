@@ -9,6 +9,7 @@ import (
 	stderrors "errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -230,7 +231,59 @@ func SetLogFormat(logFormat string) {
 		log.Fatalf("Unknown log format '%s'", logFormat)
 	}
 
-	log.SetFormatter(utillog.CreateFormatter(logFormat))
+	logger := log.StandardLogger()
+	if _, ok := logger.Out.(*notificationTriggerResultWriter); !ok {
+		logger.SetOutput(&notificationTriggerResultWriter{out: logger.Out})
+	}
+	log.SetFormatter(notificationTriggerResultFormatter{formatter: utillog.CreateFormatter(logFormat)})
+}
+
+const suppressedNotificationTriggerResult = "\x00ARGOCD_SUPPRESSED_NOTIFICATION_TRIGGER_RESULT\x00"
+
+type notificationTriggerResultWriter struct {
+	out io.Writer
+}
+
+func (w *notificationTriggerResultWriter) Write(p []byte) (int, error) {
+	if bytes.Equal(p, []byte(suppressedNotificationTriggerResult)) {
+		return len(p), nil
+	}
+	return w.out.Write(p)
+}
+
+type notificationTriggerResultFormatter struct {
+	formatter log.Formatter
+}
+
+func (f notificationTriggerResultFormatter) Format(entry *log.Entry) ([]byte, error) {
+	if !isNotificationTriggerResult(entry) {
+		return f.formatter.Format(entry)
+	}
+
+	if log.GetLevel() < log.DebugLevel {
+		return []byte(suppressedNotificationTriggerResult), nil
+	}
+
+	debugEntry := entry.Dup()
+	debugEntry.Level = log.DebugLevel
+	debugEntry.Message = entry.Message
+	return f.formatter.Format(debugEntry)
+}
+
+func isNotificationTriggerResult(entry *log.Entry) bool {
+	if entry.Level != log.InfoLevel || entry.Data["resource"] == nil || !strings.HasPrefix(entry.Message, "Trigger '") {
+		return false
+	}
+
+	afterTrigger := strings.TrimPrefix(entry.Message, "Trigger '")
+	triggerNameEnd := strings.Index(afterTrigger, "' ")
+	if triggerNameEnd <= 0 {
+		return false
+	}
+
+	result := afterTrigger[triggerNameEnd+2:]
+	return (strings.HasPrefix(result, "FAILED | revision: ") || strings.HasPrefix(result, "TRIGGERED | revision: ")) &&
+		strings.Contains(result, " | templates: ")
 }
 
 // SetLogLevel parses and sets a logrus log level

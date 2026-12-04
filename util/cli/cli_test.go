@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,6 +92,51 @@ func TestSetLogFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNotificationTriggerResultFormatter(t *testing.T) {
+	logger := logrus.StandardLogger()
+	originalFormatter := logger.Formatter
+	originalOutput := logger.Out
+	originalLevel := logger.GetLevel()
+	t.Cleanup(func() {
+		logger.SetFormatter(originalFormatter)
+		logger.SetOutput(originalOutput)
+		logger.SetLevel(originalLevel)
+	})
+
+	var output bytes.Buffer
+	logger.SetOutput(&output)
+	t.Setenv(common.EnvLogFormat, "json")
+	t.Setenv(common.EnvLogLevel, "info")
+	SetLogFormat("json")
+	SetLogLevel("info")
+
+	t.Run("suppressed at info", func(t *testing.T) {
+		logrus.WithField("resource", "argocd/my-app").Info("Trigger 'github-pr' FAILED | revision: | templates: [github-pr-comment]")
+		assert.Empty(t, output.String())
+	})
+
+	t.Run("shown as debug when debug logging is enabled", func(t *testing.T) {
+		output.Reset()
+		SetLogLevel("debug")
+		logrus.WithField("resource", "argocd/my-app").Info("Trigger 'github-pr' FAILED | revision: | templates: [github-pr-comment]")
+		assert.Contains(t, output.String(), `"level":"debug"`)
+		assert.Contains(t, output.String(), `"msg":"Trigger 'github-pr' FAILED`)
+
+		output.Reset()
+		logrus.WithField("resource", "argocd/my-app").Info("Trigger 'github-pr' TRIGGERED | revision: abc123 | templates: [github-pr-comment]")
+		assert.Contains(t, output.String(), `"level":"debug"`)
+		assert.Contains(t, output.String(), `"msg":"Trigger 'github-pr' TRIGGERED`)
+	})
+
+	t.Run("does not suppress unrelated messages", func(t *testing.T) {
+		output.Reset()
+		SetLogLevel("info")
+		logrus.WithField("resource", "argocd/my-app").Info("Processing completed")
+		assert.Contains(t, output.String(), `"level":"info"`)
+		assert.Contains(t, output.String(), `"msg":"Processing completed"`)
+	})
 }
 
 func TestSetLogLevel(t *testing.T) {
