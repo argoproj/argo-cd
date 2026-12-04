@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/util/assets"
@@ -162,7 +164,7 @@ func TestValidateWithAdminPermissions(t *testing.T) {
 		ts.terminalOpts = &TerminalOptions{Enf: enf}
 		ts.appRBACName = "test"
 		//nolint:staticcheck
-		ts.ctx = context.WithValue(t.Context(), "claims", &jwt.MapClaims{"groups": []string{"admin"}})
+		ts.claims = &jwt.MapClaims{"groups": []string{"admin"}}
 		_, err := ts.validatePermissions([]byte{})
 		require.NoError(t, err)
 	}
@@ -183,7 +185,7 @@ func TestValidateWithoutPermissions(t *testing.T) {
 		ts.terminalOpts = &TerminalOptions{Enf: enf}
 		ts.appRBACName = "test"
 		//nolint:staticcheck
-		ts.ctx = context.WithValue(t.Context(), "claims", &jwt.MapClaims{"groups": []string{"test"}})
+		ts.claims = &jwt.MapClaims{"groups": []string{"test"}}
 		_, err := ts.validatePermissions([]byte{})
 		require.Error(t, err)
 		assert.EqualError(t, err, common.PermissionDeniedAPIError.Error())
@@ -299,4 +301,98 @@ func TestGetToken(t *testing.T) {
 		_, err := getToken(r)
 		require.Error(t, err)
 	})
+}
+
+// newCancellableTestSession returns a server-side session whose client end the
+// test controls.
+func newCancellableTestSession(t *testing.T) (*terminalSession, *websocket.Conn, context.Context) {
+	t.Helper()
+	sessionCh := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		sessionCh <- conn
+	}))
+	t.Cleanup(server.Close)
+
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	serverConn := <-sessionCh
+	t.Cleanup(func() { _ = serverConn.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	return &terminalSession{
+		cancel:       cancel,
+		wsConn:       serverConn,
+		doneChan:     make(chan struct{}),
+		terminalOpts: &TerminalOptions{DisableAuth: true},
+	}, client, ctx
+}
+
+func TestTerminalSession_CancelsExecOnDisconnect(t *testing.T) {
+	t.Parallel()
+
+	t.Run("read after browser close", func(t *testing.T) {
+		t.Parallel()
+		ts, client, ctx := newCancellableTestSession(t)
+		require.NoError(t, client.Close())
+
+		buf := make([]byte, 8)
+		n, err := ts.Read(buf)
+		require.Error(t, err)
+		assert.Equal(t, EndOfTransmission, string(buf[:n]))
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+
+	t.Run("write on closed connection", func(t *testing.T) {
+		t.Parallel()
+		ts, _, ctx := newCancellableTestSession(t)
+		require.NoError(t, ts.wsConn.Close())
+
+		_, err := ts.Write([]byte("out"))
+		require.Error(t, err)
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+
+	t.Run("keepalive ping failure", func(t *testing.T) {
+		t.Parallel()
+		ts, _, ctx := newCancellableTestSession(t)
+		require.NoError(t, ts.wsConn.Close())
+
+		ts.StartKeepalives(time.Millisecond)
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+}
+
+func TestTerminalSession_CancelsExecOnReadError(t *testing.T) {
+	t.Parallel()
+	ts, client, ctx := newCancellableTestSession(t)
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`{"operation":"bogus"}`)))
+
+	_, err := ts.Read(make([]byte, 8))
+	require.Error(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
+func TestTerminalSession_ResizeAfterDoneDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	ts, client, _ := newCancellableTestSession(t)
+	ts.sizeChan = make(chan remotecommand.TerminalSize)
+	ts.Done()
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`{"operation":"resize","rows":1,"cols":1}`)))
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = ts.Read(make([]byte, 8))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Read blocked on resize after Done")
+	}
 }
