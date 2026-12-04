@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -271,7 +272,7 @@ func isolateAWSConfig(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-		"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE",
+		"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_SESSION_NAME", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS",
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 	} {
 		t.Setenv(name, "")
@@ -281,10 +282,12 @@ func isolateAWSConfig(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 }
 
-// podIdentityAgent serves credentials the way the EKS Pod Identity agent does.
-func podIdentityAgent(t *testing.T) *httptest.Server {
+// podIdentityAgent serves credentials the way the EKS Pod Identity agent does, and records the
+// Authorization header of the last request.
+func podIdentityAgent(t *testing.T, gotAuth *string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"AccessKeyId":     "ASIAPODIDENTITY",
@@ -297,10 +300,34 @@ func podIdentityAgent(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// fakeSTS answers AssumeRoleWithWebIdentity the way AWS STS does, and records the web identity token
+// it receives. AWS_ENDPOINT_URL_STS points the SDK at it.
+func fakeSTS(t *testing.T, gotToken *string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		*gotToken = r.Form.Get("WebIdentityToken")
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte(`<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <AssumeRoleWithWebIdentityResult>
+    <Credentials>
+      <AccessKeyId>ASIAIRSA</AccessKeyId>
+      <SecretAccessKey>secret</SecretAccessKey>
+      <SessionToken>token</SessionToken>
+      <Expiration>` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `</Expiration>
+    </Credentials>
+  </AssumeRoleWithWebIdentityResult>
+</AssumeRoleWithWebIdentityResponse>`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL_STS", srv.URL)
+}
+
 func TestCodeCommitCredentialsProvider_PodIdentity(t *testing.T) {
 	const region = "test-pod-identity-1"
 	t.Cleanup(func() { codeCommitProviders.Delete(region) })
-	usePodIdentityEnv(t, podIdentityAgent(t).URL)
+	var gotAuth string
+	usePodIdentityEnv(t, podIdentityAgent(t, &gotAuth).URL)
 
 	p1, err := codeCommitCredentialsProvider(t.Context(), region)
 	require.NoError(t, err)
@@ -311,37 +338,102 @@ func TestCodeCommitCredentialsProvider_PodIdentity(t *testing.T) {
 	creds, err := p1.Retrieve(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "ASIAPODIDENTITY", creds.AccessKeyID)
+	assert.Equal(t, "token", gotAuth, "the Pod Identity token must be sent to the agent")
 }
 
 func TestCodeCommitCredentialsProvider_IRSA(t *testing.T) {
 	const region = "test-irsa-1"
 	t.Cleanup(func() { codeCommitProviders.Delete(region) })
 	useIRSAEnv(t)
+	var gotToken string
+	fakeSTS(t, &gotToken)
 
-	// Retrieve is not called: it would contact AWS STS.
-	_, err := codeCommitCredentialsProvider(t.Context(), region)
+	p, err := codeCommitCredentialsProvider(t.Context(), region)
 	require.NoError(t, err)
+	creds, err := p.Retrieve(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "ASIAIRSA", creds.AccessKeyID)
+	assert.Equal(t, "token", gotToken, "the service account token must be exchanged with STS")
+}
+
+// Static keys come first in the AWS default chain. They must neither be used nor block IRSA.
+func TestCodeCommitCredentialsProvider_IRSAWinsOverStaticKeys(t *testing.T) {
+	const region = "test-irsa-static-1"
+	t.Cleanup(func() { codeCommitProviders.Delete(region) })
+	useIRSAEnv(t)
+	var gotToken string
+	fakeSTS(t, &gotToken)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDSTATIC")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+
+	p, err := codeCommitCredentialsProvider(t.Context(), region)
+	require.NoError(t, err)
+	creds, err := p.Retrieve(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "ASIAIRSA", creds.AccessKeyID)
 }
 
 func TestCodeCommitCredentialsProvider_RejectsOtherSources(t *testing.T) {
-	t.Run("static keys", func(t *testing.T) {
-		const region = "test-static-1"
-		t.Cleanup(func() { codeCommitProviders.Delete(region) })
-		isolateAWSConfig(t)
-		t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
-		t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{
+			name:    "static keys",
+			env:     map[string]string{"AWS_ACCESS_KEY_ID": "AKIDEXAMPLE", "AWS_SECRET_ACCESS_KEY": "secret"},
+			wantErr: "no IRSA or EKS Pod Identity role is linked",
+		},
+		{
+			name:    "nothing configured, so the node role would be next",
+			wantErr: "no IRSA or EKS Pod Identity role is linked",
+		},
+		{
+			name:    "container endpoint without a Pod Identity token",
+			env:     map[string]string{"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/example"},
+			wantErr: "no IRSA or EKS Pod Identity role is linked",
+		},
+		{
+			name: "container endpoint on another http host",
+			env: map[string]string{
+				"AWS_CONTAINER_CREDENTIALS_FULL_URI":     "http://credentials.example.com/v1/credentials",
+				"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token",
+			},
+			wantErr: "is not the EKS Pod Identity agent or loopback",
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			region := fmt.Sprintf("test-reject-%d", i)
+			t.Cleanup(func() { codeCommitProviders.Delete(region) })
+			isolateAWSConfig(t)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
 
-		_, err := codeCommitCredentialsProvider(t.Context(), region)
-		require.ErrorContains(t, err, "no IRSA or EKS Pod Identity credentials found")
-		_, cached := codeCommitProviders.Load(region)
-		assert.False(t, cached, "a rejected provider must not be cached")
-	})
-	t.Run("nothing configured falls back to the node role", func(t *testing.T) {
-		const region = "test-imds-1"
-		t.Cleanup(func() { codeCommitProviders.Delete(region) })
-		isolateAWSConfig(t)
+			_, err := codeCommitCredentialsProvider(t.Context(), region)
+			require.ErrorContains(t, err, tt.wantErr)
+			_, cached := codeCommitProviders.Load(region)
+			assert.False(t, cached, "a rejected provider must not be cached")
+		})
+	}
+}
 
-		_, err := codeCommitCredentialsProvider(t.Context(), region)
-		require.ErrorContains(t, err, "no IRSA or EKS Pod Identity credentials found")
-	})
+func TestValidatePodIdentityAgentURL(t *testing.T) {
+	for _, u := range []string{
+		"http://169.254.170.23/v1/credentials",
+		"http://[fd00:ec2::23]/v1/credentials",
+		"http://127.0.0.1:2703/v1/credentials",
+		"https://credentials.example.com/v1/credentials",
+	} {
+		assert.NoErrorf(t, validatePodIdentityAgentURL(u), "%s should be accepted", u)
+	}
+	for _, u := range []string{
+		"http://credentials.example.com/v1/credentials",
+		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+		"ftp://169.254.170.23/v1/credentials",
+		"not a url",
+	} {
+		assert.Errorf(t, validatePodIdentityAgentURL(u), "%s should be rejected", u)
+	}
 }
