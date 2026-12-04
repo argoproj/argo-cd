@@ -2896,12 +2896,10 @@ func directoryPermissionInitializer(rootPath string) goio.Closer {
 	})
 }
 
-// derefDepth returns the depth value for git operations. nil means "not set, use full clone (0)".
+// derefDepth returns the depth value for git operations.
+// Nil, 0, and DepthFullClone (-1) mean a full clone. A positive value is a shallow clone.
 func derefDepth(d *int64) int64 {
-	if d == nil {
-		return 0
-	}
-	return *d
+	return v1alpha1.CloneDepth(d)
 }
 
 // checkoutRevision is a convenience function to initialize a repo, fetch, and checkout a revision
