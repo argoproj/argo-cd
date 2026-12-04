@@ -210,7 +210,38 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 		logCtx.WithError(err).Error("failed to get apps for hydration")
 		return
 	}
-	logCtx.WithField("appCount", len(apps))
+	if len(apps) == 0 {
+		return
+	}
+	logCtx = logCtx.WithField("appCount", len(apps))
+
+	// ProcessHydrationQueueItem is a workqueue entry point with no inbound request context, so
+	// context.Background() is the root of this operation's context tree.
+	ctx := context.Background()
+
+	// If every app in the group is already hydrated at the same dry SHA, resolve the dry commit
+	// before marking apps Hydrating. If the dry commit has not changed, leave the existing
+	// hydration status untouched and skip requesting another refresh.
+	var (
+		projects            map[string]*appv1.AppProject
+		validationErrors    map[string]error
+		resolvedDryRevision string
+		firstAppPathDetails *commitclient.PathDetails
+		firstAppManifestErr error
+	)
+	if commonDrySHA, ok := alreadyHydratedDrySHA(apps); ok {
+		projects, validationErrors = h.validateApplications(apps)
+		if len(validationErrors) == 0 {
+			resolvedDryRevision, firstAppPathDetails, firstAppManifestErr = h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
+			if firstAppManifestErr == nil && resolvedDryRevision == commonDrySHA {
+				logCtx.WithField("drySha", resolvedDryRevision).Debug("Skipping hydration since the DRY commit was already hydrated")
+				for _, app := range apps {
+					h.dependencies.RemoveHydrationAnnotations(app)
+				}
+				return
+			}
+		}
+	}
 
 	// Atomically mark every app in this group as Hydrating before doing any work. The workqueue's
 	// per-key dedup means no other worker can be touching this group concurrently, so it is safe to
@@ -220,7 +251,9 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 
 	// validate all the applications to make sure they are all correctly configured.
 	// All applications sharing the same hydration key must succeed for the hydration to be processed.
-	projects, validationErrors := h.validateApplications(apps)
+	if projects == nil && len(validationErrors) == 0 {
+		projects, validationErrors = h.validateApplications(apps)
+	}
 	if len(validationErrors) > 0 {
 		// For the applications that have an error, set the specific error in their status.
 		// Applications without error will still fail with a generic error since the hydration cannot be partial
@@ -238,10 +271,21 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 		return
 	}
 
-	// Hydrate all the apps. ProcessHydrationQueueItem is a workqueue entry point with no inbound
-	// request context, so context.Background() is the root of this operation's context tree.
-	ctx := context.Background()
-	drySHA, hydratedSHA, appErrors, err := h.hydrate(ctx, logCtx, apps, projects)
+	// Hydrate all the apps.
+	var (
+		drySHA      string
+		hydratedSHA string
+		appErrors   map[string]error
+	)
+	if firstAppManifestErr != nil {
+		appErrors = map[string]error{
+			apps[0].QualifiedName(): fmt.Errorf("failed to get manifests: %w", firstAppManifestErr),
+		}
+	} else if resolvedDryRevision != "" {
+		drySHA, hydratedSHA, appErrors, err = h.hydrateFromResolved(ctx, logCtx, apps, projects, resolvedDryRevision, firstAppPathDetails)
+	} else {
+		drySHA, hydratedSHA, appErrors, err = h.hydrate(ctx, logCtx, apps, projects)
+	}
 	if err != nil {
 		// If there is a single error, it affects each applications
 		for i := range apps {
@@ -427,7 +471,54 @@ func (h *Hydrator) validateApplications(apps []*appv1.Application) (map[string]*
 	return projects, errors
 }
 
+// alreadyHydratedDrySHA reports whether every app in the group is already in the Hydrated phase
+// for the same LastSuccessfulOperation.DrySHA with an unchanged SourceHydrator spec (and no hard
+// hydrate request). When true, it returns that common dry SHA.
+func alreadyHydratedDrySHA(apps []*appv1.Application) (string, bool) {
+	if len(apps) == 0 {
+		return "", false
+	}
+	var commonDrySHA string
+	for _, app := range apps {
+		if requested, hydrateType := app.IsHydrateRequested(); requested && hydrateType == appv1.HydrateTypeHard {
+			return "", false
+		}
+		curOp := app.Status.SourceHydrator.CurrentOperation
+		lastOp := app.Status.SourceHydrator.LastSuccessfulOperation
+		if curOp == nil || curOp.Phase != appv1.HydrateOperationPhaseHydrated {
+			return "", false
+		}
+		if lastOp == nil || lastOp.DrySHA == "" || curOp.DrySHA != lastOp.DrySHA {
+			return "", false
+		}
+		if !app.Spec.SourceHydrator.DeepEquals(lastOp.SourceHydrator) {
+			return "", false
+		}
+		if commonDrySHA == "" {
+			commonDrySHA = lastOp.DrySHA
+		} else if lastOp.DrySHA != commonDrySHA {
+			return "", false
+		}
+	}
+	return commonDrySHA, true
+}
+
 func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1.Application, projects map[string]*appv1.AppProject) (string, string, map[string]error, error) {
+	if len(apps) == 0 {
+		return "", "", nil, nil
+	}
+
+	// Get a static SHA revision from the first app so that all apps are hydrated from the same revision.
+	targetRevision, pathDetails, err := h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
+	if err != nil {
+		return "", "", map[string]error{
+			apps[0].QualifiedName(): fmt.Errorf("failed to get manifests: %w", err),
+		}, nil
+	}
+	return h.hydrateFromResolved(ctx, logCtx, apps, projects, targetRevision, pathDetails)
+}
+
+func (h *Hydrator) hydrateFromResolved(ctx context.Context, logCtx *log.Entry, apps []*appv1.Application, projects map[string]*appv1.AppProject, targetRevision string, pathDetails *commitclient.PathDetails) (string, string, map[string]error, error) {
 	errors := make(map[string]error)
 	if len(apps) == 0 {
 		return "", "", nil, nil
@@ -444,12 +535,6 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	syncBranch := apps[0].Spec.SourceHydrator.SyncSource.TargetBranch
 	drySourceRepoURL := apps[0].Spec.SourceHydrator.DrySource.RepoURL
 
-	// Get a static SHA revision from the first app so that all apps are hydrated from the same revision.
-	targetRevision, pathDetails, err := h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
-	if err != nil {
-		errors[apps[0].QualifiedName()] = fmt.Errorf("failed to get manifests: %w", err)
-		return "", "", errors, nil
-	}
 	paths := []*commitclient.PathDetails{pathDetails}
 	logCtx = logCtx.WithFields(log.Fields{"drySha": targetRevision})
 	// De-dupe, if the drySha was already hydrated log a debug and return using the data from the last successful hydration run.
