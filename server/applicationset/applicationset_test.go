@@ -770,12 +770,11 @@ func TestResourceTree(t *testing.T) {
 
 	t.Run("ResourceTree reads health from the generated Application", func(t *testing.T) {
 		gvk := appsv1.ApplicationSchemaGroupVersionKind
-		liveHealth := appsv1.AppHealthStatus{Status: health.HealthStatusHealthy, Message: "OK"}
+		liveHealth := appsv1.AppHealthStatus{Status: health.HealthStatusDegraded, Message: "pod crashed"}
 		appSet5 := newTestAppSet(func(appset *appsv1.ApplicationSet) {
 			appset.Name = "AppSet5"
 			appset.Status.Resources = []appsv1.ResourceStatus{
-				// Written before the Application had any status.
-				{Name: "app1", Kind: gvk.Kind, Group: gvk.Group, Version: gvk.Version, Namespace: testNamespace, Health: &appsv1.HealthStatus{}},
+				{Name: "app1", Kind: gvk.Kind, Group: gvk.Group, Version: gvk.Version, Namespace: testNamespace, Health: &appsv1.HealthStatus{Status: health.HealthStatusHealthy}},
 			}
 		})
 		app1 := &appsv1.Application{
@@ -788,7 +787,7 @@ func TestResourceTree(t *testing.T) {
 		res, err := appSetServer.ResourceTree(t.Context(), &applicationset.ApplicationSetTreeQuery{Name: appSet5.Name})
 		require.NoError(t, err)
 		require.Len(t, res.Nodes, 1)
-		assert.Equal(t, &appsv1.HealthStatus{Status: liveHealth.Status, Message: liveHealth.Message}, res.Nodes[0].Health)
+		assert.Equal(t, &appsv1.HealthStatus{Status: liveHealth.Status}, res.Nodes[0].Health)
 	})
 
 	t.Run("ResourceTree falls back to the AppSet namespace and leaves createdAt unset without a matching Application", func(t *testing.T) {

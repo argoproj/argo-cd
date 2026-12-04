@@ -528,7 +528,7 @@ func (s *Server) buildApplicationSetTree(a *v1alpha1.ApplicationSet) (*v1alpha1.
 		case err == nil:
 			createdAt = generatedApp.CreationTimestamp.DeepCopy()
 			// status.resources is only refreshed on reconcile, so prefer the live health
-			healthStatus = &v1alpha1.HealthStatus{Status: generatedApp.Status.Health.Status, Message: generatedApp.Status.Health.Message}
+			healthStatus = &v1alpha1.HealthStatus{Status: generatedApp.Status.Health.Status}
 		case !apierrors.IsNotFound(err):
 			log.WithField("applicationset", a.Name).Warnf("failed to get generated Application %s/%s: %v", namespace, app.Name, err)
 		}
