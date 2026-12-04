@@ -94,6 +94,9 @@ func TestGetOCIMetadataTemplateHelper(t *testing.T) {
 			app     *v1alpha1.Application
 			wantErr string
 		}{
+			"empty revision": {
+				`{{ call .repo.GetOCIMetadata "" }}`, app, "revision must not be empty",
+			},
 			"more than one sourceIndex": {
 				`{{ call .repo.GetOCIMetadata "` + testRevision + `" 0 1 }}`, app, "accepts at most one optional sourceIndex argument, got 2",
 			},

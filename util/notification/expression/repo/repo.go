@@ -128,6 +128,9 @@ func NewExprs(argocdService service.Service, app *unstructured.Unstructured) map
 			return *appDetails
 		},
 		"GetOCIMetadata": func(revision string, sourceIndexArg ...int) any {
+			if revision == "" {
+				panic(errors.New("revision must not be empty"))
+			}
 			if len(sourceIndexArg) > 1 {
 				panic(fmt.Errorf("GetOCIMetadata accepts at most one optional sourceIndex argument, got %d", len(sourceIndexArg)))
 			}
