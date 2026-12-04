@@ -995,12 +995,10 @@ func TestRepoWriteCredsToSecret(t *testing.T) {
 
 func TestSecretToRepoCreds(t *testing.T) {
 	sharedSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      RepoURLToSecretName(repoSecretPrefix, "git@github.com:argoproj/argo-cd.git", ""),
-			Namespace: testNamespace,
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
-			},
+		Name:      RepoURLToSecretName(repoSecretPrefix, "git@github.com:argoproj/argo-cd.git", ""),
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
 		},
 		Data: map[string][]byte{
 			"url":      []byte("git@github.com:argoproj/argo-cd.git"),
@@ -1011,12 +1009,10 @@ func TestSecretToRepoCreds(t *testing.T) {
 	}
 
 	sharedSecretWithIncorrectDepth := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      RepoURLToSecretName(repoSecretPrefix, "git@github.com:argoproj/argo-cd.git", ""),
-			Namespace: testNamespace,
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
-			},
+		Name:      RepoURLToSecretName(repoSecretPrefix, "git@github.com:argoproj/argo-cd.git", ""),
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
 		},
 		Data: map[string][]byte{
 			"url":      []byte("git@github.com:argoproj/argo-cd.git"),

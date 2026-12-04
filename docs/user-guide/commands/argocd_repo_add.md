@@ -98,7 +98,8 @@ argocd repo add REPOURL [flags]
       --upsert[=true|false]                                 Override an existing repository with the same name even if the spec differs
       --use-azure-workload-identity[=true|false]            whether to use azure workload identity for authentication
       --username string                                     username to the repository
-      --webhook-manifest-cache-warm-disabled[=true|false]   disable manifest cache warming during webhook processing for this repository (recommended for large monorepos with plain YAML manifests)```
+      --webhook-manifest-cache-warm-disabled[=true|false]   disable manifest cache warming during webhook processing for this repository (recommended for large monorepos with plain YAML manifests)
+```
 
 ### Options inherited from parent commands
 
