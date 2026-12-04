@@ -734,10 +734,11 @@ already in `middleware/charts/`.
 
 To render these charts in Argo CD, use one of the following:
 
-* Run `helm dependency build` in each nested chart and commit the resulting archives under its `charts/`
-  directory. Check that `.gitignore` does not exclude `*.tgz` for those directories. If you use
-  `argocd app diff --local --server-side-generate`, add `*.tgz` to `--local-include` along with the default
-  patterns, otherwise the archives are not sent.
+* Run `helm dependency build` in each nested chart, starting from the deepest one and then each parent in
+  turn, and commit the resulting archives under each chart's `charts/` directory. A parent built before its
+  children packages them without their dependencies. Check that `.gitignore` does not exclude `*.tgz` for
+  those directories. If you use `argocd app diff --local --server-side-generate`, add `*.tgz` to
+  `--local-include` along with the default patterns, otherwise the archives are not sent.
 * Publish the nested chart to a Helm repository or an OCI registry after building its dependencies, and
   reference it from there instead of with `file://`. A packaged chart includes its `charts/` directory.
 * Use a [Config Management Plugin](../operator-manual/config-management-plugins.md) that builds the
