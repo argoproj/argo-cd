@@ -485,3 +485,34 @@ func Test_projRoleGet_OnlyRequestedRole(t *testing.T) {
 	assert.NotContains(t, out, "proj:user1:pipeline")
 	assert.NotContains(t, out, "user1-pipeline")
 }
+
+func Test_projRoleGet_NoGroupsWithJWTToken(t *testing.T) {
+	proj := v1alpha1.AppProject{
+		Name: "user1",
+		Spec: v1alpha1.AppProjectSpec{
+			Roles: []v1alpha1.ProjectRole{
+				{
+					Name:     "pipeline",
+					Policies: []string{"p, proj:user1:pipeline, applications, sync, user1/*, allow"},
+				},
+			},
+		},
+		Status: v1alpha1.AppProjectStatus{
+			JWTTokensByRole: map[string]v1alpha1.JWTTokens{
+				"pipeline": {Items: []v1alpha1.JWTToken{{IssuedAt: 1696774900}}},
+			},
+		},
+	}
+
+	projects := mockProjectClient(t)
+	mockProjectGet(projects, "user1", &proj, nil)
+
+	cmd := NewProjectRoleGetCommand(&argocdclient.ClientOptions{})
+	out, _, err := runCmd(t, cmd, "user1", "pipeline")
+	require.NoError(t, err)
+
+	assert.Contains(t, out, "Groups:\n<none>\n")
+	assert.Contains(t, out, "JWT Tokens:\nID          ISSUED-AT")
+	assert.Contains(t, out, "1696774900")
+	assert.Contains(t, out, "<none>")
+}
