@@ -1099,8 +1099,8 @@ func TestAppProject_IsGroupKindPermitted(t *testing.T) {
 
 	proj2 := AppProject{
 		Spec: AppProjectSpec{
-			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "apps", Kind: "ReplicaSet"}},
-			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "apps", Kind: "Deployment"}},
+			NamespaceResourceAllowlist: []metav1.GroupKind{{Group: "apps", Kind: "ReplicaSet"}},
+			NamespaceResourceDenylist:  []metav1.GroupKind{{Group: "apps", Kind: "Deployment"}},
 		},
 	}
 	assert.True(t, proj2.IsGroupKindNamePermitted(schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, "", true))
@@ -1115,8 +1115,8 @@ func TestAppProject_IsGroupKindPermitted(t *testing.T) {
 
 	proj4 := AppProject{
 		Spec: AppProjectSpec{
-			ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
-			ClusterResourceBlacklist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+			ClusterResourceAllowlist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+			ClusterResourceDenylist:  []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
 		},
 	}
 	assert.False(t, proj4.IsGroupKindNamePermitted(schema.GroupKind{Group: "", Kind: "Namespace"}, "", false))
@@ -1139,11 +1139,44 @@ func TestAppProject_IsGroupKindPermitted(t *testing.T) {
 
 	proj7 := AppProject{
 		Spec: AppProjectSpec{
-			ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace", Name: "team1-*"}},
+			ClusterResourceAllowlist: []ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace", Name: "team1-*"}},
 		},
 	}
 	assert.False(t, proj7.IsGroupKindNamePermitted(schema.GroupKind{Group: "", Kind: "Namespace"}, "other-namespace", false))
 	assert.True(t, proj7.IsGroupKindNamePermitted(schema.GroupKind{Group: "", Kind: "Namespace"}, "team1-namespace", false))
+}
+
+func TestAppProjectSpecResourceListAliases(t *testing.T) {
+	legacySpec := AppProjectSpec{
+		ClusterResourceWhitelist:   []ClusterResourceRestrictionItem{{Group: "apps", Kind: "Deployment"}},
+		ClusterResourceBlacklist:   []ClusterResourceRestrictionItem{{Group: "apps", Kind: "StatefulSet"}},
+		NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "apps", Kind: "ReplicaSet"}},
+		NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "", Kind: "Secret"}},
+	}
+
+	assert.Equal(t, legacySpec.ClusterResourceWhitelist, legacySpec.GetClusterResourceAllowlist())
+	assert.Equal(t, legacySpec.ClusterResourceBlacklist, legacySpec.GetClusterResourceDenylist())
+	assert.Equal(t, legacySpec.NamespaceResourceWhitelist, legacySpec.GetNamespaceResourceAllowlist())
+	assert.Equal(t, legacySpec.NamespaceResourceBlacklist, legacySpec.GetNamespaceResourceDenylist())
+
+	newSpec := AppProjectSpec{
+		ClusterResourceAllowlist:   []ClusterResourceRestrictionItem{},
+		ClusterResourceWhitelist:   []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+		ClusterResourceDenylist:    []ClusterResourceRestrictionItem{},
+		ClusterResourceBlacklist:   []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+		NamespaceResourceAllowlist: []metav1.GroupKind{},
+		NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "*", Kind: "*"}},
+		NamespaceResourceDenylist:  []metav1.GroupKind{},
+		NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "*", Kind: "*"}},
+	}
+
+	assert.Equal(t, newSpec.ClusterResourceWhitelist, newSpec.GetClusterResourceAllowlist())
+	assert.Equal(t, newSpec.ClusterResourceBlacklist, newSpec.GetClusterResourceDenylist())
+	assert.Equal(t, newSpec.NamespaceResourceWhitelist, newSpec.GetNamespaceResourceAllowlist())
+	assert.Equal(t, newSpec.NamespaceResourceBlacklist, newSpec.GetNamespaceResourceDenylist())
+
+	newSpec.NamespaceResourceAllowlist = []metav1.GroupKind{{Group: "", Kind: "ConfigMap"}}
+	assert.Equal(t, newSpec.NamespaceResourceAllowlist, newSpec.GetNamespaceResourceAllowlist())
 }
 
 func TestGlobMatch(t *testing.T) {

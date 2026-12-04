@@ -32,7 +32,8 @@ func TestModifyResourceListCmd_AddClusterAllowItemWithName(t *testing.T) {
 	projectName := "test-project"
 	mockProject := &v1alpha1.AppProject{
 		Spec: v1alpha1.AppProjectSpec{
-			ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{},
+			ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace"}},
+			ClusterResourceBlacklist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "", Kind: "Node"}},
 		},
 	}
 
@@ -40,7 +41,9 @@ func TestModifyResourceListCmd_AddClusterAllowItemWithName(t *testing.T) {
 	mockProjClient.On("Get", mock.Anything, mock.Anything).Return(mockProject, nil)
 	mockProjClient.On("Update", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		req := args.Get(1).(*projectpkg.ProjectUpdateRequest)
-		mockProject.Spec.ClusterResourceWhitelist = req.Project.Spec.ClusterResourceWhitelist
+		assert.Nil(t, req.Project.Spec.ClusterResourceAllowlist)
+		assert.Nil(t, req.Project.Spec.ClusterResourceDenylist)
+		assert.Equal(t, []v1alpha1.ClusterResourceRestrictionItem{{Group: "", Kind: "Node"}}, req.Project.Spec.ClusterResourceBlacklist)
 	}).Return(mockProject, nil)
 
 	getProjIf := func(_ *cobra.Command) (io.Closer, projectpkg.ProjectServiceClient) {
@@ -70,6 +73,7 @@ func TestModifyResourceListCmd_AddClusterAllowItemWithName(t *testing.T) {
 
 	// Verify the project was updated correctly
 	expected := []v1alpha1.ClusterResourceRestrictionItem{
+		{Group: "", Kind: "Namespace"},
 		{Group: "apps", Kind: "Deployment", Name: "example-deployment"},
 	}
 	assert.Equal(t, expected, mockProject.Spec.ClusterResourceWhitelist)

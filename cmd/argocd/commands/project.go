@@ -683,40 +683,36 @@ func modifyResourceListCmd(getProjIf func(*cobra.Command) (io.Closer, projectpkg
 
 			proj, err := projIf.Get(ctx, &projectpkg.ProjectQuery{Name: projName})
 			errors.CheckError(err)
-			var list, allowList, denyList *[]metav1.GroupKind
-			var clusterList *[]v1alpha1.ClusterResourceRestrictionItem
-			var clusterAllowList, clusterDenyList *[]v1alpha1.ClusterResourceRestrictionItem
-			var listAction string
-			var add bool
-			if namespacedList {
-				allowList, denyList = &proj.Spec.NamespaceResourceWhitelist, &proj.Spec.NamespaceResourceBlacklist
-			} else {
-				clusterAllowList, clusterDenyList = &proj.Spec.ClusterResourceWhitelist, &proj.Spec.ClusterResourceBlacklist
-			}
-
-			if (listType == "allow") || (listType == "white") {
-				list = allowList
-				clusterList = clusterAllowList
+			editAllowlist := listType == "allow" || listType == "white"
+			listAction := "denied"
+			if editAllowlist {
 				listAction = "allowed"
-				add = allow
-			} else {
-				list = denyList
-				clusterList = clusterDenyList
-				listAction = "denied"
-				add = !allow
 			}
-
-			if !namespacedList {
-				if ok, msg := modifyClusterResourcesList(clusterList, add, listAction, group, kind, name); ok {
-					c.Println(msg)
-					_, err = projIf.Update(ctx, &projectpkg.ProjectUpdateRequest{Project: proj})
-					errors.CheckError(err)
+			add := allow == editAllowlist
+			var changed bool
+			var message string
+			spec := &proj.Spec
+			if namespacedList {
+				edit := func(list *[]metav1.GroupKind) {
+					changed, message = modifyNamespacedResourcesList(list, add, listAction, group, kind)
 				}
-				return
+				if editAllowlist {
+					cmdutil.EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, edit)
+				} else {
+					cmdutil.EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, edit)
+				}
+			} else {
+				edit := func(list *[]v1alpha1.ClusterResourceRestrictionItem) {
+					changed, message = modifyClusterResourcesList(list, add, listAction, group, kind, name)
+				}
+				if editAllowlist {
+					cmdutil.EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, edit)
+				} else {
+					cmdutil.EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, edit)
+				}
 			}
-
-			if ok, msg := modifyNamespacedResourcesList(list, add, listAction, group, kind); ok {
-				c.Println(msg)
+			if changed {
+				c.Println(message)
 				_, err = projIf.Update(ctx, &projectpkg.ProjectUpdateRequest{Project: proj})
 				errors.CheckError(err)
 			}
@@ -930,7 +926,7 @@ func formatOrphanedResources(p *v1alpha1.AppProject) string {
 }
 
 func printProjectLine(w io.Writer, p *v1alpha1.AppProject) {
-	var destinations, destinationServiceAccounts, sourceRepos, clusterWhitelist, namespaceBlacklist, sourceIntegrity string
+	var destinations, destinationServiceAccounts, sourceRepos, clusterAllowlist, namespaceDenylist, sourceIntegrity string
 	switch len(p.Spec.Destinations) {
 	case 0:
 		destinations = "<none>"
@@ -955,26 +951,28 @@ func printProjectLine(w io.Writer, p *v1alpha1.AppProject) {
 	default:
 		sourceRepos = fmt.Sprintf("%d repos", len(p.Spec.SourceRepos))
 	}
-	switch len(p.Spec.ClusterResourceWhitelist) {
+	clusterResourceAllowlist := p.Spec.GetClusterResourceAllowlist()
+	switch len(clusterResourceAllowlist) {
 	case 0:
-		clusterWhitelist = "<none>"
+		clusterAllowlist = "<none>"
 	case 1:
-		clusterWhitelist = fmt.Sprintf("%s/%s", p.Spec.ClusterResourceWhitelist[0].Group, p.Spec.ClusterResourceWhitelist[0].Kind)
+		clusterAllowlist = fmt.Sprintf("%s/%s", clusterResourceAllowlist[0].Group, clusterResourceAllowlist[0].Kind)
 	default:
-		clusterWhitelist = fmt.Sprintf("%d resources", len(p.Spec.ClusterResourceWhitelist))
+		clusterAllowlist = fmt.Sprintf("%d resources", len(clusterResourceAllowlist))
 	}
-	switch len(p.Spec.NamespaceResourceBlacklist) {
+	namespaceResourceDenylist := p.Spec.GetNamespaceResourceDenylist()
+	switch len(namespaceResourceDenylist) {
 	case 0:
-		namespaceBlacklist = "<none>"
+		namespaceDenylist = "<none>"
 	default:
-		namespaceBlacklist = fmt.Sprintf("%d resources", len(p.Spec.NamespaceResourceBlacklist))
+		namespaceDenylist = fmt.Sprintf("%d resources", len(namespaceResourceDenylist))
 	}
 	if sourceIntegrityMethods := p.EffectiveSourceIntegrity().ConfiguredMethods(); len(sourceIntegrityMethods) > 0 {
 		sourceIntegrity = strings.Join(sourceIntegrityMethods, ", ")
 	} else {
 		sourceIntegrity = "<none>"
 	}
-	fmt.Fprintf(w, "%s\t%s\t%v\t%v\t%v\t%v\t%v\t%v\t%v\n", p.Name, p.Spec.Description, destinations, sourceRepos, clusterWhitelist, namespaceBlacklist, sourceIntegrity, formatOrphanedResources(p), destinationServiceAccounts)
+	fmt.Fprintf(w, "%s\t%s\t%v\t%v\t%v\t%v\t%v\t%v\t%v\n", p.Name, p.Spec.Description, destinations, sourceRepos, clusterAllowlist, namespaceDenylist, sourceIntegrity, formatOrphanedResources(p), destinationServiceAccounts)
 }
 
 func printProject(p *v1alpha1.AppProject, scopedRepositories []*v1alpha1.Repository, scopedClusters []*v1alpha1.Cluster, outWriter io.Writer) {
@@ -1024,13 +1022,14 @@ func printProject(p *v1alpha1.AppProject, scopedRepositories []*v1alpha1.Reposit
 	}
 
 	// Print allowed cluster resources
+	clusterResourceAllowlist := p.Spec.GetClusterResourceAllowlist()
 	cwl0 := "<none>"
-	if len(p.Spec.ClusterResourceWhitelist) > 0 {
-		cwl0 = fmt.Sprintf("%s/%s", p.Spec.ClusterResourceWhitelist[0].Group, p.Spec.ClusterResourceWhitelist[0].Kind)
+	if len(clusterResourceAllowlist) > 0 {
+		cwl0 = fmt.Sprintf("%s/%s", clusterResourceAllowlist[0].Group, clusterResourceAllowlist[0].Kind)
 	}
 	fmt.Fprintf(outWriter, printProjFmtStr, "Allowed Cluster Resources:", cwl0)
-	for i := 1; i < len(p.Spec.ClusterResourceWhitelist); i++ {
-		fmt.Fprintf(outWriter, printProjFmtStr, "", fmt.Sprintf("%s/%s", p.Spec.ClusterResourceWhitelist[i].Group, p.Spec.ClusterResourceWhitelist[i].Kind))
+	for i := 1; i < len(clusterResourceAllowlist); i++ {
+		fmt.Fprintf(outWriter, printProjFmtStr, "", fmt.Sprintf("%s/%s", clusterResourceAllowlist[i].Group, clusterResourceAllowlist[i].Kind))
 	}
 
 	// Print scoped clusters
@@ -1044,13 +1043,14 @@ func printProject(p *v1alpha1.AppProject, scopedRepositories []*v1alpha1.Reposit
 	}
 
 	// Print denied namespaced resources
+	namespaceResourceDenylist := p.Spec.GetNamespaceResourceDenylist()
 	rbl0 := "<none>"
-	if len(p.Spec.NamespaceResourceBlacklist) > 0 {
-		rbl0 = fmt.Sprintf("%s/%s", p.Spec.NamespaceResourceBlacklist[0].Group, p.Spec.NamespaceResourceBlacklist[0].Kind)
+	if len(namespaceResourceDenylist) > 0 {
+		rbl0 = fmt.Sprintf("%s/%s", namespaceResourceDenylist[0].Group, namespaceResourceDenylist[0].Kind)
 	}
 	fmt.Fprintf(outWriter, printProjFmtStr, "Denied Namespaced Resources:", rbl0)
-	for i := 1; i < len(p.Spec.NamespaceResourceBlacklist); i++ {
-		fmt.Fprintf(outWriter, printProjFmtStr, "", fmt.Sprintf("%s/%s", p.Spec.NamespaceResourceBlacklist[i].Group, p.Spec.NamespaceResourceBlacklist[i].Kind))
+	for i := 1; i < len(namespaceResourceDenylist); i++ {
+		fmt.Fprintf(outWriter, printProjFmtStr, "", fmt.Sprintf("%s/%s", namespaceResourceDenylist[i].Group, namespaceResourceDenylist[i].Kind))
 	}
 
 	// Print required signature keys

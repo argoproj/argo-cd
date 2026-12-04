@@ -7013,7 +7013,7 @@
     },
     "v1alpha1AppProject": {
       "type": "object",
-      "title": "AppProject provides a logical grouping of applications, providing controls for:\n* where the apps may deploy to (cluster whitelist)\n* what may be deployed (repository whitelist, resource whitelist/blacklist)\n* who can access these applications (roles, OIDC group claims bindings)\n* and what they can do (RBAC policies)\n* automation access to these roles (JWT tokens)\n+genclient\n+genclient:noStatus\n+k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object\n+kubebuilder:resource:path=appprojects,shortName=appproj;appprojs",
+      "title": "AppProject provides a logical grouping of applications, providing controls for:\n* where the apps may deploy to (cluster allowlist)\n* what may be deployed (repository allowlist, resource allowlist/denylist)\n* who can access these applications (roles, OIDC group claims bindings)\n* and what they can do (RBAC policies)\n* automation access to these roles (JWT tokens)\n+genclient\n+genclient:noStatus\n+k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object\n+kubebuilder:resource:path=appprojects,shortName=appproj;appprojs",
       "properties": {
         "metadata": {
           "$ref": "#/definitions/v1ObjectMeta"
@@ -7045,16 +7045,30 @@
       "type": "object",
       "title": "AppProjectSpec is the specification of an AppProject",
       "properties": {
-        "clusterResourceBlacklist": {
+        "clusterResourceAllowlist": {
           "type": "array",
-          "title": "ClusterResourceBlacklist contains list of blacklisted cluster level resources",
+          "title": "ClusterResourceAllowlist contains list of allowed cluster level resources",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ClusterResourceRestrictionItem"
+          }
+        },
+        "clusterResourceBlacklist": {
+          "description": "ClusterResourceBlacklist contains list of blacklisted cluster level resources\nDeprecated: Use ClusterResourceDenylist instead.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1alpha1ClusterResourceRestrictionItem"
+          }
+        },
+        "clusterResourceDenylist": {
+          "type": "array",
+          "title": "ClusterResourceDenylist contains list of denied cluster level resources",
           "items": {
             "$ref": "#/definitions/v1alpha1ClusterResourceRestrictionItem"
           }
         },
         "clusterResourceWhitelist": {
+          "description": "ClusterResourceWhitelist contains list of whitelisted cluster level resources\nDeprecated: Use ClusterResourceAllowlist instead.",
           "type": "array",
-          "title": "ClusterResourceWhitelist contains list of whitelisted cluster level resources",
           "items": {
             "$ref": "#/definitions/v1alpha1ClusterResourceRestrictionItem"
           }
@@ -7077,16 +7091,30 @@
             "$ref": "#/definitions/v1alpha1ApplicationDestination"
           }
         },
-        "namespaceResourceBlacklist": {
+        "namespaceResourceAllowlist": {
           "type": "array",
-          "title": "NamespaceResourceBlacklist contains list of blacklisted namespace level resources",
+          "title": "NamespaceResourceAllowlist contains list of allowed namespace level resources",
+          "items": {
+            "$ref": "#/definitions/v1GroupKind"
+          }
+        },
+        "namespaceResourceBlacklist": {
+          "description": "NamespaceResourceBlacklist contains list of blacklisted namespace level resources\nDeprecated: Use NamespaceResourceDenylist instead.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1GroupKind"
+          }
+        },
+        "namespaceResourceDenylist": {
+          "type": "array",
+          "title": "NamespaceResourceDenylist contains list of denied namespace level resources",
           "items": {
             "$ref": "#/definitions/v1GroupKind"
           }
         },
         "namespaceResourceWhitelist": {
+          "description": "NamespaceResourceWhitelist contains list of whitelisted namespace level resources\nDeprecated: Use NamespaceResourceAllowlist instead.",
           "type": "array",
-          "title": "NamespaceResourceWhitelist contains list of whitelisted namespace level resources",
           "items": {
             "$ref": "#/definitions/v1GroupKind"
           }
@@ -8439,7 +8467,7 @@
     },
     "v1alpha1ClusterResourceRestrictionItem": {
       "type": "object",
-      "title": "ClusterResourceRestrictionItem is a cluster resource that is restricted by the project's whitelist or blacklist",
+      "title": "ClusterResourceRestrictionItem is a cluster resource that is restricted by the project's allowlist or denylist",
       "properties": {
         "group": {
           "type": "string"

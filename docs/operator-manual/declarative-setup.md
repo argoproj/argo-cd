@@ -134,11 +134,11 @@ spec:
   - namespace: guestbook
     server: https://kubernetes.default.svc
   # Deny all cluster-scoped resources from being created, except for Namespace
-  clusterResourceWhitelist:
+  clusterResourceAllowlist:
   - group: ''
     kind: Namespace
   # Allow all namespaced-scoped resources to be created, except for ResourceQuota, LimitRange, NetworkPolicy
-  namespaceResourceBlacklist:
+  namespaceResourceDenylist:
   - group: ''
     kind: ResourceQuota
   - group: ''
@@ -146,7 +146,7 @@ spec:
   - group: ''
     kind: NetworkPolicy
   # Deny all namespaced-scoped resources from being created, except for Deployment and StatefulSet
-  namespaceResourceWhitelist:
+  namespaceResourceAllowlist:
   - group: 'apps'
     kind: Deployment
   - group: 'apps'
@@ -171,7 +171,7 @@ spec:
     - iat: 1535390316
 ```
 
-`namespaceResourceWhitelist` also determines which child resources are visible in the Application resource tree in the UI. To observe workload children such as `Pod` and `apps/ReplicaSet` under a `Deployment`, those GroupKinds must be included in the whitelist. See [Projects](../user-guide/projects.md) for details.
+`namespaceResourceAllowlist` also determines which child resources are visible in the Application resource tree in the UI. To observe workload children such as `Pod` and `apps/ReplicaSet` under a `Deployment`, those GroupKinds must be included in the allowlist. See [Projects](../user-guide/projects.md) for details.
 
 ## Repositories
 

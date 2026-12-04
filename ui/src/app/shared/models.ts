@@ -928,10 +928,14 @@ export interface ProjectSpec {
     destinationServiceAccounts: ApplicationDestinationServiceAccount[];
     description: string;
     roles: ProjectRole[];
-    clusterResourceWhitelist: ClusterResourceRestrictionItem[];
-    clusterResourceBlacklist: ClusterResourceRestrictionItem[];
-    namespaceResourceBlacklist: GroupKind[];
-    namespaceResourceWhitelist: GroupKind[];
+    clusterResourceAllowlist?: ClusterResourceRestrictionItem[];
+    clusterResourceDenylist?: ClusterResourceRestrictionItem[];
+    namespaceResourceAllowlist?: GroupKind[];
+    namespaceResourceDenylist?: GroupKind[];
+    clusterResourceWhitelist?: ClusterResourceRestrictionItem[];
+    clusterResourceBlacklist?: ClusterResourceRestrictionItem[];
+    namespaceResourceWhitelist?: GroupKind[];
+    namespaceResourceBlacklist?: GroupKind[];
     signatureKeys: ProjectSignatureKey[];
     sourceIntegrity?: ProjectSourceIntegrity;
     orphanedResources?: {warn?: boolean; ignore: OrphanedResource[]};
