@@ -124,6 +124,9 @@ func (r *Resolver) resolveRef(ref v1alpha1.SyncWindowRef, namespace string) ([]*
 		return []*v1alpha1.SyncWindow{sw}, nil
 	}
 	if ref.Selector != nil {
+		if len(ref.Selector.MatchLabels) == 0 && len(ref.Selector.MatchExpressions) == 0 {
+			return nil, errors.New("sync window ref selector must not be empty")
+		}
 		selector, err := convertLabelSelector(ref.Selector)
 		if err != nil {
 			return nil, fmt.Errorf("invalid label selector: %w", err)

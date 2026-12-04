@@ -294,9 +294,19 @@ syncWindowRefs:
         matchLabels: { team: platform }
 ```
 
+A `selector` must have at least one `matchLabels` or `matchExpressions` entry. An empty selector
+would match every `SyncWindow` in the namespace, so it is rejected in the same way:
+
+```yaml
+# Rejected: empty selector
+syncWindowRefs:
+  - ref:
+      selector: {}
+```
+
 > [!NOTE]
-> The `name`/`selector` exclusivity is currently enforced only in the controller at resolve time.
-> The CRD OpenAPI schema does not yet reject it at `kubectl apply`; the ref blocks syncs and is
+> These rules are currently enforced only in the controller at resolve time.
+> The CRD OpenAPI schema does not yet reject such a ref at `kubectl apply`; the ref blocks syncs and is
 > reported in the `SyncWindowRefWarning` condition rather than as an admission error.
 
 ## Worked scenarios
@@ -426,8 +436,8 @@ Within each tier, standard evaluation rules apply:
 
 ## Resolution failure behavior
 
-Within `ResolveProjectRefs` / `ResolveAppRefs`, an unresolvable ref (missing name, invalid selector,
-or `name`+`selector` together) is reported while resolution continues with the remaining refs, so
+Within `ResolveProjectRefs` / `ResolveAppRefs`, an unresolvable ref (missing name, invalid or empty
+selector, or `name`+`selector` together) is reported while resolution continues with the remaining refs, so
 windows resolved from valid refs are still displayed. The unresolved ref itself
 blocks every sync for its tier until it is fixed or removed.
 

@@ -305,6 +305,30 @@ func TestResolveRef_EmptyRef(t *testing.T) {
 	assert.Contains(t, err.Error(), "must specify either name or selector")
 }
 
+func TestResolveRef_EmptySelector(t *testing.T) {
+	sw := newSyncWindow("freeze", "argocd", map[string]string{"team": "ops"}, []v1alpha1.SyncWindowDefinition{
+		{Kind: "deny", Schedule: "0 22 * * *", Duration: "2h"},
+	})
+	resolver := NewResolver(newFakeLister(sw), "argocd")
+
+	for name, selector := range map[string]*metav1.LabelSelector{
+		"no fields":   {},
+		"empty lists": {MatchLabels: map[string]string{}, MatchExpressions: []metav1.LabelSelectorRequirement{}},
+	} {
+		ref := v1alpha1.SyncWindowRef{Selector: selector}
+
+		windows, err := resolver.ResolveProjectRefs([]v1alpha1.SyncWindowProjectRef{{Ref: ref}})
+		require.ErrorIs(t, err, ErrUnresolvedRef, name)
+		require.ErrorContains(t, err, "selector must not be empty", name)
+		assert.Empty(t, windows, name)
+
+		windows, err = resolver.ResolveAppRefs([]v1alpha1.SyncWindowRef{ref}, "argocd")
+		require.ErrorIs(t, err, ErrUnresolvedRef, name)
+		require.ErrorContains(t, err, "selector must not be empty", name)
+		assert.Empty(t, windows, name)
+	}
+}
+
 func TestResolveRef_NameAndSelectorMutuallyExclusive(t *testing.T) {
 	lister := newFakeLister()
 	resolver := NewResolver(lister, "argocd")
