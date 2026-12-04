@@ -2009,8 +2009,8 @@ message RepoCreds {
   // InsecureOCIForceHttp specifies whether the connection to the repository uses TLS at _all_. If true, no TLS. This flag is applicable for OCI repos only.
   optional bool insecureOCIForceHttp = 26;
 
-  // Depth specifies the depth for shallow clones. Nil or omitting the field inherits the depth from a matching
-  // credential template. A value of 0 indicates a full clone (overrides any template depth).
+  // Depth is the git clone depth. Nil or 0 does not override a credential template, because older clients and the UI send 0.
+  // A positive value is a shallow clone and overrides the template. -1 forces a full clone.
   optional int64 depth = 27;
 
   // AzureServicePrincipalClientId specifies the client ID of the Azure Service Principal used to access the repo
@@ -2114,8 +2114,8 @@ message Repository {
   // InsecureOCIForceHttp specifies whether the connection to the repository uses TLS at _all_. If true, no TLS. This flag is applicable for OCI repos only.
   optional bool insecureOCIForceHttp = 26;
 
-  // Depth specifies the depth for shallow clones. Nil or omitting the field inherits the depth from a matching
-  // credential template. A value of 0 indicates a full clone (overrides any template depth).
+  // Depth is the git clone depth. Nil or 0 does not override a credential template, because older clients and the UI send 0.
+  // A positive value is a shallow clone and overrides the template. -1 forces a full clone.
   optional int64 depth = 27;
 
   // WebhookManifestCacheWarmDisabled disables manifest cache warming during webhook processing for this repository.

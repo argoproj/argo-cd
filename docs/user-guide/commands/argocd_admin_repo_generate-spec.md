@@ -64,7 +64,7 @@ argocd admin repo generate-spec REPOURL [flags]
       --azure-service-principal-client-secret string        client secret of the Azure Service Principal
       --azure-service-principal-tenant-id string            tenant id of the Azure Service Principal
       --bearer-token string                                 bearer token to the Git BitBucket Data Center repository
-      --depth int                                           Specify a custom depth for git clone operations. A value of 0 performs a full clone. If unset, the depth is inherited from a matching credential template.
+      --depth int                                           git clone depth. 0 or omitted does not override a credential template (full clone when the template does not set one). A positive value is a shallow clone and overrides the template. -1 forces a full clone
       --enable-lfs[=true|false]                             enable git-lfs (Large File Support) on this repository
       --enable-oci[=true|false]                             enable helm-oci (Helm OCI-Based Repository) (only valid for helm type repositories)
       --force-http-basic-auth[=true|false]                  whether to force use of basic auth when connecting repository via HTTP
