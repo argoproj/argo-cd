@@ -3774,6 +3774,105 @@ func Test_getHelmDependencyRepos(t *testing.T) {
 	assert.Equal(t, repos[1].Repo, repo2)
 }
 
+func Test_getHelmDependencyRepos_RequirementsAndSchemes(t *testing.T) {
+	t.Run("requirements.yaml with http, https, oci, and named repos", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v1\nname: test\nversion: 0.1.0\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requirements.yaml"), []byte(`dependencies:
+  - name: dep1
+    version: 1.0.0
+    repository: http://charts.example.com/http-repo
+  - name: dep2
+    version: 1.0.0
+    repository: https://charts.example.com/https-repo
+  - name: dep3
+    version: 1.0.0
+    repository: oci://registry.example.com/charts
+  - name: dep4
+    version: 1.0.0
+    repository: "@named-repo"
+  - name: dep5
+    version: 1.0.0
+    repository: "alias:aliased-repo"
+`), 0o600))
+
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 5)
+		assert.Equal(t, "http://charts.example.com/http-repo", repos[0].Repo)
+		assert.False(t, repos[0].EnableOCI)
+		assert.Equal(t, "https://charts.example.com/https-repo", repos[1].Repo)
+		assert.False(t, repos[1].EnableOCI)
+		assert.Equal(t, "registry.example.com/charts", repos[2].Repo)
+		assert.True(t, repos[2].EnableOCI)
+		assert.Equal(t, "named-repo", repos[3].Name)
+		assert.Equal(t, "aliased-repo", repos[4].Name)
+	})
+
+	t.Run("requirements.yaml replaces Chart.yaml dependencies", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte(`apiVersion: v2
+name: test
+version: 0.1.0
+dependencies:
+  - name: chart-dep
+    version: 1.0.0
+    repository: https://chart-only.example.com/charts
+`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requirements.yaml"), []byte(`dependencies:
+  - name: req-dep
+    version: 1.0.0
+    repository: https://req-only.example.com/charts
+`), 0o600))
+
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "https://req-only.example.com/charts", repos[0].Repo)
+	})
+
+	t.Run("ignores file, empty, and unsupported schemes", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte(`apiVersion: v2
+name: test
+version: 0.1.0
+dependencies:
+  - name: local
+    version: 1.0.0
+    repository: file://../local-chart
+  - name: empty
+    version: 1.0.0
+    repository: ""
+  - name: unsupported
+    version: 1.0.0
+    repository: ftp://charts.example.com/charts
+  - name: valid-http
+    version: 1.0.0
+    repository: http://charts.example.com/charts
+`), 0o600))
+
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "http://charts.example.com/charts", repos[0].Repo)
+	})
+
+	t.Run("missing Chart.yaml returns error", func(t *testing.T) {
+		dir := t.TempDir()
+		_, err := getHelmDependencyRepos(dir)
+		require.ErrorContains(t, err, "error reading helm chart")
+	})
+
+	t.Run("malformed requirements.yaml returns error", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v1\nname: test\nversion: 0.1.0\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requirements.yaml"), []byte("dependencies: [unclosed"), 0o600))
+
+		_, err := getHelmDependencyRepos(dir)
+		require.ErrorContains(t, err, "error unmarshalling requirements.yaml")
+	})
+}
+
 func TestResolveRevision(t *testing.T) {
 	expectedRevision := "03b17e0233e64787ffb5fcf65c740cc2a20822ba"
 	service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
@@ -4975,6 +5074,102 @@ func TestGetHelmRepo_NamedReposAlias(t *testing.T) {
 	assert.Len(t, helmRepos, 1)
 	assert.Equal(t, "test-alias", helmRepos[0].GetUsername())
 	assert.Equal(t, "https://example.com", helmRepos[0].Repo)
+}
+
+func TestGetHelmRepos_RequirementsYAMLAndHTTP(t *testing.T) {
+	t.Run("requirements.yaml dependencies receive matching repo and cred template credentials", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v1\nname: legacy-chart\nversion: 0.1.0\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requirements.yaml"), []byte(`dependencies:
+  - name: dep-exact
+    version: 1.0.0
+    repository: https://private.example.com/charts
+  - name: dep-prefix
+    version: 1.0.0
+    repository: https://creds.example.com/team/charts
+`), 0o600))
+
+		repos := []*v1alpha1.Repository{
+			{Repo: "https://private.example.com/charts", Username: "repo-user", Password: "repo-pass", Type: "helm"},
+			{Repo: "https://unrelated.example.com/charts", Username: "other-user", Password: "other-pass", Type: "helm"},
+		}
+		creds := []*v1alpha1.RepoCreds{
+			{URL: "https://creds.example.com", Username: "cred-user", Password: "cred-pass", Type: "helm"},
+		}
+
+		helmRepos, err := getHelmRepos(dir, repos, creds)
+		require.NoError(t, err)
+		require.Len(t, helmRepos, 2)
+
+		assert.Equal(t, "https://private.example.com/charts", helmRepos[0].Repo)
+		assert.Equal(t, "repo-user", helmRepos[0].GetUsername())
+		assert.Equal(t, "https://creds.example.com/team/charts", helmRepos[1].Repo)
+		assert.Equal(t, "cred-user", helmRepos[1].GetUsername())
+	})
+
+	t.Run("http dependencies receive matching repo and cred template credentials", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte(`apiVersion: v2
+name: http-chart
+version: 0.1.0
+dependencies:
+  - name: dep-http-exact
+    version: 1.0.0
+    repository: http://intranet.example.com/charts
+  - name: dep-http-prefix
+    version: 1.0.0
+    repository: http://mirror.example.com/team/charts
+`), 0o600))
+
+		repos := []*v1alpha1.Repository{
+			{Repo: "http://intranet.example.com/charts", Username: "http-user", Password: "http-pass", Type: "helm"},
+		}
+		creds := []*v1alpha1.RepoCreds{
+			{URL: "http://mirror.example.com", Username: "mirror-user", Password: "mirror-pass", Type: "helm"},
+		}
+
+		helmRepos, err := getHelmRepos(dir, repos, creds)
+		require.NoError(t, err)
+		require.Len(t, helmRepos, 2)
+
+		assert.Equal(t, "http://intranet.example.com/charts", helmRepos[0].Repo)
+		assert.Equal(t, "http-user", helmRepos[0].GetUsername())
+		assert.False(t, helmRepos[0].EnableOci)
+		assert.Equal(t, "http://mirror.example.com/team/charts", helmRepos[1].Repo)
+		assert.Equal(t, "mirror-user", helmRepos[1].GetUsername())
+		assert.False(t, helmRepos[1].EnableOci)
+	})
+
+	t.Run("requirements.yaml takes precedence over Chart.yaml and unmatched creds are not attached", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte(`apiVersion: v2
+name: both-chart
+version: 0.1.0
+dependencies:
+  - name: chart-dep
+    version: 1.0.0
+    repository: https://chart-only.example.com/charts
+`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requirements.yaml"), []byte(`dependencies:
+  - name: req-dep
+    version: 1.0.0
+    repository: http://req-only.example.com/charts
+`), 0o600))
+
+		repos := []*v1alpha1.Repository{
+			{Repo: "https://chart-only.example.com/charts", Username: "chart-user", Password: "chart-pass", Type: "helm"},
+		}
+		creds := []*v1alpha1.RepoCreds{
+			{URL: "https://unmatched.example.com", Username: "unmatched-user", Password: "unmatched-pass", Type: "helm"},
+		}
+
+		helmRepos, err := getHelmRepos(dir, repos, creds)
+		require.NoError(t, err)
+		require.Len(t, helmRepos, 1)
+
+		assert.Equal(t, "http://req-only.example.com/charts", helmRepos[0].Repo)
+		assert.Empty(t, helmRepos[0].GetUsername())
+	})
 }
 
 func TestErrorGetGitDirectories(t *testing.T) {
