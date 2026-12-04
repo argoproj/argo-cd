@@ -13,6 +13,7 @@ import (
 
 	gitopsCache "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -773,6 +774,36 @@ argocd_app_reconcile_count{dest_server="https://localhost:6443",namespace="argoc
 	body := rr.Body.String()
 	log.Println(body)
 	assertMetricsPrinted(t, appReconcileMetrics, body)
+}
+
+func TestRelistDriftMetric(t *testing.T) {
+	cancel, appLister := newFakeLister(t.Context())
+	defer cancel()
+	metricsServ, err := NewMetricsServer("localhost:8082", appLister, appFilter, noOpHealthCheck, []string{}, []string{}, nil, false)
+	require.NoError(t, err)
+	// The counters are package-level, so earlier runs (-count=N) would otherwise add to them.
+	resetRelistCounters := func() {
+		metricsServ.relistDriftCounter.Reset()
+		metricsServ.relistCounter.Reset()
+	}
+	resetRelistCounters()
+	t.Cleanup(resetRelistCounters)
+
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2)
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0)
+	metricsServ.AddRelistDrift("https://localhost:6443", "", "Pod", 0, 0)
+
+	// Exact comparison: assertMetricsPrinted's substring match would accept 20 for 2, and it
+	// couldn't show that the zero Pod counts created no drift series.
+	require.NoError(t, testutil.GatherAndCompare(metricsServ.registry, strings.NewReader(`
+# HELP argocd_cluster_cache_relist_drift_total Number of resources a watch relist found differing from the cluster cache, by type: missing or stale. Series appear once drift is seen.
+# TYPE argocd_cluster_cache_relist_drift_total counter
+argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="https://localhost:6443",type="missing"} 2
+argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="https://localhost:6443",type="stale"} 2
+# HELP argocd_cluster_cache_relists_total Number of watch relists checked for drift against the cluster cache.
+# TYPE argocd_cluster_cache_relists_total counter
+argocd_cluster_cache_relists_total{server="https://localhost:6443"} 3
+`), "argocd_cluster_cache_relist_drift_total", "argocd_cluster_cache_relists_total"))
 }
 
 func TestOrphanedResourcesMetric(t *testing.T) {
