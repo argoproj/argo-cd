@@ -9,7 +9,6 @@ import (
 	stderrors "errors"
 	"flag"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -231,24 +230,7 @@ func SetLogFormat(logFormat string) {
 		log.Fatalf("Unknown log format '%s'", logFormat)
 	}
 
-	logger := log.StandardLogger()
-	if _, ok := logger.Out.(*notificationTriggerResultWriter); !ok {
-		logger.SetOutput(&notificationTriggerResultWriter{out: logger.Out})
-	}
 	log.SetFormatter(notificationTriggerResultFormatter{formatter: utillog.CreateFormatter(logFormat)})
-}
-
-const suppressedNotificationTriggerResult = "\x00ARGOCD_SUPPRESSED_NOTIFICATION_TRIGGER_RESULT\x00"
-
-type notificationTriggerResultWriter struct {
-	out io.Writer
-}
-
-func (w *notificationTriggerResultWriter) Write(p []byte) (int, error) {
-	if bytes.Equal(p, []byte(suppressedNotificationTriggerResult)) {
-		return len(p), nil
-	}
-	return w.out.Write(p)
 }
 
 type notificationTriggerResultFormatter struct {
@@ -261,7 +243,7 @@ func (f notificationTriggerResultFormatter) Format(entry *log.Entry) ([]byte, er
 	}
 
 	if log.GetLevel() < log.DebugLevel {
-		return []byte(suppressedNotificationTriggerResult), nil
+		return nil, nil
 	}
 
 	debugEntry := entry.Dup()
