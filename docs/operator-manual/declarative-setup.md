@@ -1607,7 +1607,7 @@ For an OCI registry served over plain HTTP, set `insecureOCIForceHttp: "true"` a
 Resources can be excluded from discovery and sync so that Argo CD is unaware of them. For example, the apiGroup/kind `events.k8s.io/*`, `metrics.k8s.io/*` and `coordination.k8s.io/Lease` are always excluded. Use cases:
 
 * You have temporal issues and you want to exclude problematic resources.
-* There are many of a kind of resources that impacts Argo CD's performance.
+* A cluster has a large number of resources of one kind, which impacts Argo CD's performance.
 * Restrict Argo CD's access to certain kinds of resources, e.g. secrets. See [security.md#cluster-rbac](security.md#cluster-rbac).
 
 To configure this, edit the `argocd-cm` config map:
@@ -1695,6 +1695,8 @@ Notes:
 
 * Selectors of all the matching rules are ANDed together.
 * An invalid selector is rejected when the config map is loaded.
+* A resource in an Application's target state that does not match the selector is excluded, as with
+  `resource.exclusions`: Argo CD does not apply it and adds an `ExcludedResourceWarning` condition to the Application.
 
 ## Mask sensitive Annotations on Secrets
 
@@ -1780,7 +1782,8 @@ The live example of self managed Argo CD config is available at [https://cd.apps
 stored at [argoproj/argoproj-deployments](https://github.com/argoproj/argoproj-deployments/tree/master/argocd).
 
 > [!NOTE]
-> You will need to sign-in using your GitHub account to get access to [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io)
+> Anyone can browse [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io) read-only without logging in.
+> Argo project approvers can log in with GitHub.
 
 ### Server-Side Apply Requirement
 
