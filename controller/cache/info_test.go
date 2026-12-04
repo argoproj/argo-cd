@@ -1545,6 +1545,101 @@ func TestGetGRPCRoute(t *testing.T) {
 	})
 }
 
+func TestGetListenerSetInfo(t *testing.T) {
+	listenerSet := strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: example-listenerset
+  namespace: default
+spec:
+  parentRef:
+    name: shared-gateway
+    namespace: gateway-ns
+  listeners:
+  - name: https
+    protocol: HTTPS
+    port: 443
+    hostname: app.example.com
+  - name: http-alt
+    protocol: HTTP
+    port: 8080
+    hostname: app.example.com
+  - name: wildcard
+    protocol: HTTPS
+    port: 443
+    hostname: "*.example.com"
+  - name: no-hostname
+    protocol: HTTPS
+    port: 443
+`)
+	info := &ResourceInfo{}
+	populateNodeInfo(listenerSet, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.ElementsMatch(t, []string{"https://app.example.com", "http://app.example.com:8080"}, info.NetworkingInfo.ExternalURLs)
+	assert.Equal(t, []v1alpha1.ResourceRef{{
+		Group:     "gateway.networking.k8s.io",
+		Kind:      "Gateway",
+		Namespace: "gateway-ns",
+		Name:      "shared-gateway",
+	}}, info.NetworkingInfo.TargetRefs)
+}
+
+func TestGetListenerSetInfoIgnoreDefaultLinks(t *testing.T) {
+	listenerSet := strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: example-listenerset
+  namespace: default
+  annotations:
+    argocd.argoproj.io/ignore-default-links: "true"
+spec:
+  parentRef:
+    name: example-gateway
+  listeners:
+  - name: https
+    protocol: HTTPS
+    port: 443
+    hostname: app.example.com
+`)
+	info := &ResourceInfo{}
+	populateNodeInfo(listenerSet, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.Empty(t, info.NetworkingInfo.ExternalURLs)
+	// The parent Gateway defaults to the ListenerSet's own namespace
+	assert.Equal(t, []v1alpha1.ResourceRef{{
+		Group:     "gateway.networking.k8s.io",
+		Kind:      "Gateway",
+		Namespace: "default",
+		Name:      "example-gateway",
+	}}, info.NetworkingInfo.TargetRefs)
+}
+
+func TestGetGatewayInfoWildcardHostnameUsesAddress(t *testing.T) {
+	gateway := strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: wildcard-gateway
+  namespace: default
+spec:
+  listeners:
+  - name: https
+    protocol: HTTPS
+    port: 443
+    hostname: "*.example.com"
+status:
+  addresses:
+  - type: Hostname
+    value: lb.example.com
+`)
+	info := &ResourceInfo{}
+	populateNodeInfo(gateway, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.Equal(t, []string{"https://lb.example.com"}, info.NetworkingInfo.ExternalURLs)
+}
+
 func TestGetGatewayInfoWithIP(t *testing.T) {
 	info := &ResourceInfo{}
 	populateNodeInfo(testGatewayWithIP, info, []string{})

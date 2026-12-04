@@ -1,7 +1,18 @@
 # External URL Links
 
 ArgoCD automatically generates clickable links to external pages that your application exposes.
-This is usually done via detecting hosts / URLs from your `Ingress` resources.
+This is usually done via detecting hosts / URLs from your `Ingress` resources or from your Gateway API
+`Gateway` and `ListenerSet` resources.
+
+## Gateway API
+
+| Resource      | Generated links                                                                                           |
+|---------------|-----------------------------------------------------------------------------------------------------------|
+| `Gateway`     | One per listener, using the listener hostname or, if it has none, the addresses in the Gateway status.     |
+| `ListenerSet` | One per listener that has a hostname.                                                                      |
+
+For `Gateway` and `ListenerSet` the scheme and port come from the listener. Wildcard hostnames such as
+`*.example.com` never produce a link.
 
 ## Add external URL
 
@@ -30,7 +41,7 @@ The external link icon will be visible for respective resource on ArgoCD applica
 If an ingress object should be ignored by ArgoCD's autodetection of external URLs, such as a dummy ingress
 pointing to a 404 page, you can add the `argocd.argoproj.io/ignore-default-links: "true"` annotation. This will
 remove any links inferred from the ingress spec from the ArgoCD UI. Any links added by `link.argocd.argoproj.io`
-annotations are unchanged.
+annotations are unchanged. The annotation works the same way on `Gateway` and `ListenerSet` resources.
 
 Example:
 ```yaml
