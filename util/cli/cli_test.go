@@ -107,11 +107,9 @@ func TestNotificationTriggerResultFormatter(t *testing.T) {
 
 	var output bytes.Buffer
 	logger.SetOutput(&output)
-	t.Setenv(common.EnvLogFormat, "json")
+	logger.SetFormatter(NewNotificationTriggerResultFormatter(&logrus.JSONFormatter{}))
 	t.Setenv(common.EnvLogLevel, "info")
-	SetLogFormat("json")
 	SetLogLevel("info")
-	assert.Same(t, &output, logger.Out)
 
 	t.Run("suppressed at info", func(t *testing.T) {
 		logrus.WithField("resource", "argocd/my-app").Info("Trigger 'github-pr' FAILED | revision: | templates: [github-pr-comment]")

@@ -230,7 +230,7 @@ func SetLogFormat(logFormat string) {
 		log.Fatalf("Unknown log format '%s'", logFormat)
 	}
 
-	log.SetFormatter(NewNotificationTriggerResultFormatter(utillog.CreateFormatter(logFormat)))
+	log.SetFormatter(utillog.CreateFormatter(logFormat))
 }
 
 // NewNotificationTriggerResultFormatter wraps a formatter to suppress per-condition trigger results at info level.
