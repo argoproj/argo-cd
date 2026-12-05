@@ -233,6 +233,46 @@ func SetLogFormat(logFormat string) {
 	log.SetFormatter(utillog.CreateFormatter(logFormat))
 }
 
+// NewNotificationTriggerResultFormatter wraps a formatter to suppress per-condition trigger results at info level.
+func NewNotificationTriggerResultFormatter(formatter log.Formatter) log.Formatter {
+	return notificationTriggerResultFormatter{formatter: formatter}
+}
+
+type notificationTriggerResultFormatter struct {
+	formatter log.Formatter
+}
+
+func (f notificationTriggerResultFormatter) Format(entry *log.Entry) ([]byte, error) {
+	if !isNotificationTriggerResult(entry) {
+		return f.formatter.Format(entry)
+	}
+
+	if log.GetLevel() < log.DebugLevel {
+		return nil, nil
+	}
+
+	debugEntry := entry.Dup()
+	debugEntry.Level = log.DebugLevel
+	debugEntry.Message = entry.Message
+	return f.formatter.Format(debugEntry)
+}
+
+func isNotificationTriggerResult(entry *log.Entry) bool {
+	if entry.Level != log.InfoLevel || entry.Data["resource"] == nil || !strings.HasPrefix(entry.Message, "Trigger '") {
+		return false
+	}
+
+	afterTrigger := strings.TrimPrefix(entry.Message, "Trigger '")
+	triggerNameEnd := strings.Index(afterTrigger, "' ")
+	if triggerNameEnd <= 0 {
+		return false
+	}
+
+	result := afterTrigger[triggerNameEnd+2:]
+	return (strings.HasPrefix(result, "FAILED | revision: ") || strings.HasPrefix(result, "TRIGGERED | revision: ")) &&
+		strings.Contains(result, " | templates: ")
+}
+
 // SetLogLevel parses and sets a logrus log level
 func SetLogLevel(logLevel string) {
 	level, err := log.ParseLevel(text.FirstNonEmpty(logLevel, log.InfoLevel.String()))
