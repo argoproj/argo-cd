@@ -205,6 +205,8 @@ type fakeGitHubPulls struct {
 	requests int
 	// positionCheckStatus, when set, makes every request for a single pull request (per_page=1) fail with this status.
 	positionCheckStatus int
+	// emptyPagesWithNext makes every page request return no pull requests together with a link to a next page.
+	emptyPagesWithNext bool
 	// afterRequest, when set, runs after each response has been computed, while the lock is still held. It lets a
 	// test change the list of open pull requests between two requests of the same listing.
 	afterRequest func(f *fakeGitHubPulls, page, perPage int)
@@ -247,6 +249,15 @@ func (f *fakeGitHubPulls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.positionCheckStatus != 0 && perPage == 1 {
 		w.WriteHeader(f.positionCheckStatus)
 		_, _ = w.Write([]byte(`{"message": "` + http.StatusText(f.positionCheckStatus) + `"}`))
+		return
+	}
+
+	if f.emptyPagesWithNext {
+		next := r.URL.Query()
+		next.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, next.Encode()))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
 		return
 	}
 
@@ -382,6 +393,20 @@ func TestGitHubListFailsWhenPaginationNeverSettles(t *testing.T) {
 	// delete the Applications of the pull requests that are missing.
 	require.Error(t, err)
 	assert.Empty(t, numbers)
+}
+
+func TestGitHubListFailsOnEmptyPageWithNextPage(t *testing.T) {
+	t.Parallel()
+	// An empty page that is followed by another one has no last pull request to check the next page against.
+	fake := newFakeGitHubPulls(0)
+	fake.emptyPagesWithNext = true
+
+	numbers, err := listGitHubPullRequestNumbers(t, fake)
+
+	// List reads the list again and gives up with an error. It neither panics nor follows the next links forever.
+	require.Error(t, err)
+	assert.Empty(t, numbers)
+	assert.Equal(t, githubListMaxAttempts, fake.requests, "each attempt must stop at the empty page")
 }
 
 func TestGitHubListFailsWhenPositionCheckFails(t *testing.T) {
