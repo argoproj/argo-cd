@@ -1679,7 +1679,7 @@ const CommitRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId
                 <div className='row white-box__details-row'>
                     <div className='columns small-3'>Message:</div>
                     <div className='columns small-9' style={{display: 'flex', alignItems: 'center'}}>
-                        <div className='application-details__commit-message'>{renderCommitMessage(metadata.message)}</div>
+                        <div className='application-details__commit-message'>{renderCommitMessage(metadata.message ?? '')}</div>
                     </div>
                 </div>
             </div>

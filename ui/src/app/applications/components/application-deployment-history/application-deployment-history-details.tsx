@@ -6,7 +6,7 @@ import './application-deployment-history.scss';
 import '../../../shared/components/editable-panel/editable-panel.scss';
 import {useQueries} from '@tanstack/react-query';
 import {Repo, Revision} from '../../../shared/components';
-import {repoQueries} from '../../../shared/queries';
+import {applicationQueries} from '../../../shared/queries';
 import {loadFailed, loading} from '../../../shared/query-client';
 import {ApplicationParameters} from '../application-parameters/application-parameters';
 import {RevisionMetadataRows} from './revision-metadata-rows';
@@ -45,7 +45,7 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
             : {...info.sources[i], targetRevision: recentDeployments[index].revisions[i]};
     const expanded: number[] = info.sources === undefined ? (showParameterDetails ? [0] : []) : showSourceDetails;
     const appDetails = useQueries({
-        queries: expanded.map(i => repoQueries.appDetails(sourceAt(i), app.metadata.name, app.spec.project, i, recentDeployments[index].id))
+        queries: expanded.map(i => applicationQueries.appDetails(sourceAt(i), app.metadata.name, app.metadata.namespace, app.spec.project, i, recentDeployments[index].id))
     });
     const withAppDetails = (i: number, render: (details: models.RepoAppDetails) => React.ReactNode) => {
         const query = appDetails[expanded.indexOf(i)];

@@ -54,6 +54,12 @@ export const applicationQueries = {
                 chart ?? ''
             ],
             queryFn: () => services.applications.revisionChartDetails(name, namespace, revision, sourceIndex, versionId)
+        }),
+    // Per app, so repo invalidations (repoQueries.all) don't refetch it.
+    appDetails: (source: models.ApplicationSource, name: string, namespace: string, project: string, sourceIndex: number, versionId: number | null) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'appdetails', source, project, sourceIndex, versionId ?? null],
+            queryFn: () => services.repos.appDetails(source, name, project, sourceIndex, versionId)
         })
 };
 
@@ -79,11 +85,6 @@ export const repoQueries = {
             queryKey: ['repos', 'refs', repoURL, appProject ?? ''],
             queryFn: () => services.repos.revisions(repoURL, appProject),
             meta: {silent: true}
-        }),
-    appDetails: (source: models.ApplicationSource, appName: string, appProject: string, sourceIndex: number, versionId: number | null) =>
-        queryOptions({
-            queryKey: ['repos', 'appdetails', source, appName, appProject, sourceIndex, versionId ?? null],
-            queryFn: () => services.repos.appDetails(source, appName, appProject, sourceIndex, versionId)
         }),
     ociTags: (repoURL: string, appProject?: string) =>
         queryOptions({

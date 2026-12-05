@@ -4,6 +4,7 @@ import {fireEvent, render, screen} from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 import * as models from '../../../shared/models';
+import {repoQueries} from '../../../shared/queries';
 import {services} from '../../../shared/services';
 import {ApplicationDeploymentHistoryDetails} from './application-deployment-history-details';
 
@@ -18,9 +19,9 @@ const source = {repoURL: 'https://github.com/org/repo', path: 'app', targetRevis
 const entry = {id: 3, revision: 'abc123', source, deployedAt: '2026-01-01T00:00:00Z'} as unknown as models.RevisionHistory;
 const app = {metadata: {name: 'app', namespace: 'argocd'}, spec: {project: 'proj', source}, status: {history: [entry]}} as unknown as models.Application;
 
-const renderDetails = () =>
+const renderDetails = (client = new QueryClient({defaultOptions: {queries: {retry: false}}})) =>
     render(
-        <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+        <QueryClientProvider client={client}>
             <ApplicationDeploymentHistoryDetails app={app} info={entry} index={0} />
         </QueryClientProvider>
     );
@@ -36,6 +37,16 @@ describe('ApplicationDeploymentHistoryDetails', () => {
         fireEvent.click(screen.getByText('Source Parameters'));
         expect(await screen.findByText('parameters of Directory')).toBeInTheDocument();
         expect(services.repos.appDetails).toHaveBeenCalledWith({...source, targetRevision: 'abc123'}, 'app', 'proj', 0, 3);
+    });
+
+    it('is not refetched by repository invalidations', async () => {
+        jest.mocked(services.repos.appDetails).mockResolvedValue({type: 'Directory'} as any);
+        const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+        renderDetails(client);
+        fireEvent.click(screen.getByText('Source Parameters'));
+        await screen.findByText('parameters of Directory');
+        await client.invalidateQueries({queryKey: repoQueries.all});
+        expect(services.repos.appDetails).toHaveBeenCalledTimes(1);
     });
 
     it('offers a retry when the parameters fail to load', async () => {
