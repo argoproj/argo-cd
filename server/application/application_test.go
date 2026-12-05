@@ -44,6 +44,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	k8scache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -1467,6 +1468,146 @@ func TestListApps(t *testing.T) {
 		names = append(names, res.Items[i].Name)
 	}
 	assert.Equal(t, []string{"abc", "bcd", "def"}, names)
+}
+
+// List returns the informer's objects without copying them, because copying every application on
+// every list call dominated List's cost on large instances. If List copied applications again, its
+// allocations would grow with the size of each application's status.
+func TestListDoesNotCopyApplications(t *testing.T) {
+	listAllocs := func(statusSize int) float64 {
+		apps := make([]runtime.Object, 0, 50)
+		for i := range 50 {
+			apps = append(apps, newTestApp(func(app *v1alpha1.Application) {
+				app.Name = fmt.Sprintf("app-%02d", i)
+				app.Status.Resources = make([]v1alpha1.ResourceStatus, statusSize)
+				for j := range app.Status.Resources {
+					app.Status.Resources[j] = v1alpha1.ResourceStatus{Kind: "ConfigMap", Name: fmt.Sprintf("cm-%d", j), Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}}
+				}
+				app.Status.History = make(v1alpha1.RevisionHistories, statusSize/5)
+				for j := range app.Status.History {
+					app.Status.History[j] = v1alpha1.RevisionHistory{ID: int64(j), Revision: strconv.Itoa(j), Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/repo.git"}}}
+				}
+			}))
+		}
+		appServer := newTestAppServer(t, apps...)
+		return testing.AllocsPerRun(20, func() {
+			res, err := appServer.List(t.Context(), &application.ApplicationQuery{})
+			require.NoError(t, err)
+			require.Len(t, res.Items, 50)
+		})
+	}
+
+	small := listAllocs(1)
+	large := listAllocs(500)
+	// A deep copy of 50 applications with 500 resources and 100 history entries each allocates
+	// tens of thousands of objects, so the tolerance only absorbs background noise.
+	assert.InDelta(t, small, large, small*0.1+20,
+		"List allocations grew with the size of the applications' status (%.0f with 1 resource, %.0f with 500), so it is probably copying them", small, large)
+}
+
+// Without copies, List hands out the informer's own objects, so it must never modify them:
+// a modification would corrupt the cache for every other reader.
+func TestListDoesNotModifyInformerCache(t *testing.T) {
+	newApp := func(name, project, repo string, appLabels map[string]string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = appLabels
+			app.Annotations = map[string]string{"note": name}
+			app.Spec.Project = project
+			app.Spec.Source.RepoURL = repo
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	// Names out of order, so List has to sort.
+	appServer := newTestAppServer(t,
+		newApp("zeta", "default", "https://example.com/a.git", map[string]string{"team": "a"}),
+		newApp("alpha", "default", "https://example.com/b.git", map[string]string{"team": "b"}),
+		newApp("mid", "other", "https://example.com/a.git", map[string]string{"team": "a"}),
+	)
+
+	cached, err := appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	snapshot := make(map[string]*v1alpha1.Application, len(cached))
+	for _, app := range cached {
+		snapshot[app.Name] = app.DeepCopy()
+	}
+
+	queries := []*application.ApplicationQuery{
+		{},
+		{AppNamespace: ptr.To(testNamespace)},
+		{Selector: ptr.To("team=a")},
+		{Projects: []string{"default"}},
+		{Repo: ptr.To("https://example.com/a.git")},
+		{Name: ptr.To("alpha")},
+	}
+	for _, q := range queries {
+		res, err := appServer.List(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Items)
+	}
+
+	cached, err = appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	for _, app := range cached {
+		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
+	}
+}
+
+// With a field selection, List returns applications that hold only the selected fields.
+func TestListWithFieldsReturnsOnlySelectedFields(t *testing.T) {
+	newApp := func(name string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = map[string]string{"team": "a"}
+			app.Status.Health = v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy}
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	appServer := newTestAppServer(t, newApp("bcd"), newApp("abc"))
+
+	res, err := appServer.List(t.Context(), &application.ApplicationQuery{Fields: ptr.To("metadata.resourceVersion,items.metadata.name,items.status.health")})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.Equal(t, "abc", res.Items[0].Name)
+	assert.Equal(t, "bcd", res.Items[1].Name)
+	for _, app := range res.Items {
+		assert.Equal(t, health.HealthStatusHealthy, app.Status.Health.Status)
+		assert.Empty(t, app.Labels)
+		assert.Empty(t, app.Status.Resources)
+		assert.Empty(t, app.Status.History)
+	}
+
+	// Without a selection, List returns whole applications.
+	res, err = appServer.List(t.Context(), &application.ApplicationQuery{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.NotEmpty(t, res.Items[0].Status.History)
+	assert.NotEmpty(t, res.Items[0].Labels)
+}
+
+// With a field selection, Watch sends applications that hold only the selected fields.
+func TestWatchWithFieldsSendsOnlySelectedFields(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "app"
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: "cm"}}
+		app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel immediately so Watch returns after the initial ADDED events.
+	cancel()
+	ws := &mockApplicationWatchServer{ctx: ctx}
+	err := appServer.Watch(&application.ApplicationQuery{Fields: ptr.To("result.type,result.application.metadata.name,result.application.status.resources")}, ws)
+	require.NoError(t, err)
+	require.Len(t, ws.sent, 1)
+	app := ws.sent[0].Application
+	assert.Equal(t, "app", app.Name)
+	assert.Len(t, app.Status.Resources, 1)
+	assert.Empty(t, app.Status.History)
 }
 
 func TestCoupleAppsListApps(t *testing.T) {
@@ -6119,4 +6260,58 @@ func TestRollbackRBACPermissions_ProjectScoped(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "permission denied")
 	})
+}
+
+// Watch infers the health of the application's resources from the resource tree only when the
+// caller's field selection keeps status.resources.
+func TestWatchInfersResourceHealthOnlyWhenResourcesSelected(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+	cacheClient := &countingCacheClient{InMemoryCache: cache.NewInMemoryCache(time.Hour)}
+	appStateCache := appstate.NewCache(cache.NewCache(cacheClient), time.Minute)
+	require.NoError(t, appStateCache.SetAppResourcesTree(testApp.Name, &v1alpha1.ApplicationTree{Nodes: []v1alpha1.ResourceNode{{
+		Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default",
+		Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded},
+	}}}))
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	watch := func(fields *string) v1alpha1.Application {
+		t.Helper()
+		cacheClient.gets = 0
+		ctx, cancel := context.WithCancel(context.Background())
+		// Cancel immediately so Watch returns after the initial ADDED events.
+		cancel()
+		ws := &mockApplicationWatchServer{ctx: ctx}
+		require.NoError(t, appServer.Watch(&application.ApplicationQuery{Fields: fields}, ws))
+		require.Len(t, ws.sent, 1)
+		return ws.sent[0].Application
+	}
+
+	for _, fields := range []*string{
+		nil,
+		ptr.To("result.type,result.application.metadata.name,result.application.status.resources"),
+		ptr.To("result.type,result.application.status"),
+	} {
+		app := watch(fields)
+		require.Len(t, app.Status.Resources, 1)
+		require.NotNil(t, app.Status.Resources[0].Health, fields)
+		assert.Equal(t, health.HealthStatusDegraded, app.Status.Resources[0].Health.Status)
+	}
+	app := watch(ptr.To("result.type,result.application.metadata.name,result.application.status.health"))
+	assert.Empty(t, app.Status.Resources)
+	assert.Zero(t, cacheClient.gets, "Watch read the resource tree for a selection without status.resources")
+}
+
+// countingCacheClient counts the reads of an in-memory cache.
+type countingCacheClient struct {
+	*cache.InMemoryCache
+	gets int
+}
+
+func (c *countingCacheClient) Get(key string, obj any) error {
+	c.gets++
+	return c.InMemoryCache.Get(key, obj)
 }
