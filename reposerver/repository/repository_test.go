@@ -270,7 +270,7 @@ func TestGenerateYamlManifestInDir(t *testing.T) {
 	}
 
 	// update this value if we add/remove manifests
-	const countOfManifests = 52
+	const countOfManifests = 53
 
 	res1, err := service.GenerateManifest(t.Context(), &q)
 
@@ -450,6 +450,50 @@ func TestGenerateManifests_EmptyCache(t *testing.T) {
 	})
 	gitMocks.AssertCalled(t, "LsRemote", mock.Anything)
 	gitMocks.AssertCalled(t, "Fetch", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestGenerateManifest_FailFastWhenAtCapacity verifies the end-to-end fail-fast
+// path: with --parallelism-limit-fail-fast enabled and the parallelism limit
+// already saturated, GenerateManifest rejects the request with ResourceExhausted
+// instead of queuing, and the rejection is treated as backpressure rather than a
+// failed generation attempt (nothing is written to the manifest cache, so it does
+// not count toward the consecutive-failure count that pauses generation).
+func TestGenerateManifest_FailFastWhenAtCapacity(t *testing.T) {
+	service, _, mockCache := newServiceWithMocks(t, "../../manifests/base")
+	// newServiceWithMocks builds the service with ParallelismLimit 1, so the
+	// semaphore already exists; just turn on fail-fast. Enable generation pausing
+	// too (PauseGenerationAfterFailedGenerationAttempts > 0), which arms the
+	// error-caching path that records a failed generation attempt — without it
+	// that path is dead code and the "not counted as a failure" check below can
+	// never fail.
+	service.initConstants.ParallelismLimitFailFast = true
+	service.initConstants.PauseGenerationAfterFailedGenerationAttempts = 3
+
+	// Saturate the single slot so the next generation has nowhere to run.
+	require.True(t, service.parallelismLimitSemaphore.TryAcquire(1))
+	defer service.parallelismLimitSemaphore.Release(1)
+
+	src := v1alpha1.ApplicationSource{Path: "."}
+	q := apiclient.ManifestRequest{
+		Repo:               &v1alpha1.Repository{},
+		ApplicationSource:  &src,
+		ProjectName:        "something",
+		ProjectSourceRepos: []string{"*"},
+		NoCache:            true, // skip the cache so we reach the parallelism gate
+	}
+
+	res, err := service.GenerateManifest(t.Context(), &q)
+
+	// 1) Rejected immediately with ResourceExhausted so the client can retry on
+	// another replica (the graceful scale-out behavior).
+	require.Error(t, err)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.Nil(t, res)
+
+	// 2) It is not recorded as a failed generation attempt: generation pausing is
+	// enabled above, so a counted failure would SetManifests an error entry.
+	// Asserting zero cache writes proves the rejection was treated as backpressure.
+	mockCache.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{})
 }
 
 // Test that when Generate manifest is called with a source that is ref only it does not try to generate manifests or hit the manifest cache
