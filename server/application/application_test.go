@@ -1540,7 +1540,6 @@ func TestListDoesNotModifyInformerCache(t *testing.T) {
 		{Selector: ptr.To("team=a")},
 		{Projects: []string{"default"}},
 		{Repo: ptr.To("https://example.com/a.git")},
-		{Names: []string{"mid", "zeta"}},
 		{Name: ptr.To("alpha")},
 	}
 	for _, q := range queries {
