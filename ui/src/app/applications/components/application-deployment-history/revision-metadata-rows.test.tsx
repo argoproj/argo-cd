@@ -42,6 +42,23 @@ describe('RevisionMetadataRows', () => {
         expect(services.applications.revisionMetadata).not.toHaveBeenCalled();
     });
 
+    it('refetches the chart details when the chart changes at the same version', async () => {
+        jest.mocked(services.applications.revisionChartDetails)
+            .mockResolvedValueOnce({description: 'First chart'} as any)
+            .mockResolvedValue({description: 'Second chart'} as any);
+        const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+        const rows = (chart: string) => (
+            <QueryClientProvider client={client}>
+                <RevisionMetadataRows applicationName='app' applicationNamespace='argocd' source={{repoURL: 'https://charts.example.com', chart, targetRevision: '1.0.0'}} index={1} versionId={null} />
+            </QueryClientProvider>
+        );
+        const {rerender} = render(rows('first'));
+        expect(await screen.findByText('First chart')).toBeInTheDocument();
+        rerender(rows('second'));
+        expect(await screen.findByText('Second chart')).toBeInTheDocument();
+        expect(services.applications.revisionChartDetails).toHaveBeenCalledTimes(2);
+    });
+
     it('shows the metadata of an OCI source', async () => {
         jest.mocked(services.applications.ociMetadata).mockResolvedValue({description: 'An image', authors: 'OCI Author'} as any);
         renderRows({repoURL: 'oci://registry/app', targetRevision: 'sha256:abc'});

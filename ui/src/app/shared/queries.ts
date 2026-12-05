@@ -37,9 +37,22 @@ export const applicationQueries = {
             queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'ocimetadata', sourceIndex ?? null, versionId ?? null],
             queryFn: () => services.applications.ociMetadata(name, namespace, revision, sourceIndex, versionId)
         }),
-    chartDetails: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
+    // The revision is the chart version, which doesn't identify the chart: key on the repo and chart too.
+    chartDetails: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null, repoURL: string, chart: string) =>
         queryOptions({
-            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'chartdetails', sourceIndex ?? null, versionId ?? null],
+            queryKey: [
+                'applications',
+                'detail',
+                namespace ?? '',
+                name,
+                'revision',
+                revision ?? '',
+                'chartdetails',
+                sourceIndex ?? null,
+                versionId ?? null,
+                repoURL ?? '',
+                chart ?? ''
+            ],
             queryFn: () => services.applications.revisionChartDetails(name, namespace, revision, sourceIndex, versionId)
         })
 };

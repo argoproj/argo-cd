@@ -10,7 +10,7 @@ export const RevisionMetadataRows = (props: {applicationName: string; applicatio
     const isChart = !isOci && !!props?.source?.chart;
     const args = [props.applicationName, props.applicationNamespace, props.source?.targetRevision, props.index, props.versionId] as const;
     const oci = useQuery({...applicationQueries.ociMetadata(...args), enabled: isOci});
-    const chart = useQuery({...applicationQueries.chartDetails(...args), enabled: isChart});
+    const chart = useQuery({...applicationQueries.chartDetails(...args, props.source?.repoURL, props.source?.chart), enabled: isChart});
     const git = useQuery({...applicationQueries.revisionMetadata(...args), enabled: !isOci && !isChart});
     const query = isOci ? oci : isChart ? chart : git;
     if (query.isError && query.data === undefined) {

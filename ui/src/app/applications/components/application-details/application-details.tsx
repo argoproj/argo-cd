@@ -1535,7 +1535,9 @@ const OciRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, i
 };
 
 const ChartRevisionDetails = ({application, aRevision, aSourceIndex, aVersionId, indx, aSource, sourceHeader}: RevisionDetailsProps) => {
-    const query = useQuery(applicationQueries.chartDetails(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId));
+    const query = useQuery(
+        applicationQueries.chartDetails(application.metadata.name, application.metadata.namespace, aRevision, aSourceIndex, aVersionId, aSource?.repoURL, aSource?.chart)
+    );
     const showChartNonMetadataInfo = (aRevision: string, aRepoUrl: string) => {
         return (
             <>
