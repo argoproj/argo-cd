@@ -845,7 +845,7 @@ func (server *ArgoCDServer) watchSettings() {
 	prevGitHubSecret := server.settings.GetWebhookGitHubSecret()
 	prevDockerHubSecret := server.settings.GetWebhookDockerHubSecret()
 	prevGitLabSecret := server.settings.GetWebhookGitLabSecret()
-	prevBitbucketUUID := server.settings.GetWebhookBitbucketUUID()
+	prevBitbucketSecret := server.settings.GetWebhookBitbucketSecret()
 	prevBitbucketServerSecret := server.settings.GetWebhookBitbucketServerSecret()
 	prevGogsSecret := server.settings.GetWebhookGogsSecret()
 	prevHarborSecret := server.settings.GetWebhookHarborSecret()
@@ -894,8 +894,8 @@ func (server *ArgoCDServer) watchSettings() {
 			log.Infof("gitlab secret modified. restarting")
 			break
 		}
-		if prevBitbucketUUID != server.settings.GetWebhookBitbucketUUID() {
-			log.Infof("bitbucket uuid modified. restarting")
+		if prevBitbucketSecret != server.settings.GetWebhookBitbucketSecret() {
+			log.Infof("bitbucket secret modified. restarting")
 			break
 		}
 		if prevBitbucketServerSecret != server.settings.GetWebhookBitbucketServerSecret() {

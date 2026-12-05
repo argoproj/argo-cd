@@ -1864,9 +1864,10 @@ requestedIDTokenClaims: {"groups": {"essential": true}}`,
 		Name:      common.ArgoCDSecretName,
 		Namespace: "default",
 		Data: map[string][]byte{
-			"admin.password":        nil,
-			"server.secretkey":      nil,
-			"webhook.github.secret": []byte("$ext:webhook.github.secret"),
+			"admin.password":           nil,
+			"server.secretkey":         nil,
+			"webhook.github.secret":    []byte("$ext:webhook.github.secret"),
+			"webhook.bitbucket.secret": []byte("$ext:webhook.bitbucket.secret"),
 		},
 	}
 	secret := &corev1.Secret{
@@ -1876,9 +1877,10 @@ requestedIDTokenClaims: {"groups": {"essential": true}}`,
 			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: map[string][]byte{
-			"issuerSecret":          []byte("https://dev-123456.oktapreview.com"),
-			"clientSecret":          []byte("deadbeef"),
-			"webhook.github.secret": []byte("mywebhooksecret"),
+			"issuerSecret":             []byte("https://dev-123456.oktapreview.com"),
+			"clientSecret":             []byte("deadbeef"),
+			"webhook.github.secret":    []byte("mywebhooksecret"),
+			"webhook.bitbucket.secret": []byte("mybitbucketsecret"),
 		},
 	}
 	kubeClient := fake.NewClientset(cm, secret, argocdSecret)
@@ -1887,6 +1889,7 @@ requestedIDTokenClaims: {"groups": {"essential": true}}`,
 	settings, err := settingsManager.GetSettings()
 	require.NoError(t, err)
 	assert.Equal(t, "mywebhooksecret", settings.GetWebhookGitHubSecret())
+	assert.Equal(t, "mybitbucketsecret", settings.GetWebhookBitbucketSecret())
 
 	oidcConfig := settings.OIDCConfig()
 	assert.Equal(t, "https://dev-123456.oktapreview.com", oidcConfig.Issuer)
@@ -2193,6 +2196,26 @@ func TestReplaceStringSecret(t *testing.T) {
 
 	result = ReplaceStringSecret("my-value", secretValues)
 	assert.Equal(t, "my-value", result)
+}
+
+func TestGetWebhookBitbucketSecret(t *testing.T) {
+	secrets := map[string]string{"ext:webhook.bitbucket.secret": "resolved"}
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "literal secret", value: "literal", want: "literal"},
+		{name: "resolved reference", value: "$ext:webhook.bitbucket.secret", want: "resolved"},
+		{name: "missing reference", value: "$missing:webhook.bitbucket.secret", want: ""},
+		{name: "not configured", value: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := ArgoCDSettings{WebhookBitbucketSecret: tt.value, Secrets: secrets}
+			assert.Equal(t, tt.want, s.GetWebhookBitbucketSecret())
+		})
+	}
 }
 
 func TestRedirectURLForRequest(t *testing.T) {

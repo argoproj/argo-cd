@@ -3,6 +3,9 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,7 +131,7 @@ func NewMockHandlerForBitbucketCallback(reactor *reactorDef, applicationNamespac
 				SSHPrivateKey: "test-ssh-key",
 			},
 		}, nil)
-	argoSettings := settings.ArgoCDSettings{WebhookBitbucketUUID: "abcd-efgh-ijkl-mnop"}
+	argoSettings := settings.ArgoCDSettings{WebhookBitbucketSecret: "bitbucket-secret"}
 	defaultMaxPayloadSize := int64(50) * 1024 * 1024
 	return newMockHandler(reactor, applicationNamespaces, defaultMaxPayloadSize, mockDB, &argoSettings, objects...)
 }
@@ -377,6 +380,56 @@ func TestBitbucketServerRepositoryDiagnosticPingEvent(t *testing.T) {
 	expectedLogResult := "Ignoring webhook event"
 	assertLogContains(t, hook, expectedLogResult)
 	hook.Reset()
+}
+
+func TestBitbucketCloudSignatureVerification(t *testing.T) {
+	const secret = "bitbucket-secret"
+	eventJSON := []byte(`{"push":{"changes":[{"old":{"name":"main","target":{"hash":"aaa"}},"new":{"name":"main","target":{"hash":"bbb"}}}]},` +
+		`"repository":{"full_name":"test/repo","links":{"html":{"href":"https://bitbucket.org/test/repo"},"self":{"href":"https://api.bitbucket.org/2.0/repositories/test/repo"}}}}`)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(eventJSON)
+	validSignature := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+	tests := []struct {
+		name         string
+		secret       string
+		uuid         string
+		signature    string
+		expectedCode int
+	}{
+		{name: "valid signature", secret: secret, signature: validSignature, expectedCode: http.StatusOK},
+		{name: "missing signature", secret: secret, signature: "", expectedCode: http.StatusBadRequest},
+		{name: "wrong signature", secret: secret, signature: "sha256=" + strings.Repeat("0", 64), expectedCode: http.StatusBadRequest},
+		{name: "signature without prefix", secret: secret, signature: strings.TrimPrefix(validSignature, "sha256="), expectedCode: http.StatusBadRequest},
+		{name: "short signature", secret: secret, signature: "abc", expectedCode: http.StatusBadRequest},
+		{name: "no secret configured", secret: "", signature: "", expectedCode: http.StatusOK},
+		{name: "mismatching uuid is ignored", secret: secret, uuid: "other-uuid", signature: validSignature, expectedCode: http.StatusOK},
+		{name: "matching uuid does not replace signature", secret: secret, uuid: "c4b6e41d-b1cd-412a-b705-3b90238b8153", signature: "", expectedCode: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+			hook := test.NewGlobal()
+			mockDB := &mocks.ArgoDB{}
+			mockDB.EXPECT().ListRepositories(mock.Anything).Return(nil, nil).Maybe()
+			h := newMockHandler(nil, []string{}, int64(50)*1024*1024, mockDB, &settings.ArgoCDSettings{WebhookBitbucketSecret: tt.secret, WebhookBitbucketUUID: tt.uuid})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(eventJSON))
+			req.Header.Set("X-Hook-UUID", "c4b6e41d-b1cd-412a-b705-3b90238b8153")
+			req.Header.Set("X-Event-Key", "repo:push")
+			if tt.signature != "" {
+				req.Header.Set("X-Hub-Signature", tt.signature)
+			}
+			w := httptest.NewRecorder()
+			h.Handler(w, req)
+			h.Shutdown()
+			assert.Equal(t, tt.expectedCode, w.Code)
+			if tt.expectedCode == http.StatusOK {
+				assertLogContains(t, hook, "Received push event repo: https://bitbucket.org/test/repo, revision: main, touchedHead: true")
+			}
+			hook.Reset()
+		})
+	}
 }
 
 func TestGogsPushEvent(t *testing.T) {
@@ -1657,25 +1710,6 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 				shaAfter:  "ghijkl",
 			},
 		},
-		{
-			// https://github.com/argoproj/argo-cd/security/advisories/GHSA-q4f6-wc8m-r246
-			// The API base URL must not come from the payload, or stored repository
-			// credentials are sent to whatever host the payload names.
-			"bitbucket payload with a foreign self link still calls the Bitbucket Cloud API",
-			false,
-			"main",
-			func() bitbucket.RepoPushPayload {
-				pl := bitbucketPushPayload("main", "test-owner", "test-repo", "test-repo")
-				pl.Repository.Links.Self.Href = "https://attacker.example/2.0/repositories/test-owner/test-repo"
-				return pl
-			}(),
-			true,
-			[]string{"guestbook/guestbook-ui-deployment.yaml"},
-			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
-			},
-		},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1685,6 +1719,116 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			require.Equal(t, testCase.expectedTouchHead, touchHead)
 			require.Equal(t, testCase.expectedChangedFiles, changedFiles)
 			require.Equal(t, testCase.expectedChangeInfo, change)
+		})
+	}
+}
+
+func Test_affectedRevisionInfo_bitbucket_uuid_only_skips_callback(t *testing.T) {
+	httpmock.Activate()
+	defer httpmock.DeactivateAndReset()
+	pl := bitbucketCloudPushPayload(t, "https://bitbucket.org/test-owner/test-repo", "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo", "test-owner/test-repo", "abcdef", "ghijkl")
+
+	h := newMockHandler(nil, []string{}, int64(50)*1024*1024, &mocks.ArgoDB{}, &settings.ArgoCDSettings{WebhookBitbucketUUID: "abcd-efgh-ijkl-mnop"})
+	_, revision, _, touchedHead, changedFiles := h.affectedRevisionInfo(pl)
+	assert.Equal(t, "main", revision)
+	assert.True(t, touchedHead)
+	assert.Empty(t, changedFiles)
+	assert.Zero(t, httpmock.GetTotalCallCount())
+}
+
+func Test_affectedRevisionInfo_bitbucket_branch_create_and_delete(t *testing.T) {
+	const repoJSON = `"repository":{"full_name":"test-owner/test-repo","links":{"html":{"href":"https://bitbucket.org/test-owner/test-repo"},"self":{"href":"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo"}}}`
+	tests := []struct {
+		name              string
+		change            string
+		expectedRevision  string
+		expectedTouchHead bool
+	}{
+		{name: "create default branch", change: `{"old":null,"new":{"name":"main","target":{"hash":"ghijkl"}}}`, expectedRevision: "main", expectedTouchHead: true},
+		{name: "create feature branch", change: `{"old":null,"new":{"name":"feature","target":{"hash":"ghijkl"}}}`, expectedRevision: "feature", expectedTouchHead: false},
+		{name: "delete feature branch", change: `{"old":{"name":"feature","target":{"hash":"abcdef"}},"new":null}`, expectedRevision: "", expectedTouchHead: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+			httpmock.RegisterResponder("GET", "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo", getRepositoryResponderFn())
+			var pl bitbucket.RepoPushPayload
+			require.NoError(t, json.Unmarshal([]byte(`{"push":{"changes":[`+tt.change+`]},`+repoJSON+`}`), &pl))
+
+			h := NewMockHandlerForBitbucketCallback(nil, []string{})
+			_, revision, _, touchedHead, changedFiles := h.affectedRevisionInfo(pl)
+			assert.Equal(t, tt.expectedRevision, revision)
+			assert.Equal(t, tt.expectedTouchHead, touchedHead)
+			assert.Empty(t, changedFiles)
+			assert.Equal(t, 1, httpmock.GetTotalCallCount())
+		})
+	}
+}
+
+func bitbucketCloudPushPayload(t *testing.T, htmlHref, selfHref, fullName, oldHash, newHash string) bitbucket.RepoPushPayload {
+	t.Helper()
+	doc, err := json.Marshal(map[string]any{
+		"push": map[string]any{"changes": []any{map[string]any{
+			"old": map[string]any{"name": "main", "target": map[string]any{"hash": oldHash}},
+			"new": map[string]any{"name": "main", "target": map[string]any{"hash": newHash}},
+		}}},
+		"repository": map[string]any{
+			"full_name": fullName,
+			"links": map[string]any{
+				"html": map[string]any{"href": htmlHref},
+				"self": map[string]any{"href": selfHref},
+			},
+		},
+	})
+	require.NoError(t, err)
+	var pl bitbucket.RepoPushPayload
+	require.NoError(t, json.Unmarshal(doc, &pl))
+	return pl
+}
+
+func Test_affectedRevisionInfo_bitbucket_rejects_untrusted_payload(t *testing.T) {
+	const validHTML = "https://bitbucket.org/test-owner/test-repo"
+	const validName = "test-owner/test-repo"
+	tests := []struct {
+		name     string
+		htmlHref string
+		selfHref string
+		fullName string
+		oldHash  string
+	}{
+		{name: "non bitbucket host", htmlHref: "https://github.com/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "bitbucket lookalike host", htmlHref: "https://bitbucket.org.attacker.example/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "plain http", htmlHref: "http://bitbucket.org/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "userinfo in URL", htmlHref: "https://user@bitbucket.org/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "full name does not match URL", htmlHref: validHTML, fullName: "other-owner/other-repo", oldHash: "abcdef"},
+		{name: "path traversal in full name", htmlHref: "https://bitbucket.org/test-owner/../user", fullName: "test-owner/../user", oldHash: "abcdef"},
+		{name: "dot dot slug", htmlHref: "https://bitbucket.org/test-owner/..", fullName: "test-owner/..", oldHash: "abcdef"},
+		{name: "path traversal in commit hash", htmlHref: validHTML, fullName: validName, oldHash: "abcdef/../../../user"},
+		{name: "api url on attacker host", htmlHref: validHTML, selfHref: "https://attacker.example/2.0/repositories/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url on lookalike host", htmlHref: validHTML, selfHref: "https://api.bitbucket.org.attacker.example/2.0/repositories/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url with plain http", htmlHref: validHTML, selfHref: "http://api.bitbucket.org/2.0/repositories/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url with userinfo", htmlHref: validHTML, selfHref: "https://user@api.bitbucket.org/2.0/repositories/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url for another repository", htmlHref: validHTML, selfHref: "https://api.bitbucket.org/2.0/repositories/other-owner/other-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url with unexpected path prefix", htmlHref: validHTML, selfHref: "https://api.bitbucket.org/internal/2.0/repositories/test-owner/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url with encoded traversal", htmlHref: validHTML, selfHref: "https://api.bitbucket.org/2.0/repositories/test-owner/%2e%2e/test-repo", fullName: validName, oldHash: "abcdef"},
+		{name: "api url with query", htmlHref: validHTML, selfHref: "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo?x=1", fullName: validName, oldHash: "abcdef"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+			selfHref := tt.selfHref
+			if selfHref == "" {
+				selfHref = "https://api.bitbucket.org/2.0/repositories/" + tt.fullName
+			}
+			pl := bitbucketCloudPushPayload(t, tt.htmlHref, selfHref, tt.fullName, tt.oldHash, "ghijkl")
+			h := newMockHandler(nil, []string{}, int64(50)*1024*1024, &mocks.ArgoDB{}, &settings.ArgoCDSettings{WebhookBitbucketSecret: "bitbucket-secret"})
+			_, revision, _, touchedHead, changedFiles := h.affectedRevisionInfo(pl)
+			assert.Equal(t, "main", revision)
+			assert.True(t, touchedHead)
+			assert.Empty(t, changedFiles)
+			assert.Zero(t, httpmock.GetTotalCallCount())
 		})
 	}
 }

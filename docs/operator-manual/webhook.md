@@ -25,8 +25,7 @@ Application Sets use a separate webhook configuration for generating application
 In your Git provider, navigate to the settings page where webhooks can be configured. The payload
 URL configured in the Git provider should use the `/api/webhook` endpoint of your Argo CD instance
 (e.g. `https://argocd.example.com/api/webhook`). Input an arbitrary value in the secret. This value
-will be used when configuring the webhook in the next step. BitBucket Cloud has no secret field:
-use the UUID it assigns to the webhook instead, see
+will be used when configuring the webhook in the next step. For BitBucket Cloud, see
 [Special handling for BitBucket Cloud](#special-handling-for-bitbucket-cloud).
 
 To prevent DDoS attacks with unauthenticated webhook events (the `/api/webhook` endpoint currently lacks rate limiting protection), it is recommended to limit the payload size. You can achieve this by configuring the `argocd-cm` ConfigMap with the `webhook.maxPayloadSizeMB` attribute. The default value is 50MB. The same setting also limits the payload size of the [ApplicationSet webhook](applicationset/Generators-Git.md#webhook-configuration).
@@ -49,8 +48,7 @@ Azure DevOps secures the webhook using basic authentication. Specify the usernam
 
 Argo CD only accepts webhook events from a provider that has a webhook secret configured. Events
 for a provider with no secret are rejected with `400 Bad Request`, so an event must pass the
-provider's verification to trigger a refresh. BitBucket Cloud events are only checked against the
-webhook UUID, not a signature, so treat that UUID as a secret.
+provider's verification to trigger a refresh.
 
 > [!NOTE]
 > To accept unauthenticated events from providers that have no secret configured, set the
@@ -69,7 +67,7 @@ provider's webhook secret configured in step 1.
 |-----------------|----------------------------------|
 | GitHub          | `webhook.github.secret`          |
 | GitLab          | `webhook.gitlab.secret`          |
-| BitBucket       | `webhook.bitbucket.uuid`         |
+| BitBucket       | `webhook.bitbucket.secret`       |
 | BitBucketServer | `webhook.bitbucketserver.secret` |
 | Gogs            | `webhook.gogs.secret`            |
 | Azure DevOps    | `webhook.azuredevops.username`   |
@@ -105,7 +103,7 @@ stringData:
   webhook.gitlab.secret: shhhh! it's a GitLab secret
 
   # bitbucket webhook secret
-  webhook.bitbucket.uuid: your-bitbucket-uuid
+  webhook.bitbucket.secret: shhhh! it's a Bitbucket secret
 
   # bitbucket server webhook secret
   webhook.bitbucketserver.secret: shhhh! it's a Bitbucket server secret
@@ -135,9 +133,13 @@ For more information refer to the corresponding section in the [User Management 
 BitBucket does not include the list of changed files in the webhook request body.
 This prevents the [Manifest Paths Annotation](high_availability.md#manifest-paths-annotation) feature from working with repositories hosted on BitBucket Cloud.
 BitBucket provides the `diffstat` API to determine the list of changed files between two commits.
-To address the missing changed files list in the webhook, the Argo CD webhook handler makes an API callback to the originating server.
-To prevent Server-side request forgery (SSRF) attacks, Argo CD server supports the callback mechanism only for encrypted webhook requests.
-The incoming webhook must include `X-Hook-UUID` request header. The corresponding UUID must be provided as `webhook.bitbucket.uuid` in `argocd-secret` for verification.
+To address the missing changed files list in the webhook, the Argo CD webhook handler makes an API callback to the Bitbucket Cloud API (`https://api.bitbucket.org/2.0`).
+To prevent Server-side request forgery (SSRF) attacks, Argo CD server supports the callback mechanism only for webhook requests with a verified HMAC signature.
+Configure a secret on the BitBucket webhook and provide the same value as `webhook.bitbucket.secret` in `argocd-secret`. The incoming webhook must include a matching `X-Hub-Signature` request header.
+The callback is skipped unless the payload's repository links point to `bitbucket.org` and `api.bitbucket.org` and match the repository full name.
+
+> [!WARNING]
+> `webhook.bitbucket.uuid` is deprecated and ignored. Use `webhook.bitbucket.secret` instead.
 The callback mechanism supports both public and private repositories on BitBucket Cloud.
 For public repositories, the Argo CD webhook handler uses a no-auth client for the API callback.
 For private repositories, the Argo CD webhook handler searches for a valid repository OAuth token for the HTTP/HTTPS URL.
