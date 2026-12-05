@@ -2649,6 +2649,25 @@ func TestNeedRefreshAppStatus(t *testing.T) {
 				assert.Equal(t, v1alpha1.RefreshTypeNormal, refreshType)
 				assert.Equal(t, CompareWithLatest, compareWith)
 			})
+
+			t.Run("ensure that CompareWithLatest level is used if ignore duplicate resources change", func(t *testing.T) {
+				app := app.DeepCopy()
+				needRefresh, _, _ := ctrl.needRefreshAppStatus(app, 1*time.Hour, 2*time.Hour)
+				assert.False(t, needRefresh)
+
+				app.Spec.IgnoreDuplicateResources = v1alpha1.IgnoreDuplicateResources{
+					{
+						Group: "apiextensions.k8s.io",
+						Kind:  "CustomResourceDefinition",
+						Name:  "dnsendpoints.externaldns.k8s.io",
+					},
+				}
+
+				needRefresh, refreshType, compareWith := ctrl.needRefreshAppStatus(app, 1*time.Hour, 2*time.Hour)
+				assert.True(t, needRefresh)
+				assert.Equal(t, v1alpha1.RefreshTypeNormal, refreshType)
+				assert.Equal(t, CompareWithLatest, compareWith)
+			})
 		})
 	}
 }
