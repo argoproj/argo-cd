@@ -1231,6 +1231,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			// content under the commit already recorded in the cache key.
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, "recorded-sha").Return(true)
+			gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, "recorded-sha", mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 
@@ -1253,6 +1254,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			gitClient.EXPECT().LsRemote(mock.Anything).Return("primary-sha", nil)
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+			gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 
@@ -1274,6 +1276,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			gitClient.EXPECT().LsRemote(mock.Anything).Return("primary-sha", nil)
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+			gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 
