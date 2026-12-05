@@ -464,7 +464,7 @@ lint-ui: test-tools-image
 
 .PHONY: lint-ui-local
 lint-ui-local:
-	cd ui && pnpm lint
+	cd ui && pnpm lint && pnpm knip
 
 # Build all Go code
 .PHONY: build
