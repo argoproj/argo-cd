@@ -1,0 +1,42 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-message-loss
+  namespace: foo-namespace
+spec:
+  name: "[prod] [foo] lost {{value}} messages in 1h"
+  type: query alert
+  query: sum(last_1h):default_zero(sum:foo.message_dropped{env:prod}.as_count()) > 0
+  message: "@slack-foo"
+  options:
+    thresholds:
+      critical: "0"
+      criticalRecovery: "0"
+status:
+  conditions:
+    - lastTransitionTime: "2026-03-11T05:29:36Z"
+      lastUpdateTime: "2026-03-11T05:29:36Z"
+      message: DatadogMonitor Created
+      status: "True"
+      type: Created
+    - lastTransitionTime: "2026-12-03T09:12:02Z"
+      lastUpdateTime: "2026-12-03T09:12:02Z"
+      status: "False"
+      type: Active
+    - lastTransitionTime: "2026-03-11T05:31:40Z"
+      lastUpdateTime: "2026-03-11T05:31:40Z"
+      message: DatadogMonitor Updated
+      status: "True"
+      type: Updated
+    - lastTransitionTime: "2026-12-03T09:12:02Z"
+      lastUpdateTime: "2026-12-03T09:12:02Z"
+      message: 'error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
+      status: "True"
+      type: Error
+  created: "2026-03-11T05:29:36Z"
+  currentHash: 0f12edda3a1e89a5ffc6278076c0a5e1
+  id: 265241715
+  monitorLastForceSyncTime: "2026-12-03T08:45:47Z"
+  monitorState: OK
+  monitorStateSyncStatus: error validating monitor
+  primary: true

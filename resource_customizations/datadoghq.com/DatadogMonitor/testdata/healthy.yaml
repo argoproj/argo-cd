@@ -1,0 +1,40 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-errors
+  namespace: foo-namespace
+spec:
+  name: "[prod] [foo] has {{value}} errors"
+  type: log alert
+  query: logs("service:foo status:error env:prod").index("*").rollup("count").last("1h") > 10
+  message: "@slack-foo"
+status:
+  conditions:
+    - lastTransitionTime: "2024-05-24T18:06:07Z"
+      lastUpdateTime: "2024-05-24T18:06:07Z"
+      message: DatadogMonitor Created
+      status: "True"
+      type: Created
+    - lastTransitionTime: "2026-12-02T12:40:52Z"
+      lastUpdateTime: "2026-12-02T12:40:52Z"
+      message: DatadogMonitor ready
+      status: "True"
+      type: Active
+    - lastTransitionTime: "2024-05-24T18:06:09Z"
+      lastUpdateTime: "2024-05-24T18:06:09Z"
+      message: DatadogMonitor Updated
+      status: "True"
+      type: Updated
+    - lastTransitionTime: "2026-12-02T12:40:52Z"
+      lastUpdateTime: "2026-12-02T12:40:52Z"
+      status: "False"
+      type: Error
+  created: "2024-05-24T18:06:07Z"
+  currentHash: 39edff8802aed7d7ee566cf99a00456c
+  id: 145640605
+  monitorLastForceSyncTime: "2026-12-03T09:30:13Z"
+  monitorState: Alert
+  monitorStateLastTransitionTime: "2026-12-02T12:40:52Z"
+  monitorStateLastUpdateTime: "2026-12-03T09:58:47Z"
+  monitorStateSyncStatus: OK
+  primary: true
