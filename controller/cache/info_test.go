@@ -398,6 +398,43 @@ spec:
       port: 80
 `)
 
+	testHTTPRouteRegexOnly = strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: regex-route
+  namespace: default
+spec:
+  hostnames:
+  - example.com
+  rules:
+  - matches:
+    - path:
+        type: RegularExpression
+        value: ^/api/[0-9]+$
+    backendRefs:
+    - name: api-service
+      port: 8080
+`)
+
+	testHTTPRoutePipePath = strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pipe-route
+  namespace: default
+spec:
+  hostnames:
+  - example.com
+  rules:
+  - matches:
+    - path:
+        value: /foo|bar
+    backendRefs:
+    - name: pipe-service
+      port: 8080
+`)
+
 	testHTTPRouteCrossNamespaceParent = strToUnstructured(`
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -1468,6 +1505,7 @@ func TestGetHTTPRouteInfo(t *testing.T) {
 		Name:      "service-b",
 	})
 	assert.Empty(t, info.NetworkingInfo.Ingress)
+	assert.Contains(t, info.NetworkingInfo.ExternalURLs, "https://example.com")
 }
 
 func TestGetHTTPRouteCrossNamespaceInfo(t *testing.T) {
@@ -1501,6 +1539,20 @@ func TestGetHTTPRouteMultipleRules(t *testing.T) {
 	}
 	assert.Contains(t, serviceNames, "api-service")
 	assert.Contains(t, serviceNames, "web-service")
+}
+
+func TestGetHTTPRouteRegexOnlyDoesNotCreateURL(t *testing.T) {
+	info := &ResourceInfo{}
+	populateNodeInfo(testHTTPRouteRegexOnly, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.NotContains(t, info.NetworkingInfo.ExternalURLs, "https://example.com")
+}
+
+func TestGetHTTPRouteEncodesPipeInPath(t *testing.T) {
+	info := &ResourceInfo{}
+	populateNodeInfo(testHTTPRoutePipePath, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.Contains(t, info.NetworkingInfo.ExternalURLs, "https://example.com/foo%7Cbar")
 }
 
 func TestGetHTTPRouteCrossNamespaceParent(t *testing.T) {
