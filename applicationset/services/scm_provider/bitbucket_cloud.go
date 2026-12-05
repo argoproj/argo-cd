@@ -193,6 +193,12 @@ func (g *BitBucketCloudProvider) RepoHasPath(_ context.Context, repo *Repository
 
 func (g *BitBucketCloudProvider) listBranches(ctx context.Context, repo *Repository) ([]bitbucket.RepositoryBranch, error) {
 	if !g.allBranches {
+		// An empty repository has no main branch, so repo.Branch is "". go-bitbucket rejects a
+		// lookup with no branch name, which would fail the whole generator run because of one
+		// empty repository. There is nothing to generate from it, so return no branches.
+		if repo.Branch == "" {
+			return []bitbucket.RepositoryBranch{}, nil
+		}
 		repoBranch, err := g.client.Repositories.Repository.GetBranch(&bitbucket.RepositoryBranchOptions{
 			Owner:      g.owner,
 			RepoSlug:   repo.Repository,
