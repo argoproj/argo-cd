@@ -1154,6 +1154,18 @@ func getHelmDependencyRepos(appPath string) ([]*v1alpha1.Repository, error) {
 		return nil, fmt.Errorf("error unmarshalling the helm chart while getting helm dependency repos: %w", err)
 	}
 
+	// Helm's chart loader lets requirements.yaml replace dependencies in Chart.yaml when present.
+	reqPath := filepath.Join(appPath, "requirements.yaml")
+	if reqFile, err := os.ReadFile(reqPath); err == nil {
+		reqDeps := &dependencies{}
+		if err = yaml.Unmarshal(reqFile, reqDeps); err != nil {
+			return nil, fmt.Errorf("error unmarshalling requirements.yaml while getting helm dependency repos: %w", err)
+		}
+		d = reqDeps
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("error reading helm requirements from %s: %w", reqPath, err)
+	}
+
 	for _, r := range d.Dependencies {
 		if strings.HasPrefix(r.Repository, "@") {
 			repos = append(repos, &v1alpha1.Repository{
@@ -1163,7 +1175,7 @@ func getHelmDependencyRepos(appPath string) ([]*v1alpha1.Repository, error) {
 			repos = append(repos, &v1alpha1.Repository{
 				Name: after,
 			})
-		} else if u, err := url.Parse(r.Repository); err == nil && (u.Scheme == "https" || u.Scheme == "oci") {
+		} else if u, err := url.Parse(r.Repository); err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "oci") {
 			repo := &v1alpha1.Repository{
 				// trimming oci:// prefix since it is currently not supported by Argo CD (OCI repos just have no scheme)
 				Repo:      strings.TrimPrefix(r.Repository, oci.URLPrefix),
