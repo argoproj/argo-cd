@@ -1,5 +1,8 @@
 # Sync Windows
 
+For reusable sync windows defined as Kubernetes resources, see the [SyncWindow CRD](sync_windows_crd.md)
+guide.
+
 Sync windows are configurable windows of time where syncs will either be blocked or allowed. These are defined
 by a kind, which can be either `allow` or `deny`, a `schedule` in cron format and a duration along with one or 
 more of either `applications`, `namespaces` and `clusters`. If more than one option is specified, by default, the enabled options will 
@@ -104,6 +107,9 @@ Sync Policy:        Automated
 Sync Status:        Synced to  (5c2d89b)
 Health Status:      Healthy
 ```
+
+If the sync window state cannot be retrieved, for example because a window has an invalid duration, the CLI logs a warning
+and shows `SyncWindow: Unknown`.
 
 Windows can be created using the CLI:
 

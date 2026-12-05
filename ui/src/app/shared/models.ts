@@ -1003,6 +1003,7 @@ export interface ApplicationSyncWindowState {
     activeWindows: SyncWindow[];
     assignedWindows: SyncWindow[];
     canSync: boolean;
+    canAutoSync?: boolean;
 }
 
 export interface VersionMessage {

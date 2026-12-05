@@ -1588,7 +1588,9 @@ export const ApplicationSyncWindowStatusIcon = ({project, state}: {project: stri
         allow = true;
     }
 
-    if (deny || (!deny && !allow && inactiveAllow)) {
+    const canAutoSync = state?.canAutoSync ?? !(deny || (!allow && inactiveAllow));
+
+    if (!canAutoSync) {
         className = 'fa fa-stop-circle';
         if (state.canSync) {
             color = COLORS.sync_window.manual;

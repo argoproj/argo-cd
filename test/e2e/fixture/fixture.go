@@ -754,6 +754,12 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 				metav1.ListOptions{FieldSelector: "metadata.name!=default"})
 		},
 		func() error {
+			return AppClientset.ArgoprojV1alpha1().SyncWindows(TestNamespace()).DeleteCollection(
+				t.Context(),
+				metav1.DeleteOptions{PropagationPolicy: &policy},
+				metav1.ListOptions{})
+		},
+		func() error {
 			// kubectl delete secrets -l argocd.argoproj.io/secret-type=repo-config
 			return KubeClientset.CoreV1().Secrets(TestNamespace()).DeleteCollection(
 				t.Context(),
