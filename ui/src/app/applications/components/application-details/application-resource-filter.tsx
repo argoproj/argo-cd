@@ -1,9 +1,8 @@
 import * as React from 'react';
-import {Checkbox} from 'argo-ui/v2';
 import {ApplicationTree, HealthStatusCode, HealthStatuses, SyncStatusCode, SyncStatuses} from '../../../shared/models';
 import {AppDetailsPreferences, services} from '../../../shared/services';
 import {Context} from '../../../shared/context';
-import {Filter, FiltersGroup} from '../filter/filter';
+import {CheckboxRow, Filter, FiltersGroup} from '../filter/filter';
 import {ComparisonStatusIcon, HealthStatusIcon} from '../utils';
 import {resources} from '../resources';
 import * as models from '../../../shared/models';
@@ -187,20 +186,18 @@ export const Filters = (props: FiltersProps) => {
                 })}
             {namespaces.length > 1 && ResourceFilter({label: 'NAMESPACES', prefix: 'namespace', options: (namespaces || []).filter(l => l && l !== '').map(toOption), field: true})}
             {(tree.orphanedNodes || []).length > 0 && (
-                <div className={`filter filter__item ${pref.orphanedResources ? 'filter__item--selected' : ''}`}>
-                    <Checkbox
-                        value={!!pref.orphanedResources}
-                        onChange={val => {
-                            ctx.navigation.goto('.', {orphaned: val}, {replace: true});
-                            services.viewPreferences.updatePreferences({appDetails: {...pref, orphanedResources: val}});
-                        }}
-                        style={{
-                            marginRight: '8px',
-                            marginLeft: '8px'
-                        }}
-                    />
-                    <div className='filter__item__label'>Show Orphaned</div>
-                </div>
+                <CheckboxRow
+                    value={!!pref.orphanedResources}
+                    onChange={val => {
+                        ctx.navigation.goto('.', {orphaned: val}, {replace: true});
+                        services.viewPreferences.updatePreferences({appDetails: {...pref, orphanedResources: val}});
+                    }}
+                    option={{
+                        label: 'Show Orphaned',
+                        count: tree.orphanedNodes.length,
+                        icon: <i className='fa fa-ghost' />
+                    }}
+                />
             )}
         </FiltersGroup>
     );
