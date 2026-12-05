@@ -118,6 +118,11 @@ type Server struct {
 	projInformer           cache.SharedIndexInformer
 	enabledNamespaces      []string
 	syncWithReplaceAllowed bool
+
+	// sharedAppLister returns the informer's own objects, not copies. Callers must not modify
+	// them. Use it only on read-only paths where copying every application costs too much,
+	// such as List. Everything else uses appLister, which returns deep copies.
+	sharedAppLister applisters.ApplicationLister
 }
 
 // NewServer returns a new instance of the Application service
@@ -158,6 +163,7 @@ func NewServer(
 		ns:                     namespace,
 		appclientset:           &deepCopyAppClientset{appclientset},
 		appLister:              &deepCopyApplicationLister{appLister},
+		sharedAppLister:        appLister,
 		appInformer:            appInformer,
 		appBroadcaster:         appBroadcaster,
 		kubeclientset:          kubeclientset,
@@ -305,9 +311,9 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	}
 	var apps []*v1alpha1.Application
 	if q.GetAppNamespace() == "" {
-		apps, err = s.appLister.List(selector)
+		apps, err = s.sharedAppLister.List(selector)
 	} else {
-		apps, err = s.appLister.Applications(q.GetAppNamespace()).List(selector)
+		apps, err = s.sharedAppLister.Applications(q.GetAppNamespace()).List(selector)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("error listing apps with selectors: %w", err)
@@ -328,7 +334,16 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	// Filter applications by name
 	filteredApps = argo.FilterByNamesP(filteredApps, q.GetNames())
 
-	newItems := make([]v1alpha1.Application, 0)
+	// Sort by name before projecting, since a projection may leave out the name.
+	sort.Slice(filteredApps, func(i, j int) bool {
+		return filteredApps[i].Name < filteredApps[j].Name
+	})
+
+	// With a field selection, build only the selected fields, so the gateway doesn't receive and
+	// decode whole applications only to drop most of each one.
+	projection := application.NewListProjection(q.GetFields())
+
+	newItems := make([]v1alpha1.Application, 0, len(filteredApps))
 	for _, a := range filteredApps {
 		// Skip any application that is neither in the control plane's namespace
 		// nor in the list of enabled namespaces.
@@ -336,20 +351,15 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 			continue
 		}
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
-			// Create a deep copy to ensure all metadata fields including annotations are preserved
-			appCopy := a.DeepCopy()
-			// Explicitly copy annotations in case DeepCopy does not preserve them
-			if a.Annotations != nil {
-				appCopy.Annotations = a.Annotations
+			// List only marshals the items, so a shallow copy of the informer's object is
+			// enough. Deep copying every application was most of List's cost on large instances.
+			if projection != nil {
+				newItems = append(newItems, projection.Apply(a))
+			} else {
+				newItems = append(newItems, *a)
 			}
-			newItems = append(newItems, *appCopy)
 		}
 	}
-
-	// Sort found applications by name
-	sort.Slice(newItems, func(i, j int) bool {
-		return newItems[i].Name < newItems[j].Name
-	})
 
 	appList := v1alpha1.ApplicationList{
 		ResourceVersion: s.appInformer.LastSyncResourceVersion(),
@@ -1311,6 +1321,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		}
 	}
 
+	// With a field selection the gateway can trim to, send only the selected fields.
+	projection := application.NewWatchProjection(q.GetFields())
+
 	// sendIfPermitted is a helper to send the application to the client's streaming channel if the
 	// caller has RBAC privileges permissions to view it
 	sendIfPermitted := func(a v1alpha1.Application, eventType watch.EventType) {
@@ -1319,6 +1332,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return
 		}
 		s.inferResourcesStatusHealth(&a)
+		if projection != nil {
+			a = projection.Apply(&a)
+		}
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
 			Application: a,
