@@ -15,6 +15,14 @@ const watchApplicationPrefix = "result.application."
 // not be modified afterwards, and neither may the result.
 type Projection struct {
 	copies []func(dst, src *v1alpha1.Application)
+	// names holds the appFields entries the projection copies.
+	names map[string]bool
+}
+
+// Keeps reports whether the projection copies the appFields entry name, so that callers can skip
+// work for data the projection leaves out. A nil projection keeps everything.
+func (p *Projection) Keeps(name string) bool {
+	return p == nil || p.names[name]
 }
 
 // Apply returns an application holding only the projection's fields of src.
@@ -35,9 +43,10 @@ func NewListProjection(fieldsQuery string) *Projection {
 		return nil
 	}
 	specs := selectAppFields(fields, exclude)
-	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs))}
+	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs)), names: make(map[string]bool, len(specs))}
 	for _, spec := range specs {
 		p.copies = append(p.copies, spec.copy)
+		p.names[spec.field] = true
 	}
 	return p
 }
@@ -92,7 +101,7 @@ func NewWatchProjection(fieldsQuery string) *Projection {
 	// Copy ancestors before descendants: an ancestor's copy overwrites its descendants with the
 	// same values, so the order only has to be deterministic.
 	slices.Sort(names)
-	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(names))}
+	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(names)), names: selected}
 	for _, name := range names {
 		p.copies = append(p.copies, appFields[name].copy)
 	}

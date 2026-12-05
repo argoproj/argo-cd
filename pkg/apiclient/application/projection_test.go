@@ -250,3 +250,20 @@ func TestAppFieldsHaveGetAndCopy(t *testing.T) {
 		assert.NotNil(t, f.copy, name)
 	}
 }
+
+func TestProjectionKeeps(t *testing.T) {
+	var none *Projection
+	assert.True(t, none.Keeps("status.resources"), "a nil projection keeps everything")
+
+	for _, p := range []*Projection{NewListProjection(listFields(uiAppFields)), NewWatchProjection(watchFields(uiAppFields))} {
+		assert.True(t, p.Keeps("status.health"))
+		assert.False(t, p.Keeps("status.resources"))
+	}
+	for _, p := range []*Projection{
+		NewListProjection(listFields(uiResourcesFields)),
+		NewWatchProjection(watchFields(uiResourcesFields)),
+		NewWatchProjection(watchFields([]string{"status.resources.health"})),
+	} {
+		assert.True(t, p.Keeps("status.resources"))
+	}
+}

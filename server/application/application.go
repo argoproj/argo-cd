@@ -1331,7 +1331,11 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		s.inferResourcesStatusHealth(&a)
+		// Inferring resource health reads the application's resource tree from Redis, so skip it
+		// when the projection leaves out status.resources, the only field it changes.
+		if projection.Keeps("status.resources") {
+			s.inferResourcesStatusHealth(&a)
+		}
 		if projection != nil {
 			a = projection.Apply(&a)
 		}
