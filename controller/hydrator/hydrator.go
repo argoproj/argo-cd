@@ -236,6 +236,11 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 			if firstAppManifestErr == nil && resolvedDryRevision == commonDrySHA {
 				logCtx.WithField("drySha", resolvedDryRevision).Debug("Skipping hydration since the DRY commit was already hydrated")
 				for _, app := range apps {
+					if app.Status.SourceHydrator.LastComparedDryRevision != resolvedDryRevision {
+						origApp := app.DeepCopy()
+						app.Status.SourceHydrator.LastComparedDryRevision = resolvedDryRevision
+						h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+					}
 					h.dependencies.RemoveHydrationAnnotations(app)
 				}
 				return
@@ -277,13 +282,14 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 		hydratedSHA string
 		appErrors   map[string]error
 	)
-	if firstAppManifestErr != nil {
+	switch {
+	case firstAppManifestErr != nil:
 		appErrors = map[string]error{
 			apps[0].QualifiedName(): fmt.Errorf("failed to get manifests: %w", firstAppManifestErr),
 		}
-	} else if resolvedDryRevision != "" {
+	case resolvedDryRevision != "":
 		drySHA, hydratedSHA, appErrors, err = h.hydrateFromResolved(ctx, logCtx, apps, projects, resolvedDryRevision, firstAppPathDetails)
-	} else {
+	default:
 		drySHA, hydratedSHA, appErrors, err = h.hydrate(ctx, logCtx, apps, projects)
 	}
 	if err != nil {
