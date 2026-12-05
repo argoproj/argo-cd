@@ -1026,14 +1026,23 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 	return files, nil
 }
 
-// LsLargeFiles lists all files that have references to LFS storage
+// lsLargeFiles lists all files that have references to LFS storage
 func (m *nativeGitClient) lsLargeFiles(ctx context.Context) ([]string, error) {
 	out, err := m.runCmd(ctx, "lfs", "ls-files", "-n")
 	if err != nil {
 		return nil, err
 	}
-	ss := strings.Split(out, "\n")
-	return ss, nil
+	if out == "" {
+		return nil, nil
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line != "" {
+			files = append(files, line)
+		}
+	}
+	return files, nil
 }
 
 // Submodule embed other repositories into this repository
