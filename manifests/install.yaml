@@ -33874,8 +33874,8 @@ spec:
       openAPIV3Schema:
         description: |-
           AppProject provides a logical grouping of applications, providing controls for:
-          * where the apps may deploy to (cluster whitelist)
-          * what may be deployed (repository whitelist, resource whitelist/blacklist)
+          * where the apps may deploy to (cluster allowlist)
+          * what may be deployed (repository allowlist, resource allowlist/denylist)
           * who can access these applications (roles, OIDC group claims bindings)
           * and what they can do (RBAC policies)
           * automation access to these roles (JWT tokens)
@@ -33900,12 +33900,56 @@ spec:
           spec:
             description: AppProjectSpec is the specification of an AppProject
             properties:
-              clusterResourceBlacklist:
-                description: ClusterResourceBlacklist contains list of blacklisted
-                  cluster level resources
+              clusterResourceAllowlist:
+                description: ClusterResourceAllowlist contains list of allowed cluster
+                  level resources
                 items:
                   description: ClusterResourceRestrictionItem is a cluster resource
-                    that is restricted by the project's whitelist or blacklist
+                    that is restricted by the project's allowlist or denylist
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      description: |-
+                        Name is the name of the restricted resource. Glob patterns using Go's filepath.Match syntax are supported.
+                        Unlike the group and kind fields, if no name is specified, all resources of the specified group/kind are matched.
+                      type: string
+                  required:
+                  - group
+                  - kind
+                  type: object
+                type: array
+              clusterResourceBlacklist:
+                description: |-
+                  ClusterResourceBlacklist contains list of blacklisted cluster level resources
+
+                  Deprecated: Use ClusterResourceDenylist instead.
+                items:
+                  description: ClusterResourceRestrictionItem is a cluster resource
+                    that is restricted by the project's allowlist or denylist
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      description: |-
+                        Name is the name of the restricted resource. Glob patterns using Go's filepath.Match syntax are supported.
+                        Unlike the group and kind fields, if no name is specified, all resources of the specified group/kind are matched.
+                      type: string
+                  required:
+                  - group
+                  - kind
+                  type: object
+                type: array
+              clusterResourceDenylist:
+                description: ClusterResourceDenylist contains list of denied cluster
+                  level resources
+                items:
+                  description: ClusterResourceRestrictionItem is a cluster resource
+                    that is restricted by the project's allowlist or denylist
                   properties:
                     group:
                       type: string
@@ -33922,11 +33966,13 @@ spec:
                   type: object
                 type: array
               clusterResourceWhitelist:
-                description: ClusterResourceWhitelist contains list of whitelisted
-                  cluster level resources
+                description: |-
+                  ClusterResourceWhitelist contains list of whitelisted cluster level resources
+
+                  Deprecated: Use ClusterResourceAllowlist instead.
                 items:
                   description: ClusterResourceRestrictionItem is a cluster resource
-                    that is restricted by the project's whitelist or blacklist
+                    that is restricted by the project's allowlist or denylist
                   properties:
                     group:
                       type: string
@@ -33996,9 +34042,45 @@ spec:
                       type: string
                   type: object
                 type: array
+              namespaceResourceAllowlist:
+                description: NamespaceResourceAllowlist contains list of allowed namespace
+                  level resources
+                items:
+                  description: |-
+                    GroupKind specifies a Group and a Kind, but does not force a version.  This is useful for identifying
+                    concepts during lookup stages without having partially valid types
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                  required:
+                  - group
+                  - kind
+                  type: object
+                type: array
               namespaceResourceBlacklist:
-                description: NamespaceResourceBlacklist contains list of blacklisted
-                  namespace level resources
+                description: |-
+                  NamespaceResourceBlacklist contains list of blacklisted namespace level resources
+
+                  Deprecated: Use NamespaceResourceDenylist instead.
+                items:
+                  description: |-
+                    GroupKind specifies a Group and a Kind, but does not force a version.  This is useful for identifying
+                    concepts during lookup stages without having partially valid types
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                  required:
+                  - group
+                  - kind
+                  type: object
+                type: array
+              namespaceResourceDenylist:
+                description: NamespaceResourceDenylist contains list of denied namespace
+                  level resources
                 items:
                   description: |-
                     GroupKind specifies a Group and a Kind, but does not force a version.  This is useful for identifying
@@ -34014,8 +34096,10 @@ spec:
                   type: object
                 type: array
               namespaceResourceWhitelist:
-                description: NamespaceResourceWhitelist contains list of whitelisted
-                  namespace level resources
+                description: |-
+                  NamespaceResourceWhitelist contains list of whitelisted namespace level resources
+
+                  Deprecated: Use NamespaceResourceAllowlist instead.
                 items:
                   description: |-
                     GroupKind specifies a Group and a Kind, but does not force a version.  This is useful for identifying

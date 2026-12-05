@@ -460,19 +460,19 @@ func createAndConfigGlobalProject(ctx context.Context, testName string) error {
 		return err
 	}
 
-	projGlobal.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{
+	projGlobal.Spec.NamespaceResourceDenylist = []metav1.GroupKind{
 		{Group: "", Kind: "Service"},
 	}
 
-	projGlobal.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{
+	projGlobal.Spec.NamespaceResourceAllowlist = []metav1.GroupKind{
 		{Group: "", Kind: "Deployment"},
 	}
 
-	projGlobal.Spec.ClusterResourceWhitelist = []v1alpha1.ClusterResourceRestrictionItem{
+	projGlobal.Spec.ClusterResourceAllowlist = []v1alpha1.ClusterResourceRestrictionItem{
 		{Group: "", Kind: "Job"},
 	}
 
-	projGlobal.Spec.ClusterResourceBlacklist = []v1alpha1.ClusterResourceRestrictionItem{
+	projGlobal.Spec.ClusterResourceDenylist = []v1alpha1.ClusterResourceRestrictionItem{
 		{Group: "", Kind: "Pod"},
 	}
 

@@ -47,10 +47,19 @@ function emptyMessage(title: string) {
 function reduceGlobal(projs: Project[]): ProjectSpec & {count: number} {
     return (projs || []).reduce(
         (merged, proj) => {
-            merged.clusterResourceBlacklist = merged.clusterResourceBlacklist.concat(proj.spec.clusterResourceBlacklist || []);
-            merged.clusterResourceWhitelist = merged.clusterResourceWhitelist.concat(proj.spec.clusterResourceWhitelist || []);
-            merged.namespaceResourceBlacklist = merged.namespaceResourceBlacklist.concat(proj.spec.namespaceResourceBlacklist || []);
-            merged.namespaceResourceWhitelist = merged.namespaceResourceWhitelist.concat(proj.spec.namespaceResourceWhitelist || []);
+            const spec = proj.spec;
+            merged.clusterResourceDenylist = (merged.clusterResourceDenylist || []).concat(
+                (spec.clusterResourceDenylist?.length ? spec.clusterResourceDenylist : spec.clusterResourceBlacklist) || []
+            );
+            merged.clusterResourceAllowlist = (merged.clusterResourceAllowlist || []).concat(
+                (spec.clusterResourceAllowlist?.length ? spec.clusterResourceAllowlist : spec.clusterResourceWhitelist) || []
+            );
+            merged.namespaceResourceDenylist = (merged.namespaceResourceDenylist || []).concat(
+                (spec.namespaceResourceDenylist?.length ? spec.namespaceResourceDenylist : spec.namespaceResourceBlacklist) || []
+            );
+            merged.namespaceResourceAllowlist = (merged.namespaceResourceAllowlist || []).concat(
+                (spec.namespaceResourceAllowlist?.length ? spec.namespaceResourceAllowlist : spec.namespaceResourceWhitelist) || []
+            );
             merged.sourceRepos = merged.sourceRepos.concat(proj.spec.sourceRepos || []);
             merged.destinations = merged.destinations.concat(proj.spec.destinations || []);
             merged.sourceNamespaces = merged.sourceNamespaces.concat(proj.spec.sourceNamespaces || []);
@@ -83,37 +92,41 @@ function reduceGlobal(projs: Project[]): ProjectSpec & {count: number} {
                 );
             });
 
-            merged.clusterResourceBlacklist = merged.clusterResourceBlacklist.filter((item, index) => {
+            const clusterResourceDenylist = merged.clusterResourceDenylist || [];
+            merged.clusterResourceDenylist = clusterResourceDenylist.filter((item, index) => {
                 return (
                     index ===
-                    merged.clusterResourceBlacklist.findIndex(obj => {
+                    clusterResourceDenylist.findIndex(obj => {
                         return obj.kind === item.kind && obj.group === item.group && obj.name === item.name;
                     })
                 );
             });
 
-            merged.clusterResourceWhitelist = merged.clusterResourceWhitelist.filter((item, index) => {
+            const clusterResourceAllowlist = merged.clusterResourceAllowlist || [];
+            merged.clusterResourceAllowlist = clusterResourceAllowlist.filter((item, index) => {
                 return (
                     index ===
-                    merged.clusterResourceWhitelist.findIndex(obj => {
+                    clusterResourceAllowlist.findIndex(obj => {
                         return obj.kind === item.kind && obj.group === item.group && obj.name === item.name;
                     })
                 );
             });
 
-            merged.namespaceResourceBlacklist = merged.namespaceResourceBlacklist.filter((item, index) => {
+            const namespaceResourceDenylist = merged.namespaceResourceDenylist || [];
+            merged.namespaceResourceDenylist = namespaceResourceDenylist.filter((item, index) => {
                 return (
                     index ===
-                    merged.namespaceResourceBlacklist.findIndex(obj => {
+                    namespaceResourceDenylist.findIndex(obj => {
                         return obj.kind === item.kind && obj.group === item.group;
                     })
                 );
             });
 
-            merged.namespaceResourceWhitelist = merged.namespaceResourceWhitelist.filter((item, index) => {
+            const namespaceResourceAllowlist = merged.namespaceResourceAllowlist || [];
+            merged.namespaceResourceAllowlist = namespaceResourceAllowlist.filter((item, index) => {
                 return (
                     index ===
-                    merged.namespaceResourceWhitelist.findIndex(obj => {
+                    namespaceResourceAllowlist.findIndex(obj => {
                         return obj.kind === item.kind && obj.group === item.group;
                     })
                 );
@@ -132,10 +145,10 @@ function reduceGlobal(projs: Project[]): ProjectSpec & {count: number} {
             return merged;
         },
         {
-            clusterResourceBlacklist: new Array<ClusterResourceRestrictionItem>(),
-            namespaceResourceBlacklist: new Array<GroupKind>(),
-            namespaceResourceWhitelist: new Array<GroupKind>(),
-            clusterResourceWhitelist: new Array<ClusterResourceRestrictionItem>(),
+            clusterResourceDenylist: new Array<ClusterResourceRestrictionItem>(),
+            namespaceResourceDenylist: new Array<GroupKind>(),
+            namespaceResourceAllowlist: new Array<GroupKind>(),
+            clusterResourceAllowlist: new Array<ClusterResourceRestrictionItem>(),
             sourceRepos: [],
             sourceNamespaces: [],
             signatureKeys: [],

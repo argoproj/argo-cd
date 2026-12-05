@@ -2064,7 +2064,7 @@ func TestFinalizeAppDeletion_DeleteHookProjectRestriction(t *testing.T) {
 		proj := newRestrictedProj()
 		// Permit only ConfigMap; a Pod hook must be rejected on group/kind grounds
 		// even though it lands in the permitted destination namespace.
-		proj.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Group: "", Kind: "ConfigMap"}}
+		proj.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Group: "", Kind: "ConfigMap"}} //nolint:staticcheck
 		app := newRestrictedApp()
 		app.SetPreDeleteFinalizer()
 		created, patched, err := runDeletion(t, app, proj, fakePreDeleteHookForbiddenKind)

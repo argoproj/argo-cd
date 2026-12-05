@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
@@ -276,8 +277,10 @@ func (s *Server) Create(ctx context.Context, q *project.ProjectCreateRequest) (*
 			return nil, status.Errorf(codes.Internal, "unable to check existing project details: %v", getErr)
 		}
 		if !q.GetUpsert() {
-			if !reflect.DeepEqual(existing.Spec, q.GetProject().Spec) {
-				return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("project", existing.Spec, q.GetProject().Spec))
+			existingSpec := existing.Spec.WithEffectiveResourceLists()
+			requestedSpec := q.GetProject().Spec.WithEffectiveResourceLists()
+			if !reflect.DeepEqual(existingSpec, requestedSpec) {
+				return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("project", existingSpec, requestedSpec))
 			}
 			return existing, nil
 		}
@@ -374,6 +377,10 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 	}
 	q.Project.NormalizePolicies()
 	q.Project.NormalizeJWTTokens()
+	// Match the Kubernetes client encoding before comparing the requested restrictions.
+	if len(q.Project.Spec.NamespaceResourceWhitelist) == 0 { //nolint:staticcheck // legacy field kept for backward compatibility
+		q.Project.Spec.NamespaceResourceWhitelist = nil //nolint:staticcheck // legacy field kept for backward compatibility
+	}
 	err := validateProject(q.Project)
 	if err != nil {
 		return nil, err
@@ -398,11 +405,11 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 		}
 	}
 
-	clusterResourceWhitelistsEqual := reflect.DeepEqual(q.Project.Spec.ClusterResourceWhitelist, oldProj.Spec.ClusterResourceWhitelist)
-	clusterResourceBlacklistsEqual := reflect.DeepEqual(q.Project.Spec.ClusterResourceBlacklist, oldProj.Spec.ClusterResourceBlacklist)
-	namespacesResourceBlacklistsEqual := reflect.DeepEqual(q.Project.Spec.NamespaceResourceBlacklist, oldProj.Spec.NamespaceResourceBlacklist)
-	namespacesResourceWhitelistsEqual := reflect.DeepEqual(q.Project.Spec.NamespaceResourceWhitelist, oldProj.Spec.NamespaceResourceWhitelist)
-	if !clusterResourceWhitelistsEqual || !clusterResourceBlacklistsEqual || !namespacesResourceBlacklistsEqual || !namespacesResourceWhitelistsEqual {
+	clusterResourceAllowlistsEqual := slices.Equal(q.Project.Spec.GetClusterResourceAllowlist(), oldProj.Spec.GetClusterResourceAllowlist())
+	clusterResourceDenylistsEqual := slices.Equal(q.Project.Spec.GetClusterResourceDenylist(), oldProj.Spec.GetClusterResourceDenylist())
+	namespaceResourceDenylistsEqual := slices.Equal(q.Project.Spec.GetNamespaceResourceDenylist(), oldProj.Spec.GetNamespaceResourceDenylist())
+	namespaceResourceAllowlistsEqual := reflect.DeepEqual(q.Project.Spec.GetNamespaceResourceAllowlist(), oldProj.Spec.GetNamespaceResourceAllowlist())
+	if !clusterResourceAllowlistsEqual || !clusterResourceDenylistsEqual || !namespaceResourceDenylistsEqual || !namespaceResourceAllowlistsEqual {
 		for _, cluster := range q.Project.Spec.DestinationClusters() {
 			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceClusters, rbac.ActionUpdate, cluster); err != nil {
 				return nil, err

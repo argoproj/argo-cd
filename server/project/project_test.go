@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -157,32 +158,77 @@ func TestProjectServer(t *testing.T) {
 		assert.Equal(t, status.Error(codes.PermissionDenied, "permission denied: repositories, update, https://github.com/argoproj/argo-cd.git"), err)
 	})
 
-	t.Run("TestClusterResourceWhitelistUpdateDenied", func(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		edit func(*v1alpha1.AppProjectSpec)
+	}{
+		{"legacy cluster allowlist", func(s *v1alpha1.AppProjectSpec) {
+			s.ClusterResourceWhitelist = []v1alpha1.ClusterResourceRestrictionItem{{Kind: "Namespace"}} //nolint:staticcheck
+		}},
+		{"replacement cluster allowlist", func(s *v1alpha1.AppProjectSpec) {
+			s.ClusterResourceAllowlist = []v1alpha1.ClusterResourceRestrictionItem{{Kind: "Namespace"}}
+		}},
+		{"legacy namespace denylist", func(s *v1alpha1.AppProjectSpec) {
+			s.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
+		}},
+		{"replacement namespace denylist", func(s *v1alpha1.AppProjectSpec) {
+			s.NamespaceResourceDenylist = []metav1.GroupKind{{Kind: "ConfigMap"}}
+		}},
+	} {
+		t.Run(testCase.name+" update denied", func(t *testing.T) {
+			enforcer.SetDefaultRole("role:projects")
+			_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
+			argoDB := db.NewDB("default", settingsMgr, kubeclientset)
+			projectServer := NewServer("default", fake.NewSimpleClientset(), apps.NewSimpleClientset(&existingProj, &existingApp), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
+
+			updatedProj := existingProj.DeepCopy()
+			testCase.edit(&updatedProj.Spec)
+
+			_, err := projectServer.Update(t.Context(), &project.ProjectUpdateRequest{Project: updatedProj})
+
+			assert.Equal(t, status.Error(codes.PermissionDenied, "permission denied: clusters, update, https://server1"), err)
+		})
+	}
+
+	t.Run("empty replacement preserves persisted legacy policy", func(t *testing.T) {
 		enforcer.SetDefaultRole("role:projects")
 		_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
 		argoDB := db.NewDB("default", settingsMgr, kubeclientset)
-		projectServer := NewServer("default", fake.NewSimpleClientset(), apps.NewSimpleClientset(&existingProj, &existingApp), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
+		stored := existingProj.DeepCopy()
+		stored.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
+		client := apps.NewSimpleClientset(stored)
+		projectServer := NewServer("default", fake.NewSimpleClientset(), client, enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
 
-		updatedProj := existingProj.DeepCopy()
-		updatedProj.Spec.ClusterResourceWhitelist = []v1alpha1.ClusterResourceRestrictionItem{{}}
-
+		updatedProj := stored.DeepCopy()
+		updatedProj.Spec.NamespaceResourceAllowlist = []metav1.GroupKind{}
 		_, err := projectServer.Update(t.Context(), &project.ProjectUpdateRequest{Project: updatedProj})
+		require.NoError(t, err)
 
-		assert.Equal(t, status.Error(codes.PermissionDenied, "permission denied: clusters, update, https://server1"), err)
+		persisted, err := client.ArgoprojV1alpha1().AppProjects(testNamespace).Get(t.Context(), stored.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		encoded, err := json.Marshal(persisted)
+		require.NoError(t, err)
+		var decoded v1alpha1.AppProject
+		require.NoError(t, json.Unmarshal(encoded, &decoded))
+		assert.Nil(t, decoded.Spec.NamespaceResourceAllowlist)
+		assert.Equal(t, stored.Spec.NamespaceResourceWhitelist, decoded.Spec.GetNamespaceResourceAllowlist()) //nolint:staticcheck
 	})
 
-	t.Run("TestNamespaceResourceBlacklistUpdateDenied", func(t *testing.T) {
+	t.Run("create is idempotent across resource list spellings", func(t *testing.T) {
 		enforcer.SetDefaultRole("role:projects")
-		_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
-		argoDB := db.NewDB("default", settingsMgr, kubeclientset)
-		projectServer := NewServer("default", fake.NewSimpleClientset(), apps.NewSimpleClientset(&existingProj, &existingApp), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
-
-		updatedProj := existingProj.DeepCopy()
-		updatedProj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{}}
-
-		_, err := projectServer.Update(t.Context(), &project.ProjectUpdateRequest{Project: updatedProj})
-
-		assert.Equal(t, status.Error(codes.PermissionDenied, "permission denied: clusters, update, https://server1"), err)
+		require.NoError(t, enforcer.SetBuiltinPolicy("p, role:projects, projects, create, *, allow\np, role:projects, clusters, update, *, allow\np, role:projects, repositories, update, *, allow"))
+		stored := existingProj.DeepCopy()
+		stored.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
+		argoDB := db.NewDB(testNamespace, settingsMgr, kubeclientset)
+		projectServer := NewServer(testNamespace, fake.NewSimpleClientset(), apps.NewSimpleClientset(stored), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
+		requested := stored.DeepCopy()
+		requested.Spec.NamespaceResourceDenylist = requested.Spec.NamespaceResourceBlacklist //nolint:staticcheck
+		requested.Spec.NamespaceResourceBlacklist = nil                                      //nolint:staticcheck
+		_, err := projectServer.Create(t.Context(), &project.ProjectCreateRequest{Project: requested})
+		require.NoError(t, err)
+		requested.Spec.NamespaceResourceDenylist = []metav1.GroupKind{{Kind: "Service"}}
+		_, err = projectServer.Create(t.Context(), &project.ProjectCreateRequest{Project: requested})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
 
 	enforcer = newEnforcer(kubeclientset)
