@@ -44,6 +44,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	k8scache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -1467,6 +1468,92 @@ func TestListApps(t *testing.T) {
 		names = append(names, res.Items[i].Name)
 	}
 	assert.Equal(t, []string{"abc", "bcd", "def"}, names)
+}
+
+// List returns the informer's objects without copying them, because copying every application on
+// every list call dominated List's cost on large instances. If List copied applications again, its
+// allocations would grow with the size of each application's status.
+func TestListDoesNotCopyApplications(t *testing.T) {
+	listAllocs := func(statusSize int) float64 {
+		apps := make([]runtime.Object, 0, 50)
+		for i := range 50 {
+			apps = append(apps, newTestApp(func(app *v1alpha1.Application) {
+				app.Name = fmt.Sprintf("app-%02d", i)
+				app.Status.Resources = make([]v1alpha1.ResourceStatus, statusSize)
+				for j := range app.Status.Resources {
+					app.Status.Resources[j] = v1alpha1.ResourceStatus{Kind: "ConfigMap", Name: fmt.Sprintf("cm-%d", j), Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}}
+				}
+				app.Status.History = make(v1alpha1.RevisionHistories, statusSize/5)
+				for j := range app.Status.History {
+					app.Status.History[j] = v1alpha1.RevisionHistory{ID: int64(j), Revision: strconv.Itoa(j), Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/repo.git"}}}
+				}
+			}))
+		}
+		appServer := newTestAppServer(t, apps...)
+		return testing.AllocsPerRun(20, func() {
+			res, err := appServer.List(t.Context(), &application.ApplicationQuery{})
+			require.NoError(t, err)
+			require.Len(t, res.Items, 50)
+		})
+	}
+
+	small := listAllocs(1)
+	large := listAllocs(500)
+	// A deep copy of 50 applications with 500 resources and 100 history entries each allocates
+	// tens of thousands of objects, so the tolerance only absorbs background noise.
+	assert.InDelta(t, small, large, small*0.1+20,
+		"List allocations grew with the size of the applications' status (%.0f with 1 resource, %.0f with 500), so it is probably copying them", small, large)
+}
+
+// Without copies, List hands out the informer's own objects, so it must never modify them:
+// a modification would corrupt the cache for every other reader.
+func TestListDoesNotModifyInformerCache(t *testing.T) {
+	newApp := func(name, project, repo string, appLabels map[string]string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = appLabels
+			app.Annotations = map[string]string{"note": name}
+			app.Spec.Project = project
+			app.Spec.Source.RepoURL = repo
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	// Names out of order, so List has to sort.
+	appServer := newTestAppServer(t,
+		newApp("zeta", "default", "https://example.com/a.git", map[string]string{"team": "a"}),
+		newApp("alpha", "default", "https://example.com/b.git", map[string]string{"team": "b"}),
+		newApp("mid", "other", "https://example.com/a.git", map[string]string{"team": "a"}),
+	)
+
+	cached, err := appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	snapshot := make(map[string]*v1alpha1.Application, len(cached))
+	for _, app := range cached {
+		snapshot[app.Name] = app.DeepCopy()
+	}
+
+	queries := []*application.ApplicationQuery{
+		{},
+		{AppNamespace: ptr.To(testNamespace)},
+		{Selector: ptr.To("team=a")},
+		{Projects: []string{"default"}},
+		{Repo: ptr.To("https://example.com/a.git")},
+		{Name: ptr.To("alpha")},
+	}
+	for _, q := range queries {
+		res, err := appServer.List(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Items)
+	}
+
+	cached, err = appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	for _, app := range cached {
+		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
+	}
 }
 
 func TestCoupleAppsListApps(t *testing.T) {
