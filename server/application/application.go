@@ -382,7 +382,7 @@ func (s *Server) Create(ctx context.Context, q *application.ApplicationCreateReq
 		return nil, err
 	}
 
-	err = s.validateAndNormalizeApp(ctx, a, proj, validate)
+	err = s.validateAndNormalizeApp(ctx, a, proj, validate, true)
 	if err != nil {
 		return nil, fmt.Errorf("error while validating and normalizing app: %w", err)
 	}
@@ -515,8 +515,44 @@ func (s *Server) GetManifests(ctx context.Context, q *application.ApplicationMan
 		return nil, security.NamespaceNotPermittedError(a.Namespace)
 	}
 
+	return s.generateManifests(ctx, a, proj, q)
+}
+
+func (s *Server) Generate(ctx context.Context, q *application.ApplicationGenerateRequest) (*apiclient.ManifestResponse, error) {
+	if q.GetApplication() == nil {
+		return nil, errors.New("error generating manifests: application is nil in request")
+	}
+	a := q.GetApplication()
+
+	appNs := s.appNamespaceOrDefault(a.Namespace)
+	if !s.isNamespaceEnabled(appNs) {
+		return nil, security.NamespaceNotPermittedError(appNs)
+	}
+
+	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGenerate, a.RBACName(s.ns)); err != nil {
+		return nil, err
+	}
+
+	s.projectLock.RLock(a.Spec.GetProject())
+	defer s.projectLock.RUnlock(a.Spec.GetProject())
+
+	proj, err := s.getAppProject(ctx, a, log.WithFields(applog.GetAppLogFields(a)))
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.validateAndNormalizeApp(ctx, a, proj, false, false); err != nil {
+		return nil, fmt.Errorf("error while validating and normalizing app: %w", err)
+	}
+
+	return s.generateManifests(ctx, a, proj, &application.ApplicationManifestQuery{})
+}
+
+// generateManifests renders the manifests of the given application through the repo server.
+// The caller is responsible for RBAC enforcement and for validating the application.
+func (s *Server) generateManifests(ctx context.Context, a *v1alpha1.Application, proj *v1alpha1.AppProject, q *application.ApplicationManifestQuery) (*apiclient.ManifestResponse, error) {
 	manifestInfos := make([]*apiclient.ManifestResponse, 0)
-	err = s.queryRepoServer(ctx, proj, func(
+	err := s.queryRepoServer(ctx, proj, func(
 		client apiclient.RepoServerServiceClient, helmRepos []*v1alpha1.Repository, helmCreds []*v1alpha1.RepoCreds, ociRepos []*v1alpha1.Repository, ociCreds []*v1alpha1.RepoCreds, helmOptions *v1alpha1.HelmOptions, enableGenerateManifests map[string]bool,
 	) error {
 		appInstanceLabelKey, err := s.settingsMgr.GetAppInstanceLabelKey()
@@ -994,7 +1030,7 @@ func (s *Server) validateAndUpdateApp(ctx context.Context, newApp *v1alpha1.Appl
 		return nil, err
 	}
 
-	err = s.validateAndNormalizeApp(ctx, newApp, proj, validate)
+	err = s.validateAndNormalizeApp(ctx, newApp, proj, validate, true)
 	if err != nil {
 		return nil, fmt.Errorf("error validating and normalizing app: %w", err)
 	}
@@ -1358,7 +1394,7 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	}
 }
 
-func (s *Server) validateAndNormalizeApp(ctx context.Context, app *v1alpha1.Application, proj *v1alpha1.AppProject, validate bool) error {
+func (s *Server) validateAndNormalizeApp(ctx context.Context, app *v1alpha1.Application, proj *v1alpha1.AppProject, validate bool, enforceProjectChange bool) error {
 	if app.GetName() == "" {
 		return errors.New("resource name may not be empty")
 	}
@@ -1374,32 +1410,34 @@ func (s *Server) validateAndNormalizeApp(ctx context.Context, app *v1alpha1.Appl
 		}
 	}
 
-	appNs := s.appNamespaceOrDefault(app.Namespace)
-	currApp, err := s.appclientset.ArgoprojV1alpha1().Applications(appNs).Get(ctx, app.Name, metav1.GetOptions{})
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("error getting application by name: %w", err)
-		}
-		// Kubernetes go-client will return a pointer to a zero-value app instead of nil, even
-		// though the API response was NotFound. This behavior was confirmed via logs.
-		currApp = nil
-	}
-	if currApp != nil && currApp.Spec.GetProject() != app.Spec.GetProject() {
-		// When changing projects, caller must have application create & update privileges in new project
-		// NOTE: the update check was already verified in the caller to this function
-		if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionCreate, app.RBACName(s.ns)); err != nil {
-			return err
-		}
-		// They also need 'update' privileges in the old project
-		if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionUpdate, currApp.RBACName(s.ns)); err != nil {
-			return err
-		}
-		// Validate that the new project exists and the application is allowed to use it
-		newProj, err := s.getAppProject(ctx, app, log.WithFields(applog.GetAppLogFields(app)))
+	if enforceProjectChange {
+		appNs := s.appNamespaceOrDefault(app.Namespace)
+		currApp, err := s.appclientset.ArgoprojV1alpha1().Applications(appNs).Get(ctx, app.Name, metav1.GetOptions{})
 		if err != nil {
-			return err
+			if !apierrors.IsNotFound(err) {
+				return fmt.Errorf("error getting application by name: %w", err)
+			}
+			// Kubernetes go-client will return a pointer to a zero-value app instead of nil, even
+			// though the API response was NotFound. This behavior was confirmed via logs.
+			currApp = nil
 		}
-		proj = newProj
+		if currApp != nil && currApp.Spec.GetProject() != app.Spec.GetProject() {
+			// When changing projects, caller must have application create & update privileges in new project
+			// NOTE: the update check was already verified in the caller to this function
+			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionCreate, app.RBACName(s.ns)); err != nil {
+				return err
+			}
+			// They also need 'update' privileges in the old project
+			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionUpdate, currApp.RBACName(s.ns)); err != nil {
+				return err
+			}
+			// Validate that the new project exists and the application is allowed to use it
+			newProj, err := s.getAppProject(ctx, app, log.WithFields(applog.GetAppLogFields(app)))
+			if err != nil {
+				return err
+			}
+			proj = newProj
+		}
 	}
 
 	if _, err := argo.GetDestinationCluster(ctx, app.Spec.Destination, s.db); err != nil {
@@ -1425,7 +1463,7 @@ func (s *Server) validateAndNormalizeApp(ctx context.Context, app *v1alpha1.Appl
 		}
 	}
 
-	conditions, err = argo.ValidatePermissions(ctx, &app.Spec, proj, s.db)
+	conditions, err := argo.ValidatePermissions(ctx, &app.Spec, proj, s.db)
 	if err != nil {
 		return fmt.Errorf("error validating project permissions: %w", err)
 	}

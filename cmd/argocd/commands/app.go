@@ -87,6 +87,7 @@ func NewApplicationCommand(clientOpts *argocdclient.ClientOptions) *cobra.Comman
 	command.AddCommand(NewApplicationDeleteCommand(clientOpts))
 	command.AddCommand(NewApplicationWaitCommand(clientOpts))
 	command.AddCommand(NewApplicationManifestsCommand(clientOpts))
+	command.AddCommand(NewApplicationGenerateCommand(clientOpts))
 	command.AddCommand(NewApplicationTerminateOpCommand(clientOpts))
 	command.AddCommand(NewApplicationEditCommand(clientOpts))
 	command.AddCommand(NewApplicationPatchCommand(clientOpts))
@@ -3043,6 +3044,60 @@ func NewApplicationManifestsCommand(clientOpts *argocdclient.ClientOptions) *cob
 	command.Flags().StringArrayVar(&sourceNames, "source-names", []string{}, "List of source names. Default is an empty array.")
 	command.Flags().StringVar(&local, "local", "", "If set, show locally-generated manifests. Value is the absolute path to app manifests within the manifest repo. Example: '/home/username/apps/env/app-1'.")
 	command.Flags().StringVar(&localRepoRoot, "local-repo-root", ".", "Path to the local repository root. Used together with --local allows setting the repository root. Example: '/home/username/apps'.")
+	return command
+}
+
+// NewApplicationGenerateCommand returns a new instance of an `argocd app generate` command
+func NewApplicationGenerateCommand(clientOpts *argocdclient.ClientOptions) *cobra.Command {
+	var appNamespace string
+	command := &cobra.Command{
+		Use:   "generate FILE",
+		Short: "Generate manifests of an Application",
+		Example: templates.Examples(`
+	# Generate manifests of an Application
+	argocd app generate <filename or URL>
+
+	# Generate manifests of an Application in a specific namespace
+	argocd app generate --app-namespace=APP_NAMESPACE <filename or URL>
+`),
+		Run: func(c *cobra.Command, args []string) {
+			ctx := c.Context()
+
+			if len(args) != 1 {
+				c.HelpFunc()(c, args)
+				os.Exit(1)
+			}
+
+			apps, err := cmdutil.ReadApplications(args[0])
+			errors.CheckError(err)
+			if len(apps) != 1 {
+				errors.Fatal(errors.ErrorGeneric, "Input file must contain exactly one Application")
+			}
+			app := apps[0]
+			if app.Name == "" {
+				errors.Fatal(errors.ErrorGeneric, "Application does not have Name field set")
+			}
+			if app.Namespace == "" && appNamespace != "" {
+				app.Namespace = appNamespace
+			}
+
+			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
+			defer utilio.Close(conn)
+
+			res, err := appIf.Generate(ctx, &application.ApplicationGenerateRequest{Application: app})
+			errors.CheckError(err)
+
+			for _, mfst := range res.Manifests {
+				obj, err := argoappv1.UnmarshalToUnstructured(mfst)
+				errors.CheckError(err)
+				yamlBytes, err := yaml.Marshal(obj)
+				errors.CheckError(err)
+				fmt.Println("---")
+				fmt.Printf("%s\n", yamlBytes)
+			}
+		},
+	}
+	command.Flags().StringVarP(&appNamespace, "app-namespace", "N", "", "Namespace of the application (ignored when the file sets metadata.namespace)")
 	return command
 }
 
