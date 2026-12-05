@@ -1354,12 +1354,14 @@ func gitlabMockHandler(t *testing.T) func(http.ResponseWriter, *http.Request) {
 			if err != nil {
 				t.Fail()
 			}
-		case "/api/v4/projects/27084533/repository/tree?path=argocd&ref=master":
+		case "/api/v4/projects/27084533/repository/tree?path=argocd&ref=master",
+			"/api/v4/projects/27084533/repository/tree?path=argocd&per_page=100&ref=master":
 			_, err := io.WriteString(w, `[{"id":"ca14f2a3718159c74572a5325fb4bfb0662a2d3e","name":"ingress.yaml","type":"blob","path":"argocd/ingress.yaml","mode":"100644"},{"id":"de2a53a73b1550b3e0f4d37ea0a6d878bf9c5096","name":"install.yaml","type":"blob","path":"argocd/install.yaml","mode":"100644"}]`)
 			if err != nil {
 				t.Fail()
 			}
-		case "/api/v4/projects/27084533/repository/tree?path=.&ref=master":
+		case "/api/v4/projects/27084533/repository/tree?path=.&ref=master",
+			"/api/v4/projects/27084533/repository/tree?per_page=100&ref=master":
 			_, err := io.WriteString(w, `[{"id":"f2bf99fa8f7a27df9c43d2dffc8c8cd747f3181a","name":"argocd","type":"tree","path":"argocd","mode":"040000"},{"id":"68a3125232e01c1583a6a6299534ce10c5e7dd83","name":"manifests","type":"tree","path":"manifests","mode":"040000"}]`)
 			if err != nil {
 				t.Fail()
@@ -1658,6 +1660,44 @@ func TestGitlabListRepos(t *testing.T) {
 	}
 }
 
+func TestGitlabListReposSkipsDisabledRepository(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body string
+		switch r.URL.Path {
+		case "/api/v4/groups/group/projects":
+			body = `[
+				{"id":1,"path":"disabled","namespace":{"full_path":"group"},"repository_access_level":"disabled"},
+				{"id":2,"path":"private","namespace":{"full_path":"group"},"repository_access_level":"private"},
+				{"id":3,"path":"unspecified","namespace":{"full_path":"group"}},
+				{"id":4,"path":"unreadable","namespace":{"full_path":"group"},"repository_access_level":"private"}
+			]`
+		case "/api/v4/projects/2/repository/branches", "/api/v4/projects/3/repository/branches":
+			body = `[{"name":"main","default":true,"commit":{"id":"abc"}}]`
+		case "/api/v4/projects/1/repository/branches":
+			t.Error("disabled repository should not be queried for branches")
+			http.NotFound(w, r)
+			return
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, err := io.WriteString(w, body)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(ts.Close)
+
+	provider, err := NewGitlabProvider("group", "test-token", ts.URL, true, false, false, false, false, "", "", nil, "", "")
+	require.NoError(t, err)
+	repos, err := ListRepos(t.Context(), provider, nil, "")
+	require.NoError(t, err)
+	require.Len(t, repos, 2)
+	assert.Equal(t, "private", repos[0].Repository)
+	assert.Equal(t, "unspecified", repos[1].Repository)
+}
+
 func TestGitlabHasPath(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1716,6 +1756,129 @@ func TestGitlabHasPath(t *testing.T) {
 	}
 }
 
+func TestGitlabRepoHasPathAfter404(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		path    string
+		sha     string
+		trees   map[string]string
+		exists  bool
+		wantErr bool
+	}{
+		{
+			name:   "directory found by the direct tree lookup",
+			path:   "app/charts",
+			trees:  map[string]string{"app/charts:": `[{"name":"Chart.yaml","type":"blob"}]`},
+			exists: true,
+		},
+		{
+			name: "empty direct listing does not prove a path exists",
+			path: "app/deploy.yaml",
+			trees: map[string]string{
+				"app/deploy.yaml:": `[]`,
+				"app:":             `[{"name":"README.md","type":"blob"}]`,
+			},
+		},
+		{
+			name:  "missing path in a readable parent",
+			path:  "app/deploy.yaml",
+			trees: map[string]string{"app:": `[{"name":"README.md","type":"blob"}]`},
+		},
+		{
+			name:   "file listing contradicts a file endpoint 404",
+			path:   "app/deploy.yaml",
+			trees:  map[string]string{"app:": `[{"name":"deploy.yaml","type":"blob"}]`},
+			exists: true,
+		},
+		{
+			name: "directory on the second page at the discovered commit",
+			path: "app/charts",
+			sha:  "8898d7999fc99dd0fd578650b58b244fc63f6b53",
+			trees: map[string]string{
+				"app:":  `[{"name":"README.md","type":"blob"}]`,
+				"app:2": `[{"name":"charts","type":"tree"}]`,
+			},
+			exists: true,
+		},
+		{
+			name:  "missing ancestor confirmed by root listing",
+			path:  "absent/parent/deploy.yaml",
+			trees: map[string]string{":": `[{"name":"app","type":"tree"}]`},
+		},
+		{
+			name:  "ancestor is a file",
+			path:  "app/deploy.yaml",
+			trees: map[string]string{":": `[{"name":"app","type":"blob"}]`},
+		},
+		{
+			name:    "existing parent cannot be read",
+			path:    "app/deploy.yaml",
+			trees:   map[string]string{":": `[{"name":"app","type":"tree"}]`},
+			wantErr: true,
+		},
+		{
+			name:    "root listing returns 404",
+			path:    "app/deploy.yaml",
+			wantErr: true,
+		},
+		{
+			name:    "second page returns 404",
+			path:    "app/deploy.yaml",
+			trees:   map[string]string{"app:": `[{"name":"README.md","type":"blob"}]`, "app:2": ""},
+			wantErr: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ref := "main"
+			if c.sha != "" {
+				ref = c.sha
+			}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v4/projects/group/repo":
+					_, err := io.WriteString(w, `{"id":1}`)
+					assert.NoError(t, err)
+				case "/api/v4/projects/1/repository/tree":
+					query := r.URL.Query()
+					assert.Equal(t, ref, query.Get("ref"))
+					parent, page := query.Get("path"), query.Get("page")
+					body := c.trees[parent+":"+page]
+					if body == "" {
+						http.NotFound(w, r)
+						return
+					}
+					if _, hasSecondPage := c.trees[parent+":2"]; page == "" && hasSecondPage {
+						w.Header().Set("Link", `<?page=2>; rel="next"`)
+					}
+					_, err := io.WriteString(w, body)
+					assert.NoError(t, err)
+				default:
+					assert.Contains(t, r.URL.Path, "/repository/files/")
+					assert.Equal(t, ref, r.URL.Query().Get("ref"))
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(ts.Close)
+
+			provider, err := NewGitlabProvider("group", "test-token", ts.URL, false, false, false, false, false, "", "", nil, "", "")
+			require.NoError(t, err)
+			exists, err := provider.RepoHasPath(t.Context(), &Repository{Organization: "group", Repository: "repo", Branch: "main", SHA: c.sha}, c.path)
+			if c.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, c.exists, exists)
+		})
+	}
+}
+
 func TestGitlabGetBranches(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1740,9 +1903,139 @@ func TestGitlabGetBranches(t *testing.T) {
 	}
 	t.Run("unknown branch", func(t *testing.T) {
 		t.Parallel()
-		_, err := host.GetBranches(t.Context(), repo2)
+		repos, err := host.GetBranches(t.Context(), repo2)
 		require.NoError(t, err)
+		assert.Empty(t, repos)
 	})
+}
+
+func TestGitlabGetBranchesAfter404(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		defaultRef  string
+		allBranches bool
+		pages       map[string]string
+		project     string
+		listStatus  int
+		wantBranch  bool
+		wantErr     bool
+	}{
+		{
+			name:       "default branch 404 and listing unavailable",
+			defaultRef: "main",
+			wantErr:    true,
+		},
+		{
+			name:       "default branch recovered on second page",
+			defaultRef: "main",
+			pages: map[string]string{
+				"":  `[{"name":"dev","commit":{"id":"abc"}}]`,
+				"2": `[{"name":"main","commit":{"id":"def"}}]`,
+			},
+			wantBranch: true,
+		},
+		{
+			name:       "configured branch confirmed absent despite a different default branch",
+			defaultRef: "main",
+			pages:      map[string]string{"": `[{"name":"dev","default":true,"commit":{"id":"abc"}}]`},
+		},
+		{
+			name:       "branch flagged default selected when no name is configured",
+			pages:      map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}},{"name":"main","default":true,"commit":{"id":"def"}}]`},
+			wantBranch: true,
+		},
+		{
+			name:  "empty repository with default-only discovery",
+			pages: map[string]string{"": `[]`},
+		},
+		{
+			name: "first page 404 without a default branch in default-only discovery",
+		},
+		{
+			name:       "first page 403 without a default branch",
+			listStatus: http.StatusForbidden,
+			wantErr:    true,
+		},
+		{
+			name:    "populated repository without an identifiable default branch",
+			pages:   map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}}]`},
+			wantErr: true,
+		},
+		{
+			name:        "branch listing 404 even when project metadata says empty",
+			defaultRef:  "main",
+			allBranches: true,
+			project:     `{"id":1,"empty_repo":true}`,
+			wantErr:     true,
+		},
+		{
+			name:       "empty branch listing with a configured default branch name",
+			defaultRef: "main",
+			pages:      map[string]string{"": `[]`},
+		},
+		{
+			name:        "all branches listing 404 with no confirmed empty repository",
+			defaultRef:  "main",
+			allBranches: true,
+			project:     `{"id":1,"empty_repo":false}`,
+			wantErr:     true,
+		},
+		{
+			name:        "later page returns 404 without a default branch",
+			allBranches: true,
+			pages:       map[string]string{"": `[{"name":"main","commit":{"id":"def"}}]`, "2": ""},
+			wantErr:     true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				var body string
+				switch r.URL.Path {
+				case "/api/v4/projects/1":
+					body = c.project
+				case "/api/v4/projects/1/repository/branches":
+					if c.listStatus != 0 {
+						w.WriteHeader(c.listStatus)
+						return
+					}
+					page := r.URL.Query().Get("page")
+					body = c.pages[page]
+					if _, hasSecondPage := c.pages["2"]; page == "" && hasSecondPage {
+						w.Header().Set("X-Next-Page", "2")
+					}
+				}
+				if body == "" {
+					http.NotFound(w, r)
+					return
+				}
+				_, err := io.WriteString(w, body)
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(ts.Close)
+
+			provider, err := NewGitlabProvider("group", "test-token", ts.URL, c.allBranches, false, false, false, false, "", "", nil, "", "")
+			require.NoError(t, err)
+			repos, err := provider.GetBranches(t.Context(), &Repository{RepositoryId: int64(1), Branch: c.defaultRef})
+			switch {
+			case c.wantErr:
+				require.Error(t, err)
+				assert.Nil(t, repos)
+			case c.wantBranch:
+				require.NoError(t, err)
+				require.Len(t, repos, 1)
+				assert.Equal(t, "main", repos[0].Branch)
+			default:
+				require.NoError(t, err)
+				assert.Empty(t, repos)
+			}
+		})
+	}
 }
 
 func TestGetBranchesTLS(t *testing.T) {
