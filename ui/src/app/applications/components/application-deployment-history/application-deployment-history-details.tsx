@@ -4,9 +4,10 @@ import classNames from 'classnames';
 import * as models from '../../../shared/models';
 import './application-deployment-history.scss';
 import '../../../shared/components/editable-panel/editable-panel.scss';
-import {DataLoader} from 'argo-ui';
+import {useQueries} from '@tanstack/react-query';
 import {Repo, Revision} from '../../../shared/components';
-import {services} from '../../../shared/services';
+import {applicationQueries} from '../../../shared/queries';
+import {loadFailed, loading} from '../../../shared/query-client';
 import {ApplicationParameters} from '../application-parameters/application-parameters';
 import {RevisionMetadataRows} from './revision-metadata-rows';
 
@@ -35,6 +36,23 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
         } else {
             setShowSourceDetails([...showSourceDetails, i]);
         }
+    };
+
+    // Parameters of each expanded source; a single source is index 0.
+    const sourceAt = (i: number): models.ApplicationSource =>
+        info.sources === undefined
+            ? {...recentDeployments[index].source, targetRevision: recentDeployments[index].revision}
+            : {...info.sources[i], targetRevision: recentDeployments[index].revisions[i]};
+    const expanded: number[] = info.sources === undefined ? (showParameterDetails ? [0] : []) : showSourceDetails;
+    const appDetails = useQueries({
+        queries: expanded.map(i => applicationQueries.appDetails(sourceAt(i), app.metadata.name, app.metadata.namespace, app.spec.project, i, recentDeployments[index].id))
+    });
+    const withAppDetails = (i: number, render: (details: models.RepoAppDetails) => React.ReactNode) => {
+        const query = appDetails[expanded.indexOf(i)];
+        if (query.isError && query.data === undefined) {
+            return getErrorSection(loadFailed(query.refetch));
+        }
+        return query.data === undefined ? loading : render(query.data);
     };
 
     const getCollapsedSection = (i: number, repoURL: string) => {
@@ -104,25 +122,18 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
                     {showParameterDetails ? (
                         <div id={`'history-expanded'`} key={`'history-expanded'`} className={classNames('white-box', 'collapsible-section')}>
                             {getExpandedSection()}
-                            <DataLoader
-                                errorRenderer={err => {
-                                    return getErrorSection(err);
-                                }}
-                                input={{...recentDeployments[index].source, targetRevision: recentDeployments[index].revision, appName: app.metadata.name}}
-                                load={src => services.repos.appDetails(src, src.appName, app.spec.project, 0, recentDeployments[index].id)}>
-                                {(details: models.RepoAppDetails) => (
-                                    <div>
-                                        <ApplicationParameters
-                                            application={{
-                                                ...app,
-                                                spec: {...app.spec, source: recentDeployments[index].source}
-                                            }}
-                                            details={details}
-                                            tempSource={{...recentDeployments[index].source, targetRevision: recentDeployments[index].revision}}
-                                        />
-                                    </div>
-                                )}
-                            </DataLoader>
+                            {withAppDetails(0, details => (
+                                <div>
+                                    <ApplicationParameters
+                                        application={{
+                                            ...app,
+                                            spec: {...app.spec, source: recentDeployments[index].source}
+                                        }}
+                                        details={details}
+                                        tempSource={{...recentDeployments[index].source, targetRevision: recentDeployments[index].revision}}
+                                    />
+                                </div>
+                            ))}
                         </div>
                     ) : (
                         getCollapsedSection(null, recentDeployments[index].source.repoURL)
@@ -157,41 +168,28 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
                             <div id={`'history-expanded-'${i}`} key={`'history-expanded-'${i}`} className={classNames('white-box', 'collapsible-section')}>
                                 <div id={`'history-expanded-'${i}`} key={`'history-expanded-'${i}`} className='white-box__details'>
                                     {getExpandedSection(i)}
-                                    <DataLoader
-                                        errorRenderer={err => {
-                                            return getErrorSection(err);
-                                        }}
-                                        input={{
-                                            ...source,
-                                            targetRevision: recentDeployments[index].revisions[i],
-                                            index: i,
-                                            versionId: recentDeployments[index].id,
-                                            appName: app.metadata.name
-                                        }}
-                                        load={src => services.repos.appDetails(src, src.appName, app.spec.project, i, recentDeployments[index].id)}>
-                                        {(details: models.RepoAppDetails) => (
-                                            <React.Fragment>
-                                                <div id={'floating_title_' + i} className='editable-panel__sticky-title'>
-                                                    <div style={{marginTop: '0px'}}>
-                                                        <div>Source {i + 1} Parameters</div>
-                                                        <div>Repo URL: {source.repoURL}</div>
-                                                        <div>{source.path ? 'Path: ' + source.path : ''}</div>
-                                                        <span>
-                                                            Revision: <Revision repoUrl={''} revision={info.revisions[i]}></Revision>
-                                                        </span>
-                                                    </div>
+                                    {withAppDetails(i, details => (
+                                        <React.Fragment>
+                                            <div id={'floating_title_' + i} className='editable-panel__sticky-title'>
+                                                <div style={{marginTop: '0px'}}>
+                                                    <div>Source {i + 1} Parameters</div>
+                                                    <div>Repo URL: {source.repoURL}</div>
+                                                    <div>{source.path ? 'Path: ' + source.path : ''}</div>
+                                                    <span>
+                                                        Revision: <Revision repoUrl={''} revision={info.revisions[i]}></Revision>
+                                                    </span>
                                                 </div>
-                                                <ApplicationParameters
-                                                    application={{
-                                                        ...app,
-                                                        spec: {...app.spec, source}
-                                                    }}
-                                                    details={details}
-                                                    tempSource={{...source, targetRevision: recentDeployments[index].revisions[i]}}
-                                                />
-                                            </React.Fragment>
-                                        )}
-                                    </DataLoader>
+                                            </div>
+                                            <ApplicationParameters
+                                                application={{
+                                                    ...app,
+                                                    spec: {...app.spec, source}
+                                                }}
+                                                details={details}
+                                                tempSource={{...source, targetRevision: recentDeployments[index].revisions[i]}}
+                                            />
+                                        </React.Fragment>
+                                    ))}
                                 </div>
                             </div>
                         ) : (

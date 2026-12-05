@@ -26,6 +26,40 @@ export const applicationQueries = {
         queryOptions({
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],
             queryFn: () => services.applications.list(projects, objectListKind, {fields: ['items.metadata.name']}).then(list => list.items)
+        }),
+    revisionMetadata: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'metadata', sourceIndex ?? null, versionId ?? null],
+            queryFn: () => services.applications.revisionMetadata(name, namespace, revision, sourceIndex, versionId)
+        }),
+    ociMetadata: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'revision', revision ?? '', 'ocimetadata', sourceIndex ?? null, versionId ?? null],
+            queryFn: () => services.applications.ociMetadata(name, namespace, revision, sourceIndex, versionId)
+        }),
+    // The revision is the chart version, which doesn't identify the chart: key on the repo and chart too.
+    chartDetails: (name: string, namespace: string, revision: string, sourceIndex: number | null, versionId: number | null, repoURL: string, chart: string) =>
+        queryOptions({
+            queryKey: [
+                'applications',
+                'detail',
+                namespace ?? '',
+                name,
+                'revision',
+                revision ?? '',
+                'chartdetails',
+                sourceIndex ?? null,
+                versionId ?? null,
+                repoURL ?? '',
+                chart ?? ''
+            ],
+            queryFn: () => services.applications.revisionChartDetails(name, namespace, revision, sourceIndex, versionId)
+        }),
+    // Per app, so repo invalidations (repoQueries.all) don't refetch it.
+    appDetails: (source: models.ApplicationSource, name: string, namespace: string, project: string, sourceIndex: number, versionId: number | null) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', namespace ?? '', name, 'appdetails', source, project, sourceIndex, versionId ?? null],
+            queryFn: () => services.repos.appDetails(source, name, project, sourceIndex, versionId)
         })
 };
 
