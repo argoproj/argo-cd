@@ -12,6 +12,9 @@ import (
 // Unfortunately, crypto/ssh does not offer public constants or list for
 // this.
 var SupportedSSHKeyExchangeAlgorithms = []string{
+	// Hybrid post-quantum key exchange, offered first so that servers supporting it negotiate it.
+	// Not FIPS approved, hence absent from SupportedFIPSCompliantSSHKeyExchangeAlgorithms.
+	ssh.KeyExchangeMLKEM768X25519,
 	"curve25519-sha256",
 	"curve25519-sha256@libssh.org",
 	"ecdh-sha2-nistp256",
