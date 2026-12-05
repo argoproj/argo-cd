@@ -3578,3 +3578,132 @@ func Test_LsRemote_htmlLoginPageReproducesInvalidPktLen(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid pkt-len found")
 	assert.Contains(t, err.Error(), "check repository authentication")
 }
+
+func installFakeGitLFS(t *testing.T, lsFilesOutput string) string {
+	t.Helper()
+
+	binDir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "git-lfs.log")
+	scriptPath := filepath.Join(binDir, "git-lfs")
+	script := "#!/bin/sh\n" +
+		`printf '%s\n' "$*" >> "$ARGOCD_TEST_LFS_LOG"` + "\n" +
+		`if [ "$1" = "ls-files" ]; then` + "\n" +
+		`  printf '%s' "$ARGOCD_TEST_LFS_OUT"` + "\n" +
+		"fi\n"
+	require.NoError(t, os.WriteFile(scriptPath, []byte(script), 0o755))
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ARGOCD_TEST_LFS_LOG", logFile)
+	t.Setenv("ARGOCD_TEST_LFS_OUT", lsFilesOutput)
+
+	return logFile
+}
+
+func readFakeGitLFSCalls(t *testing.T, logFile string) []string {
+	t.Helper()
+	data, err := os.ReadFile(logFile)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	raw := strings.TrimSpace(string(data))
+	if raw == "" {
+		return nil
+	}
+	return strings.Split(raw, "\n")
+}
+
+func createBareAndWorkingGitRepo(t *testing.T) (bareDir string, commitSHA string) {
+	t.Helper()
+	ctx := t.Context()
+
+	bareDir = t.TempDir()
+	require.NoError(t, runCmd(ctx, bareDir, "git", "init", "--bare", "--initial-branch=master"))
+
+	workDir := t.TempDir()
+	require.NoError(t, runCmd(ctx, workDir, "git", "init", "--initial-branch=master"))
+	require.NoError(t, runCmd(ctx, workDir, "git", "config", "user.name", "Test User"))
+	require.NoError(t, runCmd(ctx, workDir, "git", "config", "user.email", "test@example.com"))
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "app.yaml"), []byte("kind: ConfigMap\n"), 0o600))
+	require.NoError(t, runCmd(ctx, workDir, "git", "add", "app.yaml"))
+	require.NoError(t, runCmd(ctx, workDir, "git", "commit", "-m", "Add manifest"))
+	require.NoError(t, runCmd(ctx, workDir, "git", "remote", "add", "origin", bareDir))
+	require.NoError(t, runCmd(ctx, workDir, "git", "push", "origin", "master"))
+
+	out, err := outputCmd(ctx, workDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	return bareDir, strings.TrimSpace(string(out))
+}
+
+func TestLsLargeFiles(t *testing.T) {
+	tests := []struct {
+		name          string
+		lsFilesOutput string
+		want          []string
+	}{
+		{
+			name:          "no LFS files",
+			lsFilesOutput: "",
+			want:          nil,
+		},
+		{
+			name:          "only blank lines",
+			lsFilesOutput: "\n\r\n",
+			want:          nil,
+		},
+		{
+			name:          "with LFS files",
+			lsFilesOutput: "assets/a.bin\nassets/b.bin\n",
+			want:          []string{"assets/a.bin", "assets/b.bin"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			logFile := installFakeGitLFS(t, tt.lsFilesOutput)
+			client := &nativeGitClient{root: repoDir, enableLfs: true}
+
+			got, err := client.lsLargeFiles(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, []string{"ls-files -n"}, readFakeGitLFSCalls(t, logFile))
+		})
+	}
+}
+
+func TestFetchAndCheckoutLFS(t *testing.T) {
+	tests := []struct {
+		name          string
+		lsFilesOutput string
+		wantCalls     []string
+	}{
+		{
+			name:          "skips git lfs fetch and checkout when repository has no LFS files",
+			lsFilesOutput: "",
+			wantCalls:     []string{"ls-files -n", "ls-files -n"},
+		},
+		{
+			name:          "runs git lfs fetch and checkout when repository has LFS files",
+			lsFilesOutput: "assets/model.bin\n",
+			wantCalls:     []string{"ls-files -n", "fetch --all", "ls-files -n", "checkout"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bareDir, commitSHA := createBareAndWorkingGitRepo(t)
+			cloneDir := filepath.Join(t.TempDir(), "clone")
+			logFile := installFakeGitLFS(t, tt.lsFilesOutput)
+
+			client, err := NewClientExt(bareDir, cloneDir, NopCreds{}, false, true, "", "")
+			require.NoError(t, err)
+			require.NoError(t, client.Init())
+			require.NoError(t, client.Fetch(t.Context(), "", 0))
+			_, err = client.Checkout(t.Context(), commitSHA, false, true)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantCalls, readFakeGitLFSCalls(t, logFile))
+		})
+	}
+}
