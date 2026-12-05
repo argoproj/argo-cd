@@ -114,6 +114,7 @@ argocd login --core --name k3s --kubeconfig /etc/rancher/k3s/k3s.yaml`,
 				server = "kubernetes"
 			default:
 				server = args[0]
+				errors.CheckError(argocdclient.CheckServerAddr(server))
 
 				if !skipTestTLS {
 					dialTime := 30 * time.Second
