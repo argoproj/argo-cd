@@ -1671,10 +1671,15 @@ func TestGitlabListReposSkipsDisabledRepository(t *testing.T) {
 			body = `[
 				{"id":1,"path":"disabled","namespace":{"full_path":"group"},"repository_access_level":"disabled"},
 				{"id":2,"path":"private","namespace":{"full_path":"group"},"repository_access_level":"private"},
-				{"id":3,"path":"unspecified","namespace":{"full_path":"group"}}
+				{"id":3,"path":"unspecified","namespace":{"full_path":"group"}},
+				{"id":4,"path":"unreadable","namespace":{"full_path":"group"},"repository_access_level":"private"}
 			]`
 		case "/api/v4/projects/2/repository/branches", "/api/v4/projects/3/repository/branches":
 			body = `[{"name":"main","default":true,"commit":{"id":"abc"}}]`
+		case "/api/v4/projects/1/repository/branches":
+			t.Error("disabled repository should not be queried for branches")
+			http.NotFound(w, r)
+			return
 		default:
 			http.NotFound(w, r)
 			return
@@ -1913,6 +1918,7 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 		allBranches bool
 		pages       map[string]string
 		project     string
+		listStatus  int
 		wantBranch  bool
 		wantErr     bool
 	}{
@@ -1945,12 +1951,21 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			pages: map[string]string{"": `[]`},
 		},
 		{
+			name: "first page 404 without a default branch in default-only discovery",
+		},
+		{
+			name:       "first page 403 without a default branch",
+			listStatus: http.StatusForbidden,
+			wantErr:    true,
+		},
+		{
 			name:    "populated repository without an identifiable default branch",
 			pages:   map[string]string{"": `[{"name":"dev","commit":{"id":"abc"}}]`},
 			wantErr: true,
 		},
 		{
 			name:        "branch listing 404 even when project metadata says empty",
+			defaultRef:  "main",
 			allBranches: true,
 			project:     `{"id":1,"empty_repo":true}`,
 			wantErr:     true,
@@ -1962,14 +1977,14 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 		},
 		{
 			name:        "all branches listing 404 with no confirmed empty repository",
+			defaultRef:  "main",
 			allBranches: true,
 			project:     `{"id":1,"empty_repo":false}`,
 			wantErr:     true,
 		},
 		{
-			name:        "later page returns 404",
+			name:        "later page returns 404 without a default branch",
 			allBranches: true,
-			defaultRef:  "main",
 			pages:       map[string]string{"": `[{"name":"main","commit":{"id":"def"}}]`, "2": ""},
 			wantErr:     true,
 		},
@@ -1985,6 +2000,10 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 				case "/api/v4/projects/1":
 					body = c.project
 				case "/api/v4/projects/1/repository/branches":
+					if c.listStatus != 0 {
+						w.WriteHeader(c.listStatus)
+						return
+					}
 					page := r.URL.Query().Get("page")
 					body = c.pages[page]
 					if _, hasSecondPage := c.pages["2"]; page == "" && hasSecondPage {

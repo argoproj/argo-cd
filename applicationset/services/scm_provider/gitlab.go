@@ -242,6 +242,11 @@ func (g *GitlabProvider) listBranches(ctx context.Context, repo *Repository) ([]
 	listedBranches := false
 	for {
 		gitlabBranches, resp, err := g.client.Branches.ListBranches(repo.RepositoryId, opt, gitlab.WithContext(ctx), page)
+		// GitLab omits the default branch when the caller cannot read code.
+		// Preserve the legacy first-page 404 behavior for these projects.
+		if page == nil && repo.Branch == "" && errors.Is(err, gitlab.ErrNotFound) {
+			return branches, nil
+		}
 		if err != nil {
 			return nil, err
 		}
