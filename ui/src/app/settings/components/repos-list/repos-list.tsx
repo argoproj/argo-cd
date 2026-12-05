@@ -103,7 +103,9 @@ export const normalizeHTTPSRepoParams = (params: NewHTTPSRepoParams): NewHTTPSRe
         ...params,
         url: enableOCI ? params.url.replace(/^(https?|oci):\/\//, '') : params.url,
         enableOCI,
-        insecureOCIForceHttp: (params.type === 'oci' || enableOCI) && !!params.insecureOCIForceHttp
+        insecureOCIForceHttp: (params.type === 'oci' || enableOCI) && !!params.insecureOCIForceHttp,
+        // Azure Workload Identity is not implemented for OCI repositories.
+        useAzureWorkloadIdentity: params.type === 'oci' ? false : params.useAzureWorkloadIdentity
     };
 };
 
@@ -1168,9 +1170,11 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                                     <FormField formApi={formApi} label='Insecure HTTP Only' field='insecureOCIForceHttp' component={CheckboxField} />
                                                 </div>
                                             )}
-                                            <div className='argo-form-row'>
-                                                <FormField formApi={formApi} label='Use Azure Workload Identity' field='useAzureWorkloadIdentity' component={CheckboxField} />
-                                            </div>
+                                            {(formApi.getFormState().values.type === 'git' || formApi.getFormState().values.type === 'helm') && (
+                                                <div className='argo-form-row'>
+                                                    <FormField formApi={formApi} label='Use Azure Workload Identity' field='useAzureWorkloadIdentity' component={CheckboxField} />
+                                                </div>
+                                            )}
                                             {formApi.getFormState().values.type === 'git' && formApi.getFormState().values.write === false && (
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
