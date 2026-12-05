@@ -292,6 +292,17 @@ In order for Argo CD to use a credential template for any given repository, the 
 * The URL configured for a credential template (e.g. `https://github.com/argoproj`) must match as prefix for the repository URL (e.g. `https://github.com/argoproj/argocd-example-apps`). 
 
 > [!NOTE]
+> Credential templates can set a git clone `depth` (`argocd repocreds add <url> --depth <N>`, or `depth` in the `repo-creds` Secret). A repository inherits that depth only when it uses the template, which means the repository itself has no credentials configured.
+>
+> When depth is set on both the repository and the matching credential template, precedence is:
+>
+> * A repository depth greater than `0` overrides the template and performs a shallow clone of that depth.
+> * A repository depth of `-1` forces a full clone and overrides the template.
+> * A repository depth of `0`, or omitting `depth`, does **not** override the template. Older API clients and the repository edit panel in the UI send `0`, so those repositories keep the template depth. If the template depth is also `0` or omitted, the clone is full.
+>
+> Valid values are `0` (inherit / no explicit depth), `-1` (force a full clone), and positive integers such as `1` or `10` (shallow clone). A value of `1` clones only the latest commit.
+
+> [!NOTE]
 > Repositories that require authentication can be added using CLI or Web UI without specifying credentials only after a matching repository credential has been set up
 
 > [!NOTE]
@@ -317,6 +328,10 @@ repository 'https://docker-build/repos/argocd-example-apps' added
 # Will fail, because it will not use the template (has own creds)
 $ argocd repo add https://docker-build/repos/example-apps-part-two --username test --password invalid
 FATA[0000] rpc error: code = Unknown desc = authentication required
+
+# Setup a credential template with shallow clone depth
+$ argocd repocreds add https://docker-build/repos/argocd --username test --password test --depth 1
+repository credentials for 'https://docker-build/repos/argocd/' added
 ```
 
 ## Self-signed & Untrusted TLS Certificates

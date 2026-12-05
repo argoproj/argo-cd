@@ -39,10 +39,7 @@ type AddRepoOpts func(args []string) []string
 
 func WithDepth(depth int64) AddRepoOpts {
 	return func(args []string) []string {
-		if depth > 0 {
-			args = append(args, "--depth", strconv.FormatInt(depth, 10))
-		}
-		return args
+		return append(args, "--depth", strconv.FormatInt(depth, 10))
 	}
 }
 
@@ -164,8 +161,18 @@ func AddHelmOCIRepo(t *testing.T, name string) {
 // AddHTTPSRepoCredentialsUserPass adds E2E username/password credentials for HTTPS repos to context
 func AddHTTPSCredentialsUserPass(t *testing.T) {
 	t.Helper()
+	AddHTTPSCredentialsUserPassWithDepth(t, 0, false)
+}
+
+// AddHTTPSCredentialsUserPassWithDepth adds HTTPS credential-template credentials.
+// setDepth controls whether --depth is passed. A depth of 0 with setDepth false omits the flag.
+func AddHTTPSCredentialsUserPassWithDepth(t *testing.T, depth int64, setDepth bool) {
+	t.Helper()
 	var repoURLType fixture.RepoURLType = fixture.RepoURLTypeHTTPS
 	args := []string{"repocreds", "add", fixture.RepoURL(repoURLType), "--username", fixture.GitUsername, "--password", fixture.GitPassword}
+	if setDepth {
+		args = append(args, "--depth", strconv.FormatInt(depth, 10))
+	}
 	errors.NewHandler(t).FailOnErr(fixture.RunCli(args...))
 }
 

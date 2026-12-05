@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,46 @@ func TestGitShallowClone(t *testing.T) {
 		Sync().
 		Then().
 		Expect(SyncStatusIs(SyncStatusCodeSynced))
+}
+
+func requireRepoGetDepth(t *testing.T, want int64) {
+	t.Helper()
+	out, err := fixture.RunCli("repo", "get", fixture.RepoURL(fixture.RepoURLTypeHTTPS), "-o", "json")
+	require.NoError(t, err)
+	var repo Repository
+	require.NoError(t, json.Unmarshal([]byte(out), &repo))
+	require.NotNil(t, repo.Depth)
+	require.Equal(t, want, *repo.Depth)
+}
+
+func TestRepoCredsDepthInheritedWhenUnset(t *testing.T) {
+	ctx := Given(t).
+		Path("deployment").
+		HTTPSCredentialsWithDepthAdded(1).
+		HTTPSInsecureRepoURLAdded(false).
+		RepoURLType(fixture.RepoURLTypeHTTPS)
+	requireRepoGetDepth(t, 1)
+	ctx.When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeSynced))
+}
+
+func TestRepoCredsDepthZeroDoesNotOverrideTemplate(t *testing.T) {
+	Given(t).
+		HTTPSCredentialsWithDepthAdded(1).
+		HTTPSInsecureRepoURLAdded(false, repos.WithDepth(0)).
+		RepoURLType(fixture.RepoURLTypeHTTPS)
+	requireRepoGetDepth(t, 1)
+}
+
+func TestRepoCredsDepthExplicitRepoOverridesTemplate(t *testing.T) {
+	Given(t).
+		HTTPSCredentialsWithDepthAdded(1).
+		HTTPSInsecureRepoURLAdded(false, repos.WithDepth(2)).
+		RepoURLType(fixture.RepoURLTypeHTTPS)
+	requireRepoGetDepth(t, 2)
 }
 
 func TestGitSemverResolutionNotUsingConstraintWithLeadingZero(t *testing.T) {

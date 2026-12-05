@@ -100,7 +100,7 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
                 edit: (formApi: FormApi) => (
                     <>
                         <FormField formApi={formApi} field='depth' component={NumberField} />
-                        <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                        <HelpIcon title='Depth for shallow clones. 0 or empty inherits a credential template depth (full clone if the template does not set one). A positive number overrides the template. -1 forces a full clone.' />
                     </>
                 )
             });
@@ -152,7 +152,7 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
                 username: !input.username && input.password && 'Username is required if password is given.',
                 password: !input.password && input.username && 'Password is required if username is given.',
                 bearerToken: input.password && input.bearerToken && 'Either the password or the bearer token must be set, but not both.',
-                depth: input.depth != undefined && input.depth < 0 && 'Depth must be a non-negative number'
+                depth: input.depth != undefined && input.depth < -1 && 'Depth must be -1 (full clone), 0 (inherit), or a positive number'
             })}
             save={
                 readonly || !save || !baseUpdateParams

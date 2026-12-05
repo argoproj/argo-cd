@@ -57,6 +57,9 @@ type RepoCreds struct {
 	BearerToken string `json:"bearerToken,omitempty" protobuf:"bytes,25,opt,name=bearerToken"`
 	// InsecureOCIForceHttp specifies whether the connection to the repository uses TLS at _all_. If true, no TLS. This flag is applicable for OCI repos only.
 	InsecureOCIForceHttp bool `json:"insecureOCIForceHttp,omitempty" protobuf:"bytes,26,opt,name=insecureOCIForceHttp"` //nolint:revive //FIXME(var-naming)
+	// Depth is the git clone depth. Nil or 0 does not override a credential template, because older clients and the UI send 0.
+	// A positive value is a shallow clone and overrides the template. -1 forces a full clone.
+	Depth *int64 `json:"depth,omitempty" protobuf:"bytes,27,opt,name=depth"`
 	// AzureServicePrincipalClientId specifies the client ID of the Azure Service Principal used to access the repo
 	AzureServicePrincipalClientId string `json:"azureServicePrincipalClientId,omitempty" protobuf:"bytes,29,opt,name=azureServicePrincipalClientId"`
 	// AzureServicePrincipalClientSecret specifies the client secret of the Azure Service Principal used to access the repo
@@ -122,8 +125,9 @@ type Repository struct {
 	BearerToken string `json:"bearerToken,omitempty" protobuf:"bytes,25,opt,name=bearerToken"`
 	// InsecureOCIForceHttp specifies whether the connection to the repository uses TLS at _all_. If true, no TLS. This flag is applicable for OCI repos only.
 	InsecureOCIForceHttp bool `json:"insecureOCIForceHttp,omitempty" protobuf:"bytes,26,opt,name=insecureOCIForceHttp"` //nolint:revive //FIXME(var-naming)
-	// Depth specifies the depth for shallow clones. A value of 0 or omitting the field indicates a full clone.
-	Depth int64 `json:"depth,omitempty" protobuf:"bytes,27,opt,name=depth"`
+	// Depth is the git clone depth. Nil or 0 does not override a credential template, because older clients and the UI send 0.
+	// A positive value is a shallow clone and overrides the template. -1 forces a full clone.
+	Depth *int64 `json:"depth,omitempty" protobuf:"bytes,27,opt,name=depth"`
 	// WebhookManifestCacheWarmDisabled disables manifest cache warming during webhook processing for this repository.
 	// When set, webhook handlers will only trigger reconciliation for affected applications and skip Redis cache
 	// operations for unaffected ones. Recommended for large monorepos with plain YAML manifests.
@@ -264,7 +268,13 @@ func (repo *Repository) CopyCredentialsFrom(source *RepoCreds) {
 		if repo.Type == "" {
 			repo.Type = source.Type
 		}
-
+		// Nil and 0 inherit. A positive depth is a shallow clone. DepthFullClone (-1)
+		// forces a full clone. Older clients and the UI send 0, which must not opt
+		// the repository out of the template depth.
+		if !DepthOverridesTemplate(repo.Depth) && DepthOverridesTemplate(source.Depth) {
+			v := *source.Depth
+			repo.Depth = &v
+		}
 		repo.EnableOCI = source.EnableOCI
 		repo.InsecureOCIForceHttp = source.InsecureOCIForceHttp
 		repo.ForceHttpBasicAuth = source.ForceHttpBasicAuth
@@ -397,7 +407,10 @@ func (repo *Repository) CopySettingsFrom(source *Repository) {
 		repo.InsecureIgnoreHostKey = source.InsecureIgnoreHostKey
 		repo.Insecure = source.Insecure
 		repo.InheritedCreds = source.InheritedCreds
-		repo.Depth = source.Depth
+		if source.Depth != nil {
+			v := *source.Depth
+			repo.Depth = &v
+		}
 	}
 }
 
@@ -431,8 +444,37 @@ func (repo *Repository) Sanitized() *Repository {
 		AzureActiveDirectoryEndpoint:  repo.AzureActiveDirectoryEndpoint,
 		AzureServicePrincipalClientId: repo.AzureServicePrincipalClientId,
 		AzureServicePrincipalTenantId: repo.AzureServicePrincipalTenantId,
-		Depth:                         repo.Depth,
+		Depth:                         repo.depthCopy(),
 	}
+}
+
+// DepthFullClone forces a full git clone and overrides a credential template depth.
+// It is the only negative depth the CLI accepts.
+const DepthFullClone int64 = -1
+
+// DepthOverridesTemplate reports whether depth is explicit.
+// Nil and 0 are not explicit: older clients and the UI repository edit panel send 0,
+// and that value must keep inheriting a credential template depth.
+func DepthOverridesTemplate(depth *int64) bool {
+	return depth != nil && *depth != 0
+}
+
+// CloneDepth returns the depth argument for git. 0 means a full clone.
+// Nil, 0, and any negative value (including DepthFullClone) are a full clone.
+// A positive value is a shallow clone of that depth.
+func CloneDepth(depth *int64) int64 {
+	if !DepthOverridesTemplate(depth) || *depth < 0 {
+		return 0
+	}
+	return *depth
+}
+
+func (repo *Repository) depthCopy() *int64 {
+	if repo.Depth == nil {
+		return nil
+	}
+	v := *repo.Depth
+	return &v
 }
 
 func (repo *Repository) Normalize() *Repository {
