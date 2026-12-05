@@ -3578,3 +3578,33 @@ func Test_LsRemote_htmlLoginPageReproducesInvalidPktLen(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid pkt-len found")
 	assert.Contains(t, err.Error(), "check repository authentication")
 }
+
+func Test_nativeGitClient_Fetch_DepthRecordsTipForNegotiation(t *testing.T) {
+	ctx := t.Context()
+	tempDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	first, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	// A tag on a fetched commit would be auto-followed without --no-tags.
+	require.NoError(t, runCmd(ctx, tempDir, "git", "tag", "v0.0.1"))
+	require.NoError(t, runCmd(ctx, tempDir, "git", "commit", "-m", "second", "--allow-empty"))
+	second, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	for _, sha := range []string{strings.TrimSpace(string(first)), strings.TrimSpace(string(second))} {
+		require.NoError(t, client.Fetch(ctx, sha, 1))
+		tip, err := outputCmd(ctx, client.Root(), "git", "rev-parse", shallowFetchTipRef)
+		require.NoError(t, err)
+		// The tip ref is what later depth fetches send as a "have", so the server sends a delta.
+		assert.Equal(t, sha, strings.TrimSpace(string(tip)))
+		assert.True(t, client.IsRevisionPresent(ctx, sha))
+	}
+
+	tags, err := outputCmd(ctx, client.Root(), "git", "tag", "--list")
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(string(tags)), "depth-limited fetches should not follow tags")
+}
