@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -168,6 +169,10 @@ type Client interface {
 	// If deep==false, examines the revision only. Checking the annotated tag signature if the revision is an annotated tag, commit signature otherwise.
 	LsSignatures(ctx context.Context, revision string, deep bool) ([]RevisionSignatureInfo, string, error)
 	ChangedFiles(ctx context.Context, revision string, targetRevision string) ([]string, error)
+	// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+	// sinceRevision and carries a trailer with the given key and value. It returns an empty string when no such
+	// commit exists. Both revisions must be commit SHAs. Trailer keys are matched case-insensitively.
+	FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error)
 	IsRevisionPresent(ctx context.Context, revision string) bool
 	// SetAuthor sets the author name and email in the git configuration.
 	SetAuthor(ctx context.Context, name, email string) (string, error)
@@ -1897,6 +1902,36 @@ func (m *nativeGitClient) ChangedFiles(ctx context.Context, revision string, tar
 
 	files := strings.Split(out, "\n")
 	return files, nil
+}
+
+var trailerKeyRegex = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+// sinceRevision and carries a trailer with the given key and value
+func (m *nativeGitClient) FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error) {
+	if !IsCommitSHA(sinceRevision) || !IsCommitSHA(revision) {
+		return "", errors.New("invalid revision provided, must be SHA")
+	}
+	if !trailerKeyRegex.MatchString(key) {
+		return "", fmt.Errorf("invalid trailer key %q", key)
+	}
+	if value == "" {
+		return "", errors.New("trailer value must not be empty")
+	}
+
+	format := "--format=%H %(trailers:key=" + key + ",valueonly,unfold,separator=%x1F)"
+	out, err := m.runCmd(ctx, "log", format, fmt.Sprintf("%s..%s", sinceRevision, revision))
+	if err != nil {
+		return "", fmt.Errorf("failed to list commits in %s..%s: %w", sinceRevision, revision, err)
+	}
+
+	for line := range strings.SplitSeq(out, "\n") {
+		sha, values, _ := strings.Cut(line, " ")
+		if slices.Contains(strings.Split(values, "\x1f"), value) {
+			return sha, nil
+		}
+	}
+	return "", nil
 }
 
 // config runs a git config command.

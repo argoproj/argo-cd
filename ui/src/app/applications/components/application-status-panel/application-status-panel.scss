@@ -323,4 +323,10 @@
         overflow-x: clip;
         overflow-y: visible;
     }
+    &__resume-trailer {
+        margin-bottom: 0.5em;
+        font-family: monospace;
+        font-size: 12px;
+        white-space: nowrap;
+    }
 }

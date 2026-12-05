@@ -3249,6 +3249,61 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 	return revision, syncedRevision, changed, nil
 }
 
+// FindCommitWithTrailer returns the newest commit that is reachable from the requested revision but not from
+// sinceRevision and carries the requested commit message trailer. The response carries an empty revision when no
+// commit in that range has the trailer.
+func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCommitWithTrailerRequest) (*apiclient.FindCommitWithTrailerResponse, error) {
+	repo := q.GetRepo()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if !git.IsCommitSHA(q.SinceRevision) || !git.IsCommitSHA(q.Revision) {
+		return nil, status.Errorf(codes.InvalidArgument, "revisions %q and %q must be resolved", q.SinceRevision, q.Revision)
+	}
+
+	commit, err := s.cache.GetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err == nil {
+		return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
+	}
+	if !errors.Is(err, cache.ErrCacheMiss) {
+		log.Warnf("commit trailer cache error %s %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+	}
+
+	gitClient, err := s.newClient(repo)
+	if err != nil {
+		return nil, err
+	}
+
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), q.Revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, q.Revision, false, repo.Depth, clean)
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, q.Revision, err)
+	}
+	defer utilio.Close(closer)
+
+	if !gitClient.IsRevisionPresent(ctx, q.SinceRevision) {
+		syncedRevisionFetchLock.Lock(gitClient.Root())
+		err = s.fetch(ctx, gitClient, []string{q.SinceRevision}, repo.Depth)
+		syncedRevisionFetchLock.Unlock(gitClient.Root())
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to fetch revision %s of repo %s: %v", q.SinceRevision, repo.Repo, err)
+		}
+	}
+
+	commit, err = gitClient.FindCommitWithTrailer(ctx, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to search commits of repo %s: %v", repo.Repo, err)
+	}
+	if err := s.cache.SetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value, commit); err != nil {
+		log.Warnf("Failed to store the commit trailer search of repo %s for %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+	}
+	return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
+}
+
 // UpdateRevisionForPaths compares git revisions for single and multi-source applications
 // and determines whether files in the specified paths have changed.
 //

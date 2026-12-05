@@ -841,6 +841,81 @@ func Test_ChangedFiles(t *testing.T) {
 	assert.ElementsMatch(t, []string{"README"}, changedFiles)
 }
 
+func Test_FindCommitWithTrailer(t *testing.T) {
+	tempDir := t.TempDir()
+	ctx := t.Context()
+
+	client, err := NewClientExt("file://"+tempDir, tempDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	commit := func(messages ...string) string {
+		t.Helper()
+		args := []string{"commit", "--allow-empty"}
+		for _, message := range messages {
+			args = append(args, "-m", message)
+		}
+		require.NoError(t, runCmd(ctx, client.Root(), "git", args...))
+		sha, err := client.CommitSHA(ctx)
+		require.NoError(t, err)
+		return sha
+	}
+
+	rolledBack := commit("bad change")
+	unrelated := commit("chore: unrelated change")
+	mentioned := commit("docs: explain the trailer", "Argocd-Resume: k7Qm2xVd9RtLp4Zc is only mentioned here\n\nand this paragraph ends the message")
+	otherCode := commit("fix: another application", "Argocd-Resume: aaaaaaaaaaaaaaaa")
+	fix := commit("fix: the problem", "Signed-off-by: Someone <someone@example.com>\nargocd-resume: k7Qm2xVd9RtLp4Zc")
+	head := commit("chore: later change")
+
+	t.Run("finds the commit carrying the trailer", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Equal(t, fix, sha)
+	})
+	t.Run("the range includes its upper end", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, fix, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Equal(t, fix, sha)
+	})
+	t.Run("the range excludes its lower end", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, fix, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("ignores other values and mentions outside the trailer block", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, otherCode, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha, "neither %s, %s nor %s carries the trailer", unrelated, mentioned, otherCode)
+	})
+	t.Run("the value must match exactly", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Z")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("same revision is an empty range", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, fix, fix, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("rejects revisions that are not SHAs", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, "HEAD", "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+	t.Run("rejects a key that would change the log format", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume)%H", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+	t.Run("rejects an empty value", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "")
+		require.Error(t, err)
+	})
+	t.Run("fails on a revision the repository does not have", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, "0000000000000000000000000000000000000000", head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+}
+
 // Test_LsRemoteHeadBranch verifies that a remote branch literally named "HEAD" does not shadow the
 // symbolic HEAD reference. Git clients follow the symbolic ref, and Argo CD must resolve "HEAD" the
 // same way. See https://github.com/argoproj/argo-cd/issues/16433
