@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/argoproj/argo-cd/v3/common"
+	"github.com/argoproj/argo-cd/v3/controller/sharding"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test"
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
@@ -247,7 +248,7 @@ func TestApplicationEventHandlerFuncs_InvalidatesLocalCacheOnArrival(t *testing.
 
 	// The app was on this controller, then another controller overwrote its tree, then it comes back
 	// via the given event. The next write of the unchanged tree must reach the external cache.
-	run := func(t *testing.T, arrive func(h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application)) string {
+	run := func(t *testing.T, arrive func(ctrl *ApplicationController, h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application)) string {
 		t.Helper()
 		ctrl := newFakeController(t.Context(), &fakeData{}, nil)
 		other, reader := withSharedTreeCache(ctrl)
@@ -256,7 +257,7 @@ func TestApplicationEventHandlerFuncs_InvalidatesLocalCacheOnArrival(t *testing.
 
 		require.NoError(t, ctrl.cache.SetAppResourcesTree(name, healthy))
 		require.NoError(t, other.SetAppResourcesTree(name, suspended))
-		arrive(ctrl.applicationEventHandlerFuncs(), app)
+		arrive(ctrl, ctrl.applicationEventHandlerFuncs(), app)
 		require.NoError(t, ctrl.cache.SetAppResourcesTree(name, healthy))
 
 		got := &v1alpha1.ApplicationTree{}
@@ -266,14 +267,14 @@ func TestApplicationEventHandlerFuncs_InvalidatesLocalCacheOnArrival(t *testing.
 	}
 
 	t.Run("add of a processable application", func(t *testing.T) {
-		name := run(t, func(h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
+		name := run(t, func(_ *ApplicationController, h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
 			h.OnAdd(app, false)
 		})
 		assert.Equal(t, "pod-1", name)
 	})
 
 	t.Run("update that makes the application processable", func(t *testing.T) {
-		name := run(t, func(h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
+		name := run(t, func(_ *ApplicationController, h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
 			old := app.DeepCopy()
 			// Stands in for "previously handled by another controller", e.g. a destination on another shard.
 			old.Annotations = map[string]string{common.AnnotationKeyAppSkipReconcile: "true"}
@@ -284,7 +285,7 @@ func TestApplicationEventHandlerFuncs_InvalidatesLocalCacheOnArrival(t *testing.
 	})
 
 	t.Run("update of an application that was already processable keeps the local cache", func(t *testing.T) {
-		name := run(t, func(h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
+		name := run(t, func(_ *ApplicationController, h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
 			old := app.DeepCopy()
 			app.ResourceVersion = "2"
 			h.OnUpdate(old, app)
@@ -292,6 +293,36 @@ func TestApplicationEventHandlerFuncs_InvalidatesLocalCacheOnArrival(t *testing.
 		// Unchanged behavior for apps that stay on this controller: the write is still deduplicated.
 		assert.Equal(t, "deploy", name)
 	})
+
+	t.Run("update whose redistribution hands the old cluster to this shard", func(t *testing.T) {
+		name := run(t, func(ctrl *ApplicationController, h cache.ResourceEventHandlerFuncs, app *v1alpha1.Application) {
+			old := app.DeepCopy()
+			old.Spec.Destination.Server = "https://old-cluster"
+			ctrl.clusterSharding = &handOverOnUpdate{ClusterShardingCache: ctrl.clusterSharding, server: old.Spec.Destination.Server}
+			app.ResourceVersion = "2"
+			h.OnUpdate(old, app)
+		})
+		assert.Equal(t, "pod-1", name)
+	})
+}
+
+// handOverOnUpdate is a sharding cache whose UpdateApp moves cluster server to this shard.
+type handOverOnUpdate struct {
+	sharding.ClusterShardingCache
+	server  string
+	updated bool
+}
+
+func (s *handOverOnUpdate) UpdateApp(a *v1alpha1.Application) {
+	s.ClusterShardingCache.UpdateApp(a)
+	s.updated = true
+}
+
+func (s *handOverOnUpdate) IsManagedClusterByServer(server string) (bool, bool) {
+	if server == s.server {
+		return s.updated, true
+	}
+	return s.ClusterShardingCache.IsManagedClusterByServer(server)
 }
 
 func TestResyncAppsAfterShardChange_InvalidatesLocalCache(t *testing.T) {
