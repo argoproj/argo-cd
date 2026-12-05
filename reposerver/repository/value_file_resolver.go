@@ -7,6 +7,7 @@ import (
 	goio "io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -406,6 +407,12 @@ type refSourceResolveRequest struct {
 	// resolvedRevision is the SHA/digest already recorded in the cache key. Used as-is so a tag or
 	// branch moving mid-request cannot store new content under the old key.
 	resolvedRevision string
+	// lockedRefSources are the git ref sources that runRepoOperation already checked out and locked together
+	// with the primary source (see refSourceLocks), keyed by normalized repo URL. resolveGitRefSource uses those
+	// checkouts instead of taking the lock itself while the primary source's lock is held, which could deadlock.
+	// Every caller in the repo-server passes a non-nil map. If it is nil, resolveGitRefSource locks the source itself,
+	// which is only safe if the caller holds no other repository lock.
+	lockedRefSources map[string]lockedRefSource
 }
 
 // resolveOCIRefSource extracts an OCI $ref source and registers it in req.ociRefPaths. The
@@ -478,46 +485,57 @@ func (s *Service) resolveOCIRefSource(ctx context.Context, req refSourceResolveR
 // detailed cause is logged here.
 func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveRequest) (repoRef, goio.Closer, error) {
 	refSourceMapping := req.refSourceMapping
-	var gitClient git.Client
-	var referencedCommitSHA string
-	var err error
-	gitClientOpts := git.WithCache(s.cache, !req.noRevisionCache && !req.noCache)
-	switch {
-	case req.sameRepoAndRevisionAsApp:
-		// The primary source already resolved this repository at this revision, so reuse its commit
-		// SHA instead of paying for another ls-remote.
-		gitClient, err = s.newClient(&refSourceMapping.Repo, gitClientOpts)
-		referencedCommitSHA = req.commitSHA
-	case req.resolvedRevision != "":
-		gitClient, err = s.newClient(&refSourceMapping.Repo, gitClientOpts)
-		referencedCommitSHA = req.resolvedRevision
-	default:
-		gitClient, referencedCommitSHA, err = s.newClientResolveRevision(&refSourceMapping.Repo, refSourceMapping.TargetRevision, gitClientOpts)
-	}
-	if err != nil {
-		log.Errorf("Failed to get git client for repo %s: %v", refSourceMapping.Repo.Repo, err)
-		return repoRef{}, nil, fmt.Errorf("failed to get git client for repo %s", refSourceMapping.Repo.Repo)
-	}
+	var root, referencedCommitSHA string
+	var closer goio.Closer
+	if locked, ok := req.lockedRefSources[req.normalizedRepoURL]; ok {
+		// Already checked out and locked together with the primary source's repository (by runRepoOperation), or
+		// on their own for uploaded files. When there is a primary checkout, refSourceLocks has already rejected a
+		// different revision of its repository; uploaded files are not a checkout, so their repository is checked
+		// out like any other.
+		root, referencedCommitSHA, closer = locked.root, locked.commitSHA, utilio.NopCloser
+	} else {
+		if req.lockedRefSources != nil {
+			// runRepoOperation locks every referenced git source that the operation resolves. Locking it here, while
+			// the primary source's lock is held, could deadlock, so fail instead.
+			log.Errorf("referenced source %s was not locked together with the source repository", req.normalizedRepoURL)
+			return repoRef{}, nil, fmt.Errorf("referenced source %s was not locked together with the source repository", refSourceMapping.Repo.Repo)
+		}
+		// lockedRefSources is nil: the caller holds no repository lock, so locking here is safe.
+		var gitClient git.Client
+		var err error
+		gitClientOpts := git.WithCache(s.cache, !req.noRevisionCache && !req.noCache)
+		switch {
+		case req.sameRepoAndRevisionAsApp:
+			// The primary source already resolved this repository at this revision, so reuse its commit
+			// SHA instead of paying for another ls-remote.
+			gitClient, err = s.newClient(&refSourceMapping.Repo, gitClientOpts)
+			referencedCommitSHA = req.commitSHA
+		case req.resolvedRevision != "":
+			gitClient, err = s.newClient(&refSourceMapping.Repo, gitClientOpts)
+			referencedCommitSHA = req.resolvedRevision
+		default:
+			gitClient, referencedCommitSHA, err = s.newClientResolveRevision(&refSourceMapping.Repo, refSourceMapping.TargetRevision, gitClientOpts)
+		}
+		if err != nil {
+			log.Errorf("Failed to get git client for repo %s: %v", refSourceMapping.Repo.Repo, err)
+			return repoRef{}, nil, fmt.Errorf("failed to get git client for repo %s", refSourceMapping.Repo.Repo)
+		}
 
-	if git.NormalizeGitURL(req.appRepoURL) == req.normalizedRepoURL && req.commitSHA != referencedCommitSHA {
-		return repoRef{}, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", req.refVar, refSourceMapping.TargetRevision, referencedCommitSHA, req.appRevision, req.commitSHA)
-	}
+		if git.NormalizeGitURL(req.appRepoURL) == req.normalizedRepoURL && req.commitSHA != referencedCommitSHA {
+			return repoRef{}, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", req.refVar, refSourceMapping.TargetRevision, referencedCommitSHA, req.appRevision, req.commitSHA)
+		}
 
-	closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
-		// Use the referenced source's own depth instead of the primary source's depth.
-		// For multi-source Applications where the primary source is a Helm/OCI artifact,
-		// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
-		// referenced git repository regardless of its configured depth.
-		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, refSourceMapping.Repo.SparsePaths, clean)
-	})
-	if err != nil {
-		log.Errorf("failed to acquire lock for referenced source %s", req.normalizedRepoURL)
-		return repoRef{}, nil, fmt.Errorf("failed to acquire lock for referenced repo %q: %w", refSourceMapping.Repo.Repo, err)
+		lock := s.refSourceLockRequest(ctx, gitClient, referencedCommitSHA, &refSourceMapping.Repo)
+		closer, err = s.repoLock.Lock(lock.path, lock.revision, lock.allowConcurrent, lock.init)
+		if err != nil {
+			return repoRef{}, nil, fmt.Errorf("%s: %w", lock.errorContext, err)
+		}
+		root = gitClient.Root()
 	}
 
 	// Symlink check must happen after acquiring lock.
 	if !s.initConstants.AllowOutOfBoundsSymlinks {
-		if err := s.checkOutOfBoundsSymlinks(gitClient.Root(), referencedCommitSHA, req.noCache, ".git"); err != nil {
+		if err := s.checkOutOfBoundsSymlinks(root, referencedCommitSHA, req.noCache, ".git"); err != nil {
 			utilio.Close(closer)
 			oobError := &apppathutil.OutOfBoundsSymlinkError{}
 			if errors.As(err, &oobError) {
@@ -534,6 +552,106 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 	}
 
 	return repoRef{revision: refSourceMapping.TargetRevision, commitSHA: referencedCommitSHA, key: req.refVar}, closer, nil
+}
+
+// refSourceLockRequest returns the lock request that checks out a referenced git source at the given commit.
+func (s *Service) refSourceLockRequest(ctx context.Context, gitClient git.Client, commitSHA string, repo *v1alpha1.Repository) lockRequest {
+	return lockRequest{
+		path:            gitClient.Root(),
+		revision:        commitSHA,
+		allowConcurrent: true,
+		init: func(clean bool) (goio.Closer, error) {
+			// Use the referenced source's own depth instead of the primary source's depth.
+			// For multi-source Applications where the primary source is a Helm/OCI artifact,
+			// the primary repo's depth is unset (0), which would otherwise force a full fetch of the
+			// referenced git repository regardless of its configured depth.
+			closer, err := s.checkoutRevision(ctx, gitClient, commitSHA, s.initConstants.SubmoduleEnabled, repo.Depth, repo.SparsePaths, clean)
+			if err != nil {
+				log.Errorf("failed to acquire lock for referenced source %s: %v", git.NormalizeGitURL(repo.Repo), err)
+			}
+			return closer, err
+		},
+		errorContext: fmt.Sprintf("failed to acquire lock for referenced repo %q", repo.Repo),
+	}
+}
+
+// refSourceLocksRequest describes the primary source of a repo operation and the referenced sources it resolved.
+type refSourceLocksRequest struct {
+	helmSource *v1alpha1.ApplicationSourceHelm
+	refSources map[string]*v1alpha1.RefTarget
+	// repoRefs are the revisions resolveReferencedSources resolved, keyed by normalized repo URL.
+	repoRefs      map[string]string
+	gitClientOpts git.ClientOpts
+	// sourceClient, sourceRepoURL, sourceRevision and sourceCommitSHA describe the primary source. sourceClient is
+	// nil and sourceRepoURL is empty when the primary source is not a git repository.
+	sourceClient    git.Client
+	sourceRepoURL   string
+	sourceRevision  string
+	sourceCommitSHA string
+	// appDetails selects the referenced sources that populateHelmAppDetails resolves (the git sources referenced by
+	// value files) instead of those that manifest generation resolves (referenced by value files or file parameters).
+	appDetails bool
+}
+
+// refSourceLocks returns the locks needed to check out the git sources referenced by req.helmSource, and where each
+// of them will be checked out once those locks are held, keyed by normalized repo URL. The caller takes these locks
+// together with the primary source's own lock through LockAll, so they are always acquired in the same order.
+//
+// A referenced source with the same checkout as the primary source (same repository and sparse paths) shares it and
+// needs no lock of its own. OCI referenced sources are extracted to a request-scoped directory and are not locked.
+func (s *Service) refSourceLocks(ctx context.Context, req refSourceLocksRequest) ([]lockRequest, map[string]lockedRefSource, error) {
+	locked := make(map[string]lockedRefSource)
+	if len(req.repoRefs) == 0 || req.helmSource == nil {
+		return nil, locked, nil
+	}
+	refCandidates := slices.Clone(req.helmSource.ValueFiles)
+	if !req.appDetails {
+		for _, fileParam := range req.helmSource.FileParameters {
+			refCandidates = append(refCandidates, fileParam.Path)
+		}
+	}
+
+	var locks []lockRequest
+	for _, valueFile := range refCandidates {
+		if !strings.HasPrefix(valueFile, "$") {
+			continue
+		}
+		refVar, _, _ := strings.Cut(valueFile, "/")
+		refSourceMapping, ok := req.refSources[refVar]
+		if !ok || refSourceMapping.Repo.IsOCI() {
+			continue
+		}
+		if req.appDetails && refSourceMapping.Repo.Type != "git" {
+			// populateHelmAppDetails ignores referenced sources that are neither git nor OCI.
+			continue
+		}
+		normalizedRepoURL := refSourceMapping.Repo.NormalizeRepoURL()
+		if _, ok := locked[normalizedRepoURL]; ok {
+			continue
+		}
+		commitSHA, ok := req.repoRefs[normalizedRepoURL]
+		if !ok {
+			continue
+		}
+		if req.sourceClient != nil && git.NormalizeGitURL(req.sourceRepoURL) == normalizedRepoURL && commitSHA != req.sourceCommitSHA {
+			// The primary source's repository is checked out at a single revision for the operation.
+			return nil, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", refVar, refSourceMapping.TargetRevision, commitSHA, req.sourceRevision, req.sourceCommitSHA)
+		}
+		gitClient, err := s.newClient(&refSourceMapping.Repo, req.gitClientOpts)
+		if err != nil {
+			log.Errorf("Failed to get git client for repo %s: %v", refSourceMapping.Repo.Repo, err)
+			return nil, nil, fmt.Errorf("failed to get git client for repo %s", refSourceMapping.Repo.Repo)
+		}
+		if req.sourceClient != nil && gitClient.Root() == req.sourceClient.Root() {
+			// Same checkout as the primary source (same repository and sparse paths), which is already locked at
+			// this commit.
+			locked[normalizedRepoURL] = lockedRefSource{root: gitClient.Root(), commitSHA: commitSHA}
+			continue
+		}
+		locks = append(locks, s.refSourceLockRequest(ctx, gitClient, commitSHA, &refSourceMapping.Repo))
+		locked[normalizedRepoURL] = lockedRefSource{root: gitClient.Root(), commitSHA: commitSHA}
+	}
+	return locks, locked, nil
 }
 
 // resolveRefRevision resolves req's TargetRevision to a commit SHA (Git) or digest (OCI), preferring
