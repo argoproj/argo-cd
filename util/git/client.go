@@ -1036,7 +1036,7 @@ func (m *nativeGitClient) lsLargeFiles(ctx context.Context) ([]string, error) {
 		return nil, nil
 	}
 	var files []string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line != "" {
 			files = append(files, line)
@@ -1091,6 +1091,9 @@ func (m *nativeGitClient) Checkout(ctx context.Context, revision string, submodu
 			return "", fmt.Errorf("failed to list LFS files: %w", err)
 		}
 		if len(largeFiles) > 0 {
+			if err := m.runCredentialedCmd(ctx, "lfs", "fetch", "origin", "HEAD"); err != nil {
+				return "", fmt.Errorf("failed to fetch LFS files: %w", err)
+			}
 			if out, err := m.runCmd(ctx, "lfs", "checkout"); err != nil {
 				return out, fmt.Errorf("failed to checkout LFS files: %w", err)
 			}
