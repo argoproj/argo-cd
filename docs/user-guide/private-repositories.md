@@ -89,10 +89,10 @@ You can configure your Git repository using SSH either using the CLI or the UI.
 > See the [2.3 to 2.4 upgrade guide](../operator-manual/upgrading/2.3-2.4.md) for details about testing SSH servers 
 > for compatibility with Argo CD and for working around servers that do not support newer algorithms.
 
-For SSH connections made by the repo-server's go-git client, Argo CD offers the hybrid post-quantum key exchange
+When FIPS 140 is not enforced, the repo-server's go-git SSH client offers the hybrid post-quantum key exchange
 algorithm `mlkem768x25519-sha256` first. If the server does not support it, the client can negotiate another
-supported algorithm. The FIPS-compliant algorithm list does not include this hybrid algorithm. When Argo CD
-uses the Git CLI with OpenSSH instead, OpenSSH's own key exchange defaults apply.
+supported algorithm. When FIPS 140 is enforced, the client uses the FIPS-compliant list, which does not include
+this hybrid algorithm. When Argo CD uses the Git CLI with OpenSSH instead, OpenSSH's own key exchange defaults apply.
 
 Using the CLI:
 
