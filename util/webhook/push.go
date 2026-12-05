@@ -10,7 +10,8 @@ import (
 )
 
 // PushEventInfo is the provider-independent view of a push event that both the
-// Argo CD and ApplicationSet webhook handlers act on.
+// Argo CD and ApplicationSet webhook handlers act on. ChangedFiles is nil when the
+// payload does not tell which files changed, and empty when no files changed.
 type PushEventInfo struct {
 	// WebURLs are the repository URLs from the payload, without the .git suffix.
 	WebURLs      []string
@@ -20,6 +21,9 @@ type PushEventInfo struct {
 	TouchedHead  bool
 	ChangedFiles []string
 }
+
+// githubMaxPushCommits is the most commits GitHub lists in a push payload.
+const githubMaxPushCommits = 2048
 
 // ParsePushEvent extracts the push details carried in the payload itself. It
 // returns nil when payload is not a supported push event.
@@ -33,6 +37,11 @@ func ParsePushEvent(payload any) *PushEventInfo {
 		info.SHAAfter = ParseRevision(payload.After)
 		info.SHABefore = ParseRevision(payload.Before)
 		info.TouchedHead = payload.Repository.DefaultBranch == info.Revision
+		// The commits list every changed file only for a fast-forward push of an
+		// existing branch that fits in the payload, so an empty list means no changes.
+		if n := len(payload.Commits); n > 0 && n < githubMaxPushCommits && !payload.Forced && !payload.Created {
+			info.ChangedFiles = []string{}
+		}
 		for _, commit := range payload.Commits {
 			info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
 			info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)

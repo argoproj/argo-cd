@@ -775,6 +775,7 @@ func TestHandleEvent(t *testing.T) {
 		name          string
 		app           *v1alpha1.Application
 		changedFile   string // file that was changed in the webhook payload
+		commits       string // raw JSON of the payload's commits; overrides changedFile when set
 		hasRefresh    bool   // application has refresh annotation applied
 		hasHydrate    bool   // application has hydrate annotation applied
 		seedCache     bool   // cache should contain manifests for the old revision
@@ -846,6 +847,72 @@ func TestHandleEvent(t *testing.T) {
 			hasRefresh:  false,
 			hasHydrate:  false,
 			updateCache: true,
+		},
+		{
+			name: "single source with annotation - empty commit updates cache",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd",
+				Annotations: map[string]string{
+					"argocd.argoproj.io/manifest-generate-paths": "manifests",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Sources: v1alpha1.ApplicationSources{
+						{
+							RepoURL:        "https://github.com/jessesuen/test-repo",
+							Path:           "source/path",
+							TargetRevision: "HEAD",
+						},
+					},
+				},
+			},
+			commits:     `[{"added": [], "modified": [], "removed": []}]`,
+			hasRefresh:  false,
+			hasHydrate:  false,
+			updateCache: true,
+		},
+		{
+			name: "single source with annotation - push without commits triggers refresh",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd",
+				Annotations: map[string]string{
+					"argocd.argoproj.io/manifest-generate-paths": "manifests",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Sources: v1alpha1.ApplicationSources{
+						{
+							RepoURL:        "https://github.com/jessesuen/test-repo",
+							Path:           "source/path",
+							TargetRevision: "HEAD",
+						},
+					},
+				},
+			},
+			commits:     `[]`,
+			hasRefresh:  true,
+			hasHydrate:  false,
+			updateCache: false,
+		},
+		{
+			name: "single source without annotation - empty commit triggers refresh",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd",
+				Spec: v1alpha1.ApplicationSpec{
+					Sources: v1alpha1.ApplicationSources{
+						{
+							RepoURL:        "https://github.com/jessesuen/test-repo",
+							Path:           "source/path",
+							TargetRevision: "HEAD",
+						},
+					},
+				},
+			},
+			commits:     `[{"added": [], "modified": [], "removed": []}]`,
+			hasRefresh:  true,
+			hasHydrate:  false,
+			updateCache: false,
 		},
 		{
 			name: "single source with multiple paths annotation - matching subpath triggers refresh",
@@ -1220,6 +1287,9 @@ func TestHandleEvent(t *testing.T) {
 
 			// Create payload with the changed file
 			payload := createTestPayload(ttc.changedFile)
+			if ttc.commits != "" {
+				payload = createTestPayloadWithCommits(ttc.commits)
+			}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", http.NoBody)
 			req.Header.Set("X-GitHub-Event", "push")
 			req.Body = io.NopCloser(bytes.NewReader(payload))
@@ -1506,6 +1576,10 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 
 // createTestPayload creates a GitHub push event payload with the specified changed file
 func createTestPayload(changedFile string) []byte {
+	return createTestPayloadWithCommits(fmt.Sprintf(`[{"added": [], "modified": [%q], "removed": []}]`, changedFile))
+}
+
+func createTestPayloadWithCommits(commits string) []byte {
 	payload := fmt.Sprintf(`{
 		"ref": "refs/heads/master",
 		"before": "%s",
@@ -1514,14 +1588,8 @@ func createTestPayload(changedFile string) []byte {
 			"html_url": "https://github.com/jessesuen/test-repo",
 			"default_branch": "master"
 		},
-		"commits": [
-			{
-				"added": [],
-				"modified": ["%s"],
-				"removed": []
-			}
-		]
-	}`, testBeforeSHA, testAfterSHA, changedFile)
+		"commits": %s
+	}`, testBeforeSHA, testAfterSHA, commits)
 	return []byte(payload)
 }
 
