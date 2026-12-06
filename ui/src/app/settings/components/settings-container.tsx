@@ -19,7 +19,7 @@ import {AppearanceList} from './appearance-list/appearance-list';
 
 export const SettingsContainer = (props: RouteComponentProps<any>) => (
     <KeybindingProvider>
-        <ErrorBoundary message='Failed to load this page. Please reload and try again.'>
+        <ErrorBoundary message='Failed to load this page. Please reload and try again.' resetKey={props.location.key}>
             <Switch>
                 <Route exact={true} path={`${props.match.path}`} component={SettingsOverview} />
                 <Route exact={true} path={`${props.match.path}/repos`} component={ReposList} />
