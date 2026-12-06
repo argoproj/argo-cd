@@ -468,6 +468,74 @@ func TestAppProject_IsDestinationPermitted_DenyNameOrServer(t *testing.T) {
 	}
 }
 
+// A negated namespace must reject the namespace whether the destination entry
+// selects the cluster by server or by name.
+func TestAppProject_IsDestinationPermitted_NamespaceDenyOnNamedCluster(t *testing.T) {
+	inCluster := ApplicationDestination{Server: "https://kubernetes.default.svc", Name: "in-cluster"}
+	testData := []struct {
+		name        string
+		projDest    []ApplicationDestination
+		namespace   string
+		isPermitted bool
+	}{
+		{
+			name:        "server entries deny the namespace",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Server: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries deny the namespace",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries allow other namespaces",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "default",
+			isPermitted: true,
+		},
+		{
+			name:        "name deny entry next to a server allow entry",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "in-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "glob name deny entry next to a name allow entry",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "in-*", Namespace: "!kube-*"}},
+			namespace:   "kube-public",
+			isPermitted: false,
+		},
+		{
+			name:        "name deny entry for another cluster does not block",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "other-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: true,
+		},
+	}
+
+	for _, data := range testData {
+		t.Run(data.name, func(t *testing.T) {
+			proj := AppProject{
+				Spec: AppProjectSpec{
+					Destinations: data.projDest,
+				},
+			}
+			destCluster := &Cluster{
+				Server: inCluster.Server,
+				Name:   inCluster.Name,
+			}
+			permitted, err := proj.IsDestinationPermitted(destCluster, data.namespace, func(_ string) ([]*Cluster, error) {
+				return []*Cluster{}, nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, data.isPermitted, permitted)
+		})
+	}
+}
+
 func TestAppProject_IsDestinationPermitted_PermitOnlyProjectScopedClusters(t *testing.T) {
 	testData := []struct {
 		projDest    []ApplicationDestination
