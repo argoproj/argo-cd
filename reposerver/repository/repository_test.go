@@ -5952,6 +5952,57 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 	}
 }
 
+func TestUpdateRevisionForPaths_ExistingRefreshPathChangedFile(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "remote")
+	refreshPath := "clusters/prod/app"
+	refreshDir := filepath.Join(repoPath, filepath.FromSlash(refreshPath))
+	require.NoError(t, os.MkdirAll(refreshDir, 0o755))
+
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = repoPath
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit("init", "-b", "main")
+	valuesFile := filepath.Join(refreshDir, "values.yaml")
+	require.NoError(t, os.WriteFile(valuesFile, []byte("replicas: 1\n"), 0o644))
+	runGit("add", ".")
+	runGit("commit", "-m", "initial app state")
+	syncedRevision := runGit("rev-parse", "HEAD")
+
+	require.NoError(t, os.WriteFile(valuesFile, []byte("replicas: 2\n"), 0o644))
+	runGit("add", ".")
+	runGit("commit", "-m", "change app values")
+	revision := runGit("rev-parse", "HEAD")
+	require.Equal(t, filepath.ToSlash(filepath.Join(refreshPath, "values.yaml")), runGit("diff", "--name-only", syncedRevision, revision))
+	_, err := os.Stat(filepath.Join(repoPath, refreshPath))
+	require.NoError(t, err, "refresh path must exist at the target revision")
+
+	repoURL := "file://" + repoPath
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
+	s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+
+	got, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
+		Repo:           &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+		Revision:       revision,
+		SyncedRevision: syncedRevision,
+		Paths:          []string{refreshPath},
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL: repoURL,
+			Path:    refreshPath,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, revision, got.Revision)
+	assert.True(t, got.Changes, "a changed file under an existing refresh path must trigger a normal refresh")
+}
+
 func TestUpdateRevisionForPaths_UnmatchedRefreshPathsFallbackToRefresh(t *testing.T) {
 	s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
