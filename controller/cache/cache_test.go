@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 
@@ -33,11 +34,14 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/mocks"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 	toolscache "k8s.io/client-go/tools/cache"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -46,6 +50,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	testutil "github.com/argoproj/argo-cd/v3/test"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 	dbmocks "github.com/argoproj/argo-cd/v3/util/db/mocks"
 	argosettings "github.com/argoproj/argo-cd/v3/util/settings"
 )
@@ -1442,6 +1447,119 @@ func TestHandleResourceUpdated(t *testing.T) {
 		newCache(&notified, false).handleResourceUpdated("https://cluster-a", newRes, oldRes, nil)
 		assert.Equal(t, []map[string]bool{{"guestbook": true}}, notified)
 	})
+}
+
+func newTestCRD(name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apiextensions.k8s.io/v1",
+		"kind":       kube.CustomResourceDefinitionKind,
+		"metadata":   map[string]any{"name": name},
+		"spec":       map[string]any{"group": "argoproj.io"},
+	}}
+}
+
+// newCRDTestCache returns a cache with the given apps and the populate-resource-info handler it configures for server.
+func newCRDTestCache(t *testing.T, server string, trackingMethod appv1.TrackingMethod, apps ...*appv1.Application) (*liveStateCache, cache.OnPopulateResourceInfoHandler) {
+	t.Helper()
+	appInformer := toolscache.NewSharedIndexInformer(&toolscache.ListWatch{}, &appv1.Application{}, 0, toolscache.Indexers{ManagedCRDIndex: ManagedCRDIndexFunc})
+	for _, app := range apps {
+		require.NoError(t, appInformer.GetIndexer().Add(app))
+	}
+	cluster := &appv1.Cluster{Server: server}
+	db := &dbmocks.ArgoDB{}
+	db.EXPECT().GetApplicationControllerReplicas().Return(1).Maybe()
+	clusterSharding := sharding.NewClusterSharding(db, 0, 1, common.DefaultShardingAlgorithm)
+	clusterSharding.Add(cluster)
+	_, settingsMgr := fixtures(t.Context(), map[string]string{})
+	c := &liveStateCache{
+		db:               db,
+		appInformer:      appInformer,
+		resourceTracking: argo.NewResourceTracking(),
+		clusters:         map[string]cache.ClusterCache{},
+		hosts:            map[string]*clusterHostsEntry{},
+		clusterSharding:  clusterSharding,
+		settingsMgr:      settingsMgr,
+		cacheSettings:    cacheSettings{appInstanceLabelKey: common.LabelKeyAppInstance, trackingMethod: trackingMethod},
+	}
+	clusterCache, err := c.getCluster(cluster)
+	require.NoError(t, err)
+	return c, engineField(t, clusterCache, "populateResourceInfoHandler").Interface().(cache.OnPopulateResourceInfoHandler)
+}
+
+func TestPopulateResourceInfoHandler_CRDManifest(t *testing.T) {
+	const server = "https://cluster-a"
+	for _, trackingMethod := range []appv1.TrackingMethod{appv1.TrackingMethodLabel, appv1.TrackingMethodAnnotation, appv1.TrackingMethodAnnotationAndLabel} {
+		t.Run(string(trackingMethod), func(t *testing.T) {
+			c, handler := newCRDTestCache(t, server, trackingMethod,
+				newAppManagingCRD("crd-app", server, "managed.argoproj.io"),
+				newAppManagingCRD("other-cluster", "https://cluster-b", "elsewhere.argoproj.io"))
+
+			_, cacheManifest := handler(newTestCRD("unmanaged.argoproj.io"), true)
+			assert.False(t, cacheManifest, "unmanaged CRD")
+
+			_, cacheManifest = handler(newTestCRD("elsewhere.argoproj.io"), true)
+			assert.False(t, cacheManifest, "CRD managed by an app on another cluster")
+
+			_, cacheManifest = handler(newTestCRD("managed.argoproj.io"), true)
+			assert.True(t, cacheManifest, "CRD listed in the managed resources of an app")
+
+			tracked := newTestCRD("tracked.argoproj.io")
+			require.NoError(t, c.resourceTracking.SetAppInstance(tracked, common.LabelKeyAppInstance, "tracked-app", "", trackingMethod, ""))
+			info, cacheManifest := handler(tracked, true)
+			assert.True(t, cacheManifest, "CRD with tracking info")
+			assert.Equal(t, "tracked-app", info.(*ResourceInfo).AppName)
+		})
+	}
+}
+
+func TestGetManagedLiveObjs_CRDs(t *testing.T) {
+	const server = "https://cluster-a"
+	crdGVR := schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	cached, uncached, unmanaged := newTestCRD("cached.argoproj.io"), newTestCRD("uncached.argoproj.io"), newTestCRD("unmanaged.argoproj.io")
+
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{crdGVR: "CustomResourceDefinitionList"}, cached, uncached, unmanaged)
+	reactor := client.ReactionChain[0]
+	client.PrependReactor("list", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		handled, ret, err := reactor.React(action)
+		if err == nil && handled {
+			ret.(metav1.ListInterface).SetResourceVersion("1")
+		}
+		return handled, ret, err
+	})
+	var fetched []string
+	kubectl := (&kubetest.MockKubectlCmd{
+		APIResources: []kube.APIResourceInfo{{
+			GroupKind:            schema.GroupKind{Group: "apiextensions.k8s.io", Kind: kube.CustomResourceDefinitionKind},
+			GroupVersionResource: crdGVR,
+		}},
+		DynamicClient: client,
+	}).WithGetResourceFunc(func(ctx context.Context, _ *rest.Config, _ schema.GroupVersionKind, name string, _ string) (*unstructured.Unstructured, error) {
+		fetched = append(fetched, name)
+		return client.Resource(crdGVR).Get(ctx, name, metav1.GetOptions{})
+	})
+
+	// The app has just started managing "uncached", so it isn't in the index yet.
+	_, handler := newCRDTestCache(t, server, appv1.TrackingMethodAnnotation, newAppManagingCRD("crd-app", server, "cached.argoproj.io"))
+	clusterCache := cache.NewClusterCache(&rest.Config{Host: server}, cache.SetKubectl(kubectl), cache.SetPopulateResourceInfoHandler(handler))
+	t.Cleanup(func() { clusterCache.Invalidate() })
+	require.NoError(t, clusterCache.EnsureSynced())
+
+	hasManifest := map[string]bool{}
+	clusterCache.FindResources("", func(r *cache.Resource) bool {
+		hasManifest[r.Ref.Name] = r.HasManifest()
+		return false
+	})
+	assert.Equal(t, map[string]bool{"cached.argoproj.io": true, "uncached.argoproj.io": false, "unmanaged.argoproj.io": false}, hasManifest)
+
+	live, err := clusterCache.GetManagedLiveObjs([]*unstructured.Unstructured{newTestCRD("cached.argoproj.io"), newTestCRD("uncached.argoproj.io")}, func(r *cache.Resource) bool {
+		return resInfo(r).AppName == "crd-app"
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[kube.ResourceKey]*unstructured.Unstructured{
+		kube.GetResourceKey(cached):   cached,
+		kube.GetResourceKey(uncached): uncached,
+	}, live)
+	assert.Equal(t, []string{"uncached.argoproj.io"}, fetched, "only the CRD without a cached manifest is fetched")
 }
 
 func TestLoadCacheSettings_ClusterCABundle(t *testing.T) {
