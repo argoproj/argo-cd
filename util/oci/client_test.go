@@ -32,6 +32,7 @@ import (
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 
+	utilcache "github.com/argoproj/argo-cd/v3/util/cache"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/io/files"
 )
@@ -1148,4 +1149,127 @@ func Test_getOCIManifest(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "error decoding oci manifest")
 	})
+}
+
+type mapTagsCache struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+}
+
+func newMapTagsCache() *mapTagsCache {
+	return &mapTagsCache{entries: make(map[string][]byte)}
+}
+
+func (m *mapTagsCache) SetOCITags(repo string, indexData []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[repo] = append([]byte(nil), indexData...)
+	return nil
+}
+
+func (m *mapTagsCache) GetOCITags(repo string, indexData *[]byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.entries[repo]
+	if !ok {
+		return utilcache.ErrCacheMiss
+	}
+	*indexData = append([]byte(nil), v...)
+	return nil
+}
+
+func TestOCIAuthCacheScopeAndTagsKey(t *testing.T) {
+	t.Parallel()
+	const repoURL = "oci://registry.example.com/private/app"
+
+	credsA1 := Creds{Username: "proj-a", Password: "oci-secret-password-a", CertData: []byte("cert-a"), KeyData: []byte("key-a")}
+	credsA2 := Creds{Username: "proj-a", Password: "oci-secret-password-a", CertData: []byte("cert-a"), KeyData: []byte("key-a")}
+	credsB := Creds{Username: "proj-b", Password: "oci-secret-password-b"}
+	credsAnon := Creds{}
+
+	keyA1 := TagsCacheKey(repoURL, credsA1, "", "")
+	keyA2 := TagsCacheKey("registry.example.com/private/app", credsA2, "", "")
+	keyB := TagsCacheKey(repoURL, credsB, "", "")
+	keyAnon := TagsCacheKey(repoURL, credsAnon, "", "")
+	keyInsecure := TagsCacheKey(repoURL, credsA1, "http://puser:ppass@proxy:8080", "")
+
+	assert.Equal(t, keyA1, keyA2, "identical credentials must share the same OCI tags cache key")
+	assert.NotEqual(t, keyA1, keyB)
+	assert.NotEqual(t, keyA1, keyAnon)
+	assert.NotEqual(t, keyA1, keyInsecure)
+
+	malformedKey := TagsCacheKey("oci://user:p%ss@registry.example.com/private/app", credsA1, "http://puser:ppass@proxy:8080", "")
+	for _, secret := range []string{"oci-secret-password-a", "key-a", "p%ss", "ppass", "user:"} {
+		assert.NotContains(t, keyA1, secret)
+		assert.NotContains(t, malformedKey, secret)
+	}
+	assert.Contains(t, malformedKey, "redacted-url")
+}
+
+func Test_NewClient_GetTags_CrossProjectAuthIsolation(t *testing.T) {
+	t.Parallel()
+	const (
+		validUser = "project-a"
+		validPass = "oci-super-secret-pass"
+	)
+
+	var (
+		mu          sync.Mutex
+		tagRequests int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != validUser || pass != validPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-oci"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v2/myorg/myrepo/tags/list" {
+			mu.Lock()
+			tagRequests++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"myorg/myrepo","tags":["1.0.0","2.0.0"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	host := strings.TrimPrefix(server.URL, "http://")
+	repoURL := "oci://" + host + "/myorg/myrepo"
+	sharedTagsCache := newMapTagsCache()
+
+	clientA, err := NewClient(repoURL, Creds{Username: validUser, Password: validPass, InsecureHTTPOnly: true}, "", "", nil,
+		WithIndexCache(sharedTagsCache), WithEventHandlers(fakeEventHandlers(t, host+"/myorg/myrepo")))
+	require.NoError(t, err)
+	clientASame, err := NewClient(repoURL, Creds{Username: validUser, Password: validPass, InsecureHTTPOnly: true}, "", "", nil,
+		WithIndexCache(sharedTagsCache), WithEventHandlers(fakeEventHandlers(t, host+"/myorg/myrepo")))
+	require.NoError(t, err)
+	clientAnon, err := NewClient(repoURL, Creds{InsecureHTTPOnly: true}, "", "", nil,
+		WithIndexCache(sharedTagsCache), WithEventHandlers(fakeEventHandlers(t, host+"/myorg/myrepo")))
+	require.NoError(t, err)
+	clientWrong, err := NewClient(repoURL, Creds{Username: "project-b", Password: "wrong", InsecureHTTPOnly: true}, "", "", nil,
+		WithIndexCache(sharedTagsCache), WithEventHandlers(fakeEventHandlers(t, host+"/myorg/myrepo")))
+	require.NoError(t, err)
+
+	// 1. Project A populates oci-tags cache.
+	tagsA, err := clientA.GetTags(t.Context(), false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.0.0", "2.0.0"}, tagsA)
+
+	// 2. Unauthorized projects MUST miss oci-tags cache and fail auth.
+	_, err = clientAnon.GetTags(t.Context(), false)
+	require.Error(t, err, "unauthenticated project must not read cached OCI tags")
+	_, err = clientWrong.GetTags(t.Context(), false)
+	require.Error(t, err, "project with wrong creds must not read cached OCI tags")
+
+	// 3. Another client with identical credentials hits oci-tags cache.
+	tagsSame, err := clientASame.GetTags(t.Context(), false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.0.0", "2.0.0"}, tagsSame)
+
+	mu.Lock()
+	assert.Equal(t, 1, tagRequests, "identical credentials should reuse cached OCI tags without extra registry calls")
+	mu.Unlock()
 }

@@ -1470,7 +1470,9 @@ esac
 		"--git-dir=. -c protocol.version=2 fetch --dry-run --porcelain --no-tags --depth=1 --filter=tree:0 -- " + repoURL + " HEAD",
 		"--git-dir=. rev-parse --verify " + commitSHA + "^{commit}",
 	}, strings.Split(strings.TrimSpace(string(calls)), "\n"))
-	assert.Equal(t, []string{"ls-remote-optimized|" + repoURL + "|HEAD,heads,tags"}, cache.setKeys)
+	expectedKey, ok := OptimizedLsRemoteCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
+	assert.Equal(t, []string{expectedKey}, cache.setKeys)
 }
 
 func TestOptimizedLsRemoteTerminatesOptionsBeforeRepoURL(t *testing.T) {
@@ -1621,14 +1623,17 @@ func TestResolveSemverRevisionForSignature(t *testing.T) {
 	require.NoError(t, runCmd(ctx, repoPath, "git", "checkout", "--detach", checkedOutSHA))
 
 	repoURL := "https://example.com/repo.git"
-	optimizedCacheKey := "ls-remote-optimized|" + repoURL + "|HEAD,heads,tags"
+	fullCacheKey, ok := GitRefsCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
+	optimizedCacheKey, ok := OptimizedLsRemoteCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
 	tagRef := func(name string, sha string) *plumbing.Reference {
 		return plumbing.NewHashReference(plumbing.ReferenceName("refs/tags/"+name), plumbing.NewHash(sha))
 	}
 
 	t.Run("optimized cache is used when enabled", func(t *testing.T) {
 		cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{
-			repoURL:           {tagRef("v1.2.0", newSHA)},
+			fullCacheKey:      {tagRef("v1.2.0", newSHA)},
 			optimizedCacheKey: {tagRef("v1.1.0", checkedOutSHA)},
 		}}
 		client, err := NewClientExt(repoURL, repoPath, NopCreds{}, true, false, "", "",
@@ -1656,7 +1661,7 @@ func TestResolveSemverRevisionForSignature(t *testing.T) {
 
 	t.Run("legacy cache is used when disabled", func(t *testing.T) {
 		cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{
-			repoURL:           {tagRef("v1.1.0", checkedOutSHA)},
+			fullCacheKey:      {tagRef("v1.1.0", checkedOutSHA)},
 			optimizedCacheKey: {tagRef("v1.2.0", newSHA)},
 		}}
 		client, err := NewClientExt(repoURL, repoPath, NopCreds{}, true, false, "", "", WithCache(cache, true))
@@ -1983,7 +1988,9 @@ func TestOptimizedLsRemoteUsesSingleCacheKey(t *testing.T) {
 	assert.Equal(t, mainSHA, sha)
 
 	assert.Equal(t, 1, lsRemoteCalls, "one cache fill should report one ls-remote operation")
-	assert.Equal(t, []string{"ls-remote-optimized|" + repoURL + "|HEAD,heads,tags"}, cache.setKeys)
+	expectedKey, ok := OptimizedLsRemoteCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
+	assert.Equal(t, []string{expectedKey}, cache.setKeys)
 }
 
 func TestOptimizedLsRemoteConcurrentHeadRequestsShareCacheFill(t *testing.T) {
@@ -2069,8 +2076,10 @@ func TestOptimizedLsRemoteIgnoresExistingFullRefCache(t *testing.T) {
 	newSHA := strings.TrimSpace(string(newSHABytes))
 
 	repoURL := "file://" + sourceRepoPath
+	fullCacheKey, ok := GitRefsCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
 	cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{
-		repoURL: {
+		fullCacheKey: {
 			plumbing.NewSymbolicReference("HEAD", "refs/heads/main"),
 			plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(oldSHA)),
 		},
@@ -2095,7 +2104,9 @@ func TestOptimizedLsRemoteIgnoresExistingFullRefCache(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, newSHA, sha)
 	assert.Equal(t, 1, lsRemoteCalls, "optimized HEAD must not use the go-git full-ref cache")
-	assert.Contains(t, cache.setKeys, "ls-remote-optimized|"+repoURL+"|HEAD,heads,tags")
+	expectedOptimizedKey, ok := OptimizedLsRemoteCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
+	assert.Contains(t, cache.setKeys, expectedOptimizedKey)
 }
 
 func TestOptimizedLsRemoteHardRefreshUpdatesOptimizedCache(t *testing.T) {
@@ -2115,7 +2126,8 @@ func TestOptimizedLsRemoteHardRefreshUpdatesOptimizedCache(t *testing.T) {
 	newSHA := strings.TrimSpace(string(newSHABytes))
 
 	repoURL := "file://" + sourceRepoPath
-	cacheKey := "ls-remote-optimized|" + repoURL + "|HEAD,heads,tags"
+	cacheKey, ok := OptimizedLsRemoteCacheKey(repoURL, NopCreds{}, true, "", "")
+	require.True(t, ok)
 	cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{
 		cacheKey: {
 			plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(oldSHA)),
@@ -3577,4 +3589,183 @@ func Test_LsRemote_htmlLoginPageReproducesInvalidPktLen(t *testing.T) {
 	require.ErrorIs(t, err, pktline.ErrInvalidPktLen)
 	assert.Contains(t, err.Error(), "invalid pkt-len found")
 	assert.Contains(t, err.Error(), "check repository authentication")
+}
+
+// newAuthenticatedGitHTTPServer starts an in-process Git Smart HTTP server backed by
+// bareRepoDir that requires HTTP Basic authentication matching expectedUser/expectedPass.
+func newAuthenticatedGitHTTPServer(t *testing.T, bareRepoDir, expectedUser, expectedPass string) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var authedRequests atomic.Int32
+	var rejectedRequests atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != expectedUser || pass != expectedPass {
+			rejectedRequests.Add(1)
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-repo"`)
+			http.Error(w, "authentication required: Anonymous access denied", http.StatusUnauthorized)
+			return
+		}
+		authedRequests.Add(1)
+
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") && r.URL.Query().Get("service") == "git-upload-pack":
+			cmd := exec.CommandContext(r.Context(), "git", "upload-pack", "--stateless-rpc", "--advertise-refs", bareRepoDir)
+			cmd.Env = os.Environ()
+			if proto := r.Header.Get("Git-Protocol"); proto != "" {
+				cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
+			}
+			out, err := cmd.Output()
+			if err != nil {
+				http.Error(w, fmt.Sprintf("upload-pack advertise-refs failed: %v", err), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "001e# service=git-upload-pack\n0000")
+			_, _ = w.Write(out)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack"):
+			cmd := exec.CommandContext(r.Context(), "git", "upload-pack", "--stateless-rpc", bareRepoDir)
+			cmd.Env = os.Environ()
+			if proto := r.Header.Get("Git-Protocol"); proto != "" {
+				cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
+			}
+			cmd.Stdin = r.Body
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				http.Error(w, fmt.Sprintf("upload-pack failed: %v: %s", err, stderr.String()), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(out)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &authedRequests, &rejectedRequests
+}
+
+func TestLsRemote_CredentialCacheIsolation(t *testing.T) {
+	setupGitEnv(t)
+	ctx := t.Context()
+
+	workDir := t.TempDir()
+	require.NoError(t, runCmd(ctx, workDir, "git", "init", "--initial-branch=main"))
+	require.NoError(t, runCmd(ctx, workDir, "git", "commit", "--allow-empty", "-m", "initial private commit"))
+	headBytes, err := outputCmd(ctx, workDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	headSHA := strings.TrimSpace(string(headBytes))
+
+	bareDir := filepath.Join(t.TempDir(), "private.git")
+	require.NoError(t, runCmd(ctx, workDir, "git", "clone", "--bare", workDir, bareDir))
+	require.NoError(t, runCmd(ctx, bareDir, "git", "config", "uploadpack.allowFilter", "true"))
+	require.NoError(t, runCmd(ctx, bareDir, "git", "config", "uploadpack.allowAnySHA1InWant", "true"))
+
+	const (
+		validUser = "project-a-user"
+		validPass = "project-a-super-secret-token"
+		wrongPass = "project-b-wrong-token"
+	)
+
+	for _, optimized := range []bool{false, true} {
+		name := "default_ls_remote"
+		if optimized {
+			name = "optimized_ls_remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, authedRequests, rejectedRequests := newAuthenticatedGitHTTPServer(t, bareDir, validUser, validPass)
+			repoURL := srv.URL + "/org/private.git"
+			cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{}}
+
+			validCreds := NewHTTPSCreds(validUser, validPass, "", "", "", false, NoopCredsStore{}, true)
+			wrongCreds := NewHTTPSCreds(validUser, wrongPass, "", "", "", false, NoopCredsStore{}, true)
+
+			clientA, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "client-a"), validCreds, false, false, "", "",
+				WithCache(cache, true), WithOptimizedLsRemote(optimized))
+			require.NoError(t, err)
+
+			// 1. Authorized client populates the credential-scoped ref cache.
+			sha, err := clientA.LsRemote("HEAD")
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, sha)
+			require.NotEmpty(t, cache.setKeys)
+			for _, key := range cache.setKeys {
+				assert.NotContains(t, key, validPass, "cache key must not leak password")
+				assert.NotContains(t, key, validUser, "cache key must not leak username")
+			}
+
+			authedAfterPopulate := authedRequests.Load()
+			assert.Positive(t, authedAfterPopulate)
+
+			// 2. Second client with identical credentials hits cache with no remote call.
+			clientASameCreds, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "client-a2"), validCreds, false, false, "", "",
+				WithCache(cache, true), WithOptimizedLsRemote(optimized))
+			require.NoError(t, err)
+			sha, err = clientASameCreds.LsRemote("HEAD")
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, sha)
+			assert.Equal(t, authedAfterPopulate, authedRequests.Load(), "identical credentials must reuse the cached refs")
+
+			// Exact 40-char SHA for authorized client also hits its warm credential-scoped cache.
+			sha, err = clientASameCreds.LsRemote(headSHA)
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, sha)
+			assert.Equal(t, authedAfterPopulate, authedRequests.Load(), "authorized exact SHA must reuse warm credential-scoped cache")
+
+			// 3. Unauthenticated client (NopCreds) must miss cache and fail remote auth for BOTH HEAD and exact 40-char SHA.
+			clientAnon, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "client-anon"), NopCreds{}, false, false, "", "",
+				WithCache(cache, true), WithOptimizedLsRemote(optimized))
+			require.NoError(t, err)
+
+			rejectedBefore := rejectedRequests.Load()
+			_, err = clientAnon.LsRemote("HEAD")
+			require.Error(t, err, "unauthenticated client must not hit authorized ref cache for HEAD")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = clientAnon.LsRemote(headSHA)
+			require.Error(t, err, "unauthenticated client must not bypass remote auth with an exact 40-char commit SHA")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			// 4. Client with different/wrong credentials must miss cache and fail remote auth for BOTH HEAD and exact 40-char SHA.
+			clientWrong, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "client-wrong"), wrongCreds, false, false, "", "",
+				WithCache(cache, true), WithOptimizedLsRemote(optimized))
+			require.NoError(t, err)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = clientWrong.LsRemote("HEAD")
+			require.Error(t, err, "client with different credentials must not hit authorized ref cache for HEAD")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = clientWrong.LsRemote(headSHA)
+			require.Error(t, err, "client with different credentials must not bypass remote auth with an exact 40-char commit SHA")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+		})
+	}
+}
+
+func TestLsRemote_UnknownCredsBypassesCache(t *testing.T) {
+	setupGitEnv(t)
+	ctx := t.Context()
+
+	repoDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(repoDir) })
+
+	repoURL := "file:///" + strings.TrimPrefix(filepath.ToSlash(repoDir), "/")
+	cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{}}
+	client, err := NewClientExt(repoURL, filepath.Join(t.TempDir(), "client"), testUnknownCreds{}, false, false, "", "",
+		WithCache(cache, true))
+	require.NoError(t, err)
+
+	sha, err := client.LsRemote("HEAD")
+	require.NoError(t, err)
+	assert.True(t, IsCommitSHA(sha))
+	assert.Equal(t, 0, cache.getOrLockCalls, "unknown Creds must bypass cache reads")
+	assert.Equal(t, 0, cache.setCalls, "unknown Creds must bypass cache writes")
 }

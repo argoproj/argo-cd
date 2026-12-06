@@ -273,7 +273,8 @@ func (s *Service) ListApps(ctx context.Context, q *apiclient.ListAppsRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("error setting up git client and resolving given revision: %w", err)
 	}
-	if apps, err := s.cache.ListApps(q.Repo.Repo, commitSHA); err == nil {
+	repoCacheKey := cache.ScopedRepoKey(q.Repo)
+	if apps, err := s.cache.ListApps(repoCacheKey, commitSHA); err == nil {
 		log.Infof("cache hit: %s/%s", q.Repo.Repo, q.Revision)
 		return &apiclient.AppList{Apps: apps}, nil
 	}
@@ -293,7 +294,7 @@ func (s *Service) ListApps(ctx context.Context, q *apiclient.ListAppsRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("error discovering applications: %w", err)
 	}
-	err = s.cache.SetApps(q.Repo.Repo, commitSHA, apps)
+	err = s.cache.SetApps(repoCacheKey, commitSHA, apps)
 	if err != nil {
 		log.Warnf("cache set error %s/%s: %v", q.Repo.Repo, commitSHA, err)
 	}
@@ -2274,7 +2275,7 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 		}
 		// Key the entry by the resolved ref revisions (as the manifest cache does) so that moving a
 		// referenced tag or changing a ref revision cannot return stale parameters from the cache.
-		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		_ = s.cache.SetAppDetails(cache.ScopedRepoKey(q.Repo), revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
 		return nil
 	}
 
@@ -2303,7 +2304,7 @@ func toUserInputStatusError(err error) error {
 
 func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsResponse, q *apiclient.RepoServerAppDetailsQuery) func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
 	return func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
-		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		err := s.cache.GetAppDetails(cache.ScopedRepoKey(q.Repo), revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
 		if err == nil {
 			log.Infof("app details cache hit: %s/%s", revision, q.Source.Path)
 			return true, nil
@@ -2545,7 +2546,15 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 		return nil, fmt.Errorf("revision %s must be resolved", q.Revision)
 	}
 
-	metadata, err := s.cache.GetRevisionMetadata(q.Repo.Repo, q.Revision)
+	// Authenticate/verify repository access using credential-scoped ref caching
+	// before consulting the revision metadata cache or shared local clone.
+	gitClient, _, err := s.newClientResolveRevision(q.Repo, q.Revision, git.WithCache(s.cache, true))
+	if err != nil {
+		return nil, err
+	}
+
+	repoCacheKey := cache.ScopedRepoKey(q.Repo)
+	metadata, err := s.cache.GetRevisionMetadata(repoCacheKey, q.Revision)
 	if err == nil {
 		// The SourceIntegrity criteria could have changed since this was cached - it could have been added, removed, or changed.
 		// If present in request or the cached version, treat this as a cache miss.
@@ -2563,11 +2572,6 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 		} else {
 			log.Infof("revision metadata cache miss: %s/%s", q.Repo.Repo, q.Revision)
 		}
-	}
-
-	gitClient, _, err := s.newClientResolveRevision(q.Repo, q.Revision)
-	if err != nil {
-		return nil, err
 	}
 
 	s.metricsServer.IncPendingRepoRequest(q.Repo.Repo)
@@ -2619,12 +2623,13 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 		// TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
 		SignatureInfo: legacySignatureInfo, // nolint:staticcheck
 	}
-	_ = s.cache.SetRevisionMetadata(q.Repo.Repo, q.Revision, metadata)
+	_ = s.cache.SetRevisionMetadata(repoCacheKey, q.Revision, metadata)
 	return metadata, nil
 }
 
 func (s *Service) GetOCIMetadata(ctx context.Context, q *apiclient.RepoServerRevisionChartDetailsRequest) (*v1alpha1.OCIMetadata, error) {
-	metadata, err := s.cache.GetOCIMetadata(q.Repo.Repo, q.Revision)
+	repoCacheKey := cache.ScopedRepoKey(q.Repo)
+	metadata, err := s.cache.GetOCIMetadata(repoCacheKey, q.Revision)
 	if err == nil {
 		log.Infof("oci metadata cache hit: %s/%s", q.Repo.Repo, q.Revision)
 		return metadata, nil
@@ -2657,13 +2662,14 @@ func (s *Service) GetOCIMetadata(ctx context.Context, q *apiclient.RepoServerRev
 		Version:     a["org.opencontainers.image.version"],
 		Description: a["org.opencontainers.image.description"],
 	}
-	_ = s.cache.SetOCIMetadata(q.Repo.Repo, q.Revision, metadata)
+	_ = s.cache.SetOCIMetadata(repoCacheKey, q.Revision, metadata)
 	return metadata, nil
 }
 
 // GetRevisionChartDetails returns the helm chart details of a given version
 func (s *Service) GetRevisionChartDetails(ctx context.Context, q *apiclient.RepoServerRevisionChartDetailsRequest) (*v1alpha1.ChartDetails, error) {
-	details, err := s.cache.GetRevisionChartDetails(q.Repo.Repo, q.Name, q.Revision)
+	repoCacheKey := cache.ScopedRepoKey(q.Repo)
+	details, err := s.cache.GetRevisionChartDetails(repoCacheKey, q.Name, q.Revision)
 	if err == nil {
 		log.Infof("revision chart details cache hit: %s/%s/%s", q.Repo.Repo, q.Name, q.Revision)
 		return details, nil
@@ -2695,7 +2701,7 @@ func (s *Service) GetRevisionChartDetails(ctx context.Context, q *apiclient.Repo
 	if err != nil {
 		return nil, fmt.Errorf("error getting chart details: %w", err)
 	}
-	_ = s.cache.SetRevisionChartDetails(q.Repo.Repo, q.Name, q.Revision, details)
+	_ = s.cache.SetRevisionChartDetails(repoCacheKey, q.Name, q.Revision, details)
 	return details, nil
 }
 
@@ -3042,7 +3048,8 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 
 	// check the cache and return the results if present
-	if cachedFiles, err := s.cache.GetGitFiles(repo.Repo, revision, gitPath); err == nil {
+	repoCacheKey := cache.ScopedRepoKey(repo)
+	if cachedFiles, err := s.cache.GetGitFiles(repoCacheKey, revision, gitPath); err == nil {
 		log.Debugf("cache hit for repo: %s revision: %s pattern: %s", repo.Repo, revision, gitPath)
 		return &apiclient.GitFilesResponse{
 			Map: cachedFiles,
@@ -3090,7 +3097,7 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 		res[filePath] = fileContents
 	}
 
-	err = s.cache.SetGitFiles(repo.Repo, revision, gitPath, res)
+	err = s.cache.SetGitFiles(repoCacheKey, revision, gitPath, res)
 	if err != nil {
 		log.Warnf("error caching git files for repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
 	}
@@ -3114,7 +3121,8 @@ func (s *Service) GetGitDirectories(ctx context.Context, request *apiclient.GitD
 	}
 
 	// check the cache and return the results if present
-	if cachedPaths, err := s.cache.GetGitDirectories(repo.Repo, revision); err == nil {
+	repoCacheKey := cache.ScopedRepoKey(repo)
+	if cachedPaths, err := s.cache.GetGitDirectories(repoCacheKey, revision); err == nil {
 		log.Debugf("cache hit for repo: %s revision: %s", repo.Repo, revision)
 		return &apiclient.GitDirectoriesResponse{
 			Paths: cachedPaths,
@@ -3153,7 +3161,7 @@ func (s *Service) GetGitDirectories(ctx context.Context, request *apiclient.GitD
 	}
 
 	log.Debugf("found %d git paths from %s", len(paths), repo.Repo)
-	err = s.cache.SetGitDirectories(repo.Repo, revision, paths)
+	err = s.cache.SetGitDirectories(repoCacheKey, revision, paths)
 	if err != nil {
 		log.Warnf("error caching git directories for repo %s with revision %s: %v", repo.Repo, revision, err)
 	}
@@ -3224,7 +3232,8 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		return files, true, nil
 	}
 
-	files, err := s.cache.GetGitFilesChanges(repo.Repo, revision, syncedRevision)
+	repoCacheKey := cache.ScopedRepoKey(repo)
+	files, err := s.cache.GetGitFilesChanges(repoCacheKey, revision, syncedRevision)
 	if err != nil {
 		var compared bool
 		files, compared, err = getGitFilesChanges()
@@ -3237,7 +3246,7 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		}
 	}
 
-	if err := s.cache.SetGitFilesChanges(repo.Repo, revision, syncedRevision, files); err != nil {
+	if err := s.cache.SetGitFilesChanges(repoCacheKey, revision, syncedRevision, files); err != nil {
 		log.Warnf("Failed to store git files changes for `%s` repo in `%s...%s` with: %v", repo.Repo, revision, syncedRevision, err)
 	}
 
@@ -3479,7 +3488,8 @@ func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRe
 	}
 
 	// check the cache and return the results if present
-	if cachedFiles, err := s.cache.GetOciFiles(repo.Repo, digest, ociPath); err == nil {
+	repoCacheKey := cache.ScopedRepoKey(repo)
+	if cachedFiles, err := s.cache.GetOciFiles(repoCacheKey, digest, ociPath); err == nil {
 		log.Debugf("cache hit for OCI repo: %s revision: %s pattern: %s", repo.Repo, digest, ociPath)
 		return &apiclient.OciFilesResponse{
 			Files: cachedFiles,
@@ -3540,7 +3550,7 @@ func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRe
 		res[filePath] = fileContents
 	}
 
-	err = s.cache.SetOciFiles(repo.Repo, digest, ociPath, res)
+	err = s.cache.SetOciFiles(repoCacheKey, digest, ociPath, res)
 	if err != nil {
 		log.Warnf("error caching OCI files for repo %s with revision %s pattern %s: %v", repo.Repo, digest, ociPath, err)
 	}
@@ -3565,7 +3575,8 @@ func (s *Service) GetOciDirectories(ctx context.Context, request *apiclient.OciD
 	}
 
 	// check the cache and return the results if present
-	if cachedPaths, err := s.cache.GetOciDirectories(repo.Repo, digest); err == nil {
+	repoCacheKey := cache.ScopedRepoKey(repo)
+	if cachedPaths, err := s.cache.GetOciDirectories(repoCacheKey, digest); err == nil {
 		log.Debugf("cache hit for OCI repo: %s revision: %s", repo.Repo, digest)
 		return &apiclient.OciDirectoriesResponse{
 			Paths: cachedPaths,
@@ -3588,7 +3599,7 @@ func (s *Service) GetOciDirectories(ctx context.Context, request *apiclient.OciD
 	}
 
 	log.Debugf("found %d OCI paths from %s", len(paths), repo.Repo)
-	err = s.cache.SetOciDirectories(repo.Repo, digest, paths)
+	err = s.cache.SetOciDirectories(repoCacheKey, digest, paths)
 	if err != nil {
 		log.Warnf("error caching OCI directories for repo %s with revision %s: %v", repo.Repo, digest, err)
 	}

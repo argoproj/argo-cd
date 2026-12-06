@@ -19,7 +19,9 @@ import (
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
+	cryptoutil "github.com/argoproj/argo-cd/v3/util/crypto"
 	"github.com/argoproj/argo-cd/v3/util/env"
+	"github.com/argoproj/argo-cd/v3/util/git"
 	"github.com/argoproj/argo-cd/v3/util/hash"
 )
 
@@ -164,6 +166,47 @@ func clusterRuntimeInfoKeyUnhashed(info ClusterRuntimeInfo) string {
 	apiVersions := info.GetApiVersions()
 	slices.Sort(apiVersions)
 	return info.GetKubeVersion() + "|" + strings.Join(apiVersions, ",")
+}
+
+// ScopedRepoKey returns a repository cache key scoped by a non-reversible
+// PBKDF2-HMAC-SHA256 digest of the repository's authentication and transport
+// attributes. Plaintext credentials and embedded URL userinfo are never
+// included in the returned key. Projects sharing identical credentials (e.g. a
+// global repository secret) produce the same key, while distinct credentials or
+// unauthenticated access are isolated.
+func ScopedRepoKey(repo *appv1.Repository) string {
+	if repo == nil {
+		return ""
+	}
+	var b cryptoutil.CacheScopeFingerprintBuilder
+	b.WriteString("repo-scope")
+	b.WriteString(repo.Repo)
+	b.WriteString(repo.Username)
+	b.WriteString(repo.Password)
+	b.WriteString(repo.BearerToken)
+	b.WriteString(repo.SSHPrivateKey)
+	b.WriteString(repo.TLSClientCertData)
+	b.WriteString(repo.TLSClientCertKey)
+	b.WriteString(repo.GithubAppPrivateKey)
+	b.WriteInt64(repo.GithubAppId)
+	b.WriteInt64(repo.GithubAppInstallationId)
+	b.WriteString(repo.GitHubAppEnterpriseBaseURL)
+	b.WriteString(repo.GCPServiceAccountKey)
+	b.WriteBool(repo.UseAzureWorkloadIdentity)
+	b.WriteString(repo.AzureServicePrincipalClientId)
+	b.WriteString(repo.AzureServicePrincipalClientSecret)
+	b.WriteString(repo.AzureServicePrincipalTenantId)
+	b.WriteString(repo.AzureActiveDirectoryEndpoint)
+	b.WriteBool(repo.Insecure)
+	b.WriteBool(repo.InsecureIgnoreHostKey)
+	b.WriteBool(repo.InsecureOCIForceHttp)
+	b.WriteBool(repo.EnableLFS)
+	b.WriteString(repo.Type)
+	b.WriteBool(repo.ForceHttpBasicAuth)
+	b.WriteBool(repo.EnableOCI)
+	b.WriteString(repo.Proxy)
+	b.WriteString(repo.NoProxy)
+	return fmt.Sprintf("%s|%s", git.SafeCacheURLPrefix(repo.Repo), b.Sum())
 }
 
 func listApps(repoURL, revision string) string {
@@ -464,20 +507,23 @@ func (c *Cache) DeleteManifests(manifestKey manifestKey) error {
 		&cacheutil.CacheActionOpts{Delete: true})
 }
 
-func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) string {
+func appDetailsCacheKey(repoScope string, revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) string {
 	if trackingMethod == "" {
 		trackingMethod = appv1.TrackingMethodLabel
+	}
+	if repoScope != "" {
+		return fmt.Sprintf("appdetails|%s|%s|%d|%s", repoScope, revision, appSourceKey(appSrc, srcRefs, refSourceCommitSHAs), trackingMethod)
 	}
 	return fmt.Sprintf("appdetails|%s|%d|%s", revision, appSourceKey(appSrc, srcRefs, refSourceCommitSHAs), trackingMethod)
 }
 
-func (c *Cache) GetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
-	return c.cache.GetItem(appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs), res)
+func (c *Cache) GetAppDetails(repoScope string, revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
+	return c.cache.GetItem(appDetailsCacheKey(repoScope, revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs), res)
 }
 
-func (c *Cache) SetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
+func (c *Cache) SetAppDetails(repoScope string, revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
 	return c.cache.SetItem(
-		appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs),
+		appDetailsCacheKey(repoScope, revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs),
 		res,
 		&cacheutil.CacheActionOpts{
 			Expiration: c.repoCacheExpiration,

@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -9,6 +11,8 @@ import (
 	"fmt"
 	goio "io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"os"
 	"os/exec"
@@ -19,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,8 +509,10 @@ func TestGenerateManifest_RefOnlyShortCircuit(t *testing.T) {
 		ExternalGets: 2,
 	})
 	assert.True(t, lsremoteCalled, "ls-remote should be called when the source is ref only")
+	expectedRefKey, ok := git.GitRefsCacheKey(repoRemote, repo.GetGitCreds(&git.NoopCredsStore{}), repo.IsInsecure(), repo.Proxy, repo.NoProxy)
+	require.True(t, ok)
 	var revisions [][2]string
-	require.NoError(t, cacheMocks.cacheutilCache.GetItem("git-refs|"+repoRemote, &revisions))
+	require.NoError(t, cacheMocks.cacheutilCache.GetItem("git-refs|"+expectedRefKey, &revisions))
 	assert.ElementsMatch(t, [][2]string{{"refs/heads/main", revision}, {"HEAD", "ref: refs/heads/main"}}, revisions)
 }
 
@@ -562,7 +569,9 @@ func TestGenerateManifestsHelmWithRefs_CachedNoLsRemote(t *testing.T) {
 		ProjectSourceRepos: []string{"*"},
 		RefSources:         map[string]*v1alpha1.RefTarget{"$ref": {TargetRevision: "HEAD", Repo: *repo}},
 	}
-	err = cacheMocks.cacheutilCache.SetItem("git-refs|"+repoRemote, [][2]string{{"HEAD", revision}}, nil)
+	expectedRefKey, ok := git.GitRefsCacheKey(repoRemote, repo.GetGitCreds(&git.NoopCredsStore{}), repo.IsInsecure(), repo.Proxy, repo.NoProxy)
+	require.True(t, ok)
+	err = cacheMocks.cacheutilCache.SetItem("git-refs|"+expectedRefKey, [][2]string{{"HEAD", revision}}, nil)
 	require.NoError(t, err)
 	_, err = service.GenerateManifest(t.Context(), &q)
 	require.NoError(t, err)
@@ -6041,8 +6050,9 @@ func TestUpdateRevisionForPaths_UnfetchableSyncedRevision(t *testing.T) {
 			s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
 			s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
 
+			repo := &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: depth}
 			res, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
-				Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: depth},
+				Repo:              repo,
 				Revision:          revision,
 				SyncedRevision:    syncedRevision,
 				Paths:             []string{"."},
@@ -6053,7 +6063,7 @@ func TestUpdateRevisionForPaths_UnfetchableSyncedRevision(t *testing.T) {
 			assert.True(t, res.Changes)
 			assert.Equal(t, revision, res.Revision)
 
-			_, err = cacheMocks.cache.GetGitFilesChanges(repoURL, revision, syncedRevision)
+			_, err = cacheMocks.cache.GetGitFilesChanges(cache.ScopedRepoKey(repo), revision, syncedRevision)
 			require.ErrorIs(t, err, cache.ErrCacheMiss)
 		})
 	}
@@ -6377,19 +6387,19 @@ func TestGetRevisionChartDetails(t *testing.T) {
 	t.Run("Test GetRevisionChartDetails", func(t *testing.T) {
 		root := t.TempDir()
 		service := newService(t, root)
-		repoURL := "file://" + root
-		err := service.cache.SetRevisionChartDetails(repoURL, "my-chart", "1.1.0", &v1alpha1.ChartDetails{
+		repo := &v1alpha1.Repository{
+			Repo: "file://" + root,
+			Name: "test-repo-name",
+			Type: "helm",
+		}
+		err := service.cache.SetRevisionChartDetails(cache.ScopedRepoKey(repo), "my-chart", "1.1.0", &v1alpha1.ChartDetails{
 			Description: "test-description",
 			Home:        "test-home",
 			Maintainers: []string{"test-maintainer"},
 		})
 		require.NoError(t, err)
 		chartDetails, err := service.GetRevisionChartDetails(t.Context(), &apiclient.RepoServerRevisionChartDetailsRequest{
-			Repo: &v1alpha1.Repository{
-				Repo: "file://" + root,
-				Name: "test-repo-name",
-				Type: "helm",
-			},
+			Repo:     repo,
 			Name:     "my-chart",
 			Revision: "1.1.0",
 		})
@@ -6417,7 +6427,7 @@ func TestGetOCIMetadata(t *testing.T) {
 		}, t.TempDir())
 
 		cached := &v1alpha1.OCIMetadata{Version: "1.2.3", Authors: "cached@example.com"}
-		require.NoError(t, service.cache.SetOCIMetadata(repoURL, digest, cached))
+		require.NoError(t, service.cache.SetOCIMetadata(cache.ScopedRepoKey(req.Repo), digest, cached))
 
 		got, err := service.GetOCIMetadata(t.Context(), req)
 		require.NoError(t, err)
@@ -6441,7 +6451,7 @@ func TestGetOCIMetadata(t *testing.T) {
 		assert.Equal(t, "remote@example.com", got.Authors)
 		assert.Equal(t, "from remote", got.Description)
 
-		cached, err := service.cache.GetOCIMetadata(repoURL, digest)
+		cached, err := service.cache.GetOCIMetadata(cache.ScopedRepoKey(req.Repo), digest)
 		require.NoError(t, err)
 		assert.Equal(t, got, cached)
 
@@ -7130,4 +7140,801 @@ func TestHelmChartReferencingOCIValues_ResolvesRevisionOnce(t *testing.T) {
 	}
 	_, err = service.GenerateManifest(t.Context(), request)
 	require.NoError(t, err)
+}
+
+func newTestAuthenticatedGitServer(t *testing.T, bareRepoDir, expectedUser, expectedPass string) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var authedRequests atomic.Int32
+	var rejectedRequests atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != expectedUser || pass != expectedPass {
+			rejectedRequests.Add(1)
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-repo"`)
+			http.Error(w, "authentication required: Anonymous access denied", http.StatusUnauthorized)
+			return
+		}
+		authedRequests.Add(1)
+
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") && r.URL.Query().Get("service") == "git-upload-pack":
+			cmd := exec.CommandContext(r.Context(), "git", "upload-pack", "--stateless-rpc", "--advertise-refs", bareRepoDir)
+			cmd.Env = os.Environ()
+			if proto := r.Header.Get("Git-Protocol"); proto != "" {
+				cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
+			}
+			out, err := cmd.Output()
+			if err != nil {
+				http.Error(w, fmt.Sprintf("upload-pack advertise-refs failed: %v", err), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			w.WriteHeader(http.StatusOK)
+			_, _ = goio.WriteString(w, "001e# service=git-upload-pack\n0000")
+			_, _ = w.Write(out)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack"):
+			cmd := exec.CommandContext(r.Context(), "git", "upload-pack", "--stateless-rpc", bareRepoDir)
+			cmd.Env = os.Environ()
+			if proto := r.Header.Get("Git-Protocol"); proto != "" {
+				cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
+			}
+			cmd.Stdin = r.Body
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				http.Error(w, fmt.Sprintf("upload-pack failed: %v: %s", err, stderr.String()), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(out)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &authedRequests, &rejectedRequests
+}
+
+// verifyStubGitClient delegates every git operation to the real nativeGitClient
+// while stubbing deprecated GPG wrapper invocation (git-verify-wrapper.sh) so the
+// test runs hermetically without requiring hack/ on PATH.
+type verifyStubGitClient struct {
+	git.Client
+}
+
+func (c verifyStubGitClient) VerifyCommitSignature(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+
+// TestProjectAuthIsolation_CacheAndSharedClone verifies end-to-end that project-scoped
+// credentials are never leaked across projects through either the git-refs/metadata
+// Redis cache or the shared local clone directory (gitRepoPaths), covering both symbolic
+// refs (HEAD) and exact 40-character commit SHAs, while preserving cache and clone reuse
+// when multiple projects share the same valid credentials.
+func TestProjectAuthIsolation_CacheAndSharedClone(t *testing.T) {
+	ctx := t.Context()
+
+	workDir := t.TempDir()
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test Author",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test Author",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, string(out))
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit(workDir, "init", "--initial-branch=main")
+	manifestYAML := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: private-config
+data:
+  key: private-value
+`
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "cm.yaml"), []byte(manifestYAML), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(workDir, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "sub", "nested.yaml"), []byte(manifestYAML), 0o600))
+	runGit(workDir, "add", "cm.yaml", "sub/nested.yaml")
+	runGit(workDir, "commit", "-m", "add private manifest")
+	headSHA := runGit(workDir, "rev-parse", "HEAD")
+	require.True(t, git.IsCommitSHA(headSHA))
+
+	bareDir := filepath.Join(t.TempDir(), "private.git")
+	runGit(workDir, "clone", "--bare", workDir, bareDir)
+	runGit(bareDir, "config", "uploadpack.allowFilter", "true")
+	runGit(bareDir, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	const (
+		validUser = "project-a-user"
+		validPass = "project-a-secret"
+	)
+
+	for _, optimized := range []bool{false, true} {
+		name := "default_ls_remote"
+		if optimized {
+			name = "optimized_ls_remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, authedRequests, rejectedRequests := newTestAuthenticatedGitServer(t, bareDir, validUser, validPass)
+			repoURL := srv.URL + "/org/private.git"
+
+			rootDir, err := os.MkdirTemp("", "argocd-auth-isolation-")
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_ = filepath.Walk(rootDir, func(p string, info os.FileInfo, _ error) error {
+					if info != nil && info.IsDir() {
+						_ = os.Chmod(p, 0o700)
+					}
+					return nil
+				})
+				_ = os.RemoveAll(rootDir)
+			})
+
+			repoCache := cache.NewCache(
+				cacheutil.NewCache(cacheutil.NewInMemoryCache(5*time.Minute)),
+				5*time.Minute,
+				5*time.Minute,
+				5*time.Second,
+			)
+			service := NewService(
+				metrics.NewMetricsServer(),
+				repoCache,
+				RepoServerInitConstants{
+					ParallelismLimit:            2,
+					GitLsRemoteOptimizedEnabled: optimized,
+				},
+				git.NoopCredsStore{},
+				rootDir,
+			)
+			// Avoid chmod 0o000 interference on platforms where cleanup or inspection reads the shared clone.
+			service.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+			origNewGitClient := service.newGitClient
+			service.newGitClient = func(rawRepoURL string, root string, creds git.Creds, insecure bool, enableLfs bool, proxy string, noProxy string, opts ...git.ClientOpts) (git.Client, error) {
+				c, err := origNewGitClient(rawRepoURL, root, creds, insecure, enableLfs, proxy, noProxy, opts...)
+				if err != nil {
+					return nil, err
+				}
+				return verifyStubGitClient{Client: c}, nil
+			}
+
+			repoProjectA := &v1alpha1.Repository{
+				Repo:               repoURL,
+				Project:            "project-a",
+				Username:           validUser,
+				Password:           validPass,
+				ForceHttpBasicAuth: true,
+			}
+			repoProjectABAnon := &v1alpha1.Repository{
+				Repo: repoURL,
+			}
+			repoProjectCWrongCreds := &v1alpha1.Repository{
+				Repo:               repoURL,
+				Project:            "project-c",
+				Username:           validUser,
+				Password:           "wrong-secret",
+				ForceHttpBasicAuth: true,
+			}
+			repoSharedGlobal := &v1alpha1.Repository{
+				Repo:               repoURL,
+				Username:           validUser,
+				Password:           validPass,
+				ForceHttpBasicAuth: true,
+			}
+
+			appSourceHEAD := &v1alpha1.ApplicationSource{
+				RepoURL:        repoURL,
+				Path:           ".",
+				TargetRevision: "HEAD",
+			}
+			appSourceExactSHA := &v1alpha1.ApplicationSource{
+				RepoURL:        repoURL,
+				Path:           ".",
+				TargetRevision: headSHA,
+			}
+
+			// 1. Project A (valid creds) resolves revision, generates manifests (populating
+			// git-refs cache AND cloning into the shared gitRepoPaths directory), and reads metadata.
+			resolveResp, err := service.ResolveRevision(ctx, &apiclient.ResolveRevisionRequest{
+				Repo:              repoProjectA,
+				App:               &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: appSourceHEAD}},
+				AmbiguousRevision: "HEAD",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, resolveResp.Revision)
+
+			manifestRespA, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoProjectA,
+				Revision:           "HEAD",
+				ApplicationSource:  appSourceHEAD,
+				AppName:            "app-in-project-a",
+				ProjectName:        "project-a",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, manifestRespA.Revision)
+			require.Len(t, manifestRespA.Manifests, 1)
+			assert.Contains(t, manifestRespA.Manifests[0], "private-config")
+
+			metaA, err := service.GetRevisionMetadata(ctx, &apiclient.RepoServerRevisionMetadataRequest{
+				Repo:     repoProjectA,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "add private manifest", metaA.Message)
+
+			appsA, err := service.ListApps(ctx, &apiclient.ListAppsRequest{
+				Repo:     repoProjectA,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.NotNil(t, appsA)
+
+			filesA, err := service.GetGitFiles(ctx, &apiclient.GitFilesRequest{
+				Repo:     repoProjectA,
+				Revision: headSHA,
+				Path:     "*.yaml",
+			})
+			require.NoError(t, err)
+			assert.Contains(t, filesA.GetMap(), "cm.yaml")
+
+			dirsA, err := service.GetGitDirectories(ctx, &apiclient.GitDirectoriesRequest{
+				Repo:     repoProjectA,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, dirsA.GetPaths(), "sub")
+
+			// Confirm the shared local clone directory exists on disk with headSHA present.
+			sharedClonePath := service.gitRepoPaths.GetPathIfExists(git.NormalizeGitURL(repoURL))
+			require.NotEmpty(t, sharedClonePath, "expected shared local clone directory to exist")
+			assert.Equal(t, "commit", runGit(sharedClonePath, "cat-file", "-t", headSHA))
+
+			// 2. Project AB (no credentials) must be denied for BOTH HEAD and exact 40-char commit SHA,
+			// across ResolveRevision, GenerateManifest, and GetRevisionMetadata.
+			rejectedBefore := rejectedRequests.Load()
+			_, err = service.ResolveRevision(ctx, &apiclient.ResolveRevisionRequest{
+				Repo:              repoProjectABAnon,
+				App:               &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: appSourceHEAD}},
+				AmbiguousRevision: "HEAD",
+			})
+			require.Error(t, err, "Project AB without creds must not resolve HEAD from Project A's cache")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.ResolveRevision(ctx, &apiclient.ResolveRevisionRequest{
+				Repo:              repoProjectABAnon,
+				App:               &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: appSourceExactSHA}},
+				AmbiguousRevision: headSHA,
+			})
+			require.Error(t, err, "Project AB without creds must not resolve exact 40-char SHA without remote auth")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoProjectABAnon,
+				Revision:           "HEAD",
+				ApplicationSource:  appSourceHEAD,
+				AppName:            "app-in-project-ab-head",
+				ProjectName:        "project-ab",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.Error(t, err, "Project AB without creds must not render manifests for HEAD using Project A's cache or clone")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoProjectABAnon,
+				Revision:           headSHA,
+				ApplicationSource:  appSourceExactSHA,
+				AppName:            "app-in-project-ab-sha",
+				ProjectName:        "project-ab",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.Error(t, err, "Project AB without creds must not render manifests for exact 40-char SHA from shared local clone")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.GetRevisionMetadata(ctx, &apiclient.RepoServerRevisionMetadataRequest{
+				Repo:     repoProjectABAnon,
+				Revision: headSHA,
+			})
+			require.Error(t, err, "Project AB without creds must not read Project A's cached revision metadata")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.ListApps(ctx, &apiclient.ListAppsRequest{
+				Repo:     repoProjectABAnon,
+				Revision: headSHA,
+			})
+			require.Error(t, err, "Project AB without creds must not read Project A's cached ListApps")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.GetGitFiles(ctx, &apiclient.GitFilesRequest{
+				Repo:     repoProjectABAnon,
+				Revision: headSHA,
+				Path:     "*.yaml",
+			})
+			require.Error(t, err, "Project AB without creds must not read Project A's cached GetGitFiles")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			rejectedBefore = rejectedRequests.Load()
+			_, err = service.GetGitDirectories(ctx, &apiclient.GitDirectoriesRequest{
+				Repo:     repoProjectABAnon,
+				Revision: headSHA,
+			})
+			require.Error(t, err, "Project AB without creds must not read Project A's cached GetGitDirectories")
+			assert.Greater(t, rejectedRequests.Load(), rejectedBefore)
+
+			// 3. Project C (wrong credentials) must also be denied for both HEAD and exact 40-char SHA.
+			_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoProjectCWrongCreds,
+				Revision:           "HEAD",
+				ApplicationSource:  appSourceHEAD,
+				AppName:            "app-in-project-c-head",
+				ProjectName:        "project-c",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.Error(t, err)
+
+			_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoProjectCWrongCreds,
+				Revision:           headSHA,
+				ApplicationSource:  appSourceExactSHA,
+				AppName:            "app-in-project-c-sha",
+				ProjectName:        "project-c",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.Error(t, err)
+
+			// 4. Another project sharing the exact same valid credentials (e.g. a global repo secret)
+			// must still reuse both the git-refs/metadata cache and the shared local clone directory
+			// with zero additional remote HTTP requests.
+			authedBeforeShared := authedRequests.Load()
+
+			resolveShared, err := service.ResolveRevision(ctx, &apiclient.ResolveRevisionRequest{
+				Repo:              repoSharedGlobal,
+				App:               &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: appSourceHEAD}},
+				AmbiguousRevision: "HEAD",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, resolveShared.Revision)
+
+			manifestSharedHEAD, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoSharedGlobal,
+				Revision:           "HEAD",
+				ApplicationSource:  appSourceHEAD,
+				AppName:            "app-in-project-b-head",
+				ProjectName:        "project-b",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, manifestSharedHEAD.Revision)
+			require.Len(t, manifestSharedHEAD.Manifests, 1)
+			assert.Contains(t, manifestSharedHEAD.Manifests[0], "private-config")
+
+			manifestSharedSHA, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+				Repo:               repoSharedGlobal,
+				Revision:           headSHA,
+				ApplicationSource:  appSourceExactSHA,
+				AppName:            "app-in-project-b-sha",
+				ProjectName:        "project-b",
+				ProjectSourceRepos: []string{"*"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, headSHA, manifestSharedSHA.Revision)
+			require.Len(t, manifestSharedSHA.Manifests, 1)
+			assert.Contains(t, manifestSharedSHA.Manifests[0], "private-config")
+
+			metaShared, err := service.GetRevisionMetadata(ctx, &apiclient.RepoServerRevisionMetadataRequest{
+				Repo:     repoSharedGlobal,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "add private manifest", metaShared.Message)
+
+			filesShared, err := service.GetGitFiles(ctx, &apiclient.GitFilesRequest{
+				Repo:     repoSharedGlobal,
+				Revision: headSHA,
+				Path:     "*.yaml",
+			})
+			require.NoError(t, err)
+			assert.Contains(t, filesShared.GetMap(), "cm.yaml")
+
+			dirsShared, err := service.GetGitDirectories(ctx, &apiclient.GitDirectoriesRequest{
+				Repo:     repoSharedGlobal,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, dirsShared.GetPaths(), "sub")
+
+			assert.Equal(t, authedBeforeShared, authedRequests.Load(), "projects sharing identical credentials must reuse warm cache and shared local clone with zero extra remote requests")
+
+			// ListApps intentionally resolves without revision cache before reading the scoped apps cache.
+			appsShared, err := service.ListApps(ctx, &apiclient.ListAppsRequest{
+				Repo:     repoSharedGlobal,
+				Revision: headSHA,
+			})
+			require.NoError(t, err)
+			assert.NotNil(t, appsShared)
+		})
+	}
+}
+
+func buildTestHelmChartArchive(t *testing.T, chartName, chartVersion, description string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+
+	writeFile := func(name, content string) {
+		t.Helper()
+		require.NoError(t, tw.WriteHeader(&tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(content)),
+		}))
+		_, err := tw.Write([]byte(content))
+		require.NoError(t, err)
+	}
+
+	writeFile(chartName+"/Chart.yaml", fmt.Sprintf(`apiVersion: v2
+name: %s
+version: %s
+description: %s
+`, chartName, chartVersion, description))
+	writeFile(chartName+"/values.yaml", "secretKey: from-private-chart\n")
+	writeFile(chartName+"/templates/configmap.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: private-helm-cm
+data:
+  key: {{ .Values.secretKey }}
+`)
+
+	require.NoError(t, tw.Close())
+	require.NoError(t, gzw.Close())
+	return buf.Bytes()
+}
+
+// TestCrossProjectHelmAuthIsolation verifies that Helm index cache, shared
+// on-disk chart archives (s.chartPaths), chartdetails cache, and appdetails
+// cache are strictly isolated by credentials, including when requesting an
+// exact chart version that skips remote index lookup in newHelmClientResolveRevision.
+func TestCrossProjectHelmAuthIsolation(t *testing.T) {
+	const (
+		chartName    = "private-chart"
+		chartVersion = "1.0.0"
+		validUser    = "helm-project-a"
+		validPass    = "helm-top-secret"
+	)
+
+	var (
+		authedIndexReqs atomic.Int32
+		authedChartReqs atomic.Int32
+		rejectedReqs    atomic.Int32
+		chartArchive    = buildTestHelmChartArchive(t, chartName, chartVersion, "private chart description")
+		server          *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != validUser || pass != validPass {
+			rejectedReqs.Add(1)
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-helm"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/index.yaml":
+			authedIndexReqs.Add(1)
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			authedChartReqs.Add(1)
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(chartArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	inMemCache := cache.NewCache(
+		cacheutil.NewCache(cacheutil.NewInMemoryCache(time.Hour)),
+		time.Hour,
+		time.Hour,
+		time.Minute,
+	)
+	service := NewService(
+		metrics.NewMetricsServer(),
+		inMemCache,
+		RepoServerInitConstants{
+			HelmRegistryMaxIndexSize:     1024 * 1024,
+			HelmManifestMaxExtractedSize: 10 * 1024 * 1024,
+		},
+		git.NoopCredsStore{},
+		t.TempDir(),
+	)
+
+	repoA := &v1alpha1.Repository{
+		Repo:     server.URL,
+		Type:     "helm",
+		Project:  "project-a",
+		Username: validUser,
+		Password: validPass,
+	}
+	repoShared := &v1alpha1.Repository{
+		Repo:     server.URL,
+		Type:     "helm",
+		Project:  "project-b",
+		Username: validUser,
+		Password: validPass,
+	}
+	repoAnon := &v1alpha1.Repository{
+		Repo:    server.URL,
+		Type:    "helm",
+		Project: "project-ab",
+	}
+	repoWrong := &v1alpha1.Repository{
+		Repo:     server.URL,
+		Type:     "helm",
+		Project:  "project-c",
+		Username: "other",
+		Password: "wrong",
+	}
+
+	exactSrc := &v1alpha1.ApplicationSource{
+		RepoURL:        server.URL,
+		Chart:          chartName,
+		TargetRevision: chartVersion,
+	}
+	semverSrc := &v1alpha1.ApplicationSource{
+		RepoURL:        server.URL,
+		Chart:          chartName,
+		TargetRevision: "1.x",
+	}
+
+	ctx := t.Context()
+
+	// 1. Project A warms chartdetails, appdetails, helm-index, and shared s.chartPaths tarball.
+	chartDetailsA, err := service.GetRevisionChartDetails(ctx, &apiclient.RepoServerRevisionChartDetailsRequest{
+		Repo:     repoA,
+		Name:     chartName,
+		Revision: chartVersion,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "private chart description", chartDetailsA.Description)
+
+	appDetailsA, err := service.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
+		Repo:   repoA,
+		Source: exactSrc,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Helm", appDetailsA.Type)
+
+	mfstExactA, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+		Repo:               repoA,
+		Revision:           chartVersion,
+		ApplicationSource:  exactSrc,
+		AppName:            "helm-app-a-exact",
+		ProjectName:        "project-a",
+		ProjectSourceRepos: []string{"*"},
+	})
+	require.NoError(t, err)
+	require.Len(t, mfstExactA.Manifests, 1)
+	assert.Contains(t, mfstExactA.Manifests[0], "private-helm-cm")
+
+	mfstSemverA, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+		Repo:               repoA,
+		Revision:           "1.x",
+		ApplicationSource:  semverSrc,
+		AppName:            "helm-app-a-semver",
+		ProjectName:        "project-a",
+		ProjectSourceRepos: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, chartVersion, mfstSemverA.Revision)
+
+	// 2. Unauthorized projects MUST be denied across all RPCs for both exact version and SemVer.
+	for _, tc := range []struct {
+		name string
+		repo *v1alpha1.Repository
+	}{
+		{"anonymous", repoAnon},
+		{"wrong-creds", repoWrong},
+	} {
+		beforeRejected := rejectedReqs.Load()
+		_, err = service.GetRevisionChartDetails(ctx, &apiclient.RepoServerRevisionChartDetailsRequest{
+			Repo:     tc.repo,
+			Name:     chartName,
+			Revision: chartVersion,
+		})
+		require.Error(t, err, "%s must not read cached chart details or disk tarball for exact version", tc.name)
+		assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+
+		beforeRejected = rejectedReqs.Load()
+		_, err = service.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
+			Repo:   tc.repo,
+			Source: exactSrc,
+		})
+		require.Error(t, err, "%s must not read cached appdetails or disk tarball for exact version", tc.name)
+		assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+
+		beforeRejected = rejectedReqs.Load()
+		_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+			Repo:               tc.repo,
+			Revision:           chartVersion,
+			ApplicationSource:  exactSrc,
+			AppName:            "helm-app-" + tc.name + "-exact",
+			ProjectName:        tc.repo.Project,
+			ProjectSourceRepos: []string{"*"},
+		})
+		require.Error(t, err, "%s must not render manifest from disk tarball for exact version", tc.name)
+		assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+
+		beforeRejected = rejectedReqs.Load()
+		_, err = service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+			Repo:               tc.repo,
+			Revision:           "1.x",
+			ApplicationSource:  semverSrc,
+			AppName:            "helm-app-" + tc.name + "-semver",
+			ProjectName:        tc.repo.Project,
+			ProjectSourceRepos: []string{"*"},
+		})
+		require.Error(t, err, "%s must not resolve SemVer from cached helm-index", tc.name)
+		assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+	}
+
+	// 3. Project B sharing identical valid credentials reuses helm-index, chartdetails,
+	// appdetails, and on-disk chart archive with zero extra remote requests.
+	indexBeforeShared := authedIndexReqs.Load()
+	chartBeforeShared := authedChartReqs.Load()
+
+	chartDetailsShared, err := service.GetRevisionChartDetails(ctx, &apiclient.RepoServerRevisionChartDetailsRequest{
+		Repo:     repoShared,
+		Name:     chartName,
+		Revision: chartVersion,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "private chart description", chartDetailsShared.Description)
+
+	appDetailsShared, err := service.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
+		Repo:   repoShared,
+		Source: exactSrc,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Helm", appDetailsShared.Type)
+
+	mfstShared, err := service.GenerateManifest(ctx, &apiclient.ManifestRequest{
+		Repo:               repoShared,
+		Revision:           "1.x",
+		ApplicationSource:  semverSrc,
+		AppName:            "helm-app-b-semver",
+		ProjectName:        "project-b",
+		ProjectSourceRepos: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, chartVersion, mfstShared.Revision)
+
+	assert.Equal(t, indexBeforeShared, authedIndexReqs.Load(), "identical creds must reuse helm-index cache")
+	assert.Equal(t, chartBeforeShared, authedChartReqs.Load(), "identical creds must reuse on-disk chart archive")
+}
+
+// TestCrossProjectOCITagsAuthIsolation verifies that ListOCITags isolates
+// cached oci-tags entries across different credentials while sharing cache hits
+// for identical credentials.
+func TestCrossProjectOCITagsAuthIsolation(t *testing.T) {
+	const (
+		validUser = "oci-project-a"
+		validPass = "oci-top-secret"
+	)
+
+	var (
+		authedReqs   atomic.Int32
+		rejectedReqs atomic.Int32
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != validUser || pass != validPass {
+			rejectedReqs.Add(1)
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-oci"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v2/org/private-app/tags/list" {
+			authedReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/private-app","tags":["1.0.0","1.1.0"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	repoURL := "oci://" + strings.TrimPrefix(server.URL, "http://") + "/org/private-app"
+	inMemCache := cache.NewCache(
+		cacheutil.NewCache(cacheutil.NewInMemoryCache(time.Hour)),
+		time.Hour,
+		time.Hour,
+		time.Minute,
+	)
+	service := NewService(
+		metrics.NewMetricsServer(),
+		inMemCache,
+		RepoServerInitConstants{},
+		git.NoopCredsStore{},
+		t.TempDir(),
+	)
+
+	repoA := &v1alpha1.Repository{
+		Repo:                 repoURL,
+		EnableOCI:            true,
+		InsecureOCIForceHttp: true,
+		Project:              "project-a",
+		Username:             validUser,
+		Password:             validPass,
+	}
+	repoShared := &v1alpha1.Repository{
+		Repo:                 repoURL,
+		EnableOCI:            true,
+		InsecureOCIForceHttp: true,
+		Project:              "project-b",
+		Username:             validUser,
+		Password:             validPass,
+	}
+	repoAnon := &v1alpha1.Repository{
+		Repo:                 repoURL,
+		EnableOCI:            true,
+		InsecureOCIForceHttp: true,
+		Project:              "project-ab",
+	}
+	repoWrong := &v1alpha1.Repository{
+		Repo:                 repoURL,
+		EnableOCI:            true,
+		InsecureOCIForceHttp: true,
+		Project:              "project-c",
+		Username:             "other",
+		Password:             "wrong",
+	}
+
+	ctx := t.Context()
+
+	tagsA, err := service.ListOCITags(ctx, &apiclient.ListRefsRequest{Repo: repoA})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.0.0", "1.1.0"}, tagsA.Tags)
+
+	beforeRejected := rejectedReqs.Load()
+	_, err = service.ListOCITags(ctx, &apiclient.ListRefsRequest{Repo: repoAnon})
+	require.Error(t, err, "unauthenticated project must not read cached OCI tags")
+	assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+
+	beforeRejected = rejectedReqs.Load()
+	_, err = service.ListOCITags(ctx, &apiclient.ListRefsRequest{Repo: repoWrong})
+	require.Error(t, err, "project with wrong creds must not read cached OCI tags")
+	assert.Greater(t, rejectedReqs.Load(), beforeRejected)
+
+	authedBeforeShared := authedReqs.Load()
+	tagsShared, err := service.ListOCITags(ctx, &apiclient.ListRefsRequest{Repo: repoShared})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.0.0", "1.1.0"}, tagsShared.Tags)
+	assert.Equal(t, authedBeforeShared, authedReqs.Load(), "identical credentials must reuse cached OCI tags")
 }

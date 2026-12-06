@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/argoproj/argo-cd/v3/util/cache"
+	cryptoutil "github.com/argoproj/argo-cd/v3/util/crypto"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/io/files"
 	"github.com/argoproj/argo-cd/v3/util/proxy"
@@ -183,7 +185,7 @@ func NewClientWithLock(repoURL string, creds Creds, repoLock sync.KeyLock, proxy
 		TagListPageSize: 1,
 	}
 
-	return newClientWithLock(ociRepo, repoLock, repo, func(ctx context.Context, last string) ([]string, error) {
+	c := newClientWithLock(ociRepo, repoLock, repo, func(ctx context.Context, last string) ([]string, error) {
 		var t []string
 
 		err := repo.Tags(ctx, last, func(tags []string) error {
@@ -192,13 +194,15 @@ func NewClientWithLock(repoURL string, creds Creds, repoLock sync.KeyLock, proxy
 		})
 
 		return t, err
-	}, reg.Ping, pingRepo.Tags, layerMediaTypes, opts...), nil
+	}, reg.Ping, pingRepo.Tags, layerMediaTypes, opts...)
+	c.authScope = AuthCacheScope(ociRepo, creds, proxyURL, noProxy)
+	return c, nil
 }
 
 // errStopTags ends a tag listing after its first page.
 var errStopTags = errors.New("stop listing tags")
 
-func newClientWithLock(repoURL string, repoLock sync.KeyLock, repo oras.ReadOnlyTarget, tagsFunc func(context.Context, string) ([]string, error), registryPingFunc func(ctx context.Context) error, tagPagesFunc func(ctx context.Context, last string, fn func([]string) error) error, layerMediaTypes []string, opts ...ClientOpts) Client {
+func newClientWithLock(repoURL string, repoLock sync.KeyLock, repo oras.ReadOnlyTarget, tagsFunc func(context.Context, string) ([]string, error), registryPingFunc func(ctx context.Context) error, tagPagesFunc func(ctx context.Context, last string, fn func([]string) error) error, layerMediaTypes []string, opts ...ClientOpts) *nativeOCIClient {
 	c := &nativeOCIClient{
 		repoURL:           repoURL,
 		repoLock:          repoLock,
@@ -232,6 +236,7 @@ type nativeOCIClient struct {
 	EventHandlers
 
 	repoURL                         string
+	authScope                       string
 	repo                            oras.ReadOnlyTarget
 	tagsFunc                        func(context.Context, string) ([]string, error)
 	repoLock                        sync.KeyLock
@@ -374,7 +379,11 @@ func (c *nativeOCIClient) extract(ctx context.Context, digest string) (string, u
 }
 
 func (c *nativeOCIClient) getCachedPath(version string) (string, error) {
-	keyData, err := json.Marshal(map[string]string{"url": c.repoURL, "version": version})
+	keyDataMap := map[string]string{"url": c.repoURL, "version": version}
+	if c.authScope != "" {
+		keyDataMap["scope"] = c.authScope
+	}
+	keyData, err := json.Marshal(keyDataMap)
 	if err != nil {
 		return "", err
 	}
@@ -459,14 +468,23 @@ func (c *nativeOCIClient) GetTags(ctx context.Context, noCache bool) ([]string, 
 	return tags, err
 }
 
+func (c *nativeOCIClient) tagsCacheKey() string {
+	prefix := safeCacheURLPrefix(c.repoURL)
+	if c.authScope != "" {
+		return fmt.Sprintf("%s|%s", prefix, c.authScope)
+	}
+	return prefix
+}
+
 func (c *nativeOCIClient) getTags(ctx context.Context, noCache bool) ([]string, error) {
-	indexLock.Lock(c.repoURL)
-	defer indexLock.Unlock(c.repoURL)
+	cacheKey := c.tagsCacheKey()
+	indexLock.Lock(cacheKey)
+	defer indexLock.Unlock(cacheKey)
 
 	var data []byte
 	if !noCache && c.tagsCache != nil {
-		if err := c.tagsCache.GetOCITags(c.repoURL, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
-			log.Warnf("Failed to load index cache for repo: %s: %s", c.repoURL, err)
+		if err := c.tagsCache.GetOCITags(cacheKey, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
+			log.Warnf("Failed to load index cache for repo: %s: %s", safeCacheURLPrefix(c.repoURL), err)
 		}
 	}
 
@@ -485,7 +503,7 @@ func (c *nativeOCIClient) getTags(ctx context.Context, noCache bool) ([]string, 
 		}
 
 		log.WithFields(
-			log.Fields{"seconds": time.Since(start).Seconds(), "repo": c.repoURL},
+			log.Fields{"seconds": time.Since(start).Seconds(), "repo": safeCacheURLPrefix(c.repoURL)},
 		).Info("took to get tags")
 
 		if c.tagsCache != nil {
@@ -493,8 +511,8 @@ func (c *nativeOCIClient) getTags(ctx context.Context, noCache bool) ([]string, 
 			if err != nil {
 				return nil, fmt.Errorf("failed to encode tags: %w", err)
 			}
-			if err := c.tagsCache.SetOCITags(c.repoURL, cacheData); err != nil {
-				log.Warnf("Failed to store tags list cache for repo: %s: %s", c.repoURL, err)
+			if err := c.tagsCache.SetOCITags(cacheKey, cacheData); err != nil {
+				log.Warnf("Failed to store tags list cache for repo: %s: %s", safeCacheURLPrefix(c.repoURL), err)
 			}
 		}
 	} else if err := json.Unmarshal(data, &tags); err != nil {
@@ -766,4 +784,51 @@ func WithEventHandlers(handlers EventHandlers) ClientOpts {
 	return func(c *nativeOCIClient) {
 		c.EventHandlers = handlers
 	}
+}
+
+func safeCacheURLPrefix(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Opaque == "" {
+			u.User = nil
+			return u.String()
+		}
+		return "redacted-url"
+	}
+	if !strings.Contains(rawURL, "@") {
+		if u, err := url.Parse("dummy://" + rawURL); err == nil && u.Opaque == "" {
+			u.User = nil
+			return strings.TrimPrefix(u.String(), "dummy://")
+		}
+	}
+	return "redacted-url"
+}
+
+// AuthCacheScope returns a non-reversible PBKDF2-HMAC-SHA256 hex digest scoping
+// cached OCI metadata and archives to the effective authentication and
+// transport configuration.
+func AuthCacheScope(repoURL string, creds Creds, proxyURL string, noProxy string) string {
+	ociRepo := strings.TrimPrefix(repoURL, URLPrefix)
+	var b cryptoutil.CacheScopeFingerprintBuilder
+	b.WriteString("oci-scope")
+	b.WriteString(ociRepo)
+	b.WriteString(creds.Username)
+	b.WriteString(creds.Password)
+	b.WriteString(creds.CAPath)
+	b.WriteBytes(creds.CertData)
+	b.WriteBytes(creds.KeyData)
+	b.WriteBool(creds.InsecureSkipVerify)
+	b.WriteBool(creds.InsecureHTTPOnly)
+	b.WriteString(proxyURL)
+	b.WriteString(noProxy)
+	return b.Sum()
+}
+
+// TagsCacheKey returns the credential-scoped cache key for OCI tag listings.
+// Plaintext credentials and embedded URL userinfo are never included.
+func TagsCacheKey(repoURL string, creds Creds, proxyURL string, noProxy string) string {
+	ociRepo := strings.TrimPrefix(repoURL, URLPrefix)
+	return fmt.Sprintf("%s|%s", safeCacheURLPrefix(ociRepo), AuthCacheScope(ociRepo, creds, proxyURL, noProxy))
 }

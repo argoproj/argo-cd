@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	argoutils "github.com/argoproj/argo-cd/v3/util"
+	cryptoutil "github.com/argoproj/argo-cd/v3/util/crypto"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/proxy"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity"
@@ -296,4 +298,127 @@ func (creds AzureWorkloadIdentityCreds) challengeAzureContainerRegistry(ctx cont
 	}
 
 	return tokenParams, nil
+}
+
+// cacheKeyProvider is an optional interface that custom Helm Creds
+// implementations can implement to provide a deterministic, non-empty identity
+// component for cache scoping. Custom Creds that do not implement this
+// interface are treated as uncacheable so credentials are never shared across
+// project boundaries.
+type cacheKeyProvider interface {
+	CacheKey() string
+}
+
+func writeHelmCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c HelmCreds) {
+	b.WriteString("helm")
+	b.WriteString(c.Username)
+	b.WriteString(c.Password)
+	b.WriteString(c.CAPath)
+	b.WriteBytes(c.CertData)
+	b.WriteBytes(c.KeyData)
+	b.WriteBool(c.InsecureSkipVerify)
+}
+
+func writeAzureWorkloadIdentityCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c AzureWorkloadIdentityCreds) {
+	b.WriteString("azure-workload-identity")
+	b.WriteString(c.repoURL)
+	b.WriteString(c.CAPath)
+	b.WriteBytes(c.CertData)
+	b.WriteBytes(c.KeyData)
+	b.WriteBool(c.InsecureSkipVerify)
+}
+
+func writeCredsFingerprint(b *cryptoutil.CacheScopeFingerprintBuilder, creds Creds) bool {
+	switch c := creds.(type) {
+	case nil:
+		b.WriteString("nop")
+	case HelmCreds:
+		writeHelmCreds(b, c)
+	case *HelmCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeHelmCreds(b, *c)
+		}
+	case AzureWorkloadIdentityCreds:
+		writeAzureWorkloadIdentityCreds(b, c)
+	case *AzureWorkloadIdentityCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeAzureWorkloadIdentityCreds(b, *c)
+		}
+	case cacheKeyProvider:
+		if v := reflect.ValueOf(c); v.Kind() == reflect.Pointer && v.IsNil() {
+			return false
+		}
+		key := c.CacheKey()
+		if key == "" {
+			return false
+		}
+		b.WriteString("custom")
+		b.WriteString(key)
+	default:
+		return false
+	}
+	return true
+}
+
+func safeCacheURLPrefix(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Opaque == "" {
+			u.User = nil
+			return u.String()
+		}
+		return "redacted-url"
+	}
+	if !strings.Contains(rawURL, "@") {
+		if u, err := url.Parse("dummy://" + rawURL); err == nil && u.Opaque == "" {
+			u.User = nil
+			return strings.TrimPrefix(u.String(), "dummy://")
+		}
+	}
+	return "redacted-url"
+}
+
+// AuthCacheScope returns a non-reversible PBKDF2-HMAC-SHA256 hex digest scoping
+// cached Helm index, tags, and chart archives to the effective authentication
+// and transport configuration. Returns ("", false) when creds cannot be safely
+// fingerprinted.
+func AuthCacheScope(repoURL string, creds Creds, enableOCI bool, plainHTTP bool, proxy string, noProxy string) (string, bool) {
+	var b cryptoutil.CacheScopeFingerprintBuilder
+	b.WriteString("helm-scope")
+	if !writeCredsFingerprint(&b, creds) {
+		return "", false
+	}
+	b.WriteString(repoURL)
+	b.WriteBool(enableOCI)
+	b.WriteBool(plainHTTP)
+	b.WriteString(proxy)
+	b.WriteString(noProxy)
+	return b.Sum(), true
+}
+
+// IndexCacheKey returns the credential-scoped cache key for Helm index.yaml
+// entries. Plaintext credentials and embedded URL userinfo are never included.
+func IndexCacheKey(repoURL string, creds Creds, enableOCI bool, plainHTTP bool, proxy string, noProxy string) (string, bool) {
+	scope, ok := AuthCacheScope(repoURL, creds, enableOCI, plainHTTP, proxy, noProxy)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s|%s", safeCacheURLPrefix(repoURL), scope), true
+}
+
+// TagsCacheKey returns the credential-scoped cache key for Helm OCI tag
+// listings. Plaintext credentials and embedded URL userinfo are never included.
+func TagsCacheKey(repoURL string, chart string, creds Creds, enableOCI bool, plainHTTP bool, proxy string, noProxy string) (string, bool) {
+	tagsURL := strings.Replace(fmt.Sprintf("%s/%s", repoURL, chart), "https://", "", 1)
+	scope, ok := AuthCacheScope(tagsURL, creds, enableOCI, plainHTTP, proxy, noProxy)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s|%s", safeCacheURLPrefix(tagsURL), scope), true
 }

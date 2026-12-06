@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -572,11 +573,14 @@ func TestNewGoogleCloudCreds_invalidJSON(t *testing.T) {
 func TestGoogleCloudCreds_Environ_cleanup(t *testing.T) {
 	store := &memoryCredsStore{creds: make(map[string]cred)}
 	staticToken := &oauth2.Token{AccessToken: "token"}
-	googleCloudCreds := GoogleCloudCreds{&google.Credentials{
-		ProjectID:   "my-google-project",
-		TokenSource: oauth2.StaticTokenSource(staticToken),
-		JSON:        []byte(gcpServiceAccountKeyJSON),
-	}, store}
+	googleCloudCreds := GoogleCloudCreds{
+		creds: &google.Credentials{
+			ProjectID:   "my-google-project",
+			TokenSource: oauth2.StaticTokenSource(staticToken),
+			JSON:        []byte(gcpServiceAccountKeyJSON),
+		},
+		store: store,
+	}
 
 	closer, _, err := googleCloudCreds.Environ()
 	require.NoError(t, err)
@@ -1652,4 +1656,175 @@ func Test_SSHCreds_Environ_ClosesProxyScriptOnWriteError(t *testing.T) {
 	_, _, err := NewSSHCreds("sshPrivateKey", "", false, "socks5://127.0.0.1:1080").Environ()
 	require.ErrorContains(t, err, "failed to write proxy command script")
 	require.ErrorIs(t, f.Close(), os.ErrClosed)
+}
+
+type testCustomCacheKeyCreds struct {
+	key string
+}
+
+func (c testCustomCacheKeyCreds) Environ() (io.Closer, []string, error) {
+	return NopCloser{}, nil, nil
+}
+
+func (c testCustomCacheKeyCreds) GetUserInfo(_ context.Context) (string, string, error) {
+	return "", "", nil
+}
+
+func (c testCustomCacheKeyCreds) CacheKey() string {
+	return c.key
+}
+
+type testUnknownCreds struct{}
+
+func (c testUnknownCreds) Environ() (io.Closer, []string, error) {
+	return NopCloser{}, nil, nil
+}
+
+func (c testUnknownCreds) GetUserInfo(_ context.Context) (string, string, error) {
+	return "", "", nil
+}
+
+func TestAuthCacheScopeAndKeys(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://git.example.com/org/private-repo.git"
+	store := NoopCredsStore{}
+
+	nopScope, ok := AuthCacheScope(repoURL, NopCreds{}, false, "", "")
+	require.True(t, ok)
+	nilScope, ok := AuthCacheScope(repoURL, nil, false, "", "")
+	require.True(t, ok)
+	assert.Equal(t, nopScope, nilScope, "nil creds and NopCreds must share the anonymous scope")
+
+	httpsA := NewHTTPSCreds("user-a", "super-secret-pass-a", "", "cert-data-a", "cert-key-a", false, store, false)
+	httpsASame := NewHTTPSCreds("user-a", "super-secret-pass-a", "", "cert-data-a", "cert-key-a", false, store, false)
+	httpsB := NewHTTPSCreds("user-a", "super-secret-pass-b", "", "cert-data-a", "cert-key-a", false, store, false)
+	httpsBearer := NewHTTPSCreds("", "", "bearer-secret-token", "", "", false, store, false)
+	sshA := NewSSHCreds("-----BEGIN PRIVATE KEY-----\nssh-secret-a\n-----END PRIVATE KEY-----", "", false, "")
+	sshB := NewSSHCreds("-----BEGIN PRIVATE KEY-----\nssh-secret-b\n-----END PRIVATE KEY-----", "", false, "")
+	ghAppA := NewGitHubAppCreds(1001, 2001, "gh-app-private-key-a", "https://ghe.example.com/api/v3", "", "", false, "", "", store, repoURL)
+	ghAppB := NewGitHubAppCreds(1001, 2002, "gh-app-private-key-a", "https://ghe.example.com/api/v3", "", "", false, "", "", store, repoURL)
+	gcpA := NewGoogleCloudCreds(`{"type":"service_account","client_email":"a@example.iam.gserviceaccount.com","private_key":"gcp-secret-a"}`, store)
+	gcpB := NewGoogleCloudCreds(`{"type":"service_account","client_email":"b@example.iam.gserviceaccount.com","private_key":"gcp-secret-b"}`, store)
+	azureWI := NewAzureWorkloadIdentityCreds(store, nil)
+	azureSPA := NewAzureServicePrincipalCreds("tenant-1", "client-1", "azure-secret-a", store)
+	azureSPB := NewAzureServicePrincipalCreds("tenant-1", "client-1", "azure-secret-b", store)
+	customA := testCustomCacheKeyCreds{key: "custom-a"}
+	customB := testCustomCacheKeyCreds{key: "custom-b"}
+
+	scopeA1, ok := AuthCacheScope(repoURL, httpsA, false, "", "")
+	require.True(t, ok)
+	scopeA2, ok := AuthCacheScope(repoURL, httpsASame, false, "", "")
+	require.True(t, ok)
+	assert.Equal(t, scopeA1, scopeA2, "identical credentials must share the same cache scope")
+
+	allCreds := []struct {
+		name  string
+		creds Creds
+	}{
+		{"nop", NopCreds{}},
+		{"httpsA", httpsA},
+		{"httpsB", httpsB},
+		{"httpsBearer", httpsBearer},
+		{"sshA", sshA},
+		{"sshB", sshB},
+		{"ghAppA", ghAppA},
+		{"ghAppB", ghAppB},
+		{"gcpA", gcpA},
+		{"gcpB", gcpB},
+		{"azureWI", azureWI},
+		{"azureSPA", azureSPA},
+		{"azureSPB", azureSPB},
+		{"customA", customA},
+		{"customB", customB},
+	}
+	seenScopes := make(map[string]string, len(allCreds))
+	for _, tc := range allCreds {
+		scope, ok := AuthCacheScope(repoURL, tc.creds, false, "", "")
+		require.True(t, ok, "expected scope for %s", tc.name)
+		if prev, exists := seenScopes[scope]; exists {
+			t.Fatalf("scope collision between %s and %s", prev, tc.name)
+		}
+		seenScopes[scope] = tc.name
+	}
+
+	// Transport/URL auth variations must produce distinct scopes.
+	scopeInsecure, ok := AuthCacheScope(repoURL, httpsA, true, "", "")
+	require.True(t, ok)
+	assert.NotEqual(t, scopeA1, scopeInsecure)
+
+	scopeProxy, ok := AuthCacheScope(repoURL, httpsA, false, "http://proxyuser:proxypass@proxy.local:8080", "")
+	require.True(t, ok)
+	assert.NotEqual(t, scopeA1, scopeProxy)
+
+	scopeEmbeddedURL, ok := AuthCacheScope("https://urluser:urlsecret@git.example.com/org/private-repo.git", NopCreds{}, false, "", "")
+	require.True(t, ok)
+	assert.NotEqual(t, nopScope, scopeEmbeddedURL)
+
+	// Unknown custom Creds, empty/typed-nil cacheKeyProvider, and zero-value
+	// GoogleCloudCreds must fail closed (uncacheable).
+	_, ok = AuthCacheScope(repoURL, testUnknownCreds{}, false, "", "")
+	assert.False(t, ok, "unknown custom Creds must not be cacheable")
+	_, ok = GitRefsCacheKey(repoURL, testUnknownCreds{}, false, "", "")
+	assert.False(t, ok)
+	_, ok = OptimizedLsRemoteCacheKey(repoURL, testUnknownCreds{}, false, "", "")
+	assert.False(t, ok)
+
+	_, ok = AuthCacheScope(repoURL, testCustomCacheKeyCreds{key: ""}, false, "", "")
+	assert.False(t, ok, "cacheKeyProvider returning empty string must fail closed")
+
+	var typedNilCustom *testCustomCacheKeyCreds
+	_, ok = AuthCacheScope(repoURL, typedNilCustom, false, "", "")
+	assert.False(t, ok, "typed-nil cacheKeyProvider must fail closed without panicking")
+
+	_, ok = AuthCacheScope(repoURL, GoogleCloudCreds{}, false, "", "")
+	assert.False(t, ok, "uninitialized GoogleCloudCreds must fail closed")
+
+	// Unparseable URLs with embedded credentials (e.g. unescaped '%' in password)
+	// must redact the URL prefix instead of leaking plaintext userinfo into keys.
+	malformedA := "https://user:p%ssA@git.example.com/org/private-repo.git"
+	malformedB := "https://user:p%ssB@git.example.com/org/private-repo.git"
+	malformedRefsA, ok := GitRefsCacheKey(malformedA, NopCreds{}, false, "", "")
+	require.True(t, ok)
+	malformedRefsB, ok := GitRefsCacheKey(malformedB, NopCreds{}, false, "", "")
+	require.True(t, ok)
+	malformedOptA, ok := OptimizedLsRemoteCacheKey(malformedA, NopCreds{}, false, "", "")
+	require.True(t, ok)
+	assert.NotEqual(t, malformedRefsA, malformedRefsB, "distinct malformed URLs must still have distinct scopes")
+	for _, k := range []string{malformedRefsA, malformedRefsB, malformedOptA} {
+		assert.NotContains(t, k, "p%ssA")
+		assert.NotContains(t, k, "p%ssB")
+		assert.NotContains(t, k, "user:")
+		assert.Contains(t, k, "redacted-url")
+	}
+
+	// SCP-style SSH URLs must strip userinfo cleanly, while opaque user:pass@host
+	// forms without a scheme must be redacted.
+	assert.Equal(t, "ssh://github.com/org/repo.git", SafeCacheURLPrefix("git@github.com:org/repo.git"))
+	assert.Equal(t, "redacted-url", SafeCacheURLPrefix("user:p%ss@git.example.com/org/private-repo.git"))
+
+	// Verify no plaintext secret or credential ever leaks into cache keys.
+	secrets := []string{
+		"super-secret-pass-a",
+		"bearer-secret-token",
+		"cert-key-a",
+		"ssh-secret-a",
+		"gh-app-private-key-a",
+		"gcp-secret-a",
+		"azure-secret-a",
+		"proxypass",
+		"urlsecret",
+	}
+	keysToCheck := make([]string, 0, 12)
+	for _, c := range []Creds{httpsA, httpsBearer, sshA, ghAppA, gcpA, azureSPA} {
+		k1, ok := GitRefsCacheKey("https://urluser:urlsecret@git.example.com/org/private-repo.git", c, false, "http://proxyuser:proxypass@proxy.local:8080", "")
+		require.True(t, ok)
+		k2, ok := OptimizedLsRemoteCacheKey("https://urluser:urlsecret@git.example.com/org/private-repo.git", c, false, "http://proxyuser:proxypass@proxy.local:8080", "")
+		require.True(t, ok)
+		keysToCheck = append(keysToCheck, k1, k2)
+	}
+	for _, key := range keysToCheck {
+		for _, secret := range secrets {
+			assert.NotContains(t, key, secret, "cache key must never contain plaintext secret %q", secret)
+		}
+	}
 }

@@ -161,9 +161,12 @@ func fileExist(filePath string) (bool, error) {
 }
 
 func (c *nativeHelmChart) CleanChartCache(chart string, version string) error {
-	cachePath, err := c.getCachedChartPath(chart, version)
+	cachePath, cacheable, err := c.getScopedChartPath(chart, version)
 	if err != nil {
 		return fmt.Errorf("error getting cached chart path: %w", err)
+	}
+	if !cacheable {
+		return nil
 	}
 
 	// ExtractChart reads and extracts the cached archive while holding this key lock.
@@ -194,6 +197,46 @@ func untarChart(ctx context.Context, tempDir string, cachedChartPath string, man
 	return files.Untgz(tempDir, reader, manifestMaxExtractedSize, false)
 }
 
+func (c *nativeHelmChart) downloadChartArchive(ctx context.Context, helmCmd *Cmd, chart string, version string, tempDest string, passCredentials bool) (string, error) {
+	if c.enableOci {
+		helmPassword, err := c.creds.GetPassword()
+		if err != nil {
+			return "", fmt.Errorf("failed to get password for helm registry: %w", err)
+		}
+		if helmPassword != "" && c.creds.GetUsername() != "" {
+			_, err = helmCmd.RegistryLogin(ctx, c.repoURL, c.creds, c.plainHTTP)
+			if err != nil {
+				return "", fmt.Errorf("error logging into OCI registry: %w", err)
+			}
+
+			defer func() {
+				_, _ = helmCmd.RegistryLogout(c.repoURL, c.creds)
+			}()
+		}
+
+		// 'helm pull' ensures that chart is downloaded into temp directory
+		_, err = helmCmd.PullOCI(c.repoURL, chart, version, tempDest, c.creds, c.plainHTTP)
+		if err != nil {
+			return "", fmt.Errorf("error pulling OCI chart: %w", err)
+		}
+	} else {
+		_, err := helmCmd.Fetch(c.repoURL, chart, version, tempDest, c.creds, passCredentials)
+		if err != nil {
+			return "", fmt.Errorf("error fetching chart: %w", err)
+		}
+	}
+
+	// 'helm pull/fetch' downloads chart into a single tgz file
+	infos, err := os.ReadDir(tempDest)
+	if err != nil {
+		return "", fmt.Errorf("error reading directory %s: %w", tempDest, err)
+	}
+	if len(infos) != 1 {
+		return "", fmt.Errorf("expected 1 file, found %v", len(infos))
+	}
+	return filepath.Join(tempDest, infos[0].Name()), nil
+}
+
 func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, version string, passCredentials bool, manifestMaxExtractedSize int64, disableManifestMaxExtractedSize bool) (string, utilio.Closer, error) {
 	// always use Helm V3 since we don't have chart content to determine correct Helm version
 	helmCmd, err := NewCmdWithVersion("", c.enableOci, c.proxy, c.noProxy)
@@ -208,10 +251,33 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 		return "", nil, fmt.Errorf("error creating temporary directory: %w", err)
 	}
 
-	cachedChartPath, err := c.getCachedChartPath(chart, version)
+	cachedChartPath, cacheable, err := c.getScopedChartPath(chart, version)
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("error getting cached chart path: %w", err)
+	}
+
+	if !cacheable {
+		tempDest, err := files.CreateTempDir(os.TempDir())
+		if err != nil {
+			_ = os.RemoveAll(tempDir)
+			return "", nil, fmt.Errorf("error creating temporary destination directory: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(tempDest) }()
+
+		chartFilePath, err := c.downloadChartArchive(ctx, helmCmd, chart, version, tempDest, passCredentials)
+		if err != nil {
+			_ = os.RemoveAll(tempDir)
+			return "", nil, err
+		}
+		err = untarChart(ctx, tempDir, chartFilePath, manifestMaxExtractedSize, disableManifestMaxExtractedSize)
+		if err != nil {
+			_ = os.RemoveAll(tempDir)
+			return "", nil, fmt.Errorf("error untarring chart: %w", err)
+		}
+		return path.Join(tempDir, normalizeChartName(chart)), utilio.NewCloser(func() error {
+			return os.RemoveAll(tempDir)
+		}), nil
 	}
 
 	c.repoLock.Lock(cachedChartPath)
@@ -255,50 +321,15 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 		}
 		defer func() { _ = os.RemoveAll(tempDest) }()
 
-		if c.enableOci {
-			helmPassword, err := c.creds.GetPassword()
-			if err != nil {
-				return "", nil, fmt.Errorf("failed to get password for helm registry: %w", err)
-			}
-			if helmPassword != "" && c.creds.GetUsername() != "" {
-				_, err = helmCmd.RegistryLogin(ctx, c.repoURL, c.creds, c.plainHTTP)
-				if err != nil {
-					_ = os.RemoveAll(tempDir)
-					return "", nil, fmt.Errorf("error logging into OCI registry: %w", err)
-				}
-
-				defer func() {
-					_, _ = helmCmd.RegistryLogout(c.repoURL, c.creds)
-				}()
-			}
-
-			// 'helm pull' ensures that chart is downloaded into temp directory
-			_, err = helmCmd.PullOCI(c.repoURL, chart, version, tempDest, c.creds, c.plainHTTP)
-			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				return "", nil, fmt.Errorf("error pulling OCI chart: %w", err)
-			}
-		} else {
-			_, err = helmCmd.Fetch(c.repoURL, chart, version, tempDest, c.creds, passCredentials)
-			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				return "", nil, fmt.Errorf("error fetching chart: %w", err)
-			}
-		}
-
-		// 'helm pull/fetch' file downloads chart into the tgz file and we move that to where we want it
-		infos, err := os.ReadDir(tempDest)
+		chartFilePath, err := c.downloadChartArchive(ctx, helmCmd, chart, version, tempDest, passCredentials)
 		if err != nil {
-			return "", nil, fmt.Errorf("error reading directory %s: %w", tempDest, err)
+			_ = os.RemoveAll(tempDir)
+			return "", nil, err
 		}
-		if len(infos) != 1 {
-			return "", nil, fmt.Errorf("expected 1 file, found %v", len(infos))
-		}
-
-		chartFilePath := filepath.Join(tempDest, infos[0].Name())
 
 		err = os.Rename(chartFilePath, cachedChartPath)
 		if err != nil {
+			_ = os.RemoveAll(tempDir)
 			return "", nil, fmt.Errorf("error renaming file from %s to %s: %w", chartFilePath, cachedChartPath, err)
 		}
 	}
@@ -314,13 +345,18 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 }
 
 func (c *nativeHelmChart) GetIndex(ctx context.Context, noCache bool, maxIndexSize int64) (*Index, error) {
-	indexLock.Lock(c.repoURL)
-	defer indexLock.Unlock(c.repoURL)
+	cacheKey, cacheable := IndexCacheKey(c.repoURL, c.creds, c.enableOci, c.plainHTTP, c.proxy, c.noProxy)
+	lockKey := cacheKey
+	if !cacheable {
+		lockKey = safeCacheURLPrefix(c.repoURL)
+	}
+	indexLock.Lock(lockKey)
+	defer indexLock.Unlock(lockKey)
 
 	var data []byte
-	if !noCache && c.indexCache != nil {
-		if err := c.indexCache.GetHelmIndex(c.repoURL, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
-			log.Warnf("Failed to load index cache for repo: %s: %v", c.repoURL, err)
+	if !noCache && cacheable && c.indexCache != nil {
+		if err := c.indexCache.GetHelmIndex(cacheKey, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
+			log.Warnf("Failed to load index cache for repo: %s: %v", safeCacheURLPrefix(c.repoURL), err)
 		}
 	}
 
@@ -333,9 +369,9 @@ func (c *nativeHelmChart) GetIndex(ctx context.Context, noCache bool, maxIndexSi
 		}
 		log.WithFields(log.Fields{"seconds": time.Since(start).Seconds()}).Info("took to get index")
 
-		if c.indexCache != nil {
-			if err := c.indexCache.SetHelmIndex(c.repoURL, data); err != nil {
-				log.Warnf("Failed to store index cache for repo: %s: %v", c.repoURL, err)
+		if cacheable && c.indexCache != nil {
+			if err := c.indexCache.SetHelmIndex(cacheKey, data); err != nil {
+				log.Warnf("Failed to store index cache for repo: %s: %v", safeCacheURLPrefix(c.repoURL), err)
 			}
 		}
 	}
@@ -469,12 +505,36 @@ func normalizeChartName(chart string) string {
 	return nc
 }
 
-func (c *nativeHelmChart) getCachedChartPath(chart string, version string) (string, error) {
-	keyData, err := json.Marshal(map[string]string{"url": c.repoURL, "chart": chart, "version": version})
-	if err != nil {
-		return "", fmt.Errorf("error marshaling cache key data: %w", err)
+func (c *nativeHelmChart) getScopedChartPath(chart string, version string) (string, bool, error) {
+	scope, ok := AuthCacheScope(c.repoURL, c.creds, c.enableOci, c.plainHTTP, c.proxy, c.noProxy)
+	if !ok {
+		return "", false, nil
 	}
-	return c.chartCachePaths.GetPath(string(keyData))
+	keyData, err := json.Marshal(map[string]string{
+		"url":     c.repoURL,
+		"chart":   chart,
+		"version": version,
+		"scope":   scope,
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("error marshaling cache key data: %w", err)
+	}
+	cachePath, err := c.chartCachePaths.GetPath(string(keyData))
+	if err != nil {
+		return "", false, err
+	}
+	return cachePath, true, nil
+}
+
+func (c *nativeHelmChart) getCachedChartPath(chart string, version string) (string, error) {
+	cachePath, ok, err := c.getScopedChartPath(chart, version)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("credentials cannot be scoped for chart cache")
+	}
+	return cachePath, nil
 }
 
 // Ensures that given OCI registries URL does not have protocol
@@ -507,13 +567,18 @@ func (c *nativeHelmChart) GetTags(ctx context.Context, chart string, noCache boo
 	}
 
 	tagsURL := strings.Replace(fmt.Sprintf("%s/%s", c.repoURL, chart), "https://", "", 1)
-	indexLock.Lock(tagsURL)
-	defer indexLock.Unlock(tagsURL)
+	cacheKey, cacheable := TagsCacheKey(c.repoURL, chart, c.creds, c.enableOci, c.plainHTTP, c.proxy, c.noProxy)
+	lockKey := cacheKey
+	if !cacheable {
+		lockKey = safeCacheURLPrefix(tagsURL)
+	}
+	indexLock.Lock(lockKey)
+	defer indexLock.Unlock(lockKey)
 
 	var data []byte
-	if !noCache && c.indexCache != nil {
-		if err := c.indexCache.GetHelmIndex(tagsURL, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
-			log.Warnf("Failed to load index cache for repo: %s: %v", tagsURL, err)
+	if !noCache && cacheable && c.indexCache != nil {
+		if err := c.indexCache.GetHelmIndex(cacheKey, &data); err != nil && !errors.Is(err, cache.ErrCacheMiss) {
+			log.Warnf("Failed to load index cache for repo: %s: %v", safeCacheURLPrefix(tagsURL), err)
 		}
 	}
 
@@ -591,13 +656,13 @@ func (c *nativeHelmChart) GetTags(ctx context.Context, chart string, noCache boo
 			log.Fields{"seconds": time.Since(start).Seconds(), "chart": chart, "repo": c.repoURL},
 		).Info("took to get tags")
 
-		if c.indexCache != nil {
+		if cacheable && c.indexCache != nil {
 			cacheData, err := json.Marshal(entries)
 			if err != nil {
 				return nil, fmt.Errorf("failed to encode tags: %w", err)
 			}
-			if err := c.indexCache.SetHelmIndex(tagsURL, cacheData); err != nil {
-				log.Warnf("Failed to store tags list cache for repo: %s: %v", tagsURL, err)
+			if err := c.indexCache.SetHelmIndex(cacheKey, cacheData); err != nil {
+				log.Warnf("Failed to store tags list cache for repo: %s: %v", safeCacheURLPrefix(tagsURL), err)
 			}
 		}
 	} else {

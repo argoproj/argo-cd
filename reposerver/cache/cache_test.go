@@ -16,6 +16,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/cache/mocks"
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
+	"github.com/argoproj/argo-cd/v3/util/git"
 )
 
 type MockedCache struct {
@@ -160,19 +161,19 @@ func TestCache_GetAppDetails(t *testing.T) {
 	// cache miss
 	value := &apiclient.RepoAppDetailsResponse{}
 	emptyRefSources := map[string]*v1alpha1.RefTarget{}
-	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err := cache.GetAppDetails("", "my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	res := &apiclient.RepoAppDetailsResponse{Type: "my-type"}
-	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil)
+	err = cache.SetAppDetails("", "my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil)
 	require.NoError(t, err)
 	// cache miss
-	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("", "other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache miss
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("", "my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache hit
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("", "my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, &apiclient.RepoAppDetailsResponse{Type: "my-type"}, value)
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 4})
@@ -911,11 +912,13 @@ func TestAppDetailsCacheKey_IncludesResolvedRefRevisions(t *testing.T) {
 		"$values": {Repo: v1alpha1.Repository{Repo: repoURL}, TargetRevision: "1.0.0"},
 	}
 
-	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"})
-	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"})
-	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil)
+	keyA := appDetailsCacheKey("scope-a", "rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"})
+	keyB := appDetailsCacheKey("scope-a", "rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"})
+	keyOtherScope := appDetailsCacheKey("scope-b", "rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"})
+	keyNil := appDetailsCacheKey("scope-a", "rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil)
 
 	assert.NotEqual(t, keyA, keyB, "different resolved ref digests must produce different app-details cache keys")
+	assert.NotEqual(t, keyA, keyOtherScope, "different repo credential scopes must produce different app-details cache keys")
 	assert.NotEqual(t, keyA, keyNil)
 }
 
@@ -1026,4 +1029,167 @@ func TestGetOciFiles(t *testing.T) {
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
+}
+
+func TestScopedRepoKey_IsolationAndNoSecretLeak(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://git.example.com/org/private-repo.git"
+
+	assert.Empty(t, ScopedRepoKey(nil))
+
+	repoProjectA := &v1alpha1.Repository{
+		Repo:                repoURL,
+		Project:             "project-a",
+		GithubAppId:         12345,
+		GithubAppPrivateKey: "github-app-secret-key-a",
+	}
+	repoProjectABAnon := &v1alpha1.Repository{
+		Repo: repoURL,
+	}
+	repoProjectBDiffCreds := &v1alpha1.Repository{
+		Repo:     repoURL,
+		Project:  "project-b",
+		Username: "user-b",
+		Password: "secret-password-b",
+	}
+	repoGlobal1 := &v1alpha1.Repository{
+		Repo:     repoURL,
+		Username: "shared-user",
+		Password: "shared-global-password",
+	}
+	repoGlobal2 := &v1alpha1.Repository{
+		Repo:     repoURL,
+		Username: "shared-user",
+		Password: "shared-global-password",
+	}
+	repoWithEmbeddedURLAndProxy := &v1alpha1.Repository{
+		Repo:                              "https://urluser:url-secret@git.example.com/org/private-repo.git",
+		BearerToken:                       "bearer-secret-token",
+		SSHPrivateKey:                     "ssh-private-key-secret",
+		TLSClientCertKey:                  "tls-client-key-secret",
+		GCPServiceAccountKey:              "gcp-sa-key-secret",
+		AzureServicePrincipalClientSecret: "azure-sp-secret",
+		Proxy:                             "http://proxyuser:proxy-secret@proxy.local:8080",
+	}
+
+	keyA := ScopedRepoKey(repoProjectA)
+	keyAB := ScopedRepoKey(repoProjectABAnon)
+	keyB := ScopedRepoKey(repoProjectBDiffCreds)
+	keyGlobal1 := ScopedRepoKey(repoGlobal1)
+	keyGlobal2 := ScopedRepoKey(repoGlobal2)
+	keyEmbedded := ScopedRepoKey(repoWithEmbeddedURLAndProxy)
+
+	assert.Equal(t, keyGlobal1, keyGlobal2, "identical global credentials must share the same scoped key")
+	assert.NotEqual(t, keyA, keyAB, "authenticated project repo must be isolated from unauthenticated repo")
+	assert.NotEqual(t, keyA, keyB, "distinct credentials must produce distinct scoped keys")
+	assert.NotEqual(t, keyAB, keyB, "anonymous and credentialed repos must produce distinct scoped keys")
+	assert.NotEqual(t, keyA, keyGlobal1)
+	assert.NotEqual(t, keyAB, keyEmbedded)
+
+	for _, secret := range []string{
+		"github-app-secret-key-a",
+		"secret-password-b",
+		"shared-global-password",
+		"url-secret",
+		"bearer-secret-token",
+		"ssh-private-key-secret",
+		"tls-client-key-secret",
+		"gcp-sa-key-secret",
+		"azure-sp-secret",
+		"proxy-secret",
+	} {
+		for _, k := range []string{keyA, keyB, keyGlobal1, keyEmbedded} {
+			assert.NotContains(t, k, secret, "scoped repo key must never contain plaintext secret %q", secret)
+		}
+	}
+
+	// Verify Cache isolation across git-refs and repo-level caches using scoped keys.
+	fixtures := newFixtures()
+	t.Cleanup(fixtures.mockCache.StopRedisCallback)
+	c := fixtures.cache
+
+	gitKeyA, ok := git.GitRefsCacheKey(repoProjectA.Repo, repoProjectA.GetGitCreds(git.NoopCredsStore{}), repoProjectA.IsInsecure(), repoProjectA.Proxy, repoProjectA.NoProxy)
+	require.True(t, ok)
+	gitKeyAB, ok := git.GitRefsCacheKey(repoProjectABAnon.Repo, repoProjectABAnon.GetGitCreds(git.NoopCredsStore{}), repoProjectABAnon.IsInsecure(), repoProjectABAnon.Proxy, repoProjectABAnon.NoProxy)
+	require.True(t, ok)
+	assert.NotEqual(t, gitKeyA, gitKeyAB)
+
+	expectedRefs := []*plumbing.Reference{
+		plumbing.NewHashReference("refs/heads/main", plumbing.NewHash("abcdef0123456789abcdef0123456789abcdef01")),
+	}
+	require.NoError(t, c.SetGitReferences(gitKeyA, expectedRefs))
+
+	var refsHit []*plumbing.Reference
+	_, err := c.GetGitReferences(gitKeyA, &refsHit)
+	require.NoError(t, err)
+	assert.Equal(t, expectedRefs, refsHit)
+
+	var refsMiss []*plumbing.Reference
+	_, err = c.GetGitReferences(gitKeyAB, &refsMiss)
+	require.NoError(t, err)
+	assert.Nil(t, refsMiss, "unauthenticated scope must miss git-refs populated by authenticated scope")
+
+	const rev = "abcdef0123456789abcdef0123456789abcdef01"
+	require.NoError(t, c.SetRevisionMetadata(keyA, rev, &v1alpha1.RevisionMetadata{Message: "private commit"}))
+	metaHit, err := c.GetRevisionMetadata(keyA, rev)
+	require.NoError(t, err)
+	assert.Equal(t, "private commit", metaHit.Message)
+	_, err = c.GetRevisionMetadata(keyAB, rev)
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	require.NoError(t, c.SetApps(keyA, rev, map[string]string{"app": "Directory"}))
+	appsHit, err := c.ListApps(keyA, rev)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app": "Directory"}, appsHit)
+	_, err = c.ListApps(keyAB, rev)
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	require.NoError(t, c.SetGitFiles(keyA, rev, "*.yaml", map[string][]byte{"secret.yaml": []byte("data")}))
+	_, err = c.GetGitFiles(keyAB, rev, "*.yaml")
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	require.NoError(t, c.SetGitDirectories(keyA, rev, []string{"private-dir"}))
+	_, err = c.GetGitDirectories(keyAB, rev)
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	require.NoError(t, c.SetRevisionChartDetails(keyA, "private-chart", "1.0.0", &v1alpha1.ChartDetails{Description: "private"}))
+	_, err = c.GetRevisionChartDetails(keyAB, "private-chart", "1.0.0")
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	// Verify appdetails cache is isolated by repo credential scope.
+	appSrc := &v1alpha1.ApplicationSource{RepoURL: repoURL, Chart: "private-chart", TargetRevision: "1.0.0"}
+	require.NoError(t, c.SetAppDetails(keyA, "1.0.0", appSrc, nil, &apiclient.RepoAppDetailsResponse{Type: "Helm"}, "", nil))
+	var detailsHit apiclient.RepoAppDetailsResponse
+	require.NoError(t, c.GetAppDetails(keyA, "1.0.0", appSrc, nil, &detailsHit, "", nil))
+	assert.Equal(t, "Helm", detailsHit.Type)
+	var detailsMiss apiclient.RepoAppDetailsResponse
+	err = c.GetAppDetails(keyAB, "1.0.0", appSrc, nil, &detailsMiss, "", nil)
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	// Verify unparseable URL with embedded credentials never leaks into ScopedRepoKey.
+	malformedKey := ScopedRepoKey(&v1alpha1.Repository{
+		Repo: "https://user:p%ss@git.example.com/org/private-repo.git",
+	})
+	assert.NotContains(t, malformedKey, "p%ss")
+	assert.NotContains(t, malformedKey, "user:")
+	assert.Contains(t, malformedKey, "redacted-url")
+
+	// Verify transport/protocol flags produce distinct ScopedRepoKeys.
+	baseRepo := v1alpha1.Repository{Repo: repoURL, Username: "u", Password: "p"}
+	baseKey := ScopedRepoKey(&baseRepo)
+	lfsRepo := baseRepo
+	lfsRepo.EnableLFS = true
+	assert.NotEqual(t, baseKey, ScopedRepoKey(&lfsRepo))
+	typeRepo := baseRepo
+	typeRepo.Type = "helm"
+	assert.NotEqual(t, baseKey, ScopedRepoKey(&typeRepo))
+	insecureRepo := baseRepo
+	insecureRepo.Insecure = true
+	assert.NotEqual(t, baseKey, ScopedRepoKey(&insecureRepo))
+	ignoreHostKeyRepo := baseRepo
+	ignoreHostKeyRepo.InsecureIgnoreHostKey = true
+	assert.NotEqual(t, baseKey, ScopedRepoKey(&ignoreHostKeyRepo))
+	forceHTTPRepo := baseRepo
+	forceHTTPRepo.InsecureOCIForceHttp = true
+	assert.NotEqual(t, baseKey, ScopedRepoKey(&forceHTTPRepo))
 }

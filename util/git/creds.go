@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,6 +42,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/common"
 	argoutils "github.com/argoproj/argo-cd/v3/util"
 	certutil "github.com/argoproj/argo-cd/v3/util/cert"
+	cryptoutil "github.com/argoproj/argo-cd/v3/util/crypto"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity"
 )
@@ -989,8 +991,9 @@ var _ Creds = GoogleCloudCreds{}
 
 // GoogleCloudCreds to authenticate to Google Cloud Source repositories
 type GoogleCloudCreds struct {
-	creds *google.Credentials
-	store CredsStore
+	creds     *google.Credentials
+	store     CredsStore
+	credsHash string
 }
 
 func NewGoogleCloudCreds(jsonData string, store CredsStore) GoogleCloudCreds {
@@ -1004,7 +1007,10 @@ func NewGoogleCloudCreds(jsonData string, store CredsStore) GoogleCloudCreds {
 	if err != nil {
 		log.Errorf("Failed reading credentials from JSON: %+v", err)
 	}
-	return GoogleCloudCreds{creds, store}
+	var b cryptoutil.CacheScopeFingerprintBuilder
+	b.WriteString("gcp-json")
+	b.WriteString(jsonData)
+	return GoogleCloudCreds{creds: creds, store: store, credsHash: b.Sum()}
 }
 
 // GetUserInfo returns the username and email address for the credentials, if they're available.
@@ -1319,4 +1325,220 @@ func credentialTypeFromJSON(jsonData []byte) google.CredentialsType {
 	default:
 		return google.ServiceAccount
 	}
+}
+
+// cacheKeyProvider is an optional interface that custom Creds implementations can
+// implement to provide a deterministic, non-empty identity component for cache
+// scoping. Custom Creds implementations that do not implement this interface are
+// treated as uncacheable so credentials are never shared across boundaries.
+type cacheKeyProvider interface {
+	CacheKey() string
+}
+
+func writeHTTPSCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c HTTPSCreds) {
+	b.WriteString("https")
+	b.WriteString(c.username)
+	b.WriteString(c.password)
+	b.WriteString(c.bearerToken)
+	b.WriteString(c.clientCertData)
+	b.WriteString(c.clientCertKey)
+	b.WriteBool(c.insecure)
+	b.WriteBool(c.forceBasicAuth)
+}
+
+func writeSSHCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c SSHCreds) {
+	b.WriteString("ssh")
+	b.WriteString(c.sshPrivateKey)
+	b.WriteString(c.caPath)
+	b.WriteBool(c.insecure)
+	b.WriteString(c.proxy)
+}
+
+func writeGitHubAppCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c GitHubAppCreds) {
+	b.WriteString("github-app")
+	b.WriteInt64(c.appID)
+	b.WriteInt64(c.appInstallId)
+	b.WriteString(c.privateKey)
+	b.WriteString(c.baseURL)
+	b.WriteString(c.clientCertData)
+	b.WriteString(c.clientCertKey)
+	b.WriteBool(c.insecure)
+	b.WriteString(c.proxy)
+	b.WriteString(c.noProxy)
+	b.WriteString(c.repoURL)
+}
+
+func writeGoogleCloudCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c GoogleCloudCreds) bool {
+	b.WriteString("gcp")
+	switch {
+	case c.credsHash != "":
+		b.WriteString(c.credsHash)
+		return true
+	case c.creds != nil && len(c.creds.JSON) > 0:
+		var jb cryptoutil.CacheScopeFingerprintBuilder
+		jb.WriteString("gcp-json")
+		jb.WriteBytes(c.creds.JSON)
+		b.WriteString(jb.Sum())
+		return true
+	default:
+		return false
+	}
+}
+
+func writeAzureServicePrincipalCreds(b *cryptoutil.CacheScopeFingerprintBuilder, c AzureServicePrincipalCreds) {
+	b.WriteString("azure-service-principal")
+	b.WriteString(c.tenantID)
+	b.WriteString(c.clientID)
+	b.WriteString(c.clientSecret)
+	b.WriteString(c.activeDirectoryEndpoint)
+	b.WriteString(c.clientCertData)
+	b.WriteString(c.clientCertKey)
+	b.WriteString(c.proxy)
+	b.WriteString(c.noProxy)
+}
+
+// writeCredsFingerprint appends a deterministic, length-prefixed encoding of
+// the authentication credentials to b. Returns false for unknown custom Creds
+// types that do not implement cacheKeyProvider so callers fail closed instead
+// of sharing cached data across unknown credential types.
+func writeCredsFingerprint(b *cryptoutil.CacheScopeFingerprintBuilder, creds Creds) bool {
+	switch c := creds.(type) {
+	case nil, NopCreds, *NopCreds:
+		b.WriteString("nop")
+	case HTTPSCreds:
+		writeHTTPSCreds(b, c)
+	case *HTTPSCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeHTTPSCreds(b, *c)
+		}
+	case SSHCreds:
+		writeSSHCreds(b, c)
+	case *SSHCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeSSHCreds(b, *c)
+		}
+	case GitHubAppCreds:
+		writeGitHubAppCreds(b, c)
+	case *GitHubAppCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeGitHubAppCreds(b, *c)
+		}
+	case GoogleCloudCreds:
+		if !writeGoogleCloudCreds(b, c) {
+			return false
+		}
+	case *GoogleCloudCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else if !writeGoogleCloudCreds(b, *c) {
+			return false
+		}
+	case AzureWorkloadIdentityCreds:
+		b.WriteString("azure-workload-identity")
+	case *AzureWorkloadIdentityCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			b.WriteString("azure-workload-identity")
+		}
+	case AzureServicePrincipalCreds:
+		writeAzureServicePrincipalCreds(b, c)
+	case *AzureServicePrincipalCreds:
+		if c == nil {
+			b.WriteString("nop")
+		} else {
+			writeAzureServicePrincipalCreds(b, *c)
+		}
+	case cacheKeyProvider:
+		if v := reflect.ValueOf(c); v.Kind() == reflect.Pointer && v.IsNil() {
+			return false
+		}
+		key := c.CacheKey()
+		if key == "" {
+			return false
+		}
+		b.WriteString("custom")
+		b.WriteString(key)
+	default:
+		return false
+	}
+	return true
+}
+
+// SafeCacheURLPrefix returns a URL prefix safe to embed in cache keys.
+// Userinfo is stripped whenever the URL can be parsed; unparseable URLs are
+// replaced with a placeholder so malformed URLs containing embedded credentials
+// (for example an unescaped '%' in a password) never leak into cache keys.
+func SafeCacheURLPrefix(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Opaque == "" {
+			u.User = nil
+			return u.String()
+		}
+		return "redacted-url"
+	}
+	atIdx := strings.IndexByte(rawURL, '@')
+	colonIdx := strings.IndexByte(rawURL, ':')
+	if atIdx > 0 && colonIdx > atIdx {
+		if u, err := giturls.Parse(rawURL); err == nil && u.Opaque == "" {
+			u.User = nil
+			if sanitized := u.String(); !strings.Contains(sanitized, "@") {
+				return sanitized
+			}
+		}
+		return "redacted-url"
+	}
+	if atIdx < 0 {
+		if u, err := url.Parse("dummy://" + rawURL); err == nil && u.Opaque == "" {
+			u.User = nil
+			return strings.TrimPrefix(u.String(), "dummy://")
+		}
+	}
+	return "redacted-url"
+}
+
+// AuthCacheScope returns a non-reversible PBKDF2-HMAC-SHA256 hex digest scoping
+// cached Git remote metadata to the effective authentication and transport
+// configuration. Returns ("", false) if creds cannot be safely fingerprinted.
+func AuthCacheScope(repoURL string, creds Creds, insecure bool, proxy string, noProxy string) (string, bool) {
+	var b cryptoutil.CacheScopeFingerprintBuilder
+	b.WriteString("git-scope")
+	if !writeCredsFingerprint(&b, creds) {
+		return "", false
+	}
+	b.WriteString(repoURL)
+	b.WriteBool(insecure)
+	b.WriteString(proxy)
+	b.WriteString(noProxy)
+	return b.Sum(), true
+}
+
+// GitRefsCacheKey returns the credential-scoped cache key for full Git ref
+// listings. Plaintext credentials and embedded URL userinfo are never included.
+func GitRefsCacheKey(repoURL string, creds Creds, insecure bool, proxy string, noProxy string) (string, bool) {
+	scope, ok := AuthCacheScope(repoURL, creds, insecure, proxy, noProxy)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s|%s", SafeCacheURLPrefix(repoURL), scope), true
+}
+
+// OptimizedLsRemoteCacheKey returns the credential-scoped cache key for
+// optimized Git ls-remote listings. Plaintext credentials and embedded URL
+// userinfo are never included.
+func OptimizedLsRemoteCacheKey(repoURL string, creds Creds, insecure bool, proxy string, noProxy string) (string, bool) {
+	scope, ok := AuthCacheScope(repoURL, creds, insecure, proxy, noProxy)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("ls-remote-optimized|%s|HEAD,heads,tags|%s", SafeCacheURLPrefix(repoURL), scope), true
 }

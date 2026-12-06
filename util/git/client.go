@@ -846,9 +846,9 @@ func (m *nativeGitClient) Checkout(ctx context.Context, revision string, submodu
 	return "", nil
 }
 
-func (m *nativeGitClient) getRefsFromCacheOrFetch(cacheKey string, logPrefix string, fetch func() ([]*plumbing.Reference, error)) ([]*plumbing.Reference, error) {
+func (m *nativeGitClient) getRefsFromCacheOrFetch(cacheKey string, cacheable bool, logPrefix string, fetch func() ([]*plumbing.Reference, error)) ([]*plumbing.Reference, error) {
 	needsUnlock := false
-	if m.gitRefCache != nil && m.loadRefFromCache {
+	if cacheable && m.gitRefCache != nil && m.loadRefFromCache {
 		myLockUUID, err := uuid.NewRandom()
 		if err != nil {
 			log.Debugf("Error generating %s git references cache lock id, bypassing cache lock: %v", logPrefix, err)
@@ -879,7 +879,7 @@ func (m *nativeGitClient) getRefsFromCacheOrFetch(cacheKey string, logPrefix str
 	}
 
 	res, err := fetch()
-	if err == nil && m.gitRefCache != nil {
+	if err == nil && cacheable && m.gitRefCache != nil {
 		if err := m.gitRefCache.SetGitReferences(cacheKey, res); err != nil {
 			log.Warnf("Failed to store %s git references to cache: %v", logPrefix, err)
 		} else {
@@ -905,8 +905,13 @@ func annotateInvalidPktLen(err error) error {
 	return fmt.Errorf("%w: %s", err, invalidPktLenAuthHint)
 }
 
+func (m *nativeGitClient) gitRefsCacheKey() (string, bool) {
+	return GitRefsCacheKey(m.repoURL, m.creds, m.insecure, m.proxy, m.noProxy)
+}
+
 func (m *nativeGitClient) getRefs() ([]*plumbing.Reference, error) {
-	return m.getRefsFromCacheOrFetch(m.repoURL, "full", func() ([]*plumbing.Reference, error) {
+	cacheKey, cacheable := m.gitRefsCacheKey()
+	return m.getRefsFromCacheOrFetch(cacheKey, cacheable, "full", func() ([]*plumbing.Reference, error) {
 		if m.OnLsRemote != nil {
 			done := m.OnLsRemote(m.repoURL)
 			defer done()
@@ -994,12 +999,13 @@ func getGitTags(refs []*plumbing.Reference) []string {
 	return tags
 }
 
-func (m *nativeGitClient) optimizedLsRemoteCacheKey() string {
-	return fmt.Sprintf("ls-remote-optimized|%s|HEAD,heads,tags", m.repoURL)
+func (m *nativeGitClient) optimizedLsRemoteCacheKey() (string, bool) {
+	return OptimizedLsRemoteCacheKey(m.repoURL, m.creds, m.insecure, m.proxy, m.noProxy)
 }
 
 func (m *nativeGitClient) getOptimizedLsRemoteRefs() ([]*plumbing.Reference, error) {
-	return m.getRefsFromCacheOrFetch(m.optimizedLsRemoteCacheKey(), "optimized", func() ([]*plumbing.Reference, error) {
+	cacheKey, cacheable := m.optimizedLsRemoteCacheKey()
+	return m.getRefsFromCacheOrFetch(cacheKey, cacheable, "optimized", func() ([]*plumbing.Reference, error) {
 		if m.OnLsRemote != nil {
 			done := m.OnLsRemote(m.repoURL)
 			defer done()
@@ -1251,8 +1257,23 @@ func repoURLRedactor(repoURL string) func(string) string {
 	}
 }
 
+func (m *nativeGitClient) verifyRemoteAccess() error {
+	if m.optimizedLsRemoteEnabled {
+		_, err := m.getOptimizedLsRemoteRefs()
+		if err == nil {
+			return nil
+		}
+		log.Debugf("optimized ls-remote failed while verifying remote access, falling back to default resolver: %v", err)
+	}
+	_, err := m.getRefs()
+	return err
+}
+
 func (m *nativeGitClient) lsRemote(revision string) (string, error) {
 	if IsCommitSHA(revision) {
+		if err := m.verifyRemoteAccess(); err != nil {
+			return "", fmt.Errorf("failed to list refs: %w", err)
+		}
 		return revision, nil
 	}
 

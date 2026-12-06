@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 
+	utilcache "github.com/argoproj/argo-cd/v3/util/cache"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity/mocks"
@@ -1017,4 +1018,222 @@ version: %s
 	require.NoError(t, tarWriter.Close())
 	require.NoError(t, gzipWriter.Close())
 	return archive.Bytes()
+}
+
+type mapIndexCache struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+}
+
+func newMapIndexCache() *mapIndexCache {
+	return &mapIndexCache{entries: make(map[string][]byte)}
+}
+
+func (m *mapIndexCache) SetHelmIndex(repo string, indexData []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[repo] = append([]byte(nil), indexData...)
+	return nil
+}
+
+func (m *mapIndexCache) GetHelmIndex(repo string, indexData *[]byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.entries[repo]
+	if !ok {
+		return utilcache.ErrCacheMiss
+	}
+	*indexData = append([]byte(nil), v...)
+	return nil
+}
+
+type testUnknownHelmCreds struct {
+	HelmCreds
+}
+
+type testCustomKeyHelmCreds struct {
+	HelmCreds
+	key string
+}
+
+func (c testCustomKeyHelmCreds) CacheKey() string {
+	return c.key
+}
+
+func TestHelmAuthCacheScopeAndKeys(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://charts.example.com/private"
+
+	anonScope, ok := AuthCacheScope(repoURL, nil, false, false, "", "")
+	require.True(t, ok)
+	emptyHelmScope, ok := AuthCacheScope(repoURL, HelmCreds{}, false, false, "", "")
+	require.True(t, ok)
+	assert.NotEqual(t, anonScope, emptyHelmScope, "nil creds and HelmCreds must have distinct tags")
+
+	credsA1 := HelmCreds{Username: "proj-a", Password: "secret-password-a", CertData: []byte("cert-a"), KeyData: []byte("key-a")}
+	credsA2 := HelmCreds{Username: "proj-a", Password: "secret-password-a", CertData: []byte("cert-a"), KeyData: []byte("key-a")}
+	credsB := HelmCreds{Username: "proj-b", Password: "secret-password-b"}
+	azureWI := NewAzureWorkloadIdentityCreds("myreg.azurecr.io/charts", "", nil, nil, false, nil)
+
+	scopeA1, ok := AuthCacheScope(repoURL, credsA1, false, false, "", "")
+	require.True(t, ok)
+	scopeA2, ok := AuthCacheScope(repoURL, credsA2, false, false, "", "")
+	require.True(t, ok)
+	scopeB, ok := AuthCacheScope(repoURL, credsB, false, false, "", "")
+	require.True(t, ok)
+	scopeAZ, ok := AuthCacheScope(repoURL, azureWI, true, false, "", "")
+	require.True(t, ok)
+
+	assert.Equal(t, scopeA1, scopeA2, "identical Helm credentials must share the same scope")
+	assert.NotEqual(t, scopeA1, scopeB)
+	assert.NotEqual(t, scopeA1, emptyHelmScope)
+	assert.NotEqual(t, scopeA1, scopeAZ)
+
+	// Fail closed for unknown custom Creds and empty/typed-nil cacheKeyProvider.
+	_, ok = AuthCacheScope(repoURL, testUnknownHelmCreds{}, false, false, "", "")
+	assert.False(t, ok)
+	_, ok = AuthCacheScope(repoURL, testCustomKeyHelmCreds{key: ""}, false, false, "", "")
+	assert.False(t, ok)
+	var nilCustom *testCustomKeyHelmCreds
+	_, ok = AuthCacheScope(repoURL, nilCustom, false, false, "", "")
+	assert.False(t, ok)
+	customKey, ok := IndexCacheKey(repoURL, testCustomKeyHelmCreds{key: "tenant-1"}, false, false, "", "")
+	require.True(t, ok)
+	assert.NotEmpty(t, customKey)
+
+	// Plaintext secrets and unparseable URL userinfo must never appear in cache keys.
+	malformedURL := "https://user:p%ssSecret@charts.example.com/private"
+	idxKey, ok := IndexCacheKey(malformedURL, credsA1, false, false, "http://puser:ppass@proxy:8080", "")
+	require.True(t, ok)
+	tagsKey, ok := TagsCacheKey(malformedURL, "mychart", credsA1, true, false, "http://puser:ppass@proxy:8080", "")
+	require.True(t, ok)
+	for _, k := range []string{idxKey, tagsKey} {
+		for _, secret := range []string{"secret-password-a", "key-a", "p%ssSecret", "ppass", "user:"} {
+			assert.NotContains(t, k, secret)
+		}
+		assert.Contains(t, k, "redacted-url")
+	}
+}
+
+func Test_nativeHelmChart_CrossProjectAuthIsolation(t *testing.T) {
+	const (
+		chartName    = "private-chart"
+		chartVersion = "1.0.0"
+		validUser    = "project-a"
+		validPass    = "top-secret-helm-pass"
+	)
+
+	var (
+		mu            sync.Mutex
+		indexRequests int
+		chartRequests int
+		chartArchive  = testHelmChartArchive(t, chartName, chartVersion, "secret: from-project-a\n")
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != validUser || pass != validPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="private-helm"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/index.yaml":
+			mu.Lock()
+			indexRequests++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(chartArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	sharedIndexCache := newMapIndexCache()
+	sharedChartPaths := utilio.NewRandomizedTempPaths(t.TempDir())
+
+	credsA := HelmCreds{Username: validUser, Password: validPass}
+	credsAnon := HelmCreds{}
+	credsWrong := HelmCreds{Username: "project-b", Password: "wrong"}
+
+	clientA := NewClient(server.URL, credsA, false, "", "",
+		WithIndexCache(sharedIndexCache), WithChartPaths(sharedChartPaths))
+	clientASame := NewClient(server.URL, credsA, false, "", "",
+		WithIndexCache(sharedIndexCache), WithChartPaths(sharedChartPaths))
+	clientAnon := NewClient(server.URL, credsAnon, false, "", "",
+		WithIndexCache(sharedIndexCache), WithChartPaths(sharedChartPaths))
+	clientWrong := NewClient(server.URL, credsWrong, false, "", "",
+		WithIndexCache(sharedIndexCache), WithChartPaths(sharedChartPaths))
+
+	// 1. Project A populates both helm-index cache and shared chart archive cache.
+	idx, err := clientA.GetIndex(t.Context(), false, 1024*1024)
+	require.NoError(t, err)
+	require.Contains(t, idx.Entries, chartName)
+
+	chartPath, closer, err := clientA.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(chartPath, "values.yaml"))
+	require.NoError(t, closer.Close())
+
+	// 2. Unauthorized projects MUST miss both helm-index cache and cached chart archive.
+	_, err = clientAnon.GetIndex(t.Context(), false, 1024*1024)
+	require.Error(t, err, "unauthenticated project must not read cached helm index")
+	_, err = clientWrong.GetIndex(t.Context(), false, 1024*1024)
+	require.Error(t, err, "project with wrong creds must not read cached helm index")
+
+	_, _, err = clientAnon.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.Error(t, err, "unauthenticated project must not read cached chart tarball on disk")
+	_, _, err = clientWrong.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.Error(t, err, "project with wrong creds must not read cached chart tarball on disk")
+
+	// 3. Another client with identical valid credentials shares both index and disk caches.
+	mu.Lock()
+	indexBefore := indexRequests
+	chartBefore := chartRequests
+	mu.Unlock()
+
+	idxSame, err := clientASame.GetIndex(t.Context(), false, 1024*1024)
+	require.NoError(t, err)
+	require.Contains(t, idxSame.Entries, chartName)
+
+	chartPathSame, closerSame, err := clientASame.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(chartPathSame, "values.yaml"))
+	require.NoError(t, closerSame.Close())
+
+	mu.Lock()
+	assert.Equal(t, indexBefore, indexRequests, "identical credentials should hit helm-index cache")
+	assert.Equal(t, chartBefore, chartRequests, "identical credentials should hit disk chart cache")
+	mu.Unlock()
+
+	// 4. Unknown custom Creds fail closed: do not read or write shared index/disk caches.
+	clientUnknown := NewClient(server.URL, testUnknownHelmCreds{HelmCreds: credsA}, false, "", "",
+		WithIndexCache(sharedIndexCache), WithChartPaths(sharedChartPaths))
+	_, err = clientUnknown.GetIndex(t.Context(), false, 1024*1024)
+	require.NoError(t, err)
+	unknownPath, unknownCloser, err := clientUnknown.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(unknownPath, "values.yaml"))
+	require.NoError(t, unknownCloser.Close())
+
+	mu.Lock()
+	assert.Greater(t, indexRequests, indexBefore, "unknown custom creds must bypass shared index cache")
+	assert.Greater(t, chartRequests, chartBefore, "unknown custom creds must bypass shared disk chart cache")
+	mu.Unlock()
 }
