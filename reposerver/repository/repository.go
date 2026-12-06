@@ -3349,7 +3349,13 @@ func (s *Service) UpdateRevisionForPaths(ctx context.Context, request *apiclient
 		return &apiclient.UpdateRevisionForPathsResponse{}, nil
 	}
 
-	gitClientOpts := git.WithCache(s.cache, !request.NoRevisionCache)
+	// A cached branch or tag ref can still point at the synced revision after the
+	// remote has advanced. With manifest-generate-paths that would skip the
+	// changed-file comparison entirely and make a normal refresh reuse stale
+	// manifests until the revision cache expires (or a hard refresh bypasses it).
+	// Resolve refs directly for this correctness check; changed-file results are
+	// cached separately below.
+	gitClientOpts := git.WithCache(s.cache, false)
 
 	if isGitSource {
 		if request.SyncedRevision != request.Revision {
