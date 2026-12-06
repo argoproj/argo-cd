@@ -4265,6 +4265,43 @@ func TestProcessRequestedAppOperation_FailedRetryMessageTime(t *testing.T) {
 	assert.WithinDuration(t, start.Add(2*time.Minute), retryAt, time.Minute)
 }
 
+func TestProcessRequestedAppOperation_RetryWaitsForAnnouncedBackoff(t *testing.T) {
+	app := newFakeApp()
+	app.Spec.Project = "invalid-project"
+	app.Operation = &v1alpha1.Operation{
+		Sync: &v1alpha1.SyncOperation{},
+		Retry: v1alpha1.RetryStrategy{
+			Limit:   5,
+			Backoff: &v1alpha1.Backoff{Duration: "1h", Factor: new(int64(2)), MaxDuration: "10h"},
+		},
+	}
+	ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+	// The first attempt fails and schedules retry #1.
+	ctrl.processRequestedAppOperation(app)
+
+	failedApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, failedApp.Status.OperationState)
+	require.Equal(t, synccommon.OperationRunning, failedApp.Status.OperationState.Phase)
+	require.EqualValues(t, 1, failedApp.Status.OperationState.RetryCount)
+	match := regexp.MustCompile(`Retrying attempt #1 at (\S+)\.`).FindStringSubmatch(failedApp.Status.OperationState.Message)
+	require.Len(t, match, 2)
+	announcedRetryAt, err := time.Parse(time.RFC3339, match[1])
+	require.NoError(t, err)
+	// The first retry waits exactly the backoff duration.
+	assert.WithinDuration(t, failedApp.Status.OperationState.FinishedAt.Add(time.Hour), announcedRetryAt, time.Second)
+
+	// Processing the operation again before the retry is due must requeue it for the announced time,
+	// not for the backoff of the following attempt.
+	rq := &recordingOperationQueue{TypedRateLimitingInterface: ctrl.appOperationQueue}
+	ctrl.appOperationQueue = rq
+	ctrl.processRequestedAppOperation(failedApp)
+
+	require.Len(t, rq.calls, 1)
+	assert.WithinDuration(t, announcedRetryAt, time.Now().Add(rq.calls[0].delay), 2*time.Second)
+}
+
 func TestProcessRequestedAppOperation_RunningPreviouslyFailed(t *testing.T) {
 	failedAttemptFinisedAt := time.Now().Add(-time.Minute * 5)
 	app := newFakeApp()

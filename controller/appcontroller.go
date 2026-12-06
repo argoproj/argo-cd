@@ -1693,8 +1693,10 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 			ctrl.setOperationState(ctx, app, state)
 			logCtx.Infof("Terminating in-progress operation due to timeout. Started at: %v, timeout: %v", state.StartedAt, ctrl.syncTimeout)
 		case state.Phase == synccommon.OperationRunning && state.FinishedAt != nil:
-			// Failed operation with retry strategy might be in-progress and has completion time
-			retryAt, err := app.Status.OperationState.Operation.Retry.NextRetryAt(state.FinishedAt.Time, state.RetryCount)
+			// Failed operation with retry strategy might be in-progress and has completion time.
+			// RetryCount was already incremented when the retry was scheduled, so the backoff of
+			// the pending attempt is computed from the number of retries performed before it.
+			retryAt, err := app.Status.OperationState.Operation.Retry.NextRetryAt(state.FinishedAt.Time, max(state.RetryCount-1, 0))
 			if err != nil {
 				state.Phase = synccommon.OperationError
 				state.Message = err.Error()
