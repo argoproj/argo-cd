@@ -37,6 +37,8 @@ KUBE_PROMETHEUS_STACK_CHART_VERSION=94.4.0
 CERT_MANAGER_CHART_VERSION=1.21.3
 GRAFANA_CHART_VERSION=14.7.0
 # Versions before 18.11.6 render the memcached PDBs differently with Helm 3 and Helm 4. See loki/values.yaml.
+# 18.3.0 renders unexpected explicit nulls and maxUnavailable 1 with Helm 4, differently from Helm 3.
+# 18.3.0 render result: https://github.com/argoproj/argo-cd/pull/31432/changes/d25dba227b58ef7420170cd7cad8ca7dd4dee0d2 
 LOKI_CHART_VERSION=21.6.5
 
 actual_helm_version="$("${HELM}" version --template '{{.Version}}')"
