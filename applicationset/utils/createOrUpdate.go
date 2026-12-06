@@ -120,6 +120,7 @@ func CreateOrUpdate(ctx context.Context, logCtx *log.Entry, c client.Client, dif
 		return controllerutil.OperationResultCreated, nil
 	}
 
+	originalLive := obj.DeepCopy()
 	normalizedLive := obj.DeepCopy()
 
 	// Mutate the live object to match the desired state.
@@ -131,9 +132,32 @@ func CreateOrUpdate(ctx context.Context, logCtx *log.Entry, c client.Client, dif
 	// empty SyncPolicy). obj.Spec is already normalized by the caller; only the live side needs it.
 	normalizedLive.Spec = *argo.NormalizeApplicationSpec(&normalizedLive.Spec)
 
-	// Apply ignoreApplicationDifferences rules to remove ignored fields from both the live and the desired state. This
-	// prevents those differences from appearing in the diff and therefore in the patch.
-	err := applyIgnoreDifferences(diffConfig, normalizedLive, obj)
+	if diffConfig == nil {
+		// Note: if the informer cache holds a stale entry for an application that no longer exists on
+		// the API server, DeepEqual may match against that stale entry and we skip Patch here. The
+		// eviction in cacheSyncingClient only runs on NotFound from a write operation, so this edge
+		// case is not covered and relies on Kubernetes propagating the delete event to the informer.
+		if appEquality.DeepEqual(normalizedLive, obj) {
+			return controllerutil.OperationResultNone, nil
+		}
+
+		patch := client.MergeFrom(normalizedLive)
+		if log.IsLevelEnabled(log.DebugLevel) {
+			LogPatch(logCtx, patch, obj)
+		}
+		if err := c.Patch(ctx, obj, patch); err != nil {
+			return controllerutil.OperationResultNone, err
+		}
+		return controllerutil.OperationResultUpdated, nil
+	}
+
+	desired := obj.DeepCopy()
+
+	// Apply ignoreApplicationDifferences rules to remove ignored fields from copies of both live and
+	// desired state so ignored-only differences do not trigger a Patch.
+	strippedLive := normalizedLive.DeepCopy()
+	strippedDesired := desired.DeepCopy()
+	normCtx, err := applyIgnoreDifferencesWithContext(diffConfig, strippedLive, strippedDesired)
 	if err != nil {
 		return controllerutil.OperationResultNone, fmt.Errorf("failed to apply ignore differences: %w", err)
 	}
@@ -142,11 +166,23 @@ func CreateOrUpdate(ctx context.Context, logCtx *log.Entry, c client.Client, dif
 	// the API server, DeepEqual may match against that stale entry and we skip Patch here. The
 	// eviction in cacheSyncingClient only runs on NotFound from a write operation, so this edge
 	// case is not covered and relies on Kubernetes propagating the delete event to the informer.
-	if appEquality.DeepEqual(normalizedLive, obj) {
+	if appEquality.DeepEqual(strippedLive, strippedDesired) {
+		// Preserve historical out-parameter semantics on no-op reconciles.
+		strippedDesired.DeepCopyInto(obj)
 		return controllerutil.OperationResultNone, nil
 	}
 
-	patch := client.MergeFrom(normalizedLive)
+	// Reconstruct the full target Application by combining desired's non-ignored changes with live's
+	// ignored values (and keeping desired's fields on newly added array elements). Generating an RFC 7396
+	// Merge Patch directly from stripped objects would replace whole JSON arrays (such as spec.sources[]
+	// or spec.source.helm.parameters[]) with stripped elements, erasing ignored fields inside those arrays.
+	mergedApp, err := buildMergedApplication(originalLive, desired, normCtx)
+	if err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("failed to merge ignored differences: %w", err)
+	}
+	mergedApp.DeepCopyInto(obj)
+
+	patch := client.MergeFrom(originalLive)
 	if log.IsLevelEnabled(log.DebugLevel) {
 		LogPatch(logCtx, patch, obj)
 	}
@@ -184,8 +220,13 @@ func mutate(f controllerutil.MutateFn, key client.ObjectKey, obj client.Object) 
 // applyIgnoreDifferences applies the ignore differences rules to the found application. It modifies the applications in place.
 // diffConfig may be nil, in which case this is a no-op.
 func applyIgnoreDifferences(diffConfig argodiff.DiffConfig, found *argov1alpha1.Application, generatedApp *argov1alpha1.Application) error {
+	_, err := applyIgnoreDifferencesWithContext(diffConfig, found, generatedApp)
+	return err
+}
+
+func applyIgnoreDifferencesWithContext(diffConfig argodiff.DiffConfig, found *argov1alpha1.Application, generatedApp *argov1alpha1.Application) (*ignoreDiffNormContext, error) {
 	if diffConfig == nil {
-		return nil
+		return nil, nil
 	}
 
 	generatedAppCopy := generatedApp.DeepCopy()
@@ -203,41 +244,41 @@ func applyIgnoreDifferences(diffConfig argodiff.DiffConfig, found *argov1alpha1.
 
 	unstructuredFound, err := appToUnstructured(foundForDiff)
 	if err != nil {
-		return fmt.Errorf("failed to convert found application to unstructured: %w", err)
+		return nil, fmt.Errorf("failed to convert found application to unstructured: %w", err)
 	}
 	unstructuredGenerated, err := appToUnstructured(generatedForDiff)
 	if err != nil {
-		return fmt.Errorf("failed to convert generated application to unstructured: %w", err)
+		return nil, fmt.Errorf("failed to convert generated application to unstructured: %w", err)
 	}
 	result, err := argodiff.Normalize([]*unstructured.Unstructured{unstructuredFound}, []*unstructured.Unstructured{unstructuredGenerated}, diffConfig)
 	if err != nil {
-		return fmt.Errorf("failed to normalize application spec: %w", err)
+		return nil, fmt.Errorf("failed to normalize application spec: %w", err)
 	}
 	if len(result.Lives) != 1 {
-		return fmt.Errorf("expected 1 normalized application, got %d", len(result.Lives))
+		return nil, fmt.Errorf("expected 1 normalized application, got %d", len(result.Lives))
 	}
 	foundJSONNormalized, err := json.Marshal(result.Lives[0].Object)
 	if err != nil {
-		return fmt.Errorf("failed to marshal normalized app to json: %w", err)
+		return nil, fmt.Errorf("failed to marshal normalized app to json: %w", err)
 	}
 	foundNormalized := &argov1alpha1.Application{}
 	err = json.Unmarshal(foundJSONNormalized, &foundNormalized)
 	if err != nil {
-		return fmt.Errorf("failed to unmarshal normalized app to json: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal normalized app to json: %w", err)
 	}
 	if len(result.Targets) != 1 {
-		return fmt.Errorf("expected 1 normalized application, got %d", len(result.Targets))
+		return nil, fmt.Errorf("expected 1 normalized application, got %d", len(result.Targets))
 	}
 	foundNormalized.DeepCopyInto(found)
 	found.TypeMeta = foundTypeMeta
 	generatedJSONNormalized, err := json.Marshal(result.Targets[0].Object)
 	if err != nil {
-		return fmt.Errorf("failed to marshal normalized app to json: %w", err)
+		return nil, fmt.Errorf("failed to marshal normalized app to json: %w", err)
 	}
 	generatedAppNormalized := &argov1alpha1.Application{}
 	err = json.Unmarshal(generatedJSONNormalized, &generatedAppNormalized)
 	if err != nil {
-		return fmt.Errorf("failed to unmarshal normalized app json to structured app: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal normalized app json to structured app: %w", err)
 	}
 	generatedAppNormalized.DeepCopyInto(generatedApp)
 	// Prohibit jq queries from mutating silly things.
@@ -253,7 +294,13 @@ func applyIgnoreDifferences(diffConfig argodiff.DiffConfig, found *argov1alpha1.
 	// don't show up as a spurious diff.
 	found.Spec = *argo.NormalizeApplicationSpec(&found.Spec)
 	generatedApp.Spec = *argo.NormalizeApplicationSpec(&generatedApp.Spec)
-	return nil
+
+	return &ignoreDiffNormContext{
+		live:            unstructuredFound,
+		strippedLive:    result.Lives[0],
+		desired:         unstructuredGenerated,
+		strippedDesired: result.Targets[0],
+	}, nil
 }
 
 func appToUnstructured(app client.Object) (*unstructured.Unstructured, error) {

@@ -856,7 +856,7 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 			},
 		},
 		{
-			name: "Demonstrate limitation of MergePatch", // Maybe we can fix this in Argo CD 3.0: https://github.com/argoproj/argo-cd/issues/15975
+			name: "Preserve ignored fields inside multi-source list items when sibling fields change",
 			appSet: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "name",
@@ -935,9 +935,9 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 								RepoURL: "https://git.example.com/test-org/test-repo.git",
 								Helm: &v1alpha1.ApplicationSourceHelm{
 									Values: "new: values",
-									// The Parameters field got blown away, because the values field changed. MergePatch
-									// doesn't merge list items, it replaces the whole list if an item changes.
-									// If we eventually add a `name` field to Sources, we can use StrategicMergePatch.
+									Parameters: []v1alpha1.HelmParameter{
+										{Name: "hi", Value: "there"},
+									},
 								},
 							},
 						},
