@@ -63,6 +63,19 @@ when a request already carries a sampling decision in its trace context, that de
 trace started by the application controller is therefore recorded in full or not at all across the
 repo server and plugins. Set the same ratio on every component to get a consistent rate.
 
+### Config Management Plugin commands
+
+When the sidecar exports traces, every plugin command (`init`, `generate`, `discover.find` and the
+dynamic parameters announcement) runs with the trace context of its `plugin.runCommand` span in the
+`TRACEPARENT` and `TRACESTATE` environment variables, following the
+[OpenTelemetry environment carrier specification](https://opentelemetry.io/docs/specs/otel/context/env-carriers/).
+A plugin that extracts them, for example with
+[`envcar`](https://pkg.go.dev/go.opentelemetry.io/contrib/propagators/envcar) in Go, records its
+spans as children of that span, so with tracing enabled on the repo server too they are part of the
+same trace as the repo server request. These variables replace any trace context the sidecar itself
+inherited. A sidecar without an OTLP address (`--otlp-address` or `ARGOCD_CMP_SERVER_OTLP_ADDRESS`)
+adds no trace context and leaves inherited `TRACEPARENT` and `TRACESTATE` values unchanged.
+
 ## Pushing metrics via OTLP
 
 Every component keeps serving its metrics at `/metrics` for scraping. For environments without a
