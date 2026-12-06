@@ -318,6 +318,9 @@ type liveStateCache struct {
 	cacheSettings cacheSettings
 	lock          sync.RWMutex
 
+	// kubeCacheCleanupLock serializes on-disk KUBECACHEDIR removals without holding lock during disk I/O.
+	kubeCacheCleanupLock sync.Mutex
+
 	// hosts holds each cluster's index for GetClusterHosts, alongside clusters.
 	hosts map[string]*clusterHostsEntry
 }
@@ -1098,6 +1101,7 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
 			delete(c.clusters, newCluster.Server)
 			delete(c.hosts, newCluster.Server)
 			c.lock.Unlock()
+			c.cleanupClusterKubeCache(newCluster.Server)
 			return
 		}
 
@@ -1152,6 +1156,7 @@ func (c *liveStateCache) handleDeleteEvent(clusterServer string) {
 		delete(c.hosts, clusterServer)
 		c.lock.Unlock()
 	}
+	c.cleanupClusterKubeCache(clusterServer)
 }
 
 func (c *liveStateCache) GetClustersInfo() []clustercache.ClusterInfo {

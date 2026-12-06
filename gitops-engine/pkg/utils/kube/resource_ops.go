@@ -310,6 +310,9 @@ func kubeCmdFactory(kubeconfig, ns string, config *rest.Config) cmdutil.Factory 
 		kubeConfigFlags.Namespace = &ns
 	}
 	kubeConfigFlags.KubeConfig = &kubeconfig
+	if clusterCacheDir := ClusterKubeCacheDir(config.Host); clusterCacheDir != "" {
+		kubeConfigFlags.CacheDir = &clusterCacheDir
+	}
 	kubeConfigFlags.WithDiscoveryBurst(config.Burst)
 	kubeConfigFlags.WithDiscoveryQPS(config.QPS)
 	kubeConfigFlags.Impersonate = &config.Impersonate.UserName
