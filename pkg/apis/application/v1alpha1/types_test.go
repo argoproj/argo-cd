@@ -6357,6 +6357,56 @@ func TestSourceHydrator_Equals(t *testing.T) {
 	}
 }
 
+// The hydrator copies spec.sourceHydrator into the Application status and later compares the two to decide whether
+// the config changed. The copy goes through JSON, which drops empty lists and maps (omitempty), while the API server
+// keeps them in the spec exactly as the user wrote them. The comparison must not treat that as a change.
+func TestSourceHydrator_DeepEquals_CopyStoredInStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		drySource string
+	}{
+		{"no tool config", `{}`},
+		{"helm with value files", `{"helm":{"valueFiles":["values.yaml"]}}`},
+		{"helm with values object", `{"helm":{"valuesObject":{"a":"b"}}}`},
+		{"empty helm", `{"helm":{}}`},
+		{"empty helm value files", `{"helm":{"valueFiles":[]}}`},
+		{"empty helm parameters", `{"helm":{"parameters":[]}}`},
+		{"empty helm file parameters", `{"helm":{"fileParameters":[]}}`},
+		{"empty helm values object", `{"helm":{"valuesObject":{}}}`},
+		{"empty kustomize", `{"kustomize":{}}`},
+		{"empty kustomize common labels", `{"kustomize":{"commonLabels":{}}}`},
+		{"empty kustomize common annotations", `{"kustomize":{"commonAnnotations":{}}}`},
+		{"empty kustomize images", `{"kustomize":{"images":[]}}`},
+		{"empty kustomize patches", `{"kustomize":{"patches":[]}}`},
+		{"empty directory", `{"directory":{}}`},
+		{"empty jsonnet ext vars", `{"directory":{"jsonnet":{"extVars":[]}}}`},
+		{"empty jsonnet libs", `{"directory":{"jsonnet":{"libs":[]}}}`},
+		{"empty plugin env", `{"plugin":{"name":"my-plugin","env":[]}}`},
+		{"empty plugin parameters", `{"plugin":{"name":"my-plugin","parameters":[]}}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// As read from the API server.
+			spec := SourceHydrator{SyncSource: SyncSource{TargetBranch: "env/test", Path: "app"}}
+			require.NoError(t, json.Unmarshal([]byte(tt.drySource), &spec.DrySource))
+
+			// As written to the status and read back.
+			data, err := json.Marshal(spec)
+			require.NoError(t, err)
+			var stored SourceHydrator
+			require.NoError(t, json.Unmarshal(data, &stored))
+
+			assert.True(t, spec.DeepEquals(stored), "spec %s was stored as %s", tt.drySource, data)
+			assert.True(t, stored.DeepEquals(spec))
+		})
+	}
+}
+
 func TestSourceHydrator_GetSyncSource(t *testing.T) {
 	hydrator := SourceHydrator{
 		DrySource: DrySource{
