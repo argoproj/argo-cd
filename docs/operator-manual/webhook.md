@@ -510,6 +510,7 @@ kind: Application
 metadata:
   name: my-app
 spec:
+  project: default
   source:
     repoURL: oci://myregistry.azurecr.io/charts/mychart
     targetRevision: 1.2.0
@@ -527,6 +528,7 @@ kind: Application
 metadata:
   name: my-app
 spec:
+  project: default
   source:
     repoURL: myregistry.azurecr.io/charts
     chart: mychart
