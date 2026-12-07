@@ -77,9 +77,17 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 			want:     []string{"*webhook.gogsParser"},
 		},
 		{
-			name:     "Bitbucket UUID registers Bitbucket only",
-			settings: settings.ArgoCDSettings{WebhookBitbucketUUID: "uuid"},
+			name:     "Bitbucket secret registers Bitbucket only",
+			settings: settings.ArgoCDSettings{WebhookBitbucketSecret: "secret"},
 			want:     []string{"*webhook.bitbucketParser"},
+		},
+		{
+			name:     "Bitbucket UUID alone does not register Bitbucket",
+			settings: settings.ArgoCDSettings{WebhookBitbucketUUID: "uuid"},
+		},
+		{
+			name:     "unresolved Bitbucket secret reference does not register Bitbucket",
+			settings: settings.ArgoCDSettings{WebhookBitbucketSecret: "$missing:webhook.bitbucket.secret"},
 		},
 		{
 			name:     "Bitbucket Server secret registers Bitbucket Server only",
@@ -242,6 +250,20 @@ func TestNewParsers(t *testing.T) {
 		// The request is unsigned, so it must be rejected once the Bitbucket Server secret is set.
 		_, err := parsers[0].Parse(req)
 		require.ErrorIs(t, err, bitbucketserver.ErrMissingHubSignatureHeader)
+	})
+	t.Run("bitbucket cloud parser requires a signature when a secret is set", func(t *testing.T) {
+		parsers := NewParsers(&settings.ArgoCDSettings{WebhookBitbucketSecret: "bb-secret", WebhookBitbucketUUID: "some-uuid"}, ParserOptions{
+			BitbucketEvents: []bitbucket.Event{bitbucket.RepoPushEvent},
+		})
+		require.Len(t, parsers, 1)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", strings.NewReader(`{}`))
+		req.Header.Set("X-Hook-UUID", "some-uuid")
+		req.Header.Set("X-Event-Key", "repo:push")
+		require.True(t, parsers[0].CanHandle(req))
+
+		_, err := parsers[0].Parse(req)
+		require.ErrorIs(t, err, errBitbucketMissingSignature)
 	})
 }
 
