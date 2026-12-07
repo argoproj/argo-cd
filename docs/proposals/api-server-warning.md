@@ -10,7 +10,7 @@ approvers:
   - TBD
 
 creation-date: 2026-07-26
-last-updated: 2026-09-10
+last-updated: 2026-12-07
 ---
 
 # Expose API server warnings on Argo CD UI
@@ -422,6 +422,36 @@ captured.
 ### Detailed examples
 
 ### Security Considerations
+
+#### Warning message and sensitive data
+
+Built-in Kubernetes warnings (API deprecations, PodSecurity, and server-side field validation) do
+not include secret values or sensitive payload data. Custom admission webhooks and
+`ValidatingAdmissionPolicy` rules can return arbitrary text, so a poorly written webhook could in
+theory include sensitive or internal details in a warning.
+
+This follows the same trust model as API server error messages (such as admission rejections), which
+Argo CD already surfaces verbatim in `status.operationState.syncResult.resources[].message`. Because
+warning text is unstructured, Argo CD cannot reliably sanitize arbitrary webhook output. Keeping
+sensitive data out of admission responses, both errors and warnings, remains the responsibility of
+the webhook or policy author.
+
+#### Visibility and RBAC
+
+In Kubernetes, API server warnings are generally tied to the resource being applied rather than to
+specific users.
+
+Even if a cluster runs a custom admission webhook or policy that checks `userInfo` to return a
+warning only to specific users, Argo CD performs syncs using the cluster ServiceAccount (or the
+`AppProject`'s `DestinationServiceAccount`), not individual Argo CD user identities. As a result,
+warnings scoped to specific end users are not returned during an Argo CD sync in the first place.
+
+Conversely, any warning that is returned to Argo CD's ServiceAccount is stored on
+`Application.status` (`syncResult.resources[].message` and `conditions`). Argo CD cannot restrict
+warnings to specific users within the same Application: every user with `applications, get` RBAC on
+that Application sees the same warnings, which is the same access boundary that already applies to
+sync errors. If a custom warning should not be surfaced through Argo CD at all, the webhook or
+policy can suppress it for Argo CD's ServiceAccount.
 
 ### Risks and Mitigations
 
