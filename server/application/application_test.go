@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	goruntime "runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -3476,6 +3477,93 @@ func TestLogsGetSelectedPod(t *testing.T) {
 		}
 		pods := getSelectedPods(treeNodes, &podQuery)
 		assert.Empty(t, pods)
+	})
+}
+
+func podNames(pods []v1alpha1.ResourceNode) []string {
+	names := make([]string, 0, len(pods))
+	for _, p := range pods {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func podLogsQuery(appName, group, kind, name string) *application.ApplicationPodLogsQuery {
+	return &application.ApplicationPodLogsQuery{Name: &appName, Group: &group, Kind: &kind, ResourceName: &name}
+}
+
+// Regression test: a cycle in parentRefs (for example a resource that lists itself in
+// metadata.ownerReferences) must not cause unbounded recursion in getSelectedPods.
+func TestLogsGetSelectedPodWithCyclicParentRefs(t *testing.T) {
+	// Fail fast with a stack overflow instead of growing the stack to 1 GB if the recursion is unbounded.
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+
+	t.Run("SelfOwnedAncestor", func(t *testing.T) {
+		cr := v1alpha1.ResourceRef{Group: "example.com", Version: "v1", Kind: "Widget", Namespace: "ns", Name: "widget", UID: "cr"}
+		deploy := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "ns", Name: "deploy", UID: "d"}
+		rs := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: cr, ParentRefs: []v1alpha1.ResourceRef{cr}}, // self-ownerReference
+			{ResourceRef: deploy, ParentRefs: []v1alpha1.ResourceRef{cr}},
+			{ResourceRef: rs, ParentRefs: []v1alpha1.ResourceRef{deploy}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{rs}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "some-other-pod")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "Widget", "widget"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "deploy"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "pod"))))
+	})
+
+	t.Run("TwoNodeCycle", func(t *testing.T) {
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		b := v1alpha1.ResourceRef{Group: "example.com", Kind: "B", Namespace: "ns", Name: "b", UID: "b"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{b}},
+			{ResourceRef: b, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{b}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Service", "svc")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "A", "a"))))
+	})
+
+	t.Run("MatchReachedThroughCycle", func(t *testing.T) {
+		// A has parents [D, C], D has parent A, and only C matches the query. Both A and D
+		// descend from C, so the pods under both must be selected regardless of walk order.
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		c := v1alpha1.ResourceRef{Group: "example.com", Kind: "C", Namespace: "ns", Name: "c", UID: "c"}
+		d := v1alpha1.ResourceRef{Group: "example.com", Kind: "D", Namespace: "ns", Name: "d", UID: "d"}
+		podA := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-a", UID: "pa"}
+		podD := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-d", UID: "pd"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: podA, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: podD, ParentRefs: []v1alpha1.ResourceRef{d}},
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{d, c}},
+			{ResourceRef: c},
+			{ResourceRef: d, ParentRefs: []v1alpha1.ResourceRef{a}},
+		}
+
+		assert.Equal(t, []string{"pod-a", "pod-d"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "C", "c"))))
+	})
+
+	t.Run("ParentsWithoutUID", func(t *testing.T) {
+		// Parent lookup matches on group/kind/namespace/name, so the memo must not conflate
+		// distinct nodes that share an empty UID.
+		x := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "x"}
+		y := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "y"}
+		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
+		podX := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-x", UID: "px"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: x},
+			{ResourceRef: y},
+			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
+			{ResourceRef: podX, ParentRefs: []v1alpha1.ResourceRef{x}},
+		}
+
+		assert.Equal(t, []string{"pod-x"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "x"))))
 	})
 }
 
