@@ -197,6 +197,9 @@ importers:
       '@types/uuid':
         specifier: ^11.0.0
         version: 11.0.0
+      babel-jest:
+        specifier: ^29.7.0
+        version: 29.7.0(@babel/core@7.29.6(supports-color@8.1.1))(supports-color@8.1.1)
       babel-loader:
         specifier: ^8.0.6
         version: 8.4.1(@babel/core@7.29.6(supports-color@8.1.1))(webpack@5.111.1)
