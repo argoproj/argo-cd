@@ -6,11 +6,9 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"testing"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
-	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -547,18 +545,6 @@ func resourceNamespaceForEventList(resourceNamespace string) string {
 		return metav1.NamespaceDefault
 	}
 	return resourceNamespace
-}
-
-// AssertResourceEventExistsT is a test-friendly wrapper around AssertResourceEventExists.
-func AssertResourceEventExistsT(tb testing.TB, resourceNamespace, resourceName, reason, message string) {
-	tb.Helper()
-	require.NoError(tb, AssertResourceEventExists(resourceNamespace, resourceName, reason, message))
-}
-
-// AssertResourceEventNotExistsT is a test-friendly wrapper around AssertResourceEventNotExists.
-func AssertResourceEventNotExistsT(tb testing.TB, resourceNamespace, resourceName, reason string) {
-	tb.Helper()
-	require.NoError(tb, AssertResourceEventNotExists(resourceNamespace, resourceName, reason))
 }
 
 // Success asserts that the last command was successful and that the output contains the given message.

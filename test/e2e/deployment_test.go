@@ -451,7 +451,7 @@ func TestResourceActionAuditEventRBACDenied(t *testing.T) {
 		And(func(app *Application) {
 			updateNamespaceRoleRules(t, ns, roleName, resourceActionWithoutEventsRules)
 			runGuestbookResourceAction(t, app, ns)
-			AssertResourceEventNotExistsT(t, ns, "guestbook-ui", argo.EventReasonResourceActionRan)
+			require.NoError(t, AssertResourceEventNotExists(ns, "guestbook-ui", argo.EventReasonResourceActionRan))
 		})
 }
 
