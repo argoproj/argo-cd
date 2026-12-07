@@ -417,6 +417,26 @@ spec:
       port: 8080
 `)
 
+	testHTTPRouteEmptyMatchesAndRegex = strToUnstructured(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: empty-matches-regex-route
+  namespace: default
+spec:
+  hostnames:
+  - example.com
+  rules:
+  - matches: []
+  - matches:
+    - path:
+        type: RegularExpression
+        value: ^/api/[0-9]+$
+    backendRefs:
+    - name: api-service
+      port: 8080
+`)
+
 	testHTTPRoutePipePath = strToUnstructured(`
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -1546,6 +1566,13 @@ func TestGetHTTPRouteRegexOnlyDoesNotCreateURL(t *testing.T) {
 	populateNodeInfo(testHTTPRouteRegexOnly, info, []string{})
 	require.NotNil(t, info.NetworkingInfo)
 	assert.NotContains(t, info.NetworkingInfo.ExternalURLs, "https://example.com")
+}
+
+func TestGetHTTPRouteEmptyMatchesWithRegexCreatesRootURL(t *testing.T) {
+	info := &ResourceInfo{}
+	populateNodeInfo(testHTTPRouteEmptyMatchesAndRegex, info, []string{})
+	require.NotNil(t, info.NetworkingInfo)
+	assert.Contains(t, info.NetworkingInfo.ExternalURLs, "https://example.com")
 }
 
 func TestGetHTTPRouteEncodesPipeInPath(t *testing.T) {

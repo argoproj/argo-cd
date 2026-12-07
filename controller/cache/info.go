@@ -488,7 +488,7 @@ func gatewayRoutePath(un *unstructured.Unstructured) (string, bool) {
 			continue
 		}
 		matches, ok, err := unstructured.NestedSlice(ruleMap, "matches")
-		if !ok || err != nil {
+		if !ok || err != nil || len(matches) == 0 {
 			rootMatches = true
 			continue
 		}
