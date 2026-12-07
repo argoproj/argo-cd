@@ -44,6 +44,25 @@ func (testDeps) ObserveRolloutDuration(_ *v1alpha1.ApplicationSet, _ time.Durati
 func (testDeps) ObserveStepCompletionDuration(_ *v1alpha1.ApplicationSet, _ string, _ time.Duration) {
 }
 
+// recordingDeps wraps testDeps to count how many times each duration metric is observed, so tests
+// can assert a metric was (or was not) emitted.
+type recordingDeps struct {
+	testDeps
+	rolloutObservations int
+	stepObservations    map[string]int
+}
+
+func (d *recordingDeps) ObserveRolloutDuration(_ *v1alpha1.ApplicationSet, _ time.Duration) {
+	d.rolloutObservations++
+}
+
+func (d *recordingDeps) ObserveStepCompletionDuration(_ *v1alpha1.ApplicationSet, step string, _ time.Duration) {
+	if d.stepObservations == nil {
+		d.stepObservations = map[string]int{}
+	}
+	d.stepObservations[step]++
+}
+
 func TestBuildAppDependencyList(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -2578,4 +2597,122 @@ func TestPerformReverseDeletionTerminatingApp(t *testing.T) {
 			assert.Zero(t, deleteAttempts, "must not re-Delete an already terminating Application")
 		})
 	}
+}
+
+// TestObserveRolloutCompletion_SkipsMetricWhenPatchFails ensures the rollout duration metric is
+// only observed once RolloutFinishedAt is actually persisted. Observing it beforehand would
+// re-emit the same duration on every reconcile that retries a failing patch, since
+// RolloutFinishedAt staying unset makes the rollout look unfinished again.
+func TestObserveRolloutCompletion_SkipsMetricWhenPatchFails(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	startedAt := metav1.NewTime(time.Now().Add(-time.Minute))
+	appSet := v1alpha1.ApplicationSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-appset", Namespace: "argocd"},
+		Status: v1alpha1.ApplicationSetStatus{
+			RolloutStartedAt: &startedAt,
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(&appSet).
+		WithStatusSubresource(&appSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "applicationsets"}, "test-appset", nil)
+			},
+		}).
+		Build()
+
+	deps := &recordingDeps{}
+	manager := NewManager(fakeClient, fakeClient, nil, deps)
+
+	manager.observeRolloutCompletion(context.Background(), log.NewEntry(log.StandardLogger()), &appSet)
+
+	assert.Zero(t, deps.rolloutObservations, "duration must not be observed when the status patch fails")
+}
+
+func TestObserveRolloutCompletion_RecordsMetricWhenPatchSucceeds(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	startedAt := metav1.NewTime(time.Now().Add(-time.Minute))
+	appSet := v1alpha1.ApplicationSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-appset", Namespace: "argocd"},
+		Status: v1alpha1.ApplicationSetStatus{
+			RolloutStartedAt: &startedAt,
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appSet).WithStatusSubresource(&appSet).Build()
+
+	deps := &recordingDeps{}
+	manager := NewManager(fakeClient, fakeClient, nil, deps)
+
+	manager.observeRolloutCompletion(context.Background(), log.NewEntry(log.StandardLogger()), &appSet)
+
+	assert.Equal(t, 1, deps.rolloutObservations)
+}
+
+// TestObserveStepCompletions_SkipsMetricWhenPatchFails mirrors
+// TestObserveRolloutCompletion_SkipsMetricWhenPatchFails for the per-step completion metric.
+func TestObserveStepCompletions_SkipsMetricWhenPatchFails(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	startedAt := metav1.NewTime(time.Now().Add(-time.Minute))
+	appSet := v1alpha1.ApplicationSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-appset", Namespace: "argocd"},
+		Status: v1alpha1.ApplicationSetStatus{
+			StepStartedAt: map[string]metav1.Time{"1": startedAt},
+			ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{Application: "app1", Step: "1", Status: v1alpha1.ProgressiveSyncHealthy},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(&appSet).
+		WithStatusSubresource(&appSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "applicationsets"}, "test-appset", nil)
+			},
+		}).
+		Build()
+
+	deps := &recordingDeps{}
+	manager := NewManager(fakeClient, fakeClient, nil, deps)
+
+	manager.observeStepCompletions(context.Background(), log.NewEntry(log.StandardLogger()), &appSet)
+
+	assert.Zero(t, deps.stepObservations["1"], "duration must not be observed when the status patch fails")
+}
+
+func TestObserveStepCompletions_RecordsMetricWhenPatchSucceeds(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	startedAt := metav1.NewTime(time.Now().Add(-time.Minute))
+	appSet := v1alpha1.ApplicationSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-appset", Namespace: "argocd"},
+		Status: v1alpha1.ApplicationSetStatus{
+			StepStartedAt: map[string]metav1.Time{"1": startedAt},
+			ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{Application: "app1", Step: "1", Status: v1alpha1.ProgressiveSyncHealthy},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appSet).WithStatusSubresource(&appSet).Build()
+
+	deps := &recordingDeps{}
+	manager := NewManager(fakeClient, fakeClient, nil, deps)
+
+	manager.observeStepCompletions(context.Background(), log.NewEntry(log.StandardLogger()), &appSet)
+
+	assert.Equal(t, 1, deps.stepObservations["1"])
 }

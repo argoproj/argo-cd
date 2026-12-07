@@ -994,10 +994,11 @@ func (m *Manager) observeRolloutCompletion(ctx context.Context, logCtx *log.Entr
 		return
 	}
 
-	m.dependencies.ObserveRolloutDuration(appset, now.Sub(appset.Status.RolloutStartedAt.Time))
 	if err := m.setRolloutFinishedAt(ctx, appset, now); err != nil {
 		logCtx.WithError(err).Warn("Failed to set rollout finished at in status")
+		return
 	}
+	m.dependencies.ObserveRolloutDuration(appset, now.Sub(appset.Status.RolloutStartedAt.Time)) // observe after noting FinishedAt
 }
 
 func (m *Manager) observeStepCompletions(ctx context.Context, logCtx *log.Entry, appset *argov1alpha1.ApplicationSet) {
@@ -1007,13 +1008,14 @@ func (m *Manager) observeStepCompletions(ctx context.Context, logCtx *log.Entry,
 	}
 	completedSteps := getCompletedSteps(appset)
 	newFinishedTimes := map[string]time.Time{}
+	durations := map[string]time.Duration{}
 	for step, startTime := range stepStartTimes {
 		finishedAt, ok := appset.Status.StepFinishedAt[step]
 		alreadyRecorded := ok && !finishedAt.IsZero() && !finishedAt.Before(&startTime)
 		if completedSteps[step] && !alreadyRecorded {
 			now := time.Now()
-			m.dependencies.ObserveStepCompletionDuration(appset, step, now.Sub(startTime.Time))
 			newFinishedTimes[step] = now
+			durations[step] = now.Sub(startTime.Time)
 		}
 	}
 	if len(newFinishedTimes) == 0 {
@@ -1021,6 +1023,10 @@ func (m *Manager) observeStepCompletions(ctx context.Context, logCtx *log.Entry,
 	}
 	if err := m.setStepFinishedAtInStatus(ctx, appset, newFinishedTimes); err != nil {
 		logCtx.WithError(err).Warn("Failed to set step finished at in status")
+		return
+	}
+	for step, duration := range durations {
+		m.dependencies.ObserveStepCompletionDuration(appset, step, duration) // observe after noting finishedAt
 	}
 }
 
