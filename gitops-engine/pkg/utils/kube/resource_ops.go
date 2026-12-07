@@ -171,11 +171,31 @@ func (k *kubectlResourceOperations) validator(validationDirective string) (valid
 	if err != nil {
 		return nil, err
 	}
+	v = &serializedSchema{schema: v}
 	if k.validators == nil {
 		k.validators = map[string]validation.Schema{}
 	}
 	k.validators[validationDirective] = v
 	return v, nil
+}
+
+// serializedSchema lets the goroutines of a sync share a kubectl validator, which is written for
+// kubectl's single goroutine: its lookup of the cluster's CRDs caches its result without a lock.
+//
+// Holding the lock for the whole call also means that when several objects of a kind are applied
+// at once, one of them asks the server about the kind and the others wait for its answer instead
+// of each asking. Once a kind is known, a call only decodes the object and looks the kind up,
+// unless the server lacks server-side field validation: then objects are validated here, one at
+// a time.
+type serializedSchema struct {
+	lock   sync.Mutex
+	schema validation.Schema
+}
+
+func (s *serializedSchema) ValidateBytes(data []byte) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.schema.ValidateBytes(data)
 }
 
 type commandExecutor func(ioStreams genericiooptions.IOStreams, fileName string) error

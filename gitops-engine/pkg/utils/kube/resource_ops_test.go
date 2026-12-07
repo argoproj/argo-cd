@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/mocks"
 	testingutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
@@ -685,4 +687,32 @@ func TestValidatorErrorIsNotRemembered(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, v)
 	assert.Equal(t, 2, fact.calls[metav1.FieldValidationStrict])
+}
+
+// busySchema fails a call that overlaps another.
+type busySchema struct {
+	busy atomic.Bool
+}
+
+func (s *busySchema) ValidateBytes([]byte) error {
+	if !s.busy.CompareAndSwap(false, true) {
+		return errors.New("called concurrently")
+	}
+	defer s.busy.Store(false)
+	time.Sleep(time.Millisecond)
+	return nil
+}
+
+func TestSerializedSchemaIsCalledByOneGoroutineAtATime(t *testing.T) {
+	schema := &serializedSchema{schema: &busySchema{}}
+
+	errs := make([]error, 20)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = schema.ValidateBytes(nil)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
 }
