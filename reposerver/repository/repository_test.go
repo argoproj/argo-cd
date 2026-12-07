@@ -270,7 +270,7 @@ func TestGenerateYamlManifestInDir(t *testing.T) {
 	}
 
 	// update this value if we add/remove manifests
-	const countOfManifests = 52
+	const countOfManifests = 60
 
 	res1, err := service.GenerateManifest(t.Context(), &q)
 
