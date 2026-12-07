@@ -31,29 +31,40 @@ function helpTip(text: string) {
 
 type field = keyof ProjectSpec;
 
-const infoByField: {[type: string]: {title: string; helpText: string}} = {
-    clusterResourceWhitelist: {
+type ResourceListField = 'clusterResourceAllowlist' | 'clusterResourceDenylist' | 'namespaceResourceAllowlist' | 'namespaceResourceDenylist';
+
+type LegacyResourceListField = 'clusterResourceWhitelist' | 'clusterResourceBlacklist' | 'namespaceResourceWhitelist' | 'namespaceResourceBlacklist';
+
+const legacyFieldByField: Record<ResourceListField, LegacyResourceListField> = {
+    clusterResourceAllowlist: 'clusterResourceWhitelist',
+    clusterResourceDenylist: 'clusterResourceBlacklist',
+    namespaceResourceAllowlist: 'namespaceResourceWhitelist',
+    namespaceResourceDenylist: 'namespaceResourceBlacklist'
+};
+
+const infoByField: Record<ResourceListField, {title: string; helpText: string}> = {
+    clusterResourceAllowlist: {
         title: 'cluster resource allow list',
         helpText: 'Cluster-scoped K8s API Groups and Kinds which are permitted to be deployed'
     },
-    clusterResourceBlacklist: {
+    clusterResourceDenylist: {
         title: 'cluster resource deny list',
         helpText: 'Cluster-scoped K8s API Groups and Kinds which are not permitted to be deployed'
     },
-    namespaceResourceWhitelist: {
+    namespaceResourceAllowlist: {
         title: 'namespace resource allow list',
         helpText: 'Namespace-scoped K8s API Groups and Kinds which are permitted to deploy'
     },
-    namespaceResourceBlacklist: {
+    namespaceResourceDenylist: {
         title: 'namespace resource deny list',
         helpText: 'Namespace-scoped K8s API Groups and Kinds which are prohibited from being deployed'
     }
 };
 
-function viewList(type: field, proj: Project) {
+function viewList(type: ResourceListField, proj: Project) {
     const info = infoByField[type];
-    const isClusterResourceList = type === 'clusterResourceWhitelist' || type === 'clusterResourceBlacklist';
-    const list = proj.spec[type] as Array<GroupKind> | Array<ClusterResourceRestrictionItem>;
+    const isClusterResourceList = type === 'clusterResourceAllowlist' || type === 'clusterResourceDenylist';
+    const list = (proj.spec[type]?.length ? proj.spec[type] : proj.spec[legacyFieldByField[type]]) || [];
     return (
         <React.Fragment>
             <p className='project-details__list-title'>
@@ -213,9 +224,18 @@ function viewDestinationServiceAccountsInfoList(type: field, proj: Project) {
     );
 }
 
-function editList(type: field, formApi: FormApi) {
+function editList(type: ResourceListField, formApi: FormApi, spec: ProjectSpec) {
     const info = infoByField[type];
-    const isClusterResourceList = type === 'clusterResourceWhitelist' || type === 'clusterResourceBlacklist';
+    const isClusterResourceList = type === 'clusterResourceAllowlist' || type === 'clusterResourceDenylist';
+    const legacyField = legacyFieldByField[type];
+    const key = !spec[type]?.length && spec[legacyField] !== undefined ? legacyField : type;
+    const list: ClusterResourceRestrictionItem[] = formApi.values.spec[key] || [];
+    const setList = (items: ClusterResourceRestrictionItem[]) => {
+        formApi.setValue(`spec.${key}`, items);
+        if (key === type && items.length === 0 && spec[legacyField] !== undefined) {
+            formApi.setValue(`spec.${legacyField}`, undefined);
+        }
+    };
 
     return (
         <React.Fragment>
@@ -227,32 +247,30 @@ function editList(type: field, formApi: FormApi) {
                 <div className={isClusterResourceList ? 'columns small-4' : 'columns small-8'}>Group</div>
                 {isClusterResourceList && <div className='columns small-4'>Name (optional)</div>}
             </div>
-            {(formApi.values.spec[type] || []).map((_: Project, i: number) => (
+            {list.map((_: GroupKind | ClusterResourceRestrictionItem, i: number) => (
                 <div className='row white-box__details-row' key={i}>
                     <div className='columns small-4'>
                         <FormField
                             formApi={formApi}
-                            field={`spec.${type}[${i}].kind`}
+                            field={`spec.${key}[${i}].kind`}
                             component={AutocompleteField}
                             componentProps={{items: ResourceKinds, filterSuggestions: true}}
                         />
                     </div>
                     <div className={isClusterResourceList ? 'columns small-4' : 'columns small-8'}>
-                        <FormField formApi={formApi} field={`spec.${type}[${i}].group`} component={AutocompleteField} componentProps={{items: Groups, filterSuggestions: true}} />
+                        <FormField formApi={formApi} field={`spec.${key}[${i}].group`} component={AutocompleteField} componentProps={{items: Groups, filterSuggestions: true}} />
                     </div>
                     {isClusterResourceList && (
                         <div className='columns small-4'>
-                            <FormField formApi={formApi} field={`spec.${type}[${i}].name`} component={AutocompleteField} componentProps={{items: [], filterSuggestions: false}} />
+                            <FormField formApi={formApi} field={`spec.${key}[${i}].name`} component={AutocompleteField} componentProps={{items: [], filterSuggestions: false}} />
                         </div>
                     )}
-                    <i className='fa fa-times' onClick={() => formApi.setValue(`spec.${type}`, removeEl(formApi.values.spec[type], i))} />
+                    <i className='fa fa-times' onClick={() => setList(removeEl(list, i))} />
                 </div>
             ))}
             <button
                 className='argo-button argo-button--short'
-                onClick={() =>
-                    formApi.setValue(`spec.${type}`, (formApi.values.spec[type] || []).concat(isClusterResourceList ? {group: '*', kind: '*', name: ''} : {group: '*', kind: '*'}))
-                }>
+                onClick={() => setList(list.concat(isClusterResourceList ? {group: '*', kind: '*', name: ''} : {group: '*', kind: '*'}))}>
                 ADD RESOURCE
             </button>
         </React.Fragment>
@@ -267,7 +285,7 @@ export const ResourceListsPanel = ({proj, saveProject, title}: {proj: Project; t
             <React.Fragment>
                 {title}
                 {Object.keys(infoByField).map(key => (
-                    <React.Fragment key={key}>{viewList(key as field, proj)}</React.Fragment>
+                    <React.Fragment key={key}>{viewList(key as ResourceListField, proj)}</React.Fragment>
                 ))}
                 {!proj.metadata && Object.keys(sourceReposInfoByField).map(key => <React.Fragment key={key}>{viewSourceReposInfoList(key as field, proj)}</React.Fragment>)}
                 {!proj.metadata &&
@@ -285,7 +303,7 @@ export const ResourceListsPanel = ({proj, saveProject, title}: {proj: Project; t
                 <React.Fragment>
                     {title}
                     {Object.keys(infoByField).map(key => (
-                        <React.Fragment key={key}>{editList(key as field, formApi)}</React.Fragment>
+                        <React.Fragment key={key}>{editList(key as ResourceListField, formApi, proj.spec)}</React.Fragment>
                     ))}
                 </React.Fragment>
             ))

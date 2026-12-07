@@ -34,8 +34,8 @@ type AppProjectList struct {
 }
 
 // AppProject provides a logical grouping of applications, providing controls for:
-// * where the apps may deploy to (cluster whitelist)
-// * what may be deployed (repository whitelist, resource whitelist/blacklist)
+// * where the apps may deploy to (cluster allowlist)
+// * what may be deployed (repository allowlist, resource allowlist/denylist)
 // * who can access these applications (roles, OIDC group claims bindings)
 // * and what they can do (RBAC policies)
 // * automation access to these roles (JWT tokens)
@@ -395,26 +395,72 @@ func (proj *AppProject) ProjectPoliciesString() string {
 	return strings.Join(policies, "\n")
 }
 
+// GetClusterResourceAllowlist returns the new cluster resource allowlist, falling back to the deprecated field.
+func (spec AppProjectSpec) GetClusterResourceAllowlist() []ClusterResourceRestrictionItem {
+	if len(spec.ClusterResourceAllowlist) > 0 {
+		return spec.ClusterResourceAllowlist
+	}
+	return spec.ClusterResourceWhitelist
+}
+
+// GetClusterResourceDenylist returns the new cluster resource denylist, falling back to the deprecated field.
+func (spec AppProjectSpec) GetClusterResourceDenylist() []ClusterResourceRestrictionItem {
+	if len(spec.ClusterResourceDenylist) > 0 {
+		return spec.ClusterResourceDenylist
+	}
+	return spec.ClusterResourceBlacklist
+}
+
+// GetNamespaceResourceAllowlist returns the new namespace resource allowlist, falling back to the deprecated field.
+func (spec AppProjectSpec) GetNamespaceResourceAllowlist() []metav1.GroupKind {
+	if len(spec.NamespaceResourceAllowlist) > 0 {
+		return spec.NamespaceResourceAllowlist
+	}
+	return spec.NamespaceResourceWhitelist
+}
+
+// GetNamespaceResourceDenylist returns the new namespace resource denylist, falling back to the deprecated field.
+func (spec AppProjectSpec) GetNamespaceResourceDenylist() []metav1.GroupKind {
+	if len(spec.NamespaceResourceDenylist) > 0 {
+		return spec.NamespaceResourceDenylist
+	}
+	return spec.NamespaceResourceBlacklist
+}
+
+// WithEffectiveResourceLists returns a copy using one spelling for comparisons and in-memory merges.
+// The legacy namespaced allowlist preserves the distinction between absent and empty.
+func (spec AppProjectSpec) WithEffectiveResourceLists() AppProjectSpec {
+	spec.ClusterResourceWhitelist = spec.GetClusterResourceAllowlist()
+	spec.ClusterResourceBlacklist = spec.GetClusterResourceDenylist()
+	spec.NamespaceResourceWhitelist = spec.GetNamespaceResourceAllowlist()
+	spec.NamespaceResourceBlacklist = spec.GetNamespaceResourceDenylist()
+	spec.ClusterResourceAllowlist = nil
+	spec.ClusterResourceDenylist = nil
+	spec.NamespaceResourceAllowlist = nil
+	spec.NamespaceResourceDenylist = nil
+	return spec
+}
+
 // IsGroupKindNamePermitted validates if the given resource group/kind is permitted to be deployed in the project
 func (proj AppProject) IsGroupKindNamePermitted(gk schema.GroupKind, name string, namespaced bool) bool {
-	var isWhiteListed, isBlackListed bool
+	var isAllowed, isDenied bool
 	res := metav1.GroupKind{Group: gk.Group, Kind: gk.Kind}
 
 	if namespaced {
-		namespaceWhitelist := proj.Spec.NamespaceResourceWhitelist
-		namespaceBlacklist := proj.Spec.NamespaceResourceBlacklist
+		namespaceAllowlist := proj.Spec.GetNamespaceResourceAllowlist()
+		namespaceDenylist := proj.Spec.GetNamespaceResourceDenylist()
 
-		isWhiteListed = namespaceWhitelist == nil || len(namespaceWhitelist) != 0 && isResourceInList(res, namespaceWhitelist)
-		isBlackListed = len(namespaceBlacklist) != 0 && isResourceInList(res, namespaceBlacklist)
-		return isWhiteListed && !isBlackListed
+		isAllowed = namespaceAllowlist == nil || len(namespaceAllowlist) != 0 && isResourceInList(res, namespaceAllowlist)
+		isDenied = len(namespaceDenylist) != 0 && isResourceInList(res, namespaceDenylist)
+		return isAllowed && !isDenied
 	}
 
-	clusterWhitelist := proj.Spec.ClusterResourceWhitelist
-	clusterBlacklist := proj.Spec.ClusterResourceBlacklist
+	clusterAllowlist := proj.Spec.GetClusterResourceAllowlist()
+	clusterDenylist := proj.Spec.GetClusterResourceDenylist()
 
-	isWhiteListed = len(clusterWhitelist) != 0 && isNamedResourceInList(res, name, clusterWhitelist)
-	isBlackListed = len(clusterBlacklist) != 0 && isNamedResourceInList(res, name, clusterBlacklist)
-	return isWhiteListed && !isBlackListed
+	isAllowed = len(clusterAllowlist) != 0 && isNamedResourceInList(res, name, clusterAllowlist)
+	isDenied = len(clusterDenylist) != 0 && isNamedResourceInList(res, name, clusterDenylist)
+	return isAllowed && !isDenied
 }
 
 // IsLiveResourcePermitted returns whether a live resource found in the cluster is permitted by an AppProject

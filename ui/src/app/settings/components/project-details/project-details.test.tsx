@@ -1,13 +1,14 @@
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter, Route} from 'react-router';
 
 import {Provider} from '../../../shared/context';
-import {DetailedProjectsResponse} from '../../../shared/models';
+import {DetailedProjectsResponse, Project} from '../../../shared/models';
 import {services} from '../../../shared/services';
 import {ProjectDetails} from './project-details';
+import {ResourceListsPanel} from './resource-lists-panel';
 
 jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),
@@ -62,6 +63,36 @@ describe('ProjectDetails', () => {
         expect(await screen.findByRole('link', {name: '3'})).toHaveAttribute('href', '/applications?proj=my-proj');
         expect(services.projects.getDetailed).toHaveBeenCalledWith('my-proj');
         expect(services.applications.list).toHaveBeenCalledWith(['my-proj'], 'application');
+    });
+
+    it('edits a legacy resource list without dropping its other entries', async () => {
+        const project: Project = {
+            ...detailed.project,
+            spec: {
+                ...detailed.project.spec,
+                namespaceResourceBlacklist: [
+                    {group: '', kind: 'ConfigMap'},
+                    {group: 'apps', kind: 'Deployment'}
+                ]
+            }
+        };
+        const saveProject = jest.fn().mockResolvedValue(undefined);
+        render(
+            <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {}} as any}>
+                <ResourceListsPanel proj={project} saveProject={saveProject} />
+            </Provider>
+        );
+
+        fireEvent.click(screen.getByText('Edit'));
+        fireEvent.change(screen.getByDisplayValue('ConfigMap'), {target: {value: 'Service'}});
+        fireEvent.click(screen.getByText('Save'));
+        await waitFor(() => expect(saveProject).toHaveBeenCalledTimes(1));
+        const saved: Project = saveProject.mock.calls[0][0];
+        expect(saved.spec.namespaceResourceBlacklist).toEqual([
+            {group: '', kind: 'Service'},
+            {group: 'apps', kind: 'Deployment'}
+        ]);
+        expect(saved.spec.namespaceResourceDenylist).toBeUndefined();
     });
 
     it('offers a retry when the project fails to load', async () => {

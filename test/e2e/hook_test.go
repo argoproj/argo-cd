@@ -130,7 +130,7 @@ func TestPreDeleteHookProjectRestriction(t *testing.T) {
 		ProjectSpec(AppProjectSpec{
 			SourceRepos:              []string{"*"},
 			Destinations:             []ApplicationDestination{{Server: "*", Namespace: ctx.DeploymentNamespace()}},
-			ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+			ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 		}).
 		When().
 		CreateApp().

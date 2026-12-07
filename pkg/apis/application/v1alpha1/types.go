@@ -3042,20 +3042,28 @@ type AppProjectSpec struct {
 	// Roles are user defined RBAC roles associated with this project
 	Roles []ProjectRole `json:"roles,omitempty" protobuf:"bytes,4,rep,name=roles"`
 	// ClusterResourceWhitelist contains list of whitelisted cluster level resources
+	//
+	// Deprecated: Use ClusterResourceAllowlist instead.
 	ClusterResourceWhitelist []ClusterResourceRestrictionItem `json:"clusterResourceWhitelist,omitempty" protobuf:"bytes,5,opt,name=clusterResourceWhitelist"`
 	// NamespaceResourceBlacklist contains list of blacklisted namespace level resources
+	//
+	// Deprecated: Use NamespaceResourceDenylist instead.
 	NamespaceResourceBlacklist []metav1.GroupKind `json:"namespaceResourceBlacklist,omitempty" protobuf:"bytes,6,opt,name=namespaceResourceBlacklist"`
 	// OrphanedResources specifies if controller should monitor orphaned resources of apps in this project
 	OrphanedResources *OrphanedResourcesMonitorSettings `json:"orphanedResources,omitempty" protobuf:"bytes,7,opt,name=orphanedResources"`
 	// SyncWindows controls when syncs can be run for apps in this project
 	SyncWindows SyncWindows `json:"syncWindows,omitempty" protobuf:"bytes,8,opt,name=syncWindows"`
 	// NamespaceResourceWhitelist contains list of whitelisted namespace level resources
+	//
+	// Deprecated: Use NamespaceResourceAllowlist instead.
 	NamespaceResourceWhitelist []metav1.GroupKind `json:"namespaceResourceWhitelist,omitempty" protobuf:"bytes,9,opt,name=namespaceResourceWhitelist"`
 	// SignatureKeys contains a list of PGP key IDs that commits in Git must be signed with in order to be allowed for sync
 	//
 	// Deprecated: Use SourceIntegrity instead. SignatureKeys will be removed with the next major version.
 	SignatureKeys []SignatureKey `json:"signatureKeys,omitempty" protobuf:"bytes,10,opt,name=signatureKeys"` // TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
 	// ClusterResourceBlacklist contains list of blacklisted cluster level resources
+	//
+	// Deprecated: Use ClusterResourceDenylist instead.
 	ClusterResourceBlacklist []ClusterResourceRestrictionItem `json:"clusterResourceBlacklist,omitempty" protobuf:"bytes,11,opt,name=clusterResourceBlacklist"`
 	// SourceNamespaces defines the namespaces application resources are allowed to be created in
 	SourceNamespaces []string `json:"sourceNamespaces,omitempty" protobuf:"bytes,12,opt,name=sourceNamespaces"`
@@ -3066,6 +3074,14 @@ type AppProjectSpec struct {
 	// SourceIntegrity represents a constraint on manifest sources integrity to be met before they can be used.
 	// Do not access directly, use EffectiveSourceIntegrity() for correct backwards compatibility handling.
 	SourceIntegrity *SourceIntegrity `json:"sourceIntegrity,omitempty" protobuf:"bytes,15,name=sourceIntegrity"`
+	// ClusterResourceAllowlist contains list of allowed cluster level resources
+	ClusterResourceAllowlist []ClusterResourceRestrictionItem `json:"clusterResourceAllowlist,omitempty" protobuf:"bytes,16,opt,name=clusterResourceAllowlist"`
+	// ClusterResourceDenylist contains list of denied cluster level resources
+	ClusterResourceDenylist []ClusterResourceRestrictionItem `json:"clusterResourceDenylist,omitempty" protobuf:"bytes,17,opt,name=clusterResourceDenylist"`
+	// NamespaceResourceAllowlist contains list of allowed namespace level resources
+	NamespaceResourceAllowlist []metav1.GroupKind `json:"namespaceResourceAllowlist,omitempty" protobuf:"bytes,18,opt,name=namespaceResourceAllowlist"`
+	// NamespaceResourceDenylist contains list of denied namespace level resources
+	NamespaceResourceDenylist []metav1.GroupKind `json:"namespaceResourceDenylist,omitempty" protobuf:"bytes,19,opt,name=namespaceResourceDenylist"`
 }
 
 // EffectiveSourceIntegrity incorporates the legacy SignatureKeys into SourceIntegrity, if possible
@@ -3109,7 +3125,7 @@ func (proj *AppProject) EffectiveSourceIntegrity() *SourceIntegrity {
 	return deepCopy
 }
 
-// ClusterResourceRestrictionItem is a cluster resource that is restricted by the project's whitelist or blacklist
+// ClusterResourceRestrictionItem is a cluster resource that is restricted by the project's allowlist or denylist
 type ClusterResourceRestrictionItem struct {
 	Group string `json:"group" protobuf:"bytes,1,opt,name=group"`
 	Kind  string `json:"kind" protobuf:"bytes,2,opt,name=kind"`

@@ -4107,7 +4107,7 @@ func TestRunNewStyleResourceAction(t *testing.T) {
 		Spec: v1alpha1.AppProjectSpec{
 			SourceRepos:                []string{"*"},
 			Destinations:               []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "never", Kind: "mind"}},
+			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "never", Kind: "mind"}}, //nolint:staticcheck
 		},
 	}
 
