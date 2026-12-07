@@ -1,12 +1,7 @@
 # Progressive Syncs
 
-> [!WARNING]
-> **Beta Feature (Since v3.3.0)**
->
-
-    This feature is in the [Beta](https://github.com/argoproj/argoproj/blob/main/community/feature-status.md#beta) stage. It is generally considered stable, but there may be unhandled edge cases.
-    This feature allows you to control the order in which the ApplicationSet controller will create or update the Applications
-    owned by an ApplicationSet resource. 
+This feature allows you to control the order in which the ApplicationSet controller will create or update the Applications
+owned by an ApplicationSet resource.
 
 ## Use Cases
 
@@ -18,7 +13,7 @@ The Progressive Syncs feature set is intended to be light and flexible. The feat
 
 ## Enabling Progressive Syncs
 
-As an experimental feature, progressive syncs must be explicitly enabled, in one of these ways.
+Progressive syncs must be explicitly enabled, in one of these ways.
 
 1. Pass `--enable-progressive-syncs` to the ApplicationSet controller args.
 1. Set `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS=true` in the ApplicationSet controller environment variables.
