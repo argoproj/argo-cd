@@ -52,7 +52,7 @@ TestCMPDiscoverWithPluginName 3.750
 TestCMPWithSymlinkFiles 2.780
 TestCMPWithSymlinkFolder 3.340
 TestCMPWithSymlinkPartialFiles 2.810
-TestCRDChangeRefreshesApp 8.110
+TestCRDChangeRefreshesApp 5.395
 TestCRDStatusSubresourceAction 8.720
 TestCanAccessInsecureSSHRepo 3.460
 TestCanAccessSSHRepo 3.920
@@ -65,6 +65,7 @@ TestCannotAddAppFromPrivateRepoWithoutCfg 3.815
 TestCannotSetInvalidPath 3.300
 TestCliAppCommand 5.090
 TestCliLoginPersistsClientCert 3.470
+TestCliLoginRejectsServerAddressWithScheme 0.100
 TestCliPluginExecution 0.110
 TestCliPluginExecutionConditions 0.280
 TestCliPluginStatusCodes 0.410
@@ -122,7 +123,7 @@ TestDeclarativeHelmInvalidValuesFile 3.320
 TestDeclarativeInvalidPath 2.380
 TestDeclarativeInvalidProject 4.090
 TestDeclarativeInvalidRepoURL 3.160
-TestDegradedDeploymentIsSucceededAndSynced 5.570
+TestDegradedDeploymentIsSucceededAndSynced 3.505
 TestDeleteAppResource 3.680
 TestDeleteRepository 2.505
 TestDeleteRepositoryRbacAllowed 5.420
@@ -133,7 +134,7 @@ TestDeletingAppStuckInSync 8.270
 TestDeletingNamespacedAppStuckInSync 6.970
 TestDeletionConfirmation 19.820
 TestDeletionConfirmationAppLevel 18.970
-TestDeployToKubernetesAPIURLWithQueryParameter 16.770
+TestDeployToKubernetesAPIURLWithQueryParameter 12.230
 TestDeployment 4.190
 TestDeploymentWithAnnotationTrackingMode 2.620
 TestDeploymentWithLabelTrackingMode 4.750
@@ -144,7 +145,7 @@ TestDiff_CRDNoAnnotationTracking 8.580
 TestDiff_DuplicatedResourcesAndNamespaceNormalization 9.300
 TestDisableManifestGeneration 4.710
 TestDiscoverNewCommit 3.640
-TestExcludedResource 6.340
+TestExcludedResource 4.105
 TestExtensionProxyRequiresNamespacedApplicationRBAC 3.940
 TestFailOnCreatePrivateNonGitRepoWithBearerToken 3.000
 TestFailOnCreatePrivateNonHTTPSRepoWithBearerToken 1.980
@@ -172,7 +173,7 @@ TestGitSemverResolutionWithTagPrefix 3.910
 TestGitSemverResolutionWithTagPrefixMultipleTags 5.240
 TestGitShallowClone 5.390
 TestGitSubmoduleHTTPSSupport 4.470
-TestGitSubmoduleRemovalSupport 5.550
+TestGitSubmoduleRemovalSupport 7.895
 TestGitSubmoduleSSHSupport 4.455
 TestGitWithHelmOCIRegistryDependencies 3.350
 TestHelm3CRD 4.740
@@ -288,6 +289,7 @@ TestMultiSourceAppCreation 4.355
 TestMultiSourceAppErrorWhenSourceNameAndSourcePosition 4.140
 TestMultiSourceAppSetWithSourceName 3.240
 TestMultiSourceAppWithHelmExternalValueFiles 4.860
+TestMultiSourceAppWithOCIRefValues 7.030
 TestMultiSourceAppWithSourceName 4.515
 TestMultiSourceAppWithSourceOverride 6.100
 TestMultiSourceSourceIntegrityAllFailed 12.930
@@ -333,7 +335,7 @@ TestNamespacedDiscoverNewCommit 3.475
 TestNamespacedExcludedResource 4.720
 TestNamespacedFailedSyncWithRetry 21.680
 TestNamespacedGetLogsAllow 0.000
-TestNamespacedGetLogsAllowNS 9.755
+TestNamespacedGetLogsAllowNS 6.900
 TestNamespacedGetLogsDeny 14.030
 TestNamespacedImmutableChange 3.580
 TestNamespacedInvalidAppProject 2.970
@@ -343,13 +345,13 @@ TestNamespacedLocalManifestSync 5.085
 TestNamespacedLocalSync 4.550
 TestNamespacedLocalSyncDryRunWithASEnabled 3.730
 TestNamespacedManipulateApplicationResources 3.520
-TestNamespacedNamespaceAutoCreation 24.800
+TestNamespacedNamespaceAutoCreation 32.745
 TestNamespacedNamespaceAutoCreationWithMetadata 27.160
-TestNamespacedNamespaceAutoCreationWithMetadataAndNsManifest 30.060
-TestNamespacedNamespaceAutoCreationWithPreexistingNs 22.950
+TestNamespacedNamespaceAutoCreationWithMetadataAndNsManifest 18.240
+TestNamespacedNamespaceAutoCreationWithPreexistingNs 28.065
 TestNamespacedNoLocalSyncWithAutosyncEnabled 5.360
 TestNamespacedNotPermittedResources 4.640
-TestNamespacedOrphanedResource 4.510
+TestNamespacedOrphanedResource 6.675
 TestNamespacedPermissionDeniedWithScopedRepo 3.670
 TestNamespacedPermissionWithScopedRepo 4.550
 TestNamespacedPermissions 6.330
@@ -420,7 +422,7 @@ TestPullRequestGeneratorIncludeAndExcludeSameLabel 5.975
 TestPullRequestGeneratorNotAllowedSCMProvider 4.250
 TestRemoveOrphanedIgnore 4.110
 TestRemoveProjectDestination 4.540
-TestRemoveProjectSource 5.010
+TestRemoveProjectSource 2.855
 TestRenderHelmValuesObject 4.050
 TestResourceDiffing 9.970
 TestResourceSelector 9.515
@@ -444,8 +446,8 @@ TestSetProject 2.975
 TestShardsReconcileAssignedApps 12.720
 TestShardsReconcileClusterFirstSeenOnUpdate 13.370
 TestSimpleClusterDecisionResourceGenerator 9.420
-TestSimpleClusterDecisionResourceGeneratorAddingCluster 10.590
-TestSimpleClusterDecisionResourceGeneratorDeletingClusterFromResource 10.005
+TestSimpleClusterDecisionResourceGeneratorAddingCluster 17.320
+TestSimpleClusterDecisionResourceGeneratorDeletingClusterFromResource 7.995
 TestSimpleClusterDecisionResourceGeneratorDeletingClusterSecret 9.970
 TestSimpleClusterDecisionResourceGeneratorExternalNamespace 8.730
 TestSimpleClusterGenerator 8.835
@@ -490,7 +492,7 @@ TestSyncHookSuccessful 7.215
 TestSyncOptionPruneFalseAppLevel 5.200
 TestSyncOptionPruneFalseResourceLevel 6.010
 TestSyncOptionPruneFalseResourceOverride 5.260
-TestSyncOptionReplace 3.430
+TestSyncOptionReplace 5.865
 TestSyncOptionReplaceFromCLI 2.240
 TestSyncOptionValidateFalse 3.380
 TestSyncOptionsValidateFalse 3.310
@@ -517,7 +519,7 @@ TestSyncToUnsignedCommit 5.680
 TestSyncToUnsignedSimpleTag 7.365
 TestSyncWindowSyncOverrun 5.545
 TestSyncWithApplyOutOfSyncOnly 4.580
-TestSyncWithCreateNamespace 27.415
+TestSyncWithCreateNamespace 18.505
 TestSyncWithCreateNamespaceAndDryRunError 14.045
 TestSyncWithFeatureDisabled 6.490
 TestSyncWithForceAndServerSideApply 5.250
