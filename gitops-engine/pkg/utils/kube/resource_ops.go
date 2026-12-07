@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/kubectl/pkg/cmd/replace"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/kubectl/pkg/scheme"
+	"k8s.io/kubectl/pkg/validation"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/io"
@@ -150,6 +152,30 @@ type kubectlResourceOperations struct {
 	fact          cmdutil.Factory
 	optionsRunner KubectlOptionsRunner
 	outputMode    outputMode
+
+	// validators holds one kubectl validator per validation directive. A validator remembers which
+	// kinds it has already asked the server about, so sharing it between the objects of a sync
+	// spares fetching and parsing the group's OpenAPI document again for every object.
+	validatorsLock sync.Mutex
+	validators     map[string]validation.Schema
+}
+
+// validator returns the validator for the given validation directive, creating it on first use.
+func (k *kubectlResourceOperations) validator(validationDirective string) (validation.Schema, error) {
+	k.validatorsLock.Lock()
+	defer k.validatorsLock.Unlock()
+	if v, ok := k.validators[validationDirective]; ok {
+		return v, nil
+	}
+	v, err := k.fact.Validator(validationDirective)
+	if err != nil {
+		return nil, err
+	}
+	if k.validators == nil {
+		k.validators = map[string]validation.Schema{}
+	}
+	k.validators[validationDirective] = v
+	return v, nil
 }
 
 type commandExecutor func(ioStreams genericiooptions.IOStreams, fileName string) error
@@ -478,7 +504,7 @@ func (k *kubectlResourceOperations) newApplyOptions(ioStreams genericiooptions.I
 	if validate {
 		validateDirective = metav1.FieldValidationStrict
 	}
-	o.Validator, err = k.fact.Validator(validateDirective)
+	o.Validator, err = k.validator(validateDirective)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create validator: %w", err)
 	}
