@@ -550,6 +550,12 @@ This environment variable applies globally to all Helm repository requests.
 
 Submodules are supported and will be picked up automatically. If the submodule repository requires authentication then the credentials will need to match the credentials of the parent repository. Set ARGOCD_GIT_MODULES_ENABLED=false to disable submodule support
 
+When the parent repository uses forced HTTP basic auth (`forceHttpBasicAuth`), a bearer token, Azure Workload Identity
+or an Azure Service Principal, Argo CD has Git send an `Authorization` header instead of waiting for the server to ask
+for credentials. Git sends that header only to the scheme, host and port of the parent repository's URL. A submodule on
+the same host is fetched with the header. A submodule on a different host (or a different port or scheme) is fetched
+without it.
+
 ## Declarative Configuration
 
 See [declarative setup](../operator-manual/declarative-setup.md#repositories)

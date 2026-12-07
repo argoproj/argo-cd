@@ -2880,7 +2880,7 @@ func Test_nativeGitClient_runCredentialedCmd(t *testing.T) {
 			creds: &mockCreds{
 				environ: []string{forceBasicAuthHeaderEnv + "=Basic dGVzdDp0ZXN0"},
 			},
-			expectedArgs: []string{"--config-env", "http.extraHeader=" + forceBasicAuthHeaderEnv, "status"},
+			expectedArgs: []string{"--config-env", "http.https://example.com/.extraHeader=" + forceBasicAuthHeaderEnv, "status"},
 			expectedEnv:  []string{forceBasicAuthHeaderEnv + "=Basic dGVzdDp0ZXN0"},
 			expectedErr:  false,
 		},
@@ -2889,7 +2889,7 @@ func Test_nativeGitClient_runCredentialedCmd(t *testing.T) {
 			creds: &mockCreds{
 				environ: []string{bearerAuthHeaderEnv + "=Bearer test-token"},
 			},
-			expectedArgs: []string{"--config-env", "http.extraHeader=" + bearerAuthHeaderEnv, "status"},
+			expectedArgs: []string{"--config-env", "http.https://example.com/.extraHeader=" + bearerAuthHeaderEnv, "status"},
 			expectedEnv:  []string{bearerAuthHeaderEnv + "=Bearer test-token"},
 			expectedErr:  false,
 		},
@@ -2916,7 +2916,8 @@ func Test_nativeGitClient_runCredentialedCmd(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &nativeGitClient{
-				creds: tt.creds,
+				creds:   tt.creds,
+				repoURL: "https://example.com/repo.git",
 			}
 			ctx := t.Context()
 
@@ -2937,6 +2938,106 @@ func Test_nativeGitClient_runCredentialedCmd(t *testing.T) {
 				t.Errorf("runCredentialedCmd() command error = %v, output = %s", err, output)
 			}
 		})
+	}
+}
+
+func Test_credentialedGitArgs(t *testing.T) {
+	environ := []string{forceBasicAuthHeaderEnv + "=Authorization: Basic dGVzdDp0ZXN0"}
+	tests := map[string]struct {
+		repoURL  string
+		expected []string
+	}{
+		"https":         {"https://user@Example.com/org/repo.git", []string{"--config-env", "http.https://Example.com/.extraHeader=" + forceBasicAuthHeaderEnv, "fetch"}},
+		"port":          {"http://example.com:8080/org/repo.git", []string{"--config-env", "http.http://example.com:8080/.extraHeader=" + forceBasicAuthHeaderEnv, "fetch"}},
+		"wildcard host": {"https://example.com.*/org/repo.git", []string{"fetch"}},
+		"not http":      {"ssh://git@example.com/org/repo.git", []string{"fetch"}},
+		"not a URL":     {"git@example.com:org/repo.git", []string{"fetch"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, credentialedGitArgs([]string{"fetch"}, environ, tt.repoURL))
+		})
+	}
+}
+
+// Test_nativeGitClient_Checkout_doesNotSendAuthHeaderToSubmoduleOnOtherHost checks out a repository whose
+// .gitmodules names a submodule on another host, and asserts that host never receives the repository's
+// Authorization header.
+func Test_nativeGitClient_Checkout_doesNotSendAuthHeaderToSubmoduleOnOtherHost(t *testing.T) {
+	ctx := t.Context()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		require.NoError(t, runCmd(ctx, dir, "git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...))
+	}
+
+	// serve starts a (dumb HTTP) git server for the bare repositories in dir, recording the Authorization header of
+	// each request by repository name.
+	type request struct{ repo, authorization string }
+	var mu sync.Mutex
+	serve := func(dir string, requests *[]request) string {
+		files := http.FileServer(http.Dir(dir))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			*requests = append(*requests, request{repo: strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0], authorization: r.Header.Get("Authorization")})
+			mu.Unlock()
+			files.ServeHTTP(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	// publish creates a bare clone of the work tree in src that the dumb HTTP server can serve.
+	publish := func(src, dir, name string) {
+		git(src, "clone", "--bare", src, filepath.Join(dir, name))
+		git(filepath.Join(dir, name), "update-server-info")
+	}
+	newRepo := func() string {
+		src := t.TempDir()
+		git(src, "init")
+		require.NoError(t, os.WriteFile(filepath.Join(src, "file"), []byte("content"), 0o644))
+		git(src, "add", "file")
+		git(src, "commit", "-m", "initial")
+		return src
+	}
+
+	var repoHostRequests, otherHostRequests []request
+	repoHostDir, otherHostDir := t.TempDir(), t.TempDir()
+	repoHost := serve(repoHostDir, &repoHostRequests)
+	otherHost := serve(otherHostDir, &otherHostRequests)
+
+	publish(newRepo(), repoHostDir, "same-host.git")
+	publish(newRepo(), otherHostDir, "other-host.git")
+
+	// The repository's content chooses the submodule URLs: one on the repository's own host, one on another host.
+	parent := newRepo()
+	git(parent, "submodule", "add", repoHost+"/same-host.git", "same-host")
+	git(parent, "submodule", "add", otherHost+"/other-host.git", "other-host")
+	git(parent, "commit", "-m", "add submodules")
+	publish(parent, repoHostDir, "parent.git")
+
+	mu.Lock()
+	repoHostRequests, otherHostRequests = nil, nil
+	mu.Unlock()
+
+	creds := NewHTTPSCreds("user", "secret", "", "", "", true, NoopCredsStore{}, true)
+	client, err := NewClientExt(repoHost+"/parent.git", t.TempDir(), creds, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0))
+	_, err = client.Checkout(ctx, "FETCH_HEAD", true, false)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(client.Root(), "other-host", "file"))
+	require.FileExists(t, filepath.Join(client.Root(), "same-host", "file"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	const authorization = "Basic dXNlcjpzZWNyZXQ=" // user:secret
+	require.NotEmpty(t, otherHostRequests)
+	for _, r := range otherHostRequests {
+		assert.Empty(t, r.authorization, "the repository's Authorization header was sent to the submodule's host")
+	}
+	// The repository itself, and submodules on its own host, are still fetched with the header.
+	for _, repo := range []string{"parent.git", "same-host.git"} {
+		assert.Contains(t, repoHostRequests, request{repo: repo, authorization: authorization})
 	}
 }
 

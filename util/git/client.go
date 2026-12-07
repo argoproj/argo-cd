@@ -2194,12 +2194,21 @@ func (m *nativeGitClient) runCmd(ctx context.Context, args ...string) (string, e
 	return m.runCmdOutput(cmd, runOpts{})
 }
 
-func credentialedGitArgs(args []string, environ []string) []string {
+// credentialedGitArgs makes git send the forced Authorization header, if any, with its requests. The header is
+// scoped to the scheme and host of the repository, so that git does not send it to other hosts named by the
+// repository's content (e.g. submodule URLs).
+func credentialedGitArgs(args []string, environ []string, repoURL string) []string {
+	u, err := url.Parse(repoURL)
+	// git treats "*" in the host of an http.<url>.* key as a wildcard, so such a key would not be limited to one host.
+	if err != nil || u.Host == "" || strings.Contains(u.Host, "*") || (u.Scheme != "http" && u.Scheme != "https") {
+		return args
+	}
+	extraHeaderKey := "http." + u.Scheme + "://" + u.Host + "/.extraHeader="
 	for _, e := range environ {
 		if strings.HasPrefix(e, forceBasicAuthHeaderEnv+"=") {
-			args = append([]string{"--config-env", "http.extraHeader=" + forceBasicAuthHeaderEnv}, args...)
+			args = append([]string{"--config-env", extraHeaderKey + forceBasicAuthHeaderEnv}, args...)
 		} else if strings.HasPrefix(e, bearerAuthHeaderEnv+"=") {
-			args = append([]string{"--config-env", "http.extraHeader=" + bearerAuthHeaderEnv}, args...)
+			args = append([]string{"--config-env", extraHeaderKey + bearerAuthHeaderEnv}, args...)
 		}
 	}
 	return args
@@ -2236,7 +2245,7 @@ func (m *nativeGitClient) runCredentialedCmdOutput(ctx context.Context, ropts ru
 	}
 	defer func() { _ = closer.Close() }()
 
-	args = credentialedGitArgs(args, environ)
+	args = credentialedGitArgs(args, environ, m.repoURL)
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(cmd.Env, environ...)
