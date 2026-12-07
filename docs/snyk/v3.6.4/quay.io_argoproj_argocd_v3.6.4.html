@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Snyk test report</title>
-  <meta name="description" content="52 known vulnerabilities found in 179 vulnerable dependency paths.">
+  <meta name="description" content="45 known vulnerabilities found in 171 vulnerable dependency paths.">
   <base target="_blank">
   <link rel="icon" type="image/png" href="https://res.cloudinary.com/snyk/image/upload/v1468845142/favicon/favicon.png"
     sizes="194x194">
@@ -492,24 +492,24 @@
               <div class="header-wrap">
                   <h1 class="project__header__title">Snyk test report</h1>
     
-                <p class="timestamp">November 29th 2026, 12:25:47 am (UTC+00:00)</p>
+                <p class="timestamp">December 6th 2026, 12:24:33 am (UTC+00:00)</p>
               </div>
               <div class="source-panel">
                 <span>Scanned the following paths:</span>
                 <ul>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3/argoproj/argocd/Dockerfile (deb)</li>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3//usr/local/bin/argocd (gomodules)</li>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3//usr/local/bin/git-lfs (gomodules)</li>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3//usr/local/bin/kustomize (gomodules)</li>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3/helm/v4//usr/local/bin/helm (gomodules)</li>
-                  <li class="paths">quay.io/argoproj/argocd:v3.6.3/canonical/pebble//usr/bin/pebble (gomodules)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4/argoproj/argocd/Dockerfile (deb)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3//usr/local/bin/argocd (gomodules)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4//usr/local/bin/git-lfs (gomodules)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4//usr/local/bin/kustomize (gomodules)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4/helm/v4//usr/local/bin/helm (gomodules)</li>
+                  <li class="paths">quay.io/argoproj/argocd:v3.6.4/canonical/pebble//usr/bin/pebble (gomodules)</li>
                 </ul>
               </div>
     
               <div class="meta-counts">
-                <div class="meta-count"><span>52</span> <span>known vulnerabilities</span></div>
-                <div class="meta-count"><span>179 vulnerable dependency paths</span></div>
-                <div class="meta-count"><span>2560</span> <span>dependencies</span></div>
+                <div class="meta-count"><span>45</span> <span>known vulnerabilities</span></div>
+                <div class="meta-count"><span>171 vulnerable dependency paths</span></div>
+                <div class="meta-count"><span>2558</span> <span>dependencies</span></div>
               </div><!-- .meta-counts -->
             </div><!-- .layout-container--short -->
           </header><!-- .project__header -->
@@ -534,7 +534,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4 <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -563,15 +563,6 @@
                                         go-distribution@command-line-arguments@*
                                          <span class="list-paths__item__arrow">›</span> 
                                         stdlib@1.27.1
-                                        
-                                </span>
-        
-                            </li>
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
                                         
                                 </span>
         
@@ -605,498 +596,6 @@
         
         </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Denial of Service (DoS)</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/crypto/tls">std/crypto/tls</a> is a Go standard library package std/crypto/tls</p>
-        <p>Affected versions of this package are vulnerable to Denial of Service (DoS). <br><br><strong>Go Vulnerability Report:</strong><br>Handshake messages, such as KeyUpdate, are always considered as state-advancing, regardless of whether a handshake has been completed or not. As a result, a malicious client can keep sending KeyUpdate messages to force the server to keep performing key derivation operations indefinitely.</p>
-        <h2 id="details">Details</h2>
-        <p>Denial of Service (DoS) describes a family of attacks, all aimed at making a system inaccessible to its intended and legitimate users.</p>
-        <p>Unlike other vulnerabilities, DoS attacks usually do not aim at breaching security. Rather, they are focused on making websites and services unavailable to genuine users resulting in downtime.</p>
-        <p>One popular Denial of Service vulnerability is DDoS (a Distributed Denial of Service), an attack that attempts to clog network pipes to the system by generating a large volume of traffic from many machines.</p>
-        <p>When it comes to open source libraries, DoS vulnerabilities allow attackers to trigger such a crash or crippling of the service by using a flaw either in the application code or from the use of open source libraries.</p>
-        <p>Two common types of DoS vulnerabilities:</p>
-        <ul>
-        <li><p>High CPU/Memory Consumption- An attacker sending crafted requests that could cause the system to take a disproportionate amount of time to process. For example, <a href="https://security.snyk.io/vuln/SNYK-JAVA-COMMONSFILEUPLOAD-30082">commons-fileupload:commons-fileupload</a>.</p>
-        </li>
-        <li><p>Crash - An attacker sending crafted requests that could cause the system to crash. For Example,  <a href="https://snyk.io/vuln/npm:ws:20171108">npm <code>ws</code> package</a></p>
-        </li>
-        </ul>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/crypto/tls</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-6090">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/804261">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80528">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDCRYPTOTLS-18858453">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Uncontrolled Recursion</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/encoding/asn1">std/encoding/asn1</a> is a Go standard library package std/encoding/asn1</p>
-        <p>Affected versions of this package are vulnerable to Uncontrolled Recursion. <br><br><strong>Go Vulnerability Report:</strong><br>Enforce a recursion limit in Unmarshal to prevent stack exhaustion when parsing deeply-nested, recursive structures.</p>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/encoding/asn1</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-5972">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/814980">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80405">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDENCODINGASN1-18858463">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Uncontrolled Recursion</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/encoding/xml">std/encoding/xml</a> is a Go standard library package std/encoding/xml</p>
-        <p>Affected versions of this package are vulnerable to Uncontrolled Recursion. <br><br><strong>Go Vulnerability Report:</strong><br>Previously, DecodeElement would reset the depth counter causing it to never fire; this could lead to stack exhaustion.</p>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/encoding/xml</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-6088">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/803320">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80481">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDENCODINGXML-18858455">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Uncaught Exception</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/net">std/net</a> is a Go standard library package std/net</p>
-        <p>Affected versions of this package are vulnerable to Uncaught Exception. <br><br><strong>Go Vulnerability Report:</strong><br>Parsing an invalid SVCB or HTTPS RR can panic when the size of a parameter value overflows the message buffer.</p>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/net</code> to version 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-5942">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/786345">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/79795">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNET-18858450">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Denial of Service (DoS)</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/net/http">std/net/http</a> is a Go standard library package std/net/http</p>
-        <p>Affected versions of this package are vulnerable to Denial of Service (DoS). <br><br><strong>Go Vulnerability Report:</strong><br>When a server is configured to support unencrypted HTTP/2, it reads a few bytes from each new connection to see if they contain the HTTP/2 client preface. ReadHeaderTimeout is unexpectedly not being applied when doing this.</p>
-        <h2 id="details">Details</h2>
-        <p>Denial of Service (DoS) describes a family of attacks, all aimed at making a system inaccessible to its intended and legitimate users.</p>
-        <p>Unlike other vulnerabilities, DoS attacks usually do not aim at breaching security. Rather, they are focused on making websites and services unavailable to genuine users resulting in downtime.</p>
-        <p>One popular Denial of Service vulnerability is DDoS (a Distributed Denial of Service), an attack that attempts to clog network pipes to the system by generating a large volume of traffic from many machines.</p>
-        <p>When it comes to open source libraries, DoS vulnerabilities allow attackers to trigger such a crash or crippling of the service by using a flaw either in the application code or from the use of open source libraries.</p>
-        <p>Two common types of DoS vulnerabilities:</p>
-        <ul>
-        <li><p>High CPU/Memory Consumption- An attacker sending crafted requests that could cause the system to take a disproportionate amount of time to process. For example, <a href="https://security.snyk.io/vuln/SNYK-JAVA-COMMONSFILEUPLOAD-30082">commons-fileupload:commons-fileupload</a>.</p>
-        </li>
-        <li><p>Crash - An attacker sending crafted requests that could cause the system to crash. For Example,  <a href="https://snyk.io/vuln/npm:ws:20171108">npm <code>ws</code> package</a></p>
-        </li>
-        </ul>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/net/http</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-6089">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/795540">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80205">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTP-18858429">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
-            <h2 class="card__title">Denial of Service (DoS)</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--high">
-                        <span class="label__text">high severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/net/url">std/net/url</a> is a Go standard library package std/net/url</p>
-        <p>Affected versions of this package are vulnerable to Denial of Service (DoS). <br><br><strong>Go Vulnerability Report:</strong><br>Previously, resolving relative paths containing parent directory (&#39;..&#39;) segments performed string conversions and buffer rewrites on each step, resulting in quadratic time complexity and high memory allocation overhead.Now, path resolution operates on a byte buffer using index-based backtracking for &#39;..&#39; segments, eliminating the quadratic time complexity and significantly reducing memory allocations.</p>
-        <h2 id="details">Details</h2>
-        <p>Denial of Service (DoS) describes a family of attacks, all aimed at making a system inaccessible to its intended and legitimate users.</p>
-        <p>Unlike other vulnerabilities, DoS attacks usually do not aim at breaching security. Rather, they are focused on making websites and services unavailable to genuine users resulting in downtime.</p>
-        <p>One popular Denial of Service vulnerability is DDoS (a Distributed Denial of Service), an attack that attempts to clog network pipes to the system by generating a large volume of traffic from many machines.</p>
-        <p>When it comes to open source libraries, DoS vulnerabilities allow attackers to trigger such a crash or crippling of the service by using a flaw either in the application code or from the use of open source libraries.</p>
-        <p>Two common types of DoS vulnerabilities:</p>
-        <ul>
-        <li><p>High CPU/Memory Consumption- An attacker sending crafted requests that could cause the system to take a disproportionate amount of time to process. For example, <a href="https://security.snyk.io/vuln/SNYK-JAVA-COMMONSFILEUPLOAD-30082">commons-fileupload:commons-fileupload</a>.</p>
-        </li>
-        <li><p>Crash - An attacker sending crafted requests that could cause the system to crash. For Example,  <a href="https://snyk.io/vuln/npm:ws:20171108">npm <code>ws</code> package</a></p>
-        </li>
-        </ul>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/net/url</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-6218">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/803681">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80494">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETURL-18858438">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
             <h2 class="card__title">Integer Overflow or Wraparound</h2>
             <div class="card__section">
         
@@ -1113,7 +612,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -1187,7 +686,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -1258,7 +757,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -1359,7 +858,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -1372,7 +871,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and util-linux/libblkid1@2.41.3-3ubuntu2.2
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and util-linux/libblkid1@2.41.3-3ubuntu2.2
         
                     </li>
                 </ul>
@@ -1385,7 +884,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libblkid1@2.41.3-3ubuntu2.2
                                         
@@ -1394,7 +893,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1405,7 +904,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1416,7 +915,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1427,7 +926,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1438,7 +937,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libuuid1@2.41.3-3ubuntu2.2
                                         
@@ -1447,7 +946,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1458,7 +957,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1469,7 +968,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                         
@@ -1478,7 +977,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1489,7 +988,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1500,7 +999,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libsmartcols1@2.41.3-3ubuntu2.2
                                         
@@ -1509,7 +1008,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1520,7 +1019,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1531,7 +1030,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                         
@@ -1540,7 +1039,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/bsdutils@1:2.41.3-3ubuntu2.2
                                         
@@ -1549,7 +1048,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/login@1:4.16.0-2+really2.41.3-3ubuntu2.2
                                         
@@ -1558,7 +1057,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                         
@@ -1614,7 +1113,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -1627,7 +1126,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and util-linux/libblkid1@2.41.3-3ubuntu2.2
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and util-linux/libblkid1@2.41.3-3ubuntu2.2
         
                     </li>
                 </ul>
@@ -1640,7 +1139,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libblkid1@2.41.3-3ubuntu2.2
                                         
@@ -1649,7 +1148,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1660,7 +1159,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1671,7 +1170,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1682,7 +1181,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1693,7 +1192,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libuuid1@2.41.3-3ubuntu2.2
                                         
@@ -1702,7 +1201,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1713,7 +1212,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1724,7 +1223,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                         
@@ -1733,7 +1232,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1744,7 +1243,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1755,7 +1254,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libsmartcols1@2.41.3-3ubuntu2.2
                                         
@@ -1764,7 +1263,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1775,7 +1274,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1786,7 +1285,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                         
@@ -1795,7 +1294,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/bsdutils@1:2.41.3-3ubuntu2.2
                                         
@@ -1804,7 +1303,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/login@1:4.16.0-2+really2.41.3-3ubuntu2.2
                                         
@@ -1813,7 +1312,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                         
@@ -1841,6 +1340,7 @@
         <li><a href="http://www.openwall.com/lists/oss-security/2026/09/05/2">http://www.openwall.com/lists/oss-security/2026/09/05/2</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:93461">https://access.redhat.com/errata/RHSA-2026:93461</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:95365">https://access.redhat.com/errata/RHSA-2026:95365</a></li>
+        <li><a href="https://access.redhat.com/errata/RHSA-2026:105061">https://access.redhat.com/errata/RHSA-2026:105061</a></li>
         <li><a href="https://github.com/util-linux/util-linux/security/advisories/GHSA-55fx-f4gg-cfhj">https://github.com/util-linux/util-linux/security/advisories/GHSA-55fx-f4gg-cfhj</a></li>
         </ul>
         
@@ -1868,7 +1368,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -1881,7 +1381,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and util-linux/libblkid1@2.41.3-3ubuntu2.2
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and util-linux/libblkid1@2.41.3-3ubuntu2.2
         
                     </li>
                 </ul>
@@ -1894,7 +1394,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libblkid1@2.41.3-3ubuntu2.2
                                         
@@ -1903,7 +1403,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1914,7 +1414,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1925,7 +1425,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1936,7 +1436,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1947,7 +1447,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libuuid1@2.41.3-3ubuntu2.2
                                         
@@ -1956,7 +1456,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         e2fsprogs@1.47.2-3ubuntu4
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1967,7 +1467,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1978,7 +1478,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libmount1@2.41.3-3ubuntu2.2
                                         
@@ -1987,7 +1487,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1998,7 +1498,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2009,7 +1509,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/libsmartcols1@2.41.3-3ubuntu2.2
                                         
@@ -2018,7 +1518,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2029,7 +1529,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2040,7 +1540,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                         
@@ -2049,7 +1549,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/bsdutils@1:2.41.3-3ubuntu2.2
                                         
@@ -2058,7 +1558,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/login@1:4.16.0-2+really2.41.3-3ubuntu2.2
                                         
@@ -2067,7 +1567,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/mount@2.41.3-3ubuntu2.2
                                         
@@ -2094,6 +1594,7 @@
         <li><a href="https://access.redhat.com/errata/RHSA-2026:63162">https://access.redhat.com/errata/RHSA-2026:63162</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:93461">https://access.redhat.com/errata/RHSA-2026:93461</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:95365">https://access.redhat.com/errata/RHSA-2026:95365</a></li>
+        <li><a href="https://access.redhat.com/errata/RHSA-2026:105061">https://access.redhat.com/errata/RHSA-2026:105061</a></li>
         <li><a href="https://github.com/util-linux/util-linux/security/advisories/GHSA-rh77-686x-2f2m">https://github.com/util-linux/util-linux/security/advisories/GHSA-rh77-686x-2f2m</a></li>
         </ul>
         
@@ -2121,7 +1622,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2134,7 +1635,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and tar@1.35+dfsg-4ubuntu0.4
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and tar@1.35+dfsg-4ubuntu0.4
         
                     </li>
                 </ul>
@@ -2147,7 +1648,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         tar@1.35+dfsg-4ubuntu0.4
                                         
@@ -2156,7 +1657,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         dpkg@1.23.7ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2214,7 +1715,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2227,7 +1728,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and tar@1.35+dfsg-4ubuntu0.4
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and tar@1.35+dfsg-4ubuntu0.4
         
                     </li>
                 </ul>
@@ -2240,7 +1741,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         tar@1.35+dfsg-4ubuntu0.4
                                         
@@ -2249,7 +1750,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         dpkg@1.23.7ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2307,7 +1808,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2320,7 +1821,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and systemd/libsystemd0@259.9-0ubuntu0.1
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and systemd/libsystemd0@259.9-0ubuntu0.1
         
                     </li>
                 </ul>
@@ -2333,7 +1834,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -2342,7 +1843,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2353,7 +1854,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         procps/libproc2-0@2:4.0.4-9ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2364,7 +1865,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         procps@2:4.0.4-9ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2375,7 +1876,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2386,7 +1887,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/bsdutils@1:2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2397,7 +1898,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2410,7 +1911,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2425,7 +1926,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2440,7 +1941,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2457,7 +1958,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2476,7 +1977,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libudev1@259.9-0ubuntu0.1
                                         
@@ -2485,7 +1986,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2496,7 +1997,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2509,7 +2010,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2566,137 +2067,6 @@
         
         </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
-            <h2 class="card__title">Cross-site Scripting (XSS)</h2>
-            <div class="card__section">
-        
-                <div class="card__labels">
-                    <div class="label label--medium">
-                        <span class="label__text">medium severity</span>
-                    </div>
-                    <div class="label label--exploit">
-                        <span class="label__text">Exploit: Not Defined</span>
-                    </div>
-                </div>
-        
-                <hr/>
-        
-                <ul class="card__meta">
-                    <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/canonical/pebble <span class="list-paths__item__arrow">›</span> /usr/bin/pebble
-                    </li>
-                    <li class="card__meta__item">
-                        Package Manager: golang
-                    </li>
-                    <li class="card__meta__item">
-                            Vulnerable module:
-        
-                            stdlib
-                    </li>
-        
-                    <li class="card__meta__item">Introduced through:
-        
-                                github.com/canonical/pebble@* and stdlib@1.26.5
-        
-                    </li>
-                </ul>
-        
-                <hr/>
-        
-        
-                        <h3 class="card__section__title">Detailed paths</h3>
-        
-                    <ul class="card__meta__paths">
-                                <li>
-                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        github.com/canonical/pebble@*
-                                         <span class="list-paths__item__arrow">›</span> 
-                                        stdlib@1.26.5
-                                        
-                                </span>
-        
-                            </li>
-                    </ul><!-- .list-paths -->
-        
-            </div><!-- .card__section -->
-        
-              <hr/>
-              <!-- Overview -->
-              <h2 id="overview">Overview</h2>
-        <p><a href="https://pkg.go.dev/html/template">std/html/template</a> is a Go standard library package std/html/template</p>
-        <p>Affected versions of this package are vulnerable to Cross-site Scripting (XSS). <br><br><strong>Go Vulnerability Report:</strong><br>Previously, pathological inputs could close an unescaped &#39;/&#39; early, allowing for attack-controlled data to inject arbitrary content, potentially leading to XSS.</p>
-        <h2 id="details">Details</h2>
-        <p>Cross-site scripting (or XSS) is a code vulnerability that occurs when an attacker “injects” a malicious script into an otherwise trusted website. The injected script gets downloaded and executed by the end user’s browser when the user interacts with the compromised website.</p>
-        <p>This is done by escaping the context of the web application; the web application then delivers that data to its users along with other trusted dynamic content, without validating it. The browser unknowingly executes malicious script on the client side (through client-side languages; usually JavaScript or HTML)  in order to perform actions that are otherwise typically blocked by the browser’s Same Origin Policy.</p>
-        <p>Injecting malicious code is the most prevalent manner by which XSS is exploited; for this reason, escaping characters in order to prevent this manipulation is the top method for securing code against this vulnerability.</p>
-        <p>Escaping means that the application is coded to mark key characters, and particularly key characters included in user input, to prevent those characters from being interpreted in a dangerous context. For example, in HTML, <code>&lt;</code> can be coded as  <code>&amp;lt</code>; and <code>&gt;</code> can be coded as <code>&amp;gt</code>; in order to be interpreted and displayed as themselves in text, while within the code itself, they are used for HTML tags. If malicious content is injected into an application that escapes special characters and that malicious content uses <code>&lt;</code> and <code>&gt;</code> as HTML tags, those characters are nonetheless not interpreted as HTML tags by the browser if they’ve been correctly escaped in the application code and in this way the attempted attack is diverted.</p>
-        <p>The most prominent use of XSS is to steal cookies (source: OWASP HttpOnly) and hijack user sessions, but XSS exploits have been used to expose sensitive information, enable access to privileged services and functionality and deliver malware. </p>
-        <h3 id="types-of-attacks">Types of attacks</h3>
-        <p>There are a few methods by which XSS can be manipulated:</p>
-        <table>
-        <thead>
-        <tr>
-        <th>Type</th>
-        <th>Origin</th>
-        <th>Description</th>
-        </tr>
-        </thead>
-        <tbody><tr>
-        <td><strong>Stored</strong></td>
-        <td>Server</td>
-        <td>The malicious code is inserted in the application (usually as a link) by the attacker. The code is activated every time a user clicks the link.</td>
-        </tr>
-        <tr>
-        <td><strong>Reflected</strong></td>
-        <td>Server</td>
-        <td>The attacker delivers a malicious link externally from the vulnerable web site application to a user. When clicked, malicious code is sent to the vulnerable web site, which reflects the attack back to the user’s browser.</td>
-        </tr>
-        <tr>
-        <td><strong>DOM-based</strong></td>
-        <td>Client</td>
-        <td>The attacker forces the user’s browser to render a malicious page. The data in the page itself delivers the cross-site scripting data.</td>
-        </tr>
-        <tr>
-        <td><strong>Mutated</strong></td>
-        <td></td>
-        <td>The attacker injects code that appears safe, but is then rewritten and modified by the browser, while parsing the markup. An example is rebalancing unclosed quotation marks or even adding quotation marks to unquoted parameters.</td>
-        </tr>
-        </tbody></table>
-        <h3 id="affected-environments">Affected environments</h3>
-        <p>The following environments are susceptible to an XSS attack:</p>
-        <ul>
-        <li>Web servers</li>
-        <li>Application servers</li>
-        <li>Web application environments</li>
-        </ul>
-        <h3 id="how-to-prevent">How to prevent</h3>
-        <p>This section describes the top best practices designed to specifically protect your code: </p>
-        <ul>
-        <li>Sanitize data input in an HTTP request before reflecting it back, ensuring all data is validated, filtered or escaped before echoing anything back to the user, such as the values of query parameters during searches. </li>
-        <li>Convert special characters such as <code>?</code>, <code>&amp;</code>, <code>/</code>, <code>&lt;</code>, <code>&gt;</code> and spaces to their respective HTML or URL encoded equivalents. </li>
-        <li>Give users the option to disable client-side scripts.</li>
-        <li>Redirect invalid requests.</li>
-        <li>Detect simultaneous logins, including those from two separate IP addresses, and invalidate those sessions.</li>
-        <li>Use and enforce a Content Security Policy (source: Wikipedia) to disable any features that might be manipulated for an XSS attack.</li>
-        <li>Read the documentation for any of the libraries referenced in your code to understand which elements allow for embedded HTML.</li>
-        </ul>
-        <h2 id="remediation">Remediation</h2>
-        <p>Upgrade <code>std/html/template</code> to version 1.25.13, 1.26.6, 1.27.0-rc.3 or higher.</p>
-        <h2 id="references">References</h2>
-        <ul>
-        <li><a href="https://pkg.go.dev/vuln/GO-2026-6091">Go Advisory</a></li>
-        <li><a href="https://go.dev/cl/807100">Go Code Review</a></li>
-        <li><a href="https://go.dev/issue/80435">Go Issue</a></li>
-        <li><a href="https://groups.google.com/g/golang-announce/c/94pEornpRlI">Google Groups Forum</a></li>
-        </ul>
-        
-              <hr/>
-        
-            <div class="cta card__cta">
-                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDHTMLTEMPLATE-18858461">More about this vulnerability</a></p>
-            </div>
-        
-        </div><!-- .card -->
-        <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
             <h2 class="card__title">CVE-2026-35370</h2>
             <div class="card__section">
         
@@ -2713,7 +2083,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2726,7 +2096,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and rust-coreutils@0.10.0-1ubuntu2~26.04.1
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and rust-coreutils@0.10.0-1ubuntu2~26.04.1
         
                     </li>
                 </ul>
@@ -2739,7 +2109,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         rust-coreutils@0.10.0-1ubuntu2~26.04.1
                                         
@@ -2748,7 +2118,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2801,7 +2171,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2814,7 +2184,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and rust-coreutils@0.10.0-1ubuntu2~26.04.1
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and rust-coreutils@0.10.0-1ubuntu2~26.04.1
         
                     </li>
                 </ul>
@@ -2827,7 +2197,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         rust-coreutils@0.10.0-1ubuntu2~26.04.1
                                         
@@ -2836,7 +2206,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2889,7 +2259,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -2903,7 +2273,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -2915,7 +2285,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2928,7 +2298,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2943,7 +2313,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2956,7 +2326,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         perl/perl-base@5.40.1-7ubuntu0.4
                                         
@@ -2965,7 +2335,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2978,7 +2348,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -2993,7 +2363,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3048,7 +2418,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3062,7 +2432,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3074,7 +2444,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3087,7 +2457,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3102,7 +2472,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3115,7 +2485,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         perl/perl-base@5.40.1-7ubuntu0.4
                                         
@@ -3124,7 +2494,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3137,7 +2507,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3152,7 +2522,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3224,7 +2594,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3238,7 +2608,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3250,7 +2620,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3331,7 +2701,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3344,7 +2714,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and openssh/openssh-client@1:10.2p1-2ubuntu3.8
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and openssh/openssh-client@1:10.2p1-2ubuntu3.8
         
                     </li>
                 </ul>
@@ -3357,7 +2727,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                         
@@ -3405,7 +2775,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3419,7 +2789,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3431,122 +2801,122 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libk5crypto3@1.22.1-2ubuntu4.1
+                                        krb5/libk5crypto3@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5-3@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5-3@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libk5crypto3@1.22.1-2ubuntu4.1
+                                        krb5/libk5crypto3@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5support0@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5support0@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5-3@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5-3@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5support0@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5support0@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5-3@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5-3@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libk5crypto3@1.22.1-2ubuntu4.1
+                                        krb5/libk5crypto3@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5support0@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5support0@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libkrb5-3@1.22.1-2ubuntu4.1
+                                        krb5/libkrb5-3@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.1
+                                        krb5/libgssapi-krb5-2@1.22.1-2ubuntu4.3
                                         
                                 </span>
         
@@ -3598,7 +2968,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -3671,7 +3041,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -3753,7 +3123,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3767,7 +3137,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3779,7 +3149,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3792,7 +3162,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3853,7 +3223,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3867,7 +3237,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3879,7 +3249,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3892,7 +3262,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3950,7 +3320,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -3964,7 +3334,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -3976,7 +3346,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -3989,7 +3359,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4050,7 +3420,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -4064,7 +3434,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -4076,7 +3446,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4089,7 +3459,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4148,7 +3518,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -4162,7 +3532,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -4174,7 +3544,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4187,7 +3557,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4246,7 +3616,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -4260,7 +3630,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -4272,7 +3642,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4285,7 +3655,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4345,7 +3715,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -4358,7 +3728,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and glibc/libc-bin@2.43-2ubuntu2.7
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and glibc/libc-bin@2.43-2ubuntu2.7
         
                     </li>
                 </ul>
@@ -4371,7 +3741,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         glibc/libc-bin@2.43-2ubuntu2.7
                                         
@@ -4380,7 +3750,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         glibc/libc-gconv-modules-extra@2.43-2ubuntu2.7
                                         
@@ -4389,7 +3759,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         glibc/libc6@2.43-2ubuntu2.7
                                         
@@ -4457,7 +3827,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4527,7 +3897,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4589,7 +3959,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4651,7 +4021,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4 <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4713,7 +4083,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4775,7 +4145,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4840,7 +4210,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4913,7 +4283,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argo-cd/v3 <span class="list-paths__item__arrow">›</span> /usr/local/bin/argocd
                     </li>
                     <li class="card__meta__item">
                         Package Manager: golang
@@ -4978,7 +4348,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -4992,7 +4362,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5004,18 +4374,18 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        git/git-man@1:2.53.0-1ubuntu1.1
+                                        git/git-man@1:2.53.0-1ubuntu1.2
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                         
@@ -5065,7 +4435,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5079,7 +4449,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5091,11 +4461,11 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.2
+                                        expat/libexpat1@2.7.4-1ubuntu0.4
                                         
                                 </span>
         
@@ -5145,7 +4515,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5159,7 +4529,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5171,11 +4541,11 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.2
+                                        expat/libexpat1@2.7.4-1ubuntu0.4
                                         
                                 </span>
         
@@ -5228,7 +4598,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5242,7 +4612,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5254,11 +4624,11 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.2
+                                        expat/libexpat1@2.7.4-1ubuntu0.4
                                         
                                 </span>
         
@@ -5310,7 +4680,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5324,7 +4694,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5336,11 +4706,11 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.2
+                                        expat/libexpat1@2.7.4-1ubuntu0.4
                                         
                                 </span>
         
@@ -5390,7 +4760,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5403,7 +4773,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and dash@0.5.12-12ubuntu3
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and dash@0.5.12-12ubuntu3
         
                     </li>
                 </ul>
@@ -5416,7 +4786,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         dash@0.5.12-12ubuntu3
                                         
@@ -5466,7 +4836,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5479,7 +4849,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and dash@0.5.12-12ubuntu3
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and dash@0.5.12-12ubuntu3
         
                     </li>
                 </ul>
@@ -5492,7 +4862,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         dash@0.5.12-12ubuntu3
                                         
@@ -5542,7 +4912,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5556,7 +4926,7 @@
                     <li class="card__meta__item">Introduced through:
         
         
-                                    docker-image|quay.io/argoproj/argocd@v3.6.3, git@1:2.53.0-1ubuntu1 and others
+                                    docker-image|quay.io/argoproj/argocd@v3.6.4, git@1:2.53.0-1ubuntu1 and others
                     </li>
                 </ul>
         
@@ -5568,7 +4938,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5576,16 +4946,16 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         openldap/libldap2@2.6.10+dfsg-1ubuntu5
                                          <span class="list-paths__item__arrow">›</span> 
-                                        cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3
+                                        cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        cyrus-sasl2/libsasl2-modules-db@2.1.28+dfsg1-9ubuntu3
+                                        cyrus-sasl2/libsasl2-modules-db@2.1.28+dfsg1-9ubuntu3.1
                                         
                                 </span>
         
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5593,7 +4963,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         openldap/libldap2@2.6.10+dfsg-1ubuntu5
                                          <span class="list-paths__item__arrow">›</span> 
-                                        cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3
+                                        cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3.1
                                         
                                 </span>
         
@@ -5643,7 +5013,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5656,7 +5026,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and systemd/libsystemd0@259.9-0ubuntu0.1
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and systemd/libsystemd0@259.9-0ubuntu0.1
         
                     </li>
                 </ul>
@@ -5669,7 +5039,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -5678,7 +5048,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5689,7 +5059,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         procps/libproc2-0@2:4.0.4-9ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5700,7 +5070,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         procps@2:4.0.4-9ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5711,7 +5081,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5722,7 +5092,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/bsdutils@1:2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5733,7 +5103,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5746,7 +5116,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5761,7 +5131,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         coreutils-from/coreutils@9.5-1ubuntu2+0.0.0~ubuntu25
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5776,7 +5146,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5793,7 +5163,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5812,7 +5182,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libudev1@259.9-0ubuntu0.1
                                         
@@ -5821,7 +5191,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux@2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5832,7 +5202,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5845,7 +5215,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5899,7 +5269,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -5912,7 +5282,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and shadow/login.defs@1:4.17.4-2ubuntu3
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and shadow/login.defs@1:4.17.4-2ubuntu3
         
                     </li>
                 </ul>
@@ -5925,7 +5295,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         shadow/login.defs@1:4.17.4-2ubuntu3
                                         
@@ -5934,7 +5304,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/login@1:4.16.0-2+really2.41.3-3ubuntu2.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5945,7 +5315,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5960,7 +5330,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         shadow/passwd@1:4.17.4-2ubuntu3
                                         
@@ -5969,7 +5339,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5980,7 +5350,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -6036,7 +5406,7 @@
         
                 <ul class="card__meta">
                     <li class="card__meta__item">
-                        Manifest file: quay.io/argoproj/argocd:v3.6.3/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
+                        Manifest file: quay.io/argoproj/argocd:v3.6.4/argoproj/argocd <span class="list-paths__item__arrow">›</span> Dockerfile
                     </li>
                     <li class="card__meta__item">
                         Package Manager: ubuntu:26.04
@@ -6049,7 +5419,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@v3.6.3 and gnupg2/gpgv@2.4.8-4ubuntu3.1
+                                docker-image|quay.io/argoproj/argocd@v3.6.4 and gnupg2/gpgv@2.4.8-4ubuntu3.1
         
                     </li>
                 </ul>
@@ -6062,7 +5432,7 @@
                     <ul class="card__meta__paths">
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         gnupg2/gpgv@2.4.8-4ubuntu3.1
                                         
@@ -6071,7 +5441,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         apt@3.2.1ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -6082,7 +5452,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         gnupg2/gpg@2.4.8-4ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -6093,7 +5463,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         gnupg2/gpg-agent@2.4.8-4ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -6104,7 +5474,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         gnupg2/gpg@2.4.8-4ubuntu3.1
                                         
@@ -6113,7 +5483,7 @@
                             </li>
                                 <li>
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
-                                        docker-image|quay.io/argoproj/argocd@v3.6.3
+                                        docker-image|quay.io/argoproj/argocd@v3.6.4
                                          <span class="list-paths__item__arrow">›</span> 
                                         gnupg2/gpg-agent@2.4.8-4ubuntu3.1
                                         
