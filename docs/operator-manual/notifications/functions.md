@@ -169,15 +169,6 @@ The revision from `.app.status.sync.revisions` or `.app.status.sync.revision` re
 
 It is also possible to use `.app.status.operationState.syncResult.revisions` or `.app.status.operationState.syncResult.revision` to fetch the actual revision that was most recently synced.
 
-Additionally, it is also possible to use `.app.status.history` to fetch a historical revision. For example, use `last` to fetch the most recent historical entry, and then reference either `revision` or `revisions` from that entry for single-source or multi-source Applications, respectively.  For example, for a multi-source Application:
-
-```
-{{- $deployment := last .app.status.history -}}
-{{- $sourceIndex := 0 -}}
-{{- $revision := index $deployment.revisions $sourceIndex -}}
-{{- $source := index $deployment.sources $sourceIndex -}}
-```
-
 <hr>
 **`repo.GetAppDetails() AppDetail`**
 
