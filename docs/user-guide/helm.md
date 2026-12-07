@@ -49,6 +49,135 @@ spec:
 
 The [Declarative Setup section on Helm](../operator-manual/declarative-setup.md#helm) has more info about how to configure private Helm repositories and private OCI registries.
 
+## Worked examples
+
+The examples below use the [ingress-nginx](https://kubernetes.github.io/ingress-nginx/) Helm chart. They show one Application in three forms: chart defaults, inlined `valuesObject` (declarative YAML instead of `argocd app set -p`), and a values file stored in a separate Git repository.
+
+### Chart defaults
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ingress-nginx
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes.github.io/ingress-nginx
+    chart: ingress-nginx
+    targetRevision: 4.11.3
+    helm:
+      releaseName: ingress-nginx
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ingress-nginx
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+```
+
+### Controller settings via `valuesObject`
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ingress-nginx
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes.github.io/ingress-nginx
+    chart: ingress-nginx
+    targetRevision: 4.11.3
+    helm:
+      releaseName: ingress-nginx
+      valuesObject:
+        controller:
+          replicaCount: 2
+          service:
+            type: LoadBalancer
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ingress-nginx
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+```
+
+### Values file from another Git repository
+
+As of Argo CD v2.6, values files do not have to live in the same repository as the chart. You can keep the upstream chart and store only your overrides in Git, without copying the chart into your repository. See [multiple sources](./multiple_sources.md#helm-value-files-from-external-git-repository).
+
+For example, organize shared and production settings in your values repository:
+
+```text
+helm/
+  ingress-nginx/
+    values-common.yaml
+    values-production.yaml
+```
+
+In `helm/ingress-nginx/values-common.yaml`, set the defaults shared by your environments:
+
+```yaml
+controller:
+  replicaCount: 1
+  metrics:
+    enabled: true
+  service:
+    type: ClusterIP
+```
+
+In `helm/ingress-nginx/values-production.yaml`, override the production settings:
+
+```yaml
+controller:
+  replicaCount: 3
+  service:
+    type: LoadBalancer
+```
+
+Reference both files in the Application, with the environment override listed last. Replace `https://git.example.com/org/gitops-values.git` with your repository URL and `main` with the branch, tag, or commit containing the files.
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ingress-nginx
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: https://kubernetes.github.io/ingress-nginx
+      chart: ingress-nginx
+      targetRevision: 4.11.3
+      helm:
+        releaseName: ingress-nginx
+        valueFiles:
+          - $values/helm/ingress-nginx/values-common.yaml
+          - $values/helm/ingress-nginx/values-production.yaml
+    - repoURL: https://git.example.com/org/gitops-values.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ingress-nginx
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+```
+
+The rendered controller has three replicas, a `LoadBalancer` Service, and metrics enabled. Helm merges the chart defaults with the shared values, then the production values. The last values file wins for conflicting keys; settings omitted from the production file, such as `controller.metrics.enabled`, retain their shared values. See [value precedence](#helm-value-precedence) for how inline values and parameters can override these files.
+
+`ref: values` defines the `$values` prefix. Paths following it are relative to the root of the values repository, not to the chart directory. Leave `path` unset on this source when the repository only supplies values; setting `path` also asks Argo CD to generate Kubernetes resources from that directory.
+
+> [!NOTE]
+> If the values repository is private, configure its [repository credentials](./private-repositories.md#credentials) in Argo CD. Access to the public chart repository does not grant access to the private values repository. The Application's [project](./projects.md) must permit both source repositories.
+
+For another environment, create a separate Application with its own name and destination, and replace the production file with that environment's values file. Keep the chart version the same when you want to promote the same chart across environments. To manage many such Applications from a template, see [ApplicationSet](./application-set.md).
+
 ## Values Files
 
 Helm has the ability to use a different, or even multiple "values.yaml" files to derive its
@@ -574,6 +703,50 @@ is stable between each comparison. For example:
 ```bash
 argocd app set redis -p password=abc123
 ```
+
+## Chart Dependencies
+
+When Helm reports that a dependency is missing from the `charts/` directory, Argo CD runs
+`helm dependency build` in the directory of the chart the Application points to. This only resolves the
+dependencies listed in that chart's `Chart.yaml`. Helm does not build the dependencies of a dependency.
+
+This matters when a dependency is itself a chart in the same Git repository, either referenced with
+`file://` or unpacked under `charts/`, and that chart has dependencies of its own. For example:
+
+```text
+helm/
+├── app/
+│   └── Chart.yaml        # depends on middleware via file://../middleware
+└── middleware/
+    └── Chart.yaml        # depends on an external chart, e.g. traefik
+```
+
+Helm packages `middleware` as it is in Git. If `middleware/charts/` does not contain the archive of its own
+dependency, the dependency is skipped without an error, and the Application renders without those
+resources. When `middleware` is unpacked under `app/charts/` instead, Helm does not report anything as
+missing, so Argo CD does not run `helm dependency build` at all, with the same result. Depending on the
+chart, the Application can be `Synced` and `Healthy` with fewer resources than expected, or with none at
+all.
+
+`helm template` behaves the same way on a fresh clone of the repository. Running it on a machine where
+`helm dependency build` has already been run for `middleware` can hide the problem, because the archive is
+already in `middleware/charts/`.
+
+To render these charts in Argo CD, use one of the following:
+
+* Run `helm dependency build` in each nested chart, starting from the deepest one and then each parent in
+  turn, and commit the resulting archives under each chart's `charts/` directory. A parent built before its
+  children packages them without their dependencies. Check that `.gitignore` does not exclude `*.tgz` for
+  those directories. If you use `argocd app diff --local --server-side-generate`, add `*.tgz` to
+  `--local-include` along with the default patterns, otherwise the archives are not sent.
+* Publish the nested chart to a Helm repository or an OCI registry after building its dependencies, and
+  reference it from there instead of with `file://`. A packaged chart includes its `charts/` directory.
+* Use a [Config Management Plugin](../operator-manual/config-management-plugins.md) that builds the
+  dependencies of each nested chart, starting from the deepest one, before rendering.
+
+> [!NOTE]
+> Argo CD does not show a warning or a condition on the Application when a nested chart has unresolved
+> dependencies.
 
 ## Build Environment
 

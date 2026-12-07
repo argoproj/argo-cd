@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -302,6 +303,44 @@ func TestGetAppResource(t *testing.T) {
 			out, err := fixture.RunCli("app", "get-resource", ctx.GetName(), "--kind", "Deployment", "--group", "apps", "--resource-name", "guestbook-ui")
 			require.NoError(t, err)
 			assert.Contains(t, out, "guestbook-ui")
+		})
+}
+
+func TestAppEvents(t *testing.T) {
+	ctx := Given(t)
+
+	// guestbook-logs runs one replica, so the deployment controller records a ScalingReplicaSet event for the Deployment
+	ctx.
+		Path("guestbook-logs").
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(HealthIs(health.HealthStatusHealthy)).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName())
+				require.NoError(c, err)
+				assert.Contains(c, out, "OperationCompleted")
+				assert.Contains(c, out, "Application/"+ctx.GetName())
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--group", "apps", "--resource-name", "guestbook-ui")
+				require.NoError(c, err)
+				assert.Contains(c, out, "ScalingReplicaSet")
+				assert.Contains(c, out, "Deployment/guestbook-ui")
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			out, err := fixture.RunCli("app", "events", ctx.GetName(), "-o", "json")
+			require.NoError(t, err)
+			assert.Contains(t, out, `"reason": "OperationCompleted"`)
+		}).
+		And(func(_ *Application) {
+			_, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--resource-name", "missing")
+			require.ErrorContains(t, err, "resource Deployment/missing not found in application "+ctx.GetName())
 		})
 }
 
@@ -1063,6 +1102,43 @@ func TestNewStyleResourceActionMixedOk(t *testing.T) {
 		})
 }
 
+func TestScaleDeploymentActionWithParam(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		And(func(app *Application) {
+			// Scale to 2 replicas using the --param flag
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=2")
+			require.NoError(t, err)
+
+			deployment, err := fixture.KubeClientset.AppsV1().Deployments(app.Spec.Destination.Namespace).Get(t.Context(), "guestbook-ui", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, *deployment.Spec.Replicas)
+		}).
+		And(func(app *Application) {
+			// Missing --param flag should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment")
+			assert.ErrorContains(t, err, "replicas parameter is required")
+		}).
+		And(func(app *Application) {
+			// Non-numeric values should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=notanumber")
+			assert.ErrorContains(t, err, "invalid number")
+		}).
+		And(func(app *Application) {
+			// Malformed param (no = separator) should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas")
+			assert.ErrorContains(t, err, "invalid parameter format")
+		})
+}
+
 func TestSyncResourceByLabel(t *testing.T) {
 	Given(t).
 		Path(guestbookPath).
@@ -1697,6 +1773,32 @@ func TestResourceSelector(t *testing.T) {
 		Expect(HealthIs(health.HealthStatusHealthy))
 }
 
+// TestResourceSelectorExcludesManagedResource makes sure a managed resource that does not match
+// resource.selectors is excluded like resource.exclusions, rather than left OutOfSync forever (#31038).
+func TestResourceSelectorExcludesManagedResource(t *testing.T) {
+	ctx := Given(t)
+	ctx.Path(guestbookPath).
+		ResourceFilter(settings.ResourcesFilter{
+			ResourceSelectors: []settings.FilteredResource{{
+				APIGroups: []string{""},
+				Kinds:     []string{kube.ServiceKind},
+				Selector:  "my-label=whatever",
+			}},
+		}).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(Condition(ApplicationConditionExcludedResourceWarning, `Resource /Service guestbook-ui does not match the resource selector "my-label=whatever" in the settings and is excluded`)).
+		And(func(app *Application) {
+			require.Len(t, app.Status.Resources, 1)
+			_, err := fixture.KubeClientset.CoreV1().Services(ctx.DeploymentNamespace()).Get(t.Context(), "guestbook-ui", metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "excluded service must not be applied, got %v", err)
+		})
+}
+
 func TestRevisionHistoryLimit(t *testing.T) {
 	Given(t).
 		Path("config-map").
@@ -1919,9 +2021,8 @@ func TestSyncWithInfos(t *testing.T) {
 // TestSyncWithRetryAndRefreshEnabled verifies that sync+refresh picks up new commits automatically on the original source
 // at the time the sync was triggered
 func TestSyncWithRetryAndRefreshEnabled(t *testing.T) {
-	Given(t).
-		Timeout(2). // Quick timeout since Sync operation is expected to retry forever
-		Path(guestbookPath).
+	ctx := Given(t).Path(guestbookPath)
+	ctx.
 		When().
 		CreateFromFile(func(app *Application) {
 			app.Spec.SyncPolicy = &SyncPolicy{
@@ -1941,6 +2042,9 @@ func TestSyncWithRetryAndRefreshEnabled(t *testing.T) {
 		Expect(OperationPhaseIs(OperationSucceeded)).
 		Expect(SyncStatusIs(SyncStatusCodeSynced)).
 		When().
+		And(func() {
+			ctx.Timeout(2) // Quick timeout since Sync operation is expected to retry forever
+		}).
 		PatchFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": "badValue"}]`).
 		Refresh(RefreshTypeNormal).
 		IgnoreErrors().

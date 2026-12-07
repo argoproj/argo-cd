@@ -1,26 +1,27 @@
-import {AppContext, AppContextReact, DataLoader, NavigationManager, Notifications, NotificationsManager, PageContext, Popup, PopupManager, PopupProps} from 'argo-ui';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {AppContext, AppContextReact, NavigationManager, Notifications, NotificationsManager, PageContext, Popup, PopupManager, PopupProps} from 'argo-ui';
 import {createBrowserHistory} from 'history';
 import * as React from 'react';
 import {Helmet} from 'react-helmet';
 import {Redirect, Route, RouteComponentProps, Router, Switch} from 'react-router';
 import {Subscription} from 'rxjs';
-import applications from './applications';
-import resources from './resources';
-import help from './help';
-import login from './login';
-import settings from './settings';
 import {Layout, ThemeWrapper} from './shared/components/layout/layout';
+import {ErrorBoundary} from './shared/components/error-boundary/error-boundary';
+import {PageSuspense} from './shared/components/page-suspense';
 import {Page} from './shared/components';
 import {Spinner} from './shared/components';
 import {VersionPanel} from './shared/components/version-info/version-info-panel';
+import {useViewPreferences} from './shared/hooks/use-view-preferences';
 import {AuthSettingsCtx, Provider} from './shared/context';
+import {newQueryClient} from './shared/query-client';
 import {services} from './shared/services';
 import requests from './shared/services/requests';
 import {hashCode, isSSOConfigured} from './shared/utils';
+import {resumeAutoLoginForSession} from './shared/sso-auto-login';
 import {Banner} from './ui-banner/ui-banner';
-import userInfo from './user-info';
 import {AuthSettings, UserInfo} from './shared/models';
 import {SystemLevelExtension} from './shared/services/extensions-service';
+import applicationsModule from './applications';
 
 services.viewPreferences.init();
 const bases = document.getElementsByTagName('base');
@@ -28,16 +29,33 @@ const base = bases.length > 0 ? bases[0].getAttribute('href') || '/' : '/';
 export const history = createBrowserHistory({basename: base});
 requests.setBaseHRef(base);
 
+// Guards the SSO re-authentication redirect below. Multiple watch streams can emit 401s
+// simultaneously when a session expires; without this, each one reassigns
+// window.location.href and cancels the previous in-flight navigation to the identity
+// provider, so the browser never actually leaves the page. Reset happens naturally: the
+// redirect is a full page load, which discards this module's state.
+let ssoRedirectInProgress = false;
+
 type Routes = {[path: string]: {component: React.ComponentType<RouteComponentProps<any>>; noLayout?: boolean}};
 
+// The applications page is the landing page for nearly every session, so it's part of the main bundle: a lazy route
+// suspends on first render, and React reveals a suspended tree only after its fallback throttle (300 ms).
+const applications = applicationsModule.component;
+const applicationSets = React.lazy(() => import(/* webpackChunkName: "applicationsets", webpackPrefetch: true */ './applicationsets').then(m => ({default: m.default.component})));
+const help = React.lazy(() => import(/* webpackChunkName: "help" */ './help').then(m => ({default: m.default.component})));
+const login = React.lazy(() => import(/* webpackChunkName: "login", webpackPrefetch: true */ './login').then(m => ({default: m.default.component})));
+const resources = React.lazy(() => import(/* webpackChunkName: "resources" */ './resources').then(m => ({default: m.default.component})));
+const settings = React.lazy(() => import(/* webpackChunkName: "settings" */ './settings').then(m => ({default: m.default.component})));
+const userInfo = React.lazy(() => import(/* webpackChunkName: "user-info" */ './user-info').then(m => ({default: m.default.component})));
+
 const routes: Routes = {
-    '/login': {component: login.component as any, noLayout: true},
-    '/applications': {component: applications.component},
-    '/applicationsets': {component: applications.component},
-    '/resources': {component: resources.component},
-    '/settings': {component: settings.component},
-    '/user-info': {component: userInfo.component},
-    '/help': {component: help.component}
+    '/login': {component: login as any, noLayout: true},
+    '/applications': {component: applications},
+    '/applicationsets': {component: applicationSets},
+    '/resources': {component: resources},
+    '/settings': {component: settings},
+    '/user-info': {component: userInfo},
+    '/help': {component: help}
 };
 
 interface NavItem {
@@ -84,6 +102,20 @@ const navItems: NavItem[] = [
         iconClassName: 'argo-icon argo-icon-docs'
     }
 ];
+
+const AppPopup = (props: {popupProps: PopupProps}) => {
+    const theme = useViewPreferences(pref => pref.theme);
+    return <ThemeWrapper theme={theme}>{props.popupProps && <Popup {...props.popupProps} />}</ThemeWrapper>;
+};
+
+const AppLayout = (props: {navItems: NavItem[]; onVersionClick: () => void; children: React.ReactNode}) => {
+    const pref = useViewPreferences();
+    return (
+        <Layout onVersionClick={props.onVersionClick} navItems={props.navItems} pref={pref}>
+            <Banner>{props.children}</Banner>
+        </Layout>
+    );
+};
 
 const versionLoader = services.version.version();
 
@@ -136,10 +168,12 @@ export class App extends React.Component<
     private popupManager: PopupManager;
     private notificationsManager: NotificationsManager;
     private navigationManager: NavigationManager;
+    private queryClient: QueryClient;
     private navItems: NavItem[];
     private routes: Routes;
     private popupPropsSubscription: Subscription;
     private unauthorizedSubscription: Subscription;
+    private systemLevelListener = this.onAddSystemLevelExtension.bind(this);
 
     constructor(props: {}) {
         super(props);
@@ -155,14 +189,15 @@ export class App extends React.Component<
         this.popupManager = new PopupManager();
         this.notificationsManager = new NotificationsManager();
         this.navigationManager = new NavigationManager(history);
+        this.queryClient = newQueryClient(this.notificationsManager);
         this.navItems = navItems;
         this.routes = routes;
         this.popupPropsSubscription = null;
         this.unauthorizedSubscription = null;
-        services.extensions.addEventListener('systemLevel', this.onAddSystemLevelExtension.bind(this));
     }
 
     public componentDidMount() {
+        services.extensions.addEventListener('systemLevel', this.systemLevelListener);
         this.popupPropsSubscription = this.popupManager.popupProps.subscribe(popupProps => this.setState({popupProps}));
         this.subscribeUnauthorized().then(subscription => {
             this.unauthorizedSubscription = subscription;
@@ -179,9 +214,11 @@ export class App extends React.Component<
     }
 
     private async bootstrapAppSession(): Promise<void> {
+        const sessionCheckStartedAt = Date.now();
         const [authSettings, userInfoResult, versionInfo] = await Promise.all([services.authService.settings(), fetchUserInfoSafe(), versionLoader]);
 
         const {loggedIn, isSSO} = sessionFromBootstrap(userInfoResult, authSettings, versionInfo);
+        resumeAutoLoginForSession(userInfoResult, sessionCheckStartedAt);
 
         const {trackingID, anonymizeUsers} = authSettings.googleAnalytics || {trackingID: '', anonymizeUsers: true};
         const {loggedIn: userLoggedIn, username} = userInfoResult;
@@ -230,6 +267,7 @@ export class App extends React.Component<
     }
 
     public componentWillUnmount() {
+        services.extensions.removeEventListener('systemLevel', this.systemLevelListener);
         if (this.popupPropsSubscription) {
             this.popupPropsSubscription.unsubscribe();
         }
@@ -282,6 +320,11 @@ export class App extends React.Component<
             router: {history, route: {location: history.location, match: {params: {}, isExact: false, path: '', url: ''}}}
         };
 
+        // Built per render: system-level extensions add routes after startup.
+        const paths = Object.keys(this.routes);
+        const noLayoutPaths = paths.filter(path => this.routes[path].noLayout);
+        const layoutPaths = paths.filter(path => !this.routes[path].noLayout);
+
         return (
             <React.Fragment>
                 <Helmet>
@@ -290,54 +333,71 @@ export class App extends React.Component<
                 </Helmet>
                 <PageContext.Provider value={{title: 'Argo CD'}}>
                     <Provider value={contextApis}>
-                        {/*
+                        <QueryClientProvider client={this.queryClient}>
+                            {/*
                           argo-ui's class components (e.g. DataLoader) read context via the modern
                           `static contextType = AppContextReact`. Without this provider, their `this.context`
                           is undefined and any error path (e.g. DataLoader.handleError after a failed
                           save/update/delete) throws "this.appContext is undefined".
                         */}
-                        <AppContextReact.Provider value={appContext}>
-                            <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                                {pref => <ThemeWrapper theme={pref.theme}>{this.state.popupProps && <Popup {...this.state.popupProps} />}</ThemeWrapper>}
-                            </DataLoader>
-                            <AuthSettingsCtx.Provider value={this.state.authSettings}>
-                                <Router history={history}>
-                                    <Switch>
-                                        <Redirect exact={true} path='/' to='/applications' />
-                                        {Object.keys(this.routes).map(path => {
-                                            const route = this.routes[path];
-                                            return (
+                            <AppContextReact.Provider value={appContext}>
+                                <AppPopup popupProps={this.state.popupProps} />
+                                <AuthSettingsCtx.Provider value={this.state.authSettings}>
+                                    <Router history={history}>
+                                        <ErrorBoundary message='Failed to load this page. Please reload and try again.'>
+                                            <Switch>
+                                                <Redirect exact={true} path='/' to='/applications' />
+                                                {noLayoutPaths.map(path => {
+                                                    const Component = this.routes[path].component;
+                                                    return (
+                                                        <Route
+                                                            key={path}
+                                                            path={path}
+                                                            render={routeProps => (
+                                                                <div>
+                                                                    <PageSuspense>
+                                                                        <Component {...routeProps} />
+                                                                    </PageSuspense>
+                                                                </div>
+                                                            )}
+                                                        />
+                                                    );
+                                                })}
+                                                {/* One Route for every page with the layout, so the sidebar and banner stay mounted
+                                                    across sections instead of refetching on each change. */}
                                                 <Route
-                                                    key={path}
-                                                    path={path}
-                                                    render={routeProps =>
-                                                        route.noLayout ? (
-                                                            <div>
-                                                                <route.component {...routeProps} />
-                                                            </div>
-                                                        ) : (
-                                                            <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                                                                {pref => (
-                                                                    <Layout onVersionClick={() => this.setState({showVersionPanel: true})} navItems={this.navItems} pref={pref}>
-                                                                        <Banner>
-                                                                            <route.component {...routeProps} />
-                                                                        </Banner>
-                                                                    </Layout>
-                                                                )}
-                                                            </DataLoader>
-                                                        )
-                                                    }
+                                                    path={layoutPaths}
+                                                    render={() => (
+                                                        <AppLayout navItems={this.navItems} onVersionClick={() => this.setState({showVersionPanel: true})}>
+                                                            <Switch>
+                                                                {layoutPaths.map(path => {
+                                                                    const Component = this.routes[path].component;
+                                                                    return (
+                                                                        <Route
+                                                                            key={path}
+                                                                            path={path}
+                                                                            render={routeProps => (
+                                                                                <PageSuspense>
+                                                                                    <Component {...routeProps} />
+                                                                                </PageSuspense>
+                                                                            )}
+                                                                        />
+                                                                    );
+                                                                })}
+                                                            </Switch>
+                                                        </AppLayout>
+                                                    )}
                                                 />
-                                            );
-                                        })}
-                                    </Switch>
-                                </Router>
-                            </AuthSettingsCtx.Provider>
-                        </AppContextReact.Provider>
+                                            </Switch>
+                                        </ErrorBoundary>
+                                    </Router>
+                                </AuthSettingsCtx.Provider>
+                            </AppContextReact.Provider>
+                            <VersionPanel isShown={this.state.showVersionPanel} onClose={() => this.setState({showVersionPanel: false})} />
+                        </QueryClientProvider>
                     </Provider>
                 </PageContext.Provider>
                 <Notifications notifications={this.notificationsManager.notifications} />
-                <VersionPanel version={versionLoader} isShown={this.state.showVersionPanel} onClose={() => this.setState({showVersionPanel: false})} />
             </React.Fragment>
         );
     }
@@ -358,6 +418,15 @@ export class App extends React.Component<
                 // If basehref is the default `/` it will become an empty string.
                 const basehref = document.querySelector('head > base').getAttribute('href').replace(/\/$/, '');
                 if (isSSO) {
+                    if (ssoRedirectInProgress) {
+                        return;
+                    }
+                    ssoRedirectInProgress = true;
+                    // If the redirect fails to navigate away (e.g. network failure), reset the
+                    // flag so a later 401 can retry the redirect instead of being blocked forever.
+                    setTimeout(() => {
+                        ssoRedirectInProgress = false;
+                    }, 5000);
                     window.location.href = `${basehref}/auth/login?return_url=${encodeURIComponent(location.href)}`;
                 } else {
                     history.push(`/login?return_url=${encodeURIComponent(location.href)}`);
@@ -367,8 +436,8 @@ export class App extends React.Component<
     }
 
     private onAddSystemLevelExtension(extension: SystemLevelExtension) {
-        const extendedNavItems = this.navItems;
-        const extendedRoutes = this.routes;
+        const extendedNavItems = [...this.navItems];
+        const extendedRoutes = {...this.routes};
         extendedNavItems.push({
             title: extension.title,
             path: extension.path,
@@ -387,6 +456,8 @@ export class App extends React.Component<
         extendedRoutes[extension.path] = {
             component: component as React.ComponentType<React.ComponentProps<any>>
         };
+        this.navItems = extendedNavItems;
+        this.routes = extendedRoutes;
         this.setState(prev => ({...prev, navItems: extendedNavItems, routes: extendedRoutes}));
     }
 }

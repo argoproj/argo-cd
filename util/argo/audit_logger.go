@@ -168,7 +168,7 @@ func (l *AuditLogger) LogResourceEvent(kubeClient kubernetes.Interface, res *v1a
 	objectMeta := ObjectRef{
 		Name:            res.Name,
 		Namespace:       res.Namespace,
-		ResourceVersion: res.Version,
+		ResourceVersion: res.ResourceVersion,
 		UID:             types.UID(res.UID),
 	}
 	fields := map[string]string{}
@@ -197,7 +197,7 @@ func (l *AuditLogger) LogAppProjEvent(proj *v1alpha1.AppProject, info EventInfo,
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, nil, nil)
+	l.logEvent(nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, fields, nil)
 }
 
 func NewAuditLogger(kIf kubernetes.Interface, component string, enableK8sEvent []string) *AuditLogger {

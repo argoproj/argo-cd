@@ -1,5 +1,6 @@
 'use strict;';
 
+const path = require('path');
 const MonacoWebpackPlugin = require('monaco-editor-webpack-plugin');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
@@ -8,6 +9,10 @@ const ReactRefreshWebpackPlugin = require('@pmmmwh/react-refresh-webpack-plugin'
 const webpack = require('webpack');
 
 const isProd = process.env.NODE_ENV === 'production';
+// css-loader and sass-loader follow `devtool`, which is 'source-map' in production. style-loader injects CSS from JS,
+// so their source maps (with the full SCSS sources) would be compiled into the production bundles. Keep them in
+// development only; production JS keeps its separate .map files.
+const cssSourceMap = !isProd;
 
 // React Compiler is on by default; set REACT_COMPILER=0 for a no-compiler
 // baseline build (used for A/B measurement). REACT_COMPILER_LOG=1 turns on the
@@ -17,6 +22,28 @@ const reactCompilerLog = process.env.REACT_COMPILER_LOG === '1';
 
 console.log(`Bundling in ${isProd ? 'production' : 'development'}...`);
 console.log(`React Compiler: ${reactCompiler ? 'enabled' : 'disabled'}${reactCompiler && reactCompilerLog ? ' (logging)' : ''}`);
+
+// argocd-server applies --rootpath/--basehref by rewriting this exact tag (from src/app/index.html) in the
+// embedded index.html (see replaceBaseHRef in server/server.go). Fail the build if the emitted index.html
+// no longer contains it verbatim, e.g. because a minifier rewrote it (#30763).
+const expectedBaseTag = '<base href="/">';
+
+class BaseHrefGuardPlugin {
+    apply(compiler) {
+        compiler.hooks.thisCompilation.tap('BaseHrefGuardPlugin', compilation => {
+            compilation.hooks.processAssets.tap(
+                // REPORT is the last stage, after every minimizer has run.
+                {name: 'BaseHrefGuardPlugin', stage: webpack.Compilation.PROCESS_ASSETS_STAGE_REPORT},
+                () => {
+                    const asset = compilation.getAsset('index.html');
+                    if (!asset || !asset.source.source().toString().includes(expectedBaseTag)) {
+                        compilation.errors.push(new webpack.WebpackError(`index.html must contain ${expectedBaseTag} verbatim so argocd-server can rewrite it for --rootpath/--basehref`));
+                    }
+                }
+            );
+        });
+    }
+}
 
 const esbuildTsxLoader = {
     loader: 'esbuild-loader',
@@ -81,6 +108,24 @@ const config = {
         clean: {keep: /(^|\/)\.?gitkeep$/}
     },
     cache: { type: 'filesystem' },
+    optimization: {
+        // Since 5.110, webpack also minifies HTML assets by default. It rewrites index.html with unquoted
+        // attributes (`<base href=/>`), which argocd-server's base href rewrite does not match, so the UI
+        // breaks under --rootpath/--basehref (#30763). html-webpack-plugin already minifies index.html.
+        minimizeOptions: {html: false},
+        runtimeChunk: 'single',
+        splitChunks: {
+            chunks: 'all',
+            cacheGroups: {
+                vendors: {
+                    test: /[\\/]node_modules[\\/]/,
+                    name: 'vendors',
+                    chunks: 'initial',
+                    priority: -5
+                }
+            }
+        }
+    },
 
     resolve: {
         extensions: ['.ts', '.tsx', '.js', '.json'],
@@ -98,12 +143,12 @@ const config = {
             {
                 enforce: 'pre',
                 test: /\.js$/,
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 use: ['source-map-loader'],
             },
             {
                 enforce: 'pre',
-                exclude: [/node_modules\/react-paginate/, /node_modules\/monaco-editor/],
+                exclude: [/node_modules\/monaco-editor/],
                 test: /\.js$/,
                 use: ['esbuild-loader'],
             },
@@ -113,11 +158,12 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     },
                     {
                         loader: 'sass-loader',
                         options: {
+                            sourceMap: cssSourceMap,
                             sassOptions: {
                                 includePaths: ['node_modules'],
                                 quietDeps: true,
@@ -133,7 +179,7 @@ const config = {
                     'style-loader',
                     {
                         loader: 'css-loader',
-                        options: { url: false, import: false }
+                        options: { url: false, import: false, sourceMap: cssSourceMap }
                     }
                 ]
             }
@@ -149,6 +195,13 @@ const config = {
             })
         }),
         new HtmlWebpackPlugin({ template: 'src/app/index.html' }),
+        new BaseHrefGuardPlugin(),
+        new webpack.NormalModuleReplacementPlugin(/^\.\/logs-viewer\/logs-viewer$/, resource => {
+            if (resource.context.endsWith(path.join('argo-ui', 'src', 'components'))) {
+                resource.request = path.resolve(__dirname, 'shims', 'logs-viewer.tsx');
+            }
+        }),
+        new webpack.IgnorePlugin({resourceRegExp: /^\.\/locale$/, contextRegExp: /moment$/}),
         new CopyWebpackPlugin({
             patterns: [{
                     from: 'src/assets',
@@ -175,6 +228,8 @@ const config = {
         }),
         new MonacoWebpackPlugin({
             // https://github.com/microsoft/monaco-editor-webpack-plugin#options
+            // This only applies because monaco-editor.tsx imports monaco-editor/esm/vs/editor/editor.api:
+            // importing 'monaco-editor' itself pulls in every language regardless.
             languages: ['yaml', 'json']
         }),
         codecovWebpackPlugin({
@@ -223,8 +278,9 @@ const config = {
 if (isProd) {
     config.performance = {
         hints: 'error',
-        // Max size is 6MB before gzip.
-        maxEntrypointSize: 6 * 1024 * 1024,
+        // Sizes are raw bytes before gzip. The entrypoint includes the applications page, the landing page for nearly
+        // every session (see app.tsx), at about 2.6 MiB.
+        maxEntrypointSize: 2.75 * 1024 * 1024,
         maxAssetSize: 6 * 1024 * 1024,
     };
 }
