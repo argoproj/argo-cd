@@ -919,10 +919,9 @@ extensions:
 // Extensions only read one application per request, so the getter returns copies: nothing done
 // with the application can reach the informer's cache.
 func TestDefaultApplicationGetterReturnsCopies(t *testing.T) {
-	app := &v1alpha1.Application{
-		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns"},
-		Spec:       v1alpha1.ApplicationSpec{Project: "default"},
-	}
+	app := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Project: "default"}}
+	app.Name = "app"
+	app.Namespace = "ns"
 	appsInformer := appinformer.NewSharedInformerFactory(fakeapps.NewSimpleClientset(), 0).Argoproj().V1alpha1().Applications()
 	require.NoError(t, appsInformer.Informer().GetStore().Add(app))
 

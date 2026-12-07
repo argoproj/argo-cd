@@ -121,7 +121,8 @@ type Server struct {
 
 	// sharedAppLister returns the informer's own objects, not copies. Callers must not modify
 	// them. Use it only on read-only paths where copying every application costs too much,
-	// such as List. Everything else uses appLister, which returns deep copies.
+	// such as List. Everything else in this server uses appLister, which returns deep copies.
+	// Watch events also carry the informer's objects, so the watch path must not modify them either.
 	sharedAppLister applisters.ApplicationLister
 }
 
@@ -162,7 +163,7 @@ func NewServer(
 	s := &Server{
 		ns:                     namespace,
 		appclientset:           &deepCopyAppClientset{appclientset},
-		appLister:              &deepCopyApplicationLister{appLister},
+		appLister:              argo.NewDeepCopyApplicationLister(appLister),
 		sharedAppLister:        appLister,
 		appInformer:            appInformer,
 		appBroadcaster:         appBroadcaster,
@@ -3015,6 +3016,9 @@ func (s *Server) inferResourcesStatusHealth(app *v1alpha1.Application) {
 					}
 				}
 			}
+			// The application may be a shallow copy of the informer's object, as it is for watch
+			// events, so the resources are filled in on a copy of the slice.
+			app.Status.Resources = slices.Clone(app.Status.Resources)
 			for i, res := range app.Status.Resources {
 				res.Health = healthByKey[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]
 				app.Status.Resources[i] = res

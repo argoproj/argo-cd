@@ -60,7 +60,7 @@ func NewServer(
 		repoClientset:   repoClientset,
 		enf:             enf,
 		cache:           cache,
-		appLister:       appLister,
+		appLister:       argo.NewDeepCopyApplicationLister(appLister),
 		projLister:      projLister,
 		namespace:       namespace,
 		settings:        settings,
