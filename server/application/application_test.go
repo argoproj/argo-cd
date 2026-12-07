@@ -4024,10 +4024,12 @@ func TestInferResourcesStatusHealth(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	resources := appServer.resourcesWithInferredHealth(testApp)
 
-	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
-	assert.Nil(t, testApp.Status.Resources[1].Health)
+	// The application it was given is left alone, so it is safe to call with the informer's object.
+	assert.Nil(t, testApp.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, resources[0].Health.Status)
+	assert.Nil(t, resources[1].Health)
 }
 
 func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
@@ -4063,7 +4065,7 @@ func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	testApp.Status.Resources = appServer.resourcesWithInferredHealth(testApp)
 
 	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
 	assert.Nil(t, testApp.Status.Resources[1].Health)
