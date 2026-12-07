@@ -984,6 +984,47 @@ func TestRepositoryServerGetAppDetails(t *testing.T) {
 	})
 }
 
+// GetAppDetails compares the requested source with the application's history, and to do that it
+// rewrites the revision of the history entry. That must happen on a copy: the informer's object is
+// shared with every other reader, including the application list, which serializes it without copying.
+func TestGetAppDetailsDoesNotModifyInformerCache(t *testing.T) {
+	kubeclientset := fake.NewSimpleClientset(&argocdCM, &argocdSecret)
+	settingsMgr := settings.NewSettingsManager(t.Context(), kubeclientset, testNamespace)
+	enforcer := newEnforcer(kubeclientset)
+
+	url := "https://helm.elastic.co"
+	db := &dbmocks.ArgoDB{}
+	db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+	db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+	db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+	db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+	repoServerClient := &mocks.RepoServerServiceClient{}
+	repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{Type: "Directory"}, nil)
+
+	app := multiSourceApp001.DeepCopy()
+	appLister, projLister := newAppAndProjLister(defaultProj, app)
+	cached, err := appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	snapshot := cached.DeepCopy()
+
+	previousSource := app.Status.History[0].Sources[0].DeepCopy()
+	previousSource.TargetRevision = app.Status.History[0].Revisions[0]
+
+	s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+	_, err = s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+		Source:      previousSource,
+		AppName:     multiSourceApp001AppName,
+		AppProject:  "default",
+		SourceIndex: 0,
+		VersionId:   1,
+	})
+	require.NoError(t, err)
+
+	cached, err = appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot, cached, "GetAppDetails modified the informer's copy of the application")
+}
+
 type fixtures struct {
 	*cache.Cache
 }
