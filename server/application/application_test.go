@@ -1644,11 +1644,12 @@ func TestWatchDoesNotModifyInformerCache(t *testing.T) {
 	require.NotNil(t, modified.Application.Status.Resources[0].Health)
 	assert.Equal(t, health.HealthStatusDegraded, modified.Application.Status.Resources[0].Health.Status)
 
-	// ...and the informer's object does not.
+	// ...and the informer's object is exactly what the API server has: nothing Watch did reached it.
+	stored, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Get(t.Context(), testApp.Name, metav1.GetOptions{})
+	require.NoError(t, err)
 	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
 	require.NoError(t, err)
-	require.Len(t, cached.Status.Resources, 1)
-	assert.Nil(t, cached.Status.Resources[0].Health, "Watch wrote the resource health into the informer's copy of the application")
+	assert.Equal(t, stored, cached, "Watch modified the informer's copy of the application")
 }
 
 // The terminal handler only reads one application per session, so it gets copies: nothing it does
