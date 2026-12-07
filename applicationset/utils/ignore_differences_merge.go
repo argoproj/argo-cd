@@ -11,11 +11,58 @@ import (
 
 	argov1alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/argo"
+	argodiff "github.com/argoproj/argo-cd/v3/util/argo/diff"
 )
 
-// maxArrayMergeElements caps array-alignment DP tables well above any realistic Kubernetes CR
-// while keeping allocation size arithmetic safely bounded against integer overflow.
-const maxArrayMergeElements = 1 << 20
+const (
+	// maxArrayMergeElements caps linear array sizes well above any realistic Kubernetes CR
+	// while keeping allocation size arithmetic safely bounded against integer overflow.
+	maxArrayMergeElements = 1 << 20
+	// maxArrayMergeCells caps 2D DP/LCS table cell counts (~8-9 MiB max per table).
+	maxArrayMergeCells = 1 << 20
+	// maxSimilarityCandidates caps scored (live, desired) pairs retained during Pass 2
+	// similarity matching (~8 MiB max for candidate records on 64-bit Go).
+	maxSimilarityCandidates = 1 << 18
+)
+
+type arrayMergeLimits struct {
+	maxElements             int
+	maxCells                int
+	maxSimilarityCandidates int
+}
+
+var defaultArrayMergeLimits = arrayMergeLimits{
+	maxElements:             maxArrayMergeElements,
+	maxCells:                maxArrayMergeCells,
+	maxSimilarityCandidates: maxSimilarityCandidates,
+}
+
+type jsonPathStep struct {
+	key     string
+	index   int
+	isIndex bool
+}
+
+type jsonPath []jsonPathStep
+
+type mergeState struct {
+	limits              arrayMergeLimits
+	desiredOnlyStripped []jsonPath
+}
+
+func appendPathKey(p jsonPath, key string) jsonPath {
+	out := make(jsonPath, len(p)+1)
+	copy(out, p)
+	out[len(p)] = jsonPathStep{key: key}
+	return out
+}
+
+func appendPathIndex(p jsonPath, index int) jsonPath {
+	out := make(jsonPath, len(p)+1)
+	copy(out, p)
+	out[len(p)] = jsonPathStep{index: index, isIndex: true}
+	return out
+}
 
 // ignoreDiffNormContext captures the pre- and post-normalization unstructured representations
 // produced by argodiff.Normalize so CreateOrUpdate can reconstruct a complete patched Application
@@ -29,7 +76,11 @@ type ignoreDiffNormContext struct {
 
 // buildMergedApplication merges non-ignored changes from desired onto live while preserving
 // ignored fields from live (and keeping desired's fields on newly added array elements).
-func buildMergedApplication(originalLive, desired *argov1alpha1.Application, normCtx *ignoreDiffNormContext) (*argov1alpha1.Application, error) {
+func buildMergedApplication(originalLive, desired *argov1alpha1.Application, diffConfig argodiff.DiffConfig, normCtx *ignoreDiffNormContext) (*argov1alpha1.Application, error) {
+	return buildMergedApplicationWithLimits(originalLive, desired, diffConfig, normCtx, defaultArrayMergeLimits)
+}
+
+func buildMergedApplicationWithLimits(originalLive, desired *argov1alpha1.Application, diffConfig argodiff.DiffConfig, normCtx *ignoreDiffNormContext, limits arrayMergeLimits) (*argov1alpha1.Application, error) {
 	liveMap, err := toJSONMap(normCtx.live.Object)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert live application to json map: %w", err)
@@ -47,8 +98,28 @@ func buildMergedApplication(originalLive, desired *argov1alpha1.Application, nor
 		return nil, fmt.Errorf("failed to convert normalized desired application to json map: %w", err)
 	}
 
-	mergedMap := mergeObject(liveMap, strippedLiveMap, desiredMap, strippedDesiredMap)
+	state := &mergeState{limits: limits}
+	mergedMap, err := mergeObject(liveMap, strippedLiveMap, desiredMap, strippedDesiredMap, state, nil)
+	if err != nil {
+		return nil, err
+	}
 
+	mergedApp, err := finalizeMergedApplication(mergedMap, originalLive, desired)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(state.desiredOnlyStripped) > 0 && diffConfig != nil {
+		mergedApp, err = pruneUnsatisfiedDesiredOnlyStripped(mergedMap, mergedApp, originalLive, desired, diffConfig, normCtx, state)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return mergedApp, nil
+}
+
+func finalizeMergedApplication(mergedMap map[string]any, originalLive, desired *argov1alpha1.Application) (*argov1alpha1.Application, error) {
 	mergedBytes, err := json.Marshal(mergedMap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal merged application: %w", err)
@@ -81,6 +152,311 @@ func buildMergedApplication(originalLive, desired *argov1alpha1.Application, nor
 	return mergedApp, nil
 }
 
+// pruneUnsatisfiedDesiredOnlyStripped validates any field tentatively restored from desired when
+// a conditional ignore rule stripped it only from desired. If another ignored field's preserved live
+// value prevents the merged object from satisfying that ignore selector, keeping the desired value
+// would leave the field visible on live while stripped on desired, causing an infinite patch loop.
+// In that case we drop the field to retain the stripped desired result.
+func pruneUnsatisfiedDesiredOnlyStripped(
+	mergedMap map[string]any,
+	mergedApp, originalLive, desired *argov1alpha1.Application,
+	diffConfig argodiff.DiffConfig,
+	normCtx *ignoreDiffNormContext,
+	state *mergeState,
+) (*argov1alpha1.Application, error) {
+	pending := state.desiredOnlyStripped
+	for len(pending) > 0 {
+		candApp := mergedApp.DeepCopy()
+		candApp.SetGroupVersionKind(argov1alpha1.ApplicationSchemaGroupVersionKind)
+		unstructuredCand, err := appToUnstructured(candApp)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert merged application to unstructured: %w", err)
+		}
+		normRes, err := argodiff.Normalize([]*unstructured.Unstructured{unstructuredCand}, []*unstructured.Unstructured{normCtx.desired}, diffConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to normalize merged application: %w", err)
+		}
+		if len(normRes.Lives) != 1 {
+			return nil, fmt.Errorf("expected 1 normalized merged application, got %d", len(normRes.Lives))
+		}
+		candMap, err := toJSONMap(unstructuredCand.Object)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert merged application to json map: %w", err)
+		}
+		strippedCandMap, err := toJSONMap(normRes.Lives[0].Object)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert normalized merged application to json map: %w", err)
+		}
+
+		removedAny := false
+		var nextPending []jsonPath
+		for _, p := range pending {
+			survived, err := pathSurvivedNormalization(candMap, strippedCandMap, p, state.limits)
+			if err != nil {
+				return nil, err
+			}
+			if survived {
+				if deletePathAndEmptyAncestors(mergedMap, p) {
+					removedAny = true
+				}
+			} else {
+				nextPending = append(nextPending, p)
+			}
+		}
+		if !removedAny {
+			break
+		}
+		mergedApp, err = finalizeMergedApplication(mergedMap, originalLive, desired)
+		if err != nil {
+			return nil, err
+		}
+		pending = nextPending
+	}
+	return mergedApp, nil
+}
+
+// pathSurvivedNormalization reports whether the key at path p in candMap is still present in
+// strippedCandMap after normalization (i.e. was NOT stripped by the ignore rules).
+func pathSurvivedNormalization(candMap, strippedCandMap map[string]any, p jsonPath, limits arrayMergeLimits) (bool, error) {
+	if len(p) == 0 || p[len(p)-1].isIndex {
+		return false, nil
+	}
+	var candCur any = candMap
+	var stripCur any = strippedCandMap
+	for i := range len(p) - 1 {
+		step := p[i]
+		if step.isIndex {
+			cSlice, cOk := candCur.([]any)
+			sSlice, sOk := stripCur.([]any)
+			if !cOk || !sOk || step.index < 0 || step.index >= len(cSlice) {
+				return false, nil
+			}
+			matchIdx, err := alignOriginalToStripped(cSlice, sSlice, limits)
+			if err != nil {
+				return false, err
+			}
+			sIdx := -1
+			for j, origIdx := range matchIdx {
+				if origIdx == step.index {
+					sIdx = j
+					break
+				}
+			}
+			if sIdx < 0 {
+				return false, nil
+			}
+			candCur = cSlice[step.index]
+			stripCur = sSlice[sIdx]
+		} else {
+			cMap, cOk := candCur.(map[string]any)
+			sMap, sOk := stripCur.(map[string]any)
+			if !cOk || !sOk {
+				return false, nil
+			}
+			cNext, cExists := cMap[step.key]
+			sNext, sExists := sMap[step.key]
+			if !cExists || !sExists {
+				return false, nil
+			}
+			candCur = cNext
+			stripCur = sNext
+		}
+	}
+	sLeaf, ok := stripCur.(map[string]any)
+	if !ok {
+		return false, nil
+	}
+	_, exists := sLeaf[p[len(p)-1].key]
+	return exists, nil
+}
+
+func deletePathAndEmptyAncestors(root map[string]any, p jsonPath) bool {
+	if len(p) == 0 || p[len(p)-1].isIndex {
+		return false
+	}
+	type mapParent struct {
+		m   map[string]any
+		key string
+	}
+	var cur any = root
+	var chain []mapParent
+	crossedSlice := false
+	for i := range len(p) - 1 {
+		step := p[i]
+		if step.isIndex {
+			slice, ok := cur.([]any)
+			if !ok || step.index < 0 || step.index >= len(slice) {
+				return false
+			}
+			cur = slice[step.index]
+			chain = nil
+			crossedSlice = true
+		} else {
+			m, ok := cur.(map[string]any)
+			if !ok {
+				return false
+			}
+			next, exists := m[step.key]
+			if !exists {
+				return false
+			}
+			chain = append(chain, mapParent{m: m, key: step.key})
+			cur = next
+		}
+	}
+	leafMap, ok := cur.(map[string]any)
+	if !ok {
+		return false
+	}
+	lastKey := p[len(p)-1].key
+	if _, exists := leafMap[lastKey]; !exists {
+		return false
+	}
+	delete(leafMap, lastKey)
+
+	minIdx := 1
+	if crossedSlice {
+		minIdx = 0
+	}
+	childMap := leafMap
+	for i := len(chain) - 1; i >= minIdx; i-- {
+		if len(childMap) > 0 {
+			break
+		}
+		delete(chain[i].m, chain[i].key)
+		childMap = chain[i].m
+	}
+	return true
+}
+
+// pruneStripEmptiedMapsForComparison collapses empty maps created solely by stripping ignored
+// descendants (e.g. valuesObject.config becoming {} after config.local is stripped) so they do not
+// show up as spurious diffs against an absent key on the other side, while keeping explicitly
+// configured empty maps distinct from absent keys.
+func pruneStripEmptiedMapsForComparison(liveOrig, liveStripped, desiredOrig, desiredStripped map[string]any) (map[string]any, map[string]any, error) {
+	liveOrigMap, err := toJSONMap(liveOrig)
+	if err != nil {
+		return nil, nil, err
+	}
+	liveStrippedMap, err := toJSONMap(liveStripped)
+	if err != nil {
+		return nil, nil, err
+	}
+	desiredOrigMap, err := toJSONMap(desiredOrig)
+	if err != nil {
+		return nil, nil, err
+	}
+	desiredStrippedMap, err := toJSONMap(desiredStripped)
+	if err != nil {
+		return nil, nil, err
+	}
+	pruneStripEmptiedPair(liveOrigMap, liveStrippedMap, desiredOrigMap, desiredStrippedMap)
+	return liveStrippedMap, desiredStrippedMap, nil
+}
+
+func pruneStripEmptiedPair(lo, ls, do, ds any) {
+	loMap, loOk := lo.(map[string]any)
+	lsMap, lsOk := ls.(map[string]any)
+	doMap, doOk := do.(map[string]any)
+	dsMap, dsOk := ds.(map[string]any)
+	if loOk && lsOk && doOk && dsOk {
+		for k := range lsMap {
+			if _, inDS := dsMap[k]; inDS {
+				pruneStripEmptiedPair(loMap[k], lsMap[k], doMap[k], dsMap[k])
+				if isStripEmptiedMap(loMap[k], lsMap[k]) && isStripEmptiedMap(doMap[k], dsMap[k]) {
+					delete(lsMap, k)
+					delete(dsMap, k)
+				}
+			} else {
+				pruneStripEmptiedSingle(loMap[k], lsMap[k])
+				if isStripEmptiedMap(loMap[k], lsMap[k]) {
+					delete(lsMap, k)
+				}
+			}
+		}
+		for k := range dsMap {
+			if _, inLS := lsMap[k]; inLS {
+				continue
+			}
+			pruneStripEmptiedSingle(doMap[k], dsMap[k])
+			if isStripEmptiedMap(doMap[k], dsMap[k]) {
+				delete(dsMap, k)
+			}
+		}
+		return
+	}
+
+	if loOk && lsOk {
+		pruneStripEmptiedSingle(lo, ls)
+	}
+	if doOk && dsOk {
+		pruneStripEmptiedSingle(do, ds)
+	}
+
+	loSlice, loSOk := lo.([]any)
+	lsSlice, lsSOk := ls.([]any)
+	doSlice, doSOk := do.([]any)
+	dsSlice, dsSOk := ds.([]any)
+	if loSOk && lsSOk && doSOk && dsSOk && len(lsSlice) == len(dsSlice) && sliceHasContainer(lsSlice) && sliceHasContainer(dsSlice) {
+		lIdx, lErr := alignOriginalToStripped(loSlice, lsSlice, defaultArrayMergeLimits)
+		dIdx, dErr := alignOriginalToStripped(doSlice, dsSlice, defaultArrayMergeLimits)
+		if lErr == nil && dErr == nil {
+			for i := range lsSlice {
+				pruneStripEmptiedPair(loSlice[lIdx[i]], lsSlice[i], doSlice[dIdx[i]], dsSlice[i])
+			}
+		}
+	}
+}
+
+func pruneStripEmptiedSingle(o, s any) {
+	if oMap, oOk := o.(map[string]any); oOk {
+		sMap, sOk := s.(map[string]any)
+		if !sOk {
+			return
+		}
+		for k, sv := range sMap {
+			ov, exists := oMap[k]
+			if !exists {
+				continue
+			}
+			pruneStripEmptiedSingle(ov, sv)
+			if isStripEmptiedMap(ov, sv) {
+				delete(sMap, k)
+			}
+		}
+		return
+	}
+	if oSlice, oOk := o.([]any); oOk {
+		sSlice, sOk := s.([]any)
+		if !sOk || !sliceHasContainer(sSlice) {
+			return
+		}
+		idx, err := alignOriginalToStripped(oSlice, sSlice, defaultArrayMergeLimits)
+		if err != nil {
+			return
+		}
+		for i := range sSlice {
+			pruneStripEmptiedSingle(oSlice[idx[i]], sSlice[i])
+		}
+	}
+}
+
+func isStripEmptiedMap(orig, stripped any) bool {
+	oMap, oOk := orig.(map[string]any)
+	sMap, sOk := stripped.(map[string]any)
+	return oOk && sOk && len(oMap) > 0 && len(sMap) == 0
+}
+
+func sliceHasContainer(s []any) bool {
+	for _, v := range s {
+		switch v.(type) {
+		case map[string]any, []any:
+			return true
+		}
+	}
+	return false
+}
+
 // toJSONMap normalizes an unstructured map through encoding/json with UseNumber so all four
 // trees share identical Go value types (map[string]any, []any, json.Number, string, bool, nil).
 func toJSONMap(obj map[string]any) (map[string]any, error) {
@@ -97,48 +473,52 @@ func toJSONMap(obj map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-func mergeValue(live, liveStripped, desired, desiredStripped any) any {
+func mergeValue(live, liveStripped, desired, desiredStripped any, state *mergeState, path jsonPath) (any, error) {
 	// Fast path: if no ignore rule touched either side of this subtree, desired wins outright.
 	if jsonValuesEqual(live, liveStripped) && jsonValuesEqual(desired, desiredStripped) {
-		return deepCopyJSON(desired)
+		return deepCopyJSON(desired), nil
 	}
 
 	if dMap, ok := desired.(map[string]any); ok {
 		dsMap, dsOk := desiredStripped.(map[string]any)
 		if !dsOk {
-			return deepCopyJSON(desired)
+			return deepCopyJSON(desired), nil
 		}
 		lMap, lOk := live.(map[string]any)
 		lsMap, lsOk := liveStripped.(map[string]any)
 		if lOk && lsOk {
-			return mergeObject(lMap, lsMap, dMap, dsMap)
+			return mergeObject(lMap, lsMap, dMap, dsMap, state, path)
 		}
-		return mergeObject(nil, nil, dMap, dsMap)
+		return mergeObject(nil, nil, dMap, dsMap, state, path)
 	}
 
 	if dSlice, ok := desired.([]any); ok {
 		dsSlice, dsOk := desiredStripped.([]any)
 		if !dsOk {
-			return deepCopyJSON(desired)
+			return deepCopyJSON(desired), nil
 		}
 		lSlice, lOk := live.([]any)
 		lsSlice, lsOk := liveStripped.([]any)
 		if lOk && lsOk {
-			return mergeArray(lSlice, lsSlice, dSlice, dsSlice)
+			return mergeArray(lSlice, lsSlice, dSlice, dsSlice, state, path)
 		}
-		return mergeArray(nil, nil, dSlice, dsSlice)
+		return mergeArray(nil, nil, dSlice, dsSlice, state, path)
 	}
 
 	if desired == nil && live != nil {
-		if ignored, ok := extractIgnored(live, liveStripped); ok {
-			return ignored
+		ignored, ok, err := extractIgnored(live, liveStripped, state.limits)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return ignored, nil
 		}
 	}
 
-	return deepCopyJSON(desired)
+	return deepCopyJSON(desired), nil
 }
 
-func mergeObject(live, liveStripped, desired, desiredStripped map[string]any) map[string]any {
+func mergeObject(live, liveStripped, desired, desiredStripped map[string]any, state *mergeState, path jsonPath) (map[string]any, error) {
 	result := make(map[string]any, len(desired))
 
 	// Process all keys present in desired.
@@ -153,22 +533,35 @@ func mergeObject(live, liveStripped, desired, desiredStripped map[string]any) ma
 			result[k] = deepCopyJSON(lVal)
 		case inLive && inLiveStripped && inDesiredStripped:
 			// Key survived on both sides; recurse to preserve any ignored descendants.
-			result[k] = mergeValue(lVal, lsVal, dVal, dsVal)
+			mergedVal, err := mergeValue(lVal, lsVal, dVal, dsVal, state, appendPathKey(path, k))
+			if err != nil {
+				return nil, err
+			}
+			result[k] = mergedVal
 		case inLive && !inLiveStripped && inDesiredStripped:
 			// Key was stripped only from live (e.g. conditional jq matched live, not desired):
 			// apply desired so subsequent reconciles converge instead of looping.
 			result[k] = deepCopyJSON(dVal)
 		case inLive && inLiveStripped && !inDesiredStripped:
 			// Key was stripped only from desired (e.g. conditional jq matched desired, not live):
-			// apply desired so subsequent reconciles converge without erasing the field.
+			// tentatively apply desired and validate against the ignore selector on the merged object
+			// so we keep it only when doing so makes the merged object satisfy the selector.
 			result[k] = deepCopyJSON(dVal)
+			state.desiredOnlyStripped = append(state.desiredOnlyStripped, appendPathKey(path, k))
 		case !inLive && !inDesiredStripped:
 			// Key is desired-only and stripped as ignored (e.g. spec.syncPolicy.automated absent in live):
 			// omit to preserve live's absence of the ignored field.
 		default:
 			// Key is desired-only and survived normalization: recurse with nil live so nested
 			// ignored object fields remain omitted while brand-new array elements keep their fields.
-			result[k] = mergeValue(nil, nil, dVal, dsVal)
+			mergedVal, err := mergeValue(nil, nil, dVal, dsVal, state, appendPathKey(path, k))
+			if err != nil {
+				return nil, err
+			}
+			if isStripEmptiedMap(dVal, mergedVal) {
+				continue
+			}
+			result[k] = mergedVal
 		}
 	}
 
@@ -184,29 +577,39 @@ func mergeObject(live, liveStripped, desired, desiredStripped map[string]any) ma
 			continue
 		}
 		// Desired deleted this key, but it may still contain ignored descendants (e.g. kustomize.images).
-		if ignored, ok := extractIgnored(lVal, lsVal); ok {
+		ignored, ok, err := extractIgnored(lVal, lsVal, state.limits)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			result[k] = ignored
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 // mergeArray reconciles an array across (liveOrig, liveStripped, desiredOrig, desiredStripped):
 //  1. Separate each side into surviving elements and whole-element ignored items.
-//  2. Align surviving live and desired elements (exact matches first, then map similarity).
+//  2. Align surviving live and desired elements (exact matches first, unique-target inline Kustomize
+//     patches, then map similarity).
 //  3. Merge matched pairs recursively, keep full desired elements for brand-new entries, and
 //     re-insert any whole-element ignored live items near their original neighbors.
-func mergeArray(liveOrig, liveStripped, desiredOrig, desiredStripped []any) []any {
-	if len(liveOrig) > maxArrayMergeElements || len(liveStripped) > maxArrayMergeElements ||
-		len(desiredOrig) > maxArrayMergeElements || len(desiredStripped) > maxArrayMergeElements {
-		return deepCopySlice(desiredOrig)
+func mergeArray(liveOrig, liveStripped, desiredOrig, desiredStripped []any, state *mergeState, path jsonPath) ([]any, error) {
+	if len(liveOrig) > maxArrayMergeElements || len(liveOrig) > state.limits.maxElements ||
+		len(liveStripped) > maxArrayMergeElements || len(liveStripped) > state.limits.maxElements ||
+		len(desiredOrig) > maxArrayMergeElements || len(desiredOrig) > state.limits.maxElements ||
+		len(desiredStripped) > maxArrayMergeElements || len(desiredStripped) > state.limits.maxElements {
+		return nil, fmt.Errorf("array merge element limit exceeded (live=%d, desired=%d)", len(liveOrig), len(desiredOrig))
 	}
 
-	liveMatchIdx, liveOK := alignOriginalToStripped(liveOrig, liveStripped)
-	desiredMatchIdx, desiredOK := alignOriginalToStripped(desiredOrig, desiredStripped)
-	if !liveOK || !desiredOK {
-		return deepCopySlice(desiredOrig)
+	liveMatchIdx, err := alignOriginalToStripped(liveOrig, liveStripped, state.limits)
+	if err != nil {
+		return nil, err
+	}
+	desiredMatchIdx, err := alignOriginalToStripped(desiredOrig, desiredStripped, state.limits)
+	if err != nil {
+		return nil, err
 	}
 
 	// Collect indices of live elements removed as whole elements by ignore rules.
@@ -221,10 +624,58 @@ func mergeArray(liveOrig, liveStripped, desiredOrig, desiredStripped []any) []an
 		}
 	}
 
-	matchedLive := alignSurvivingElements(liveStripped, desiredStripped)
+	matchedLive, err := alignSurvivingElements(liveStripped, desiredStripped, state.limits)
+	if err != nil {
+		return nil, err
+	}
 
-	mergedSurv := make([]any, len(desiredStripped))
+	survCount := len(desiredStripped)
+	if survCount > maxArrayMergeElements {
+		return nil, fmt.Errorf("array merge element limit exceeded (surviving=%d)", survCount)
+	}
+
+	// Precompute re-insertion slots for whole-element ignored live items so recursive merges know
+	// each surviving element's final index in the merged slice.
+	var slots [][]any
+	if len(liveIgnoredOrigIdx) > 0 {
+		origLiveToMergedPos := make(map[int]int, survCount)
+		for j, liveSurvIdx := range matchedLive {
+			if liveSurvIdx >= 0 {
+				origLiveToMergedPos[liveMatchIdx[liveSurvIdx]] = j
+			}
+		}
+
+		slots = make([][]any, survCount+1)
+		for _, origIdx := range liveIgnoredOrigIdx {
+			inserted := false
+			for p := origIdx - 1; p >= 0; p-- {
+				if pos, ok := origLiveToMergedPos[p]; ok {
+					slots[pos+1] = append(slots[pos+1], deepCopyJSON(liveOrig[origIdx]))
+					inserted = true
+					break
+				}
+			}
+			if !inserted {
+				for q := origIdx + 1; q < len(liveOrig); q++ {
+					if pos, ok := origLiveToMergedPos[q]; ok {
+						slots[pos] = append(slots[pos], deepCopyJSON(liveOrig[origIdx]))
+						inserted = true
+						break
+					}
+				}
+			}
+			if !inserted {
+				slots[survCount] = append(slots[survCount], deepCopyJSON(liveOrig[origIdx]))
+			}
+		}
+	}
+
+	mergedSurv := make([]any, survCount)
+	finalIdx := 0
 	for j := range desiredStripped {
+		if slots != nil {
+			finalIdx += len(slots[j])
+		}
 		dOrig := desiredOrig[desiredMatchIdx[j]]
 		liveSurvIdx := matchedLive[j]
 		if liveSurvIdx < 0 {
@@ -233,50 +684,17 @@ func mergeArray(liveOrig, liveStripped, desiredOrig, desiredStripped []any) []an
 			mergedSurv[j] = deepCopyJSON(dOrig)
 		} else {
 			lOrig := liveOrig[liveMatchIdx[liveSurvIdx]]
-			mergedSurv[j] = mergeValue(lOrig, liveStripped[liveSurvIdx], dOrig, desiredStripped[j])
-		}
-	}
-
-	if len(liveIgnoredOrigIdx) == 0 {
-		return mergedSurv
-	}
-
-	// Map each matched original live index to its position in mergedSurv so whole-element
-	// ignored live items can be re-inserted next to their original neighbors.
-	origLiveToMergedPos := make(map[int]int, len(mergedSurv))
-	for j, liveSurvIdx := range matchedLive {
-		if liveSurvIdx >= 0 {
-			origLiveToMergedPos[liveMatchIdx[liveSurvIdx]] = j
-		}
-	}
-
-	if len(mergedSurv) > maxArrayMergeElements {
-		return deepCopySlice(desiredOrig)
-	}
-	survCount := len(mergedSurv)
-
-	slots := make([][]any, survCount+1)
-	for _, origIdx := range liveIgnoredOrigIdx {
-		inserted := false
-		for p := origIdx - 1; p >= 0; p-- {
-			if pos, ok := origLiveToMergedPos[p]; ok {
-				slots[pos+1] = append(slots[pos+1], deepCopyJSON(liveOrig[origIdx]))
-				inserted = true
-				break
+			mergedItem, err := mergeValue(lOrig, liveStripped[liveSurvIdx], dOrig, desiredStripped[j], state, appendPathIndex(path, finalIdx))
+			if err != nil {
+				return nil, err
 			}
+			mergedSurv[j] = mergedItem
 		}
-		if !inserted {
-			for q := origIdx + 1; q < len(liveOrig); q++ {
-				if pos, ok := origLiveToMergedPos[q]; ok {
-					slots[pos] = append(slots[pos], deepCopyJSON(liveOrig[origIdx]))
-					inserted = true
-					break
-				}
-			}
-		}
-		if !inserted {
-			slots[survCount] = append(slots[survCount], deepCopyJSON(liveOrig[origIdx]))
-		}
+		finalIdx++
+	}
+
+	if slots == nil {
+		return mergedSurv, nil
 	}
 
 	result := make([]any, 0, survCount)
@@ -285,122 +703,158 @@ func mergeArray(liveOrig, liveStripped, desiredOrig, desiredStripped []any) []an
 		result = append(result, mergedSurv[j])
 	}
 	result = append(result, slots[survCount]...)
-	return result
+	return result, nil
 }
 
 // alignOriginalToStripped maps each element of stripped to its original index in orig.
 // Because argodiff.Normalize only deletes keys/elements and never reorders, stripped is an
 // order-preserving subsequence of field-stripped elements from orig.
-func alignOriginalToStripped(orig, stripped []any) ([]int, bool) {
-	if len(orig) > maxArrayMergeElements || len(stripped) > maxArrayMergeElements {
-		return nil, false
-	}
+func alignOriginalToStripped(orig, stripped []any, limits arrayMergeLimits) ([]int, error) {
 	n, k := len(orig), len(stripped)
+	if n > maxArrayMergeElements || n > limits.maxElements || k > maxArrayMergeElements || k > limits.maxElements {
+		return nil, fmt.Errorf("array alignment element limit exceeded (orig=%d, stripped=%d)", n, k)
+	}
 	if k == 0 {
-		return nil, true
+		return nil, nil
 	}
 	if k > n {
-		return nil, false
+		return nil, fmt.Errorf("cannot align stripped array (%d elements) to shorter original array (%d elements)", k, n)
 	}
 	if k == n {
 		idx := make([]int, k)
 		for i := range idx {
 			idx[i] = i
 		}
-		return idx, true
+		return idx, nil
 	}
 
-	// DP maximizing the number of exact element matches across valid subsequence alignments.
-	dp := make([][]int, n+1)
-	take := make([][]bool, n+1)
-	for i := 0; i <= n; i++ {
-		dp[i] = make([]int, k+1)
-		take[i] = make([]bool, k+1)
-		for j := 1; j <= k; j++ {
-			dp[i][j] = -1
+	// Banded DP over the deletion slack d = n - k maximizing exact matches across valid alignments.
+	d := n - k
+	if k > maxArrayMergeCells || k > limits.maxCells ||
+		d > maxArrayMergeCells || d > limits.maxCells ||
+		(k+1) > maxArrayMergeCells/(d+1) || (k+1) > limits.maxCells/(d+1) {
+		return nil, fmt.Errorf("array alignment DP budget exceeded for %d original and %d stripped elements", n, k)
+	}
+
+	dp := make([][]int, k+1)
+	take := make([][]bool, k+1)
+	for j := range k + 1 {
+		dp[j] = make([]int, d+1)
+		take[j] = make([]bool, d+1)
+		if j > 0 {
+			for offset := range d + 1 {
+				dp[j][offset] = -1
+			}
 		}
 	}
 
-	for i := 1; i <= n; i++ {
-		for j := 1; j <= k; j++ {
-			best := dp[i-1][j]
-			if dp[i-1][j-1] >= 0 && isStrippedVersionOf(orig[i-1], stripped[j-1]) {
-				cand := dp[i-1][j-1]
-				if jsonValuesEqualWithTolerance(orig[i-1], stripped[j-1], true) {
+	for j := 1; j <= k; j++ {
+		for offset := range d + 1 {
+			best := -1
+			if offset > 0 {
+				best = dp[j][offset-1]
+			}
+			origElem := orig[j+offset-1]
+			if dp[j-1][offset] >= 0 && isStrippedVersionOf(origElem, stripped[j-1]) {
+				cand := dp[j-1][offset]
+				if jsonValuesEqualWithTolerance(origElem, stripped[j-1], true) {
 					cand++
 				}
 				if best < 0 || cand > best {
 					best = cand
-					take[i][j] = true
+					take[j][offset] = true
 				}
 			}
-			dp[i][j] = best
+			dp[j][offset] = best
 		}
 	}
 
-	if dp[n][k] < 0 {
-		return nil, false
+	if dp[k][d] < 0 {
+		return nil, fmt.Errorf("failed to align stripped array (%d elements) to original array (%d elements)", k, n)
 	}
 
 	matchIdx := make([]int, k)
-	i, j := n, k
+	j, offset := k, d
 	for j > 0 {
-		if take[i][j] {
-			matchIdx[j-1] = i - 1
-			i--
+		if take[j][offset] {
+			matchIdx[j-1] = j + offset - 1
 			j--
 		} else {
-			i--
+			offset--
 		}
 	}
-	return matchIdx, true
+	return matchIdx, nil
 }
 
 // alignSurvivingElements matches each element in desiredStripped to at most one element in
 // liveStripped, returning -1 for unmatched (newly added) desired elements.
-func alignSurvivingElements(liveStripped, desiredStripped []any) []int {
+func alignSurvivingElements(liveStripped, desiredStripped []any, limits arrayMergeLimits) ([]int, error) {
 	m, n := len(liveStripped), len(desiredStripped)
+	if m > maxArrayMergeElements || m > limits.maxElements || n > maxArrayMergeElements || n > limits.maxElements {
+		return nil, fmt.Errorf("array merge element limit exceeded (live=%d, desired=%d)", m, n)
+	}
 	matchedLive := make([]int, n)
 	for j := range matchedLive {
 		matchedLive[j] = -1
 	}
-	if len(liveStripped) > maxArrayMergeElements || len(desiredStripped) > maxArrayMergeElements {
-		return matchedLive
-	}
 	if m == 0 || n == 0 {
-		return matchedLive
+		return matchedLive, nil
 	}
 
 	liveUsed := make([]bool, m)
 
-	// Pass 1a: order-preserving exact matches via LCS on stripped elements.
-	lcs := make([][]int, m+1)
-	for i := range lcs {
-		lcs[i] = make([]int, n+1)
+	// Pass 1a: order-preserving exact matches via prefix/suffix trimming + bounded LCS on the middle.
+	prefix := 0
+	for prefix < m && prefix < n && jsonValuesEqual(liveStripped[prefix], desiredStripped[prefix]) {
+		matchedLive[prefix] = prefix
+		liveUsed[prefix] = true
+		prefix++
 	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			switch {
-			case jsonValuesEqual(liveStripped[i], desiredStripped[j]):
-				lcs[i][j] = lcs[i+1][j+1] + 1
-			case lcs[i+1][j] >= lcs[i][j+1]:
-				lcs[i][j] = lcs[i+1][j]
-			default:
-				lcs[i][j] = lcs[i][j+1]
+	suffix := 0
+	for suffix < m-prefix && suffix < n-prefix && jsonValuesEqual(liveStripped[m-1-suffix], desiredStripped[n-1-suffix]) {
+		li := m - 1 - suffix
+		dj := n - 1 - suffix
+		matchedLive[dj] = li
+		liveUsed[li] = true
+		suffix++
+	}
+
+	remM := m - prefix - suffix
+	remN := n - prefix - suffix
+	if remM > 0 && remN > 0 {
+		if remM > maxArrayMergeCells || remM > limits.maxCells ||
+			remN > maxArrayMergeCells || remN > limits.maxCells ||
+			(remM+1) > maxArrayMergeCells/(remN+1) || (remM+1) > limits.maxCells/(remN+1) {
+			return nil, fmt.Errorf("array merge LCS budget exceeded for %d live and %d desired unmatched elements", remM, remN)
+		}
+		lcs := make([][]int, remM+1)
+		for i := range lcs {
+			lcs[i] = make([]int, remN+1)
+		}
+		for i := remM - 1; i >= 0; i-- {
+			for j := remN - 1; j >= 0; j-- {
+				switch {
+				case jsonValuesEqual(liveStripped[prefix+i], desiredStripped[prefix+j]):
+					lcs[i][j] = lcs[i+1][j+1] + 1
+				case lcs[i+1][j] >= lcs[i][j+1]:
+					lcs[i][j] = lcs[i+1][j]
+				default:
+					lcs[i][j] = lcs[i][j+1]
+				}
 			}
 		}
-	}
-	for i, j := 0, 0; i < m && j < n; {
-		switch {
-		case jsonValuesEqual(liveStripped[i], desiredStripped[j]):
-			matchedLive[j] = i
-			liveUsed[i] = true
-			i++
-			j++
-		case lcs[i+1][j] >= lcs[i][j+1]:
-			i++
-		default:
-			j++
+		for i, j := 0, 0; i < remM && j < remN; {
+			switch {
+			case jsonValuesEqual(liveStripped[prefix+i], desiredStripped[prefix+j]):
+				matchedLive[prefix+j] = prefix + i
+				liveUsed[prefix+i] = true
+				i++
+				j++
+			case lcs[i+1][j] >= lcs[i][j+1]:
+				i++
+			default:
+				j++
+			}
 		}
 	}
 
@@ -421,7 +875,12 @@ func alignSurvivingElements(liveStripped, desiredStripped []any) []int {
 		}
 	}
 
-	// Pass 2: similarity matching for modified object elements (map[string]any).
+	// Pass 1c: match inline Kustomize patches by exact target when that target is unique on both
+	// sides (e.g. when patch is ignored and only options changed, leaving no top-level scalar keys).
+	matchUniqueInlineKustomizePatches(liveStripped, desiredStripped, liveUsed, matchedLive)
+
+	// Pass 2: bounded similarity matching for modified object elements (map[string]any).
+	maxCandidates := min(limits.maxSimilarityCandidates, maxSimilarityCandidates)
 	type candidate struct {
 		liveIdx    int
 		desiredIdx int
@@ -447,6 +906,9 @@ func alignSurvivingElements(liveStripped, desiredStripped []any) []int {
 			}
 			score := mapSimilarityScore(lMap, dMap)
 			if score > 0 {
+				if len(candidates) >= maxCandidates {
+					return nil, fmt.Errorf("array merge similarity candidate limit (%d) exceeded for %d live and %d desired elements", maxCandidates, m, n)
+				}
 				dist := i - j
 				if dist < 0 {
 					dist = -dist
@@ -482,7 +944,108 @@ func alignSurvivingElements(liveStripped, desiredStripped []any) []int {
 		liveUsed[c.liveIdx] = true
 	}
 
-	return matchedLive
+	return matchedLive, nil
+}
+
+var kustomizeSelectorKeys = map[string]struct{}{
+	"group":              {},
+	"version":            {},
+	"kind":               {},
+	"name":               {},
+	"namespace":          {},
+	"annotationSelector": {},
+	"labelSelector":      {},
+}
+
+// inlineKustomizePatchTargetKey returns a canonical JSON key for "target" when m matches the shape
+// of a stripped inline KustomizePatch (no "path", only KustomizePatch keys, and a non-empty valid
+// KustomizeSelector map under "target").
+func inlineKustomizePatchTargetKey(m map[string]any) (string, bool) {
+	if len(m) == 0 {
+		return "", false
+	}
+	for k := range m {
+		if k != "target" && k != "options" && k != "patch" {
+			return "", false
+		}
+	}
+	target, ok := m["target"].(map[string]any)
+	if !ok || len(target) == 0 {
+		return "", false
+	}
+	hasNonEmpty := false
+	for tk, tv := range target {
+		if _, allowed := kustomizeSelectorKeys[tk]; !allowed {
+			return "", false
+		}
+		s, ok := tv.(string)
+		if !ok {
+			return "", false
+		}
+		if s != "" {
+			hasNonEmpty = true
+		}
+	}
+	if !hasNonEmpty {
+		return "", false
+	}
+	raw, err := json.Marshal(target)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func matchUniqueInlineKustomizePatches(liveStripped, desiredStripped []any, liveUsed []bool, matchedLive []int) {
+	liveTargetCounts := make(map[string]int)
+	liveTargetKeys := make([]string, len(liveStripped))
+	hasAnyLiveTarget := false
+	for i, item := range liveStripped {
+		if lMap, ok := item.(map[string]any); ok {
+			if key, ok := inlineKustomizePatchTargetKey(lMap); ok {
+				liveTargetKeys[i] = key
+				liveTargetCounts[key]++
+				hasAnyLiveTarget = true
+			}
+		}
+	}
+	if !hasAnyLiveTarget {
+		return
+	}
+
+	desiredTargetCounts := make(map[string]int)
+	desiredTargetKeys := make([]string, len(desiredStripped))
+	for j, item := range desiredStripped {
+		if dMap, ok := item.(map[string]any); ok {
+			if key, ok := inlineKustomizePatchTargetKey(dMap); ok {
+				desiredTargetKeys[j] = key
+				desiredTargetCounts[key]++
+			}
+		}
+	}
+
+	uniqueLiveByTarget := make(map[string]int)
+	for i, key := range liveTargetKeys {
+		if key == "" || liveUsed[i] {
+			continue
+		}
+		if liveTargetCounts[key] == 1 && desiredTargetCounts[key] == 1 {
+			uniqueLiveByTarget[key] = i
+		}
+	}
+	if len(uniqueLiveByTarget) == 0 {
+		return
+	}
+
+	for j, key := range desiredTargetKeys {
+		if key == "" || matchedLive[j] >= 0 {
+			continue
+		}
+		if li, ok := uniqueLiveByTarget[key]; ok && !liveUsed[li] {
+			matchedLive[j] = li
+			liveUsed[li] = true
+		}
+	}
 }
 
 // identityKeys are top-level fields that distinguish separate array elements when an explicit
@@ -581,6 +1144,13 @@ func hasIdentityConflict(a, b map[string]any) bool {
 		return true
 	}
 
+	// Inline Kustomize patches targeting distinct resources represent distinct patches.
+	if aTargetKey, aIsPatch := inlineKustomizePatchTargetKey(a); aIsPatch {
+		if bTargetKey, bIsPatch := inlineKustomizePatchTargetKey(b); bIsPatch && aTargetKey != bTargetKey {
+			return true
+		}
+	}
+
 	return false
 }
 
@@ -590,15 +1160,15 @@ func nonEmptyString(v any) (string, bool) {
 }
 
 // extractIgnored extracts only the subset of orig that was removed when producing stripped.
-func extractIgnored(orig, stripped any) (any, bool) {
+func extractIgnored(orig, stripped any, limits arrayMergeLimits) (any, bool, error) {
 	if jsonValuesEqual(orig, stripped) {
-		return nil, false
+		return nil, false, nil
 	}
 
 	if oMap, ok := orig.(map[string]any); ok {
 		sMap, sOk := stripped.(map[string]any)
 		if !sOk {
-			return nil, false
+			return nil, false, nil
 		}
 		res := make(map[string]any)
 		for k, ov := range oMap {
@@ -607,24 +1177,31 @@ func extractIgnored(orig, stripped any) (any, bool) {
 				res[k] = deepCopyJSON(ov)
 				continue
 			}
-			if sub, hasIgnored := extractIgnored(ov, sv); hasIgnored {
+			sub, hasIgnored, err := extractIgnored(ov, sv, limits)
+			if err != nil {
+				return nil, false, err
+			}
+			if hasIgnored {
 				res[k] = sub
 			}
 		}
 		if len(res) == 0 {
-			return nil, false
+			return nil, false, nil
 		}
-		return res, true
+		return res, true, nil
 	}
 
 	if oSlice, ok := orig.([]any); ok {
 		sSlice, sOk := stripped.([]any)
 		if !sOk {
-			return nil, false
+			return nil, false, nil
 		}
-		matchIdx, aligned := alignOriginalToStripped(oSlice, sSlice)
-		if !aligned || len(matchIdx) == len(oSlice) {
-			return nil, false
+		matchIdx, err := alignOriginalToStripped(oSlice, sSlice, limits)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(matchIdx) == len(oSlice) {
+			return nil, false, nil
 		}
 		surv := make([]bool, len(oSlice))
 		for _, idx := range matchIdx {
@@ -637,12 +1214,12 @@ func extractIgnored(orig, stripped any) (any, bool) {
 			}
 		}
 		if len(res) == 0 {
-			return nil, false
+			return nil, false, nil
 		}
-		return res, true
+		return res, true, nil
 	}
 
-	return nil, false
+	return nil, false, nil
 }
 
 // isStrippedVersionOf reports whether stripped could be obtained from orig solely by deleting

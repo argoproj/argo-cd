@@ -176,7 +176,7 @@ func CreateOrUpdate(ctx context.Context, logCtx *log.Entry, c client.Client, dif
 	// ignored values (and keeping desired's fields on newly added array elements). Generating an RFC 7396
 	// Merge Patch directly from stripped objects would replace whole JSON arrays (such as spec.sources[]
 	// or spec.source.helm.parameters[]) with stripped elements, erasing ignored fields inside those arrays.
-	mergedApp, err := buildMergedApplication(originalLive, desired, normCtx)
+	mergedApp, err := buildMergedApplication(originalLive, desired, diffConfig, normCtx)
 	if err != nil {
 		return controllerutil.OperationResultNone, fmt.Errorf("failed to merge ignored differences: %w", err)
 	}
@@ -257,7 +257,21 @@ func applyIgnoreDifferencesWithContext(diffConfig argodiff.DiffConfig, found *ar
 	if len(result.Lives) != 1 {
 		return nil, fmt.Errorf("expected 1 normalized application, got %d", len(result.Lives))
 	}
-	foundJSONNormalized, err := json.Marshal(result.Lives[0].Object)
+	if len(result.Targets) != 1 {
+		return nil, fmt.Errorf("expected 1 normalized application, got %d", len(result.Targets))
+	}
+	// Collapse empty parent maps (such as inside Helm valuesObject) that were created solely by
+	// stripping ignored children, without affecting explicitly configured empty maps.
+	prunedLiveMap, prunedDesiredMap, err := pruneStripEmptiedMapsForComparison(
+		unstructuredFound.Object,
+		result.Lives[0].Object,
+		unstructuredGenerated.Object,
+		result.Targets[0].Object,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to prune strip-emptied maps: %w", err)
+	}
+	foundJSONNormalized, err := json.Marshal(prunedLiveMap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal normalized app to json: %w", err)
 	}
@@ -266,12 +280,9 @@ func applyIgnoreDifferencesWithContext(diffConfig argodiff.DiffConfig, found *ar
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal normalized app to json: %w", err)
 	}
-	if len(result.Targets) != 1 {
-		return nil, fmt.Errorf("expected 1 normalized application, got %d", len(result.Targets))
-	}
 	foundNormalized.DeepCopyInto(found)
 	found.TypeMeta = foundTypeMeta
-	generatedJSONNormalized, err := json.Marshal(result.Targets[0].Object)
+	generatedJSONNormalized, err := json.Marshal(prunedDesiredMap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal normalized app to json: %w", err)
 	}

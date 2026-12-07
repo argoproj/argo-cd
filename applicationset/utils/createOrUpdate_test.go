@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -1550,4 +1551,789 @@ func TestJSONNumberExactEqualityAndStrippedTolerance(t *testing.T) {
 	// Stripped alignment tolerates gojq's float64 round-trip truncation while rejecting distinct values.
 	assert.True(t, isStrippedVersionOf(json.Number("9007199254740993"), json.Number("9007199254740992")))
 	assert.False(t, isStrippedVersionOf(json.Number("9007199254740993"), json.Number("9007199254740994")))
+}
+
+// Verifies that when a conditional ignore rule strips a field only from desired, buildMergedApplication
+// checks the ignore selector against the merged object before keeping the desired value. If an ignored
+// live sibling field prevents the merged object from satisfying the selector, the field must be omitted
+// (retaining the stripped desired result) so subsequent reconciles converge instead of looping.
+func TestCreateOrUpdateConditionalIgnoreSelectorCheckedAgainstMergedObject(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ignored live sibling prevents selector match and avoids patch loop", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "cond-selector-loop",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"mode":"standard","flag":"old","other":"v1"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"mode":"override","flag":"new","other":"v1"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{
+				`.spec.source.helm.valuesObject | select(.mode == "override") | .flag`,
+				`.spec.source.helm.valuesObject.mode`,
+			}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		require.NotNil(t, persisted.Spec.Source.Helm.ValuesObject)
+		assert.JSONEq(t, `{"mode":"standard","other":"v1"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		equiv, err := SpecsEquivalent(diffConfig, persisted, generated)
+		require.NoError(t, err)
+		assert.True(t, equiv, "persisted spec must be equivalent to desired on next reconcile")
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+
+	t.Run("self-selecting desired value satisfies selector and is preserved", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "cond-selector-self",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"flag":"old","other":"v1"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"flag":"new","other":"v1"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{
+				`.spec.source.helm.valuesObject | select(.flag == "new") | .flag`,
+			}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"flag":"new","other":"v1"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+
+	t.Run("managed sibling satisfies selector on merged object and preserves desired value", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "cond-selector-managed-sibling",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"mode":"standard","flag":"old"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"mode":"override","flag":"new"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{
+				`.spec.source.helm.valuesObject | select(.mode == "override") | .flag`,
+			}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"mode":"override","flag":"new"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+
+	t.Run("array element after whole-element ignored item checks selector at shifted index", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "cond-selector-array",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"items":[{"name":"ignored-entry","keep":true},{"name":"svc","mode":"standard","flag":"old"}]}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"items":[{"name":"svc","mode":"override","flag":"new"}]}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{
+				`.spec.source.helm.valuesObject.items[] | select(.name == "ignored-entry")`,
+				`.spec.source.helm.valuesObject.items[] | select(.mode == "override") | .flag`,
+				`.spec.source.helm.valuesObject.items[].mode`,
+			}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"items":[{"name":"ignored-entry","keep":true},{"name":"svc","mode":"standard"}]}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+}
+
+// Verifies that empty Helm values objects created solely by stripping ignored children do not cause
+// spurious drift in CreateOrUpdate or SpecsEquivalent, while explicitly configured empty managed
+// objects remain distinct from absent keys.
+func TestCreateOrUpdateStripEmptiedHelmValuesObjectNoDrift(t *testing.T) {
+	t.Parallel()
+
+	diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+		{JSONPointers: []string{"/spec/source/helm/valuesObject/config/local"}},
+	}, normalizers.IgnoreNormalizerOpts{})
+	require.NoError(t, err)
+
+	t.Run("desired removes parent config while ignored config.local is retained without drift", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "strip-emptied-helm-values",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"config":{"local":"keep","managed":"old"},"other":"v1"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"other":"v2"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"config":{"local":"keep"},"other":"v2"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		equiv, err := SpecsEquivalent(diffConfig, persisted, generated)
+		require.NoError(t, err)
+		assert.True(t, equiv, "SpecsEquivalent must not report drift for a strip-emptied parent map")
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+
+	t.Run("explicitly empty managed object remains distinct from absent key", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "explicit-empty-helm-values",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"config":{},"other":"v2"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"other":"v2"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		equiv, err := SpecsEquivalent(diffConfig, live, generated)
+		require.NoError(t, err)
+		assert.False(t, equiv, "explicitly empty managed map must still differ from an absent key")
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"other":"v2"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+	})
+
+	t.Run("desired with explicit empty config converges when live holds only ignored config.local", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "explicit-empty-desired-config",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"config":{"local":"keep"},"other":"v2"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"config":{},"other":"v2"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		equiv, err := SpecsEquivalent(diffConfig, live, generated)
+		require.NoError(t, err)
+		assert.True(t, equiv)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op)
+	})
+
+	t.Run("desired introducing ignored-only config does not persist empty config map", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "desired-ignored-only-config",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"other":"v1"}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"config":{"local":"template"},"other":"v2"}`),
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		assert.JSONEq(t, `{"other":"v2"}`, string(persisted.Spec.Source.Helm.ValuesObject.Raw))
+
+		equiv, err := SpecsEquivalent(diffConfig, persisted, generated)
+		require.NoError(t, err)
+		assert.True(t, equiv)
+	})
+}
+
+// Verifies that array-alignment DP/LCS and similarity candidate budgets fail explicitly with an error
+// rather than exhausting memory or silently overwriting ignored fields with desired entries.
+func TestArrayMergeBudgetsReturnExplicitError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("similarity candidate budget exceeded returns explicit error", func(t *testing.T) {
+		t.Parallel()
+
+		live := make([]any, 10)
+		desired := make([]any, 10)
+		for i := range 10 {
+			live[i] = map[string]any{"kind": "worker", "weight": json.Number("1")}
+			desired[i] = map[string]any{"kind": "worker", "weight": json.Number("2")}
+		}
+
+		// 10x10 = 100 scoring pairs exceeds maxSimilarityCandidates=20.
+		_, err := alignSurvivingElements(live, desired, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                maxArrayMergeCells,
+			maxSimilarityCandidates: 20,
+		})
+		require.ErrorContains(t, err, "similarity candidate limit")
+
+		// Full buildMergedApplicationWithLimits must propagate the error instead of overwriting live.
+		liveApp := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "budget-err",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://charts.example.com",
+					Chart:   "app",
+					Helm: &v1alpha1.ApplicationSourceHelm{
+						ValuesObject: &runtime.RawExtension{
+							Raw: []byte(`{"workers":[{"kind":"worker","weight":1,"tag":"l0"},{"kind":"worker","weight":1,"tag":"l1"},{"kind":"worker","weight":1,"tag":"l2"}]}`),
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+		desiredApp := liveApp.DeepCopy()
+		desiredApp.Spec.Source.Helm.ValuesObject = &runtime.RawExtension{
+			Raw: []byte(`{"workers":[{"kind":"worker","weight":2,"tag":"d0"},{"kind":"worker","weight":2,"tag":"d1"},{"kind":"worker","weight":2,"tag":"d2"}]}`),
+		}
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{`.spec.source.helm.valuesObject.workers[].tag`}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		normCtx, err := applyIgnoreDifferencesWithContext(diffConfig, liveApp.DeepCopy(), desiredApp.DeepCopy())
+		require.NoError(t, err)
+
+		// 3x3 = 9 scoring pairs exceeds limit of 4.
+		_, err = buildMergedApplicationWithLimits(liveApp, desiredApp, diffConfig, normCtx, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                maxArrayMergeCells,
+			maxSimilarityCandidates: 4,
+		})
+		require.ErrorContains(t, err, "similarity candidate limit")
+	})
+
+	t.Run("LCS cell budget enforces bound while prefix/suffix trimming keeps localized edits fast", func(t *testing.T) {
+		t.Parallel()
+
+		live := make([]any, 10)
+		desired := make([]any, 10)
+		for i := range 10 {
+			live[i] = fmt.Sprintf("live-%d", i)
+			desired[i] = fmt.Sprintf("desired-%d", i)
+		}
+		_, err := alignSurvivingElements(live, desired, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                20,
+			maxSimilarityCandidates: maxSimilarityCandidates,
+		})
+		require.ErrorContains(t, err, "LCS budget exceeded")
+
+		// 500 elements with only 2 modified entries in the middle trims to 2x2 (9 cells <= 20).
+		largeLive := make([]any, 500)
+		largeDesired := make([]any, 500)
+		for i := range 500 {
+			largeLive[i] = map[string]any{"name": fmt.Sprintf("item-%d", i), "v": "same"}
+			largeDesired[i] = map[string]any{"name": fmt.Sprintf("item-%d", i), "v": "same"}
+		}
+		largeDesired[250] = map[string]any{"name": "item-250", "v": "changed"}
+		largeDesired[251] = map[string]any{"name": "item-251", "v": "changed"}
+
+		matched, err := alignSurvivingElements(largeLive, largeDesired, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                20,
+			maxSimilarityCandidates: 10,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 250, matched[250])
+		assert.Equal(t, 251, matched[251])
+	})
+
+	t.Run("banded subsequence alignment scales with deletions and errors when budget exceeded", func(t *testing.T) {
+		t.Parallel()
+
+		orig := make([]any, 1000)
+		for i := range 1000 {
+			orig[i] = map[string]any{"id": fmt.Sprintf("e-%d", i)}
+		}
+		// Deleting 1 element gives d=1 -> (999+1)*(1+1) = 2000 cells, well within maxCells=5000.
+		stripped := make([]any, 0, 999)
+		stripped = append(stripped, orig[:400]...)
+		stripped = append(stripped, orig[401:]...)
+
+		idx, err := alignOriginalToStripped(orig, stripped, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                5000,
+			maxSimilarityCandidates: maxSimilarityCandidates,
+		})
+		require.NoError(t, err)
+		require.Len(t, idx, 999)
+		assert.Equal(t, 399, idx[399])
+		assert.Equal(t, 401, idx[400])
+
+		// Tight cell budget must fail explicitly instead of silently returning false.
+		_, err = alignOriginalToStripped(orig, stripped, arrayMergeLimits{
+			maxElements:             maxArrayMergeElements,
+			maxCells:                100,
+			maxSimilarityCandidates: maxSimilarityCandidates,
+		})
+		require.ErrorContains(t, err, "DP budget exceeded")
+	})
+}
+
+// Verifies that inline Kustomize patches (which carry only nested target/options once patch is ignored)
+// are matched by unique target so changing options preserves the ignored live patch body, while patches
+// targeting a different resource keep desired's full copy.
+func TestCreateOrUpdatePreservesIgnoredInlineKustomizePatchOnOptionsChange(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves ignored inline patch body when only options change", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "kustomize-inline-patch-options",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://github.com/example/repo.git",
+					Path:    "overlays/prod",
+					Kustomize: &v1alpha1.ApplicationSourceKustomize{
+						Patches: v1alpha1.KustomizePatches{
+							{
+								Patch: "op: replace\npath: /spec/replicas\nvalue: 5",
+								Target: &v1alpha1.KustomizeSelector{
+									KustomizeResId: v1alpha1.KustomizeResId{
+										KustomizeGvk: v1alpha1.KustomizeGvk{Kind: "Deployment"},
+										Name:         "api",
+									},
+								},
+								Options: map[string]bool{"allowNameChange": false},
+							},
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Kustomize.Patches[0].Patch = "op: replace\npath: /spec/replicas\nvalue: 1"
+		generated.Spec.Source.Kustomize.Patches[0].Options = map[string]bool{"allowNameChange": true}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{`.spec.source.kustomize.patches[].patch`}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		require.Len(t, persisted.Spec.Source.Kustomize.Patches, 1)
+		assert.Equal(t, "op: replace\npath: /spec/replicas\nvalue: 5", persisted.Spec.Source.Kustomize.Patches[0].Patch)
+		assert.Equal(t, map[string]bool{"allowNameChange": true}, persisted.Spec.Source.Kustomize.Patches[0].Options)
+
+		second := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op2, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, second, func() error {
+			second.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, controllerutil.OperationResultNone, op2)
+	})
+
+	t.Run("keeps full desired copy when inline patch target changes", func(t *testing.T) {
+		t.Parallel()
+
+		live := &v1alpha1.Application{
+			APIVersion:      "argoproj.io/v1alpha1",
+			Kind:            "Application",
+			Name:            "kustomize-inline-patch-new-target",
+			Namespace:       "argocd",
+			ResourceVersion: "1",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL: "https://github.com/example/repo.git",
+					Path:    "overlays/prod",
+					Kustomize: &v1alpha1.ApplicationSourceKustomize{
+						Patches: v1alpha1.KustomizePatches{
+							{
+								Patch: "live-api-patch",
+								Target: &v1alpha1.KustomizeSelector{
+									KustomizeResId: v1alpha1.KustomizeResId{
+										KustomizeGvk: v1alpha1.KustomizeGvk{Kind: "Deployment"},
+										Name:         "api",
+									},
+								},
+								Options: map[string]bool{"allowNameChange": true},
+							},
+						},
+					},
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server: "https://kubernetes.default.svc", Namespace: "default",
+				},
+			},
+		}
+
+		generated := live.DeepCopy()
+		generated.Spec.Source.Kustomize.Patches = v1alpha1.KustomizePatches{
+			{
+				Patch: "desired-worker-patch",
+				Target: &v1alpha1.KustomizeSelector{
+					KustomizeResId: v1alpha1.KustomizeResId{
+						KustomizeGvk: v1alpha1.KustomizeGvk{Kind: "Deployment"},
+						Name:         "worker",
+					},
+				},
+				Options: map[string]bool{"allowNameChange": true},
+			},
+		}
+		generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+		diffConfig, err := BuildIgnoreDiffConfig(v1alpha1.ApplicationSetIgnoreDifferences{
+			{JQPathExpressions: []string{`.spec.source.kustomize.patches[].patch`}},
+		}, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+
+		c := newTestAppClient(t, live.DeepCopy())
+		obj := &v1alpha1.Application{Name: live.Name, Namespace: live.Namespace}
+		op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+			obj.Spec = generated.Spec
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, controllerutil.OperationResultUpdated, op)
+
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+		require.Len(t, persisted.Spec.Source.Kustomize.Patches, 1)
+		assert.Equal(t, "worker", persisted.Spec.Source.Kustomize.Patches[0].Target.Name)
+		assert.Equal(t, "desired-worker-patch", persisted.Spec.Source.Kustomize.Patches[0].Patch)
+	})
+
+	t.Run("does not cross-match duplicate targets or distinct targets sharing patch text", func(t *testing.T) {
+		t.Parallel()
+
+		// Duplicate target on live must not match by target alone.
+		liveDup := []any{
+			map[string]any{"target": map[string]any{"kind": "Deployment", "name": "api"}, "options": map[string]any{"allowNameChange": false}},
+			map[string]any{"target": map[string]any{"kind": "Deployment", "name": "api"}, "options": map[string]any{"allowKindChange": false}},
+		}
+		desiredDup := []any{
+			map[string]any{"target": map[string]any{"kind": "Deployment", "name": "api"}, "options": map[string]any{"allowNameChange": true}},
+		}
+		matched, err := alignSurvivingElements(liveDup, desiredDup, defaultArrayMergeLimits)
+		require.NoError(t, err)
+		assert.Equal(t, []int{-1}, matched)
+
+		// Distinct targets sharing identical patch text must not cross-match in similarity scoring.
+		liveDistinct := []any{
+			map[string]any{"target": map[string]any{"kind": "Deployment", "name": "api"}, "patch": "same-body"},
+		}
+		desiredDistinct := []any{
+			map[string]any{"target": map[string]any{"kind": "Deployment", "name": "worker"}, "patch": "same-body"},
+		}
+		matchedDistinct, err := alignSurvivingElements(liveDistinct, desiredDistinct, defaultArrayMergeLimits)
+		require.NoError(t, err)
+		assert.Equal(t, []int{-1}, matchedDistinct)
+	})
 }
