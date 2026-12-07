@@ -7818,8 +7818,9 @@ spec:
                 - syncSource
                 type: object
               sources:
-                description: Sources is a reference to the location of the application's
-                  manifests or chart
+                description: |-
+                  Sources is a reference to the location of the application's manifests or chart.
+                  Sources are keyed by name, which must be unique. An unnamed source defaults to "default".
                 items:
                   description: ApplicationSource contains all required information
                     about the source of an application
@@ -8135,6 +8136,7 @@ spec:
                           type: string
                       type: object
                     name:
+                      default: default
                       description: Name is used to refer to a source and is displayed
                         in the UI. It is used in multi-source Applications.
                       type: string
@@ -8216,6 +8218,9 @@ spec:
                   type: object
                 maxItems: 20
                 type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               syncPolicy:
                 description: SyncPolicy controls when and how a sync will be performed
                 properties:

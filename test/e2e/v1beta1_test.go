@@ -183,6 +183,7 @@ func TestV1beta1RefSourceWithPath(t *testing.T) {
 		{
 			RepoURL:        "https://github.com/argoproj/argocd-example-apps",
 			Ref:            "values",
+			Name:           "values",
 			Path:           "should-not-be-here",
 			TargetRevision: "HEAD",
 		},
@@ -357,17 +358,68 @@ func TestV1beta1ValidApplicationWithMultipleSources(t *testing.T) {
 		{
 			RepoURL:        "https://github.com/argoproj/argocd-example-apps",
 			Ref:            "values",
+			Name:           "values",
 			TargetRevision: "HEAD",
 		},
 	}
 
-	_, err := clientset.ArgoprojV1beta1().Applications(namespace).Create(
+	created, err := clientset.ArgoprojV1beta1().Applications(namespace).Create(
 		context.Background(),
 		app,
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}},
 	)
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	// At most one source may omit its name; it defaults.
+	assert.Equal(t, v1beta1.DefaultSourceName, created.Spec.Sources[0].Name)
+}
+
+// TestV1beta1SourceNameDefaulted verifies that a single unnamed source gets the default name.
+func TestV1beta1SourceNameDefaulted(t *testing.T) {
+	clientset := getV1beta1TestClientset(t)
+	namespace := getV1beta1TestNamespace()
+
+	app := newV1beta1App("test-source-name-default-"+randomString(5), namespace)
+
+	created, err := clientset.ArgoprojV1beta1().Applications(namespace).Create(
+		context.Background(),
+		app,
+		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, v1beta1.DefaultSourceName, created.Spec.Sources[0].Name)
+}
+
+// TestV1beta1SourceNamesUnique verifies that source names are a unique list key (#15975).
+func TestV1beta1SourceNamesUnique(t *testing.T) {
+	clientset := getV1beta1TestClientset(t)
+	namespace := getV1beta1TestNamespace()
+
+	for name, sources := range map[string]v1beta1.ApplicationSources{
+		"duplicate": {
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "guestbook", Name: "x"},
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "helm-guestbook", Name: "x"},
+		},
+		"two unnamed": {
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "guestbook"},
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "helm-guestbook"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := newV1beta1App("test-source-names-unique-"+randomString(5), namespace)
+			app.Spec.Sources = sources
+
+			_, err := clientset.ArgoprojV1beta1().Applications(namespace).Create(
+				context.Background(),
+				app,
+				metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}},
+			)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "Duplicate value")
+		})
+	}
 }
 
 // TestV1beta1ObservedGeneration verifies that observedGeneration is set in v1beta1 status

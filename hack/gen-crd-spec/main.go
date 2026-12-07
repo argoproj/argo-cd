@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
+	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1beta1"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -134,6 +135,7 @@ func main() {
 		// Add conversion webhook configuration for Application CRD
 		if kind == application.ApplicationFullName {
 			addConversionWebhook(crd)
+			defaultV1beta1SourceName(crd)
 		}
 
 		writeCRDintoFile(crd, path)
@@ -173,6 +175,24 @@ func addConversionWebhook(crd *apiextensionsv1.CustomResourceDefinition) {
 			ConversionReviewVersions: []string{"v1"},
 		},
 	}
+}
+
+// defaultV1beta1SourceName defaults sources[].name in v1beta1: the apiserver
+// requires a listMapKey to be required or defaulted, and a default keeps name
+// optional for single-source apps. The item type is shared with v1alpha1, so
+// it can't be a marker on the field.
+func defaultV1beta1SourceName(crd *apiextensionsv1.CustomResourceDefinition) {
+	for i := range crd.Spec.Versions {
+		if crd.Spec.Versions[i].Name != "v1beta1" {
+			continue
+		}
+		items := crd.Spec.Versions[i].Schema.OpenAPIV3Schema.Properties["spec"].Properties["sources"].Items.Schema
+		name := items.Properties["name"]
+		name.Default = &apiextensionsv1.JSON{Raw: []byte(`"` + v1beta1.DefaultSourceName + `"`)}
+		items.Properties["name"] = name
+		return
+	}
+	panic("v1beta1 version not found in Application CRD")
 }
 
 func envOrDefault(key, fallback string) string {

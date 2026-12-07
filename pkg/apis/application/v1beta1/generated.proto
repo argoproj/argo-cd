@@ -79,7 +79,8 @@ message ApplicationSpec {
   // Default is 10.
   optional int64 revisionHistoryLimit = 7;
 
-  // Sources is a reference to the location of the application's manifests or chart
+  // Sources is a reference to the location of the application's manifests or chart.
+  // Sources are keyed by name, which must be unique. An unnamed source defaults to "default".
   repeated .github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.ApplicationSource sources = 8;
 
   // SourceHydrator provides a way to push hydrated manifests back to git before syncing them to the cluster.

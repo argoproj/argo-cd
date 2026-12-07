@@ -506,6 +506,7 @@ func TestConvertRoundTrip_V1beta1ToV1alpha1ToV1beta1(t *testing.T) {
 					RepoURL:        "https://github.com/example/repo",
 					Path:           "manifests",
 					TargetRevision: "main",
+					Name:           "app",
 				},
 			},
 			SyncPolicy: &SyncPolicy{
@@ -1020,5 +1021,87 @@ func TestConvertRoundTrip_SyncOptionsPreservedVerbatim(t *testing.T) {
 		roundTripped := ConvertToV1alpha1(converted)
 
 		assert.Empty(t, roundTripped.Spec.SyncPolicy.SyncOptions)
+	})
+}
+
+func TestConvertFromV1alpha1_AssignsSourceNames(t *testing.T) {
+	src := &v1alpha1.Application{
+		Name: "test-app", Namespace: "argocd",
+		Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{
+			{RepoURL: "https://example.com/chart", Chart: "chart"},
+			{RepoURL: "https://example.com/values", Ref: "values"},
+			{RepoURL: "https://example.com/a", Path: "a", Name: "dup"},
+			{RepoURL: "https://example.com/b", Path: "b", Name: "dup"},
+			{RepoURL: "https://example.com/c", Path: "c", Name: "default"},
+			{RepoURL: "https://example.com/d", Path: "d", Name: "values"},
+		}},
+	}
+
+	dst := ConvertFromV1alpha1(src)
+
+	// Explicit unique names win; the rest fall back to ref, then DefaultSourceName, then a suffix.
+	assert.Equal(t, []string{"default-1", "values-1", "dup", "dup-1", "default", "values"}, sourceNames(dst.Spec.Sources))
+	assert.JSONEq(t, `["","","dup","dup","default","values"]`, dst.Annotations[SourceNamesAnnotation])
+	assert.Empty(t, src.Spec.Sources[0].Name, "input must not be mutated")
+
+	roundTripped := ConvertToV1alpha1(dst)
+	assert.Equal(t, src.Spec.Sources, roundTripped.Spec.Sources)
+	assert.NotContains(t, roundTripped.Annotations, SourceNamesAnnotation)
+}
+
+func TestConvertFromV1alpha1_NamedSourcesNoAnnotation(t *testing.T) {
+	src := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{
+		{RepoURL: "https://example.com/a", Name: "a"},
+		{RepoURL: "https://example.com/b", Name: "b"},
+	}}}
+	dst := ConvertFromV1alpha1(src)
+	assert.NotContains(t, dst.Annotations, SourceNamesAnnotation)
+	assert.Equal(t, []string{"a", "b"}, sourceNames(dst.Spec.Sources))
+}
+
+func TestConvertRoundTrip_SourceNamesRestored(t *testing.T) {
+	source := v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo", Path: "manifests"}
+
+	t.Run("singular source", func(t *testing.T) {
+		original := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: &source}}
+		converted := ConvertFromV1alpha1(original)
+		assert.Equal(t, DefaultSourceName, converted.Spec.Sources[0].Name)
+		roundTripped := ConvertToV1alpha1(converted)
+		assert.Equal(t, original.Spec.Source, roundTripped.Spec.Source)
+	})
+
+	t.Run("both source and sources", func(t *testing.T) {
+		original := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{
+			Source:  &source,
+			Sources: v1alpha1.ApplicationSources{source},
+		}}
+		roundTripped := ConvertToV1alpha1(ConvertFromV1alpha1(original))
+		assert.Equal(t, original.Spec.Source, roundTripped.Spec.Source)
+		assert.Equal(t, original.Spec.Sources, roundTripped.Spec.Sources)
+	})
+
+	t.Run("non-name edit still restores", func(t *testing.T) {
+		original := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{source}}}
+		converted := ConvertFromV1alpha1(original)
+		converted.Spec.Sources[0].TargetRevision = "v2"
+		roundTripped := ConvertToV1alpha1(converted)
+		assert.Empty(t, roundTripped.Spec.Sources[0].Name)
+		assert.Equal(t, "v2", roundTripped.Spec.Sources[0].TargetRevision)
+	})
+
+	t.Run("v1beta1 rename is kept", func(t *testing.T) {
+		original := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{source}}}
+		converted := ConvertFromV1alpha1(original)
+		converted.Spec.Sources[0].Name = "manifests"
+		roundTripped := ConvertToV1alpha1(converted)
+		assert.Equal(t, "manifests", roundTripped.Spec.Sources[0].Name)
+	})
+
+	t.Run("v1beta1 added source keeps all names", func(t *testing.T) {
+		original := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Sources: v1alpha1.ApplicationSources{source}}}
+		converted := ConvertFromV1alpha1(original)
+		converted.Spec.Sources = append(converted.Spec.Sources, v1alpha1.ApplicationSource{RepoURL: "https://example.com/other", Name: "other"})
+		roundTripped := ConvertToV1alpha1(converted)
+		assert.Equal(t, []string{DefaultSourceName, "other"}, []string{roundTripped.Spec.Sources[0].Name, roundTripped.Spec.Sources[1].Name})
 	})
 }

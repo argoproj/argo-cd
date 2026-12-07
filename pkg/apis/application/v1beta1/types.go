@@ -77,7 +77,8 @@ type ApplicationSpec struct {
 	// Increasing will increase the space used to store the history, so we do not recommend increasing it.
 	// Default is 10.
 	RevisionHistoryLimit *int64 `json:"revisionHistoryLimit,omitempty" protobuf:"bytes,7,name=revisionHistoryLimit"`
-	// Sources is a reference to the location of the application's manifests or chart
+	// Sources is a reference to the location of the application's manifests or chart.
+	// Sources are keyed by name, which must be unique. An unnamed source defaults to "default".
 	Sources ApplicationSources `json:"sources,omitempty" protobuf:"bytes,8,opt,name=sources"`
 	// SourceHydrator provides a way to push hydrated manifests back to git before syncing them to the cluster.
 	SourceHydrator *v1alpha1.SourceHydrator `json:"sourceHydrator,omitempty" protobuf:"bytes,9,opt,name=sourceHydrator"`
@@ -196,6 +197,8 @@ const (
 
 // ApplicationSources is a list of application sources
 // +kubebuilder:validation:MaxItems=20
+// +listType=map
+// +listMapKey=name
 type ApplicationSources []v1alpha1.ApplicationSource
 
 // IgnoreDifferences is a list of resource ignore differences
