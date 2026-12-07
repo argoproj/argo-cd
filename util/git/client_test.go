@@ -3033,7 +3033,7 @@ func Test_nativeGitClient_Checkout_doesNotSendAuthHeaderToSubmoduleOnOtherHost(t
 	const authorization = "Basic dXNlcjpzZWNyZXQ=" // user:secret
 	require.NotEmpty(t, otherHostRequests)
 	for _, r := range otherHostRequests {
-		assert.Empty(t, r.authorization, "the repository's Authorization header was sent to the submodule's host")
+		assert.Emptyf(t, r.authorization, "the repository's Authorization header was sent to the submodule's host (%s)", r.repo)
 	}
 	// The repository itself, and submodules on its own host, are still fetched with the header.
 	for _, repo := range []string{"parent.git", "same-host.git"} {
