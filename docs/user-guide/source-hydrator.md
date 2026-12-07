@@ -811,9 +811,8 @@ hydrator will not be able to use a project-scoped push secret and will require a
 
 A hydrated repository and branch should be owned by a single Argo CD instance. Two separate Argo CD instances that
 share the same `drySource` and write hydrated manifests to the **same** `syncSource` repository and branch are not
-supported: the hydrator records hydration state in a per-dry-commit git note on the destination branch, so once one
-instance records a commit, the other instance will short-circuit and leave its manifests stale. Hydrate each instance
-to its own branch instead.
+supported: the hydrator records hydration state in a per-dry-commit git note on the destination branch and assumes it
+is the only writer of that branch. Hydrate each instance to its own branch instead.
 
 ## Prerequisites
 

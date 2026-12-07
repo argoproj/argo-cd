@@ -456,28 +456,26 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	// De-dupe check: Skip hydration only if all apps have already been hydrated with this drySha under
 	// their current hydrator config. We must check every app individually and if any app needs hydration,
 	// we must proceed.
-	if len(apps) > 0 {
-		allAppsAlreadyHydrated := true
+	allAppsAlreadyHydrated := true
 
-		for _, app := range apps {
-			if app.Status.SourceHydrator.LastSuccessfulOperation == nil {
-				allAppsAlreadyHydrated = false
-				break
-			}
-
-			lastDrySHA := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
-			lastConfig := app.Status.SourceHydrator.LastSuccessfulOperation.SourceHydrator
-
-			if targetRevision != lastDrySHA || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
-				allAppsAlreadyHydrated = false
-				break
-			}
+	for _, app := range apps {
+		if app.Status.SourceHydrator.LastSuccessfulOperation == nil {
+			allAppsAlreadyHydrated = false
+			break
 		}
 
-		if allAppsAlreadyHydrated {
-			// All apps already hydrated - return the hydratedSHA from the first app (all should have the same value)
-			return targetRevision, apps[0].Status.SourceHydrator.LastSuccessfulOperation.HydratedSHA, nil, nil
+		lastDrySHA := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
+		lastConfig := app.Status.SourceHydrator.LastSuccessfulOperation.SourceHydrator
+
+		if targetRevision != lastDrySHA || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
+			allAppsAlreadyHydrated = false
+			break
 		}
+	}
+
+	if allAppsAlreadyHydrated {
+		// All apps already hydrated - return the hydratedSHA from the first app (all should have the same value)
+		return targetRevision, apps[0].Status.SourceHydrator.LastSuccessfulOperation.HydratedSHA, nil, nil
 	}
 
 	// NB: use a distinct name for the errgroup-derived context. errgroup cancels it as soon as
