@@ -1,19 +1,25 @@
 import {SortOption} from '../../../shared/components/paginate/paginate';
 import * as models from '../../../shared/models';
 
-// One collator for every comparison: localeCompare with options builds a new collator per call, which made
-// sorting 2,000 apps take hundreds of milliseconds.
-const appNameCollator = new Intl.Collator(undefined, {numeric: true});
+// One collator for every comparison: localeCompare with locale options sets up collation on each call, which made
+// sorting a few thousand application names take tens of milliseconds on every list update.
+const nameCollator = new Intl.Collator(undefined, {numeric: true});
 
-// Fields that may be missing compare as '', so the comparator never returns undefined (which sorts treat as "equal"
-// in one argument order but not the other). '' sorts as the oldest: applications that never synced go last.
-const createdAt = (app: models.Application) => app.metadata.creationTimestamp || '';
+// '' for applications that have never synced, so they sort together instead of comparing as undefined.
 const syncFinishedAt = (app: models.Application) => app.status.operationState?.finishedAt || '';
 
-// Module-level so that Paginate's memoized sort sees the same array on every render. An inline array is a new
-// value each time, which re-sorted every app on every render (each keystroke in search, each watch event).
-export const APP_SORT_OPTIONS: SortOption<models.Application>[] = [
-    {title: 'Name', compare: (a, b) => appNameCollator.compare(a.metadata.name, b.metadata.name)},
-    {title: 'Created At', compare: (b, a) => createdAt(a).localeCompare(createdAt(b))},
-    {title: 'Synchronized', compare: (b, a) => syncFinishedAt(a).localeCompare(syncFinishedAt(b))}
+// Module-level, so Paginate's memoized sort isn't invalidated by a new array on every render.
+export const APPLICATION_SORT_OPTIONS: SortOption<models.Application>[] = [
+    {
+        title: 'Name',
+        compare: (a, b) => nameCollator.compare(a.metadata.name, b.metadata.name)
+    },
+    {
+        title: 'Created At',
+        compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
+    },
+    {
+        title: 'Synchronized',
+        compare: (b, a) => syncFinishedAt(a).localeCompare(syncFinishedAt(b))
+    }
 ];

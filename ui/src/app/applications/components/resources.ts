@@ -33,7 +33,8 @@ export const resourceIcons = new Map<string, string>([
     ['StatefulSet', 'sts'],
     ['Service', 'svc'],
     ['User', 'user'],
-    ['Volume', 'vol']
+    ['Volume', 'vol'],
+    ['VerticalPodAutoscaler', 'vpa']
 ]);
 
 export const resources = new Map<string, string>([
@@ -74,5 +75,6 @@ export const resources = new Map<string, string>([
     ['StatefulSet', 'sts'],
     ['Service', 'svc'],
     ['User', 'user'],
-    ['Volume', 'vol']
+    ['Volume', 'vol'],
+    ['VerticalPodAutoscaler', 'vpa']
 ]);
