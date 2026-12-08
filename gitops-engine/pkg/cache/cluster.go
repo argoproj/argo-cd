@@ -367,7 +367,7 @@ func (c *store) OnResourceUpdated(handler OnResourceUpdatedHandler) Unsubscribe 
 func (c *store) getResourceUpdatedHandlers() []OnResourceUpdatedHandler {
 	c.handlersLock.Lock()
 	defer c.handlersLock.Unlock()
-	var handlers []OnResourceUpdatedHandler
+	handlers := make([]OnResourceUpdatedHandler, 0, len(c.resourceUpdatedHandlers))
 	for _, h := range c.resourceUpdatedHandlers {
 		handlers = append(handlers, h)
 	}
@@ -532,17 +532,14 @@ func (c *store) crdVersionsToAPIResources(obj *unstructured.Unstructured) ([]kub
 	return resources, nil
 }
 
-// replaceResourceCache returns how many cached resources it removed.
 func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource, ns string) int {
-	objByKey := make(map[kube.ResourceKey]*Resource)
-	for i := range resources {
-		objByKey[resources[i].ResourceKey()] = resources[i]
-	}
+	objByKey := make(map[kube.ResourceKey]*Resource, len(resources))
+	for _, res := range resources {
+		key := res.ResourceKey()
+		objByKey[key] = res
 
-	// update existing nodes
-	for i := range resources {
-		res := resources[i]
-		oldRes := c.resources[res.ResourceKey()]
+		// update existing nodes
+		oldRes := c.resources[key]
 		if oldRes == nil || oldRes.ResourceVersion != res.ResourceVersion {
 			c.onNodeUpdated(oldRes, res)
 		}
@@ -630,7 +627,8 @@ func (c *store) updateIndexes(existing, n *Resource) {
 	c.updateParentUIDToChildren(key, existing, n)
 
 	// update inferred parent references
-	if n.isInferredParentOf != nil || mightHaveInferredOwner(n) {
+	nMightHaveInferredOwner := mightHaveInferredOwner(n)
+	if n.isInferredParentOf != nil || nMightHaveInferredOwner {
 		for k, v := range ns {
 			// update child resource owner references
 			if n.isInferredParentOf != nil && mightHaveInferredOwner(v) {
@@ -648,9 +646,8 @@ func (c *store) updateIndexes(existing, n *Resource) {
 					}
 				}
 			}
-			if mightHaveInferredOwner(n) && v.isInferredParentOf != nil {
-				childKey := n.ResourceKey()
-				shouldBeParent := v.isInferredParentOf(childKey)
+			if nMightHaveInferredOwner && v.isInferredParentOf != nil {
+				shouldBeParent := v.isInferredParentOf(key)
 				n.setOwnerRef(v.toOwnerRef(), shouldBeParent)
 				// Update index inline for inferred ref changes.
 				// Note: The removal case (shouldBeParent=false) is currently unreachable for
@@ -658,9 +655,9 @@ func (c *store) updateIndexes(existing, n *Resource) {
 				// immutable. We include it for defensive correctness and future-proofing.
 				if v.Ref.UID != "" {
 					if shouldBeParent {
-						c.addToParentUIDToChildren(v.Ref.UID, childKey)
+						c.addToParentUIDToChildren(v.Ref.UID, key)
 					} else {
-						c.removeFromParentUIDToChildren(v.Ref.UID, childKey)
+						c.removeFromParentUIDToChildren(v.Ref.UID, key)
 					}
 				}
 			}
@@ -1031,17 +1028,12 @@ func (c *store) FindResources(namespace string, predicates ...func(r *Resource) 
 	c.lock.RLock()
 	defer c.lock.RUnlock()
 	result := map[kube.ResourceKey]*Resource{}
-	resources := map[kube.ResourceKey]*Resource{}
+	resources := c.resources
 	if namespace != "" {
-		if ns, ok := c.nsIndex[namespace]; ok {
-			resources = ns
-		}
-	} else {
-		resources = c.resources
+		resources = c.nsIndex[namespace] // nil, so nothing to iterate, if the namespace has no resources
 	}
 
-	for k := range resources {
-		r := resources[k]
+	for k, r := range resources {
 		matches := true
 		for i := range predicates {
 			if !predicates[i](r) {
@@ -1219,17 +1211,15 @@ func (c *store) processNamespaceHierarchy(
 			continue
 		}
 		actionCallState[key] = inProgress
-		if _, ok := graph[key]; ok {
-			for _, child := range graph[key] {
-				if actionCallState[child.ResourceKey()] == notCalled && action(child, nsNodes) {
-					child.iterateChildrenV2(graph, nsNodes, actionCallState, func(err error, child *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool {
-						if err != nil {
-							c.log.V(2).Info(err.Error())
-							return false
-						}
-						return action(child, namespaceResources)
-					})
-				}
+		for _, child := range graph[key] {
+			if actionCallState[child.ResourceKey()] == notCalled && action(child, nsNodes) {
+				child.iterateChildrenV2(graph, nsNodes, actionCallState, func(err error, child *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool {
+					if err != nil {
+						c.log.V(2).Info(err.Error())
+						return false
+					}
+					return action(child, namespaceResources)
+				})
 			}
 		}
 		actionCallState[key] = completed
@@ -1259,19 +1249,21 @@ func buildGraph(nsNodes map[kube.ResourceKey]*Resource) map[kube.ResourceKey]map
 	link := func(uidNode, childNode *Resource) {
 		uidNodeKey := uidNode.ResourceKey()
 		// Update the graph for this owner to include the child.
-		if _, ok := graph[uidNodeKey]; !ok {
-			graph[uidNodeKey] = make(map[types.UID]*Resource)
-		}
-		r, ok := graph[uidNodeKey][childNode.Ref.UID]
+		children, ok := graph[uidNodeKey]
 		if !ok {
-			graph[uidNodeKey][childNode.Ref.UID] = childNode
+			children = make(map[types.UID]*Resource)
+			graph[uidNodeKey] = children
+		}
+		r, ok := children[childNode.Ref.UID]
+		if !ok {
+			children[childNode.Ref.UID] = childNode
 		} else if r != nil {
 			// The object might have multiple children with the same UID (e.g. replicaset from apps and extensions group).
 			// It is ok to pick any object, but we need to make sure we pick the same child after every refresh.
 			key1 := r.ResourceKey()
 			key2 := childNode.ResourceKey()
 			if key1.String() > key2.String() {
-				graph[uidNodeKey][childNode.Ref.UID] = childNode
+				children[childNode.Ref.UID] = childNode
 			}
 		}
 	}
@@ -1353,7 +1345,8 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 			}
 		}
 		for k, v := range c.resources {
-			if isManaged(v) && v.HasManifest() && len(v.OwnerRefs) == 0 {
+			// The cheap checks first: they rule out most resources without calling isManaged.
+			if len(v.OwnerRefs) == 0 && v.HasManifest() && isManaged(v) {
 				r := *v
 				managed[k] = &r
 			}
@@ -1510,10 +1503,6 @@ func (c *store) onNodeRemoved(key kube.ResourceKey) {
 	}
 }
 
-var ignoredRefreshResources = map[string]bool{
-	"/" + kube.EndpointsKind: true,
-}
-
 // GetClusterInfo returns cluster cache statistics
 func (c *store) GetClusterInfo() ClusterInfo {
 	c.lock.RLock()
@@ -1535,5 +1524,5 @@ func (c *store) GetClusterInfo() ClusterInfo {
 // skipAppRequeuing checks if the object is an API type which we want to skip requeuing against.
 // We ignore API types which have a high churn rate, and/or whose updates are irrelevant to the app
 func skipAppRequeuing(key kube.ResourceKey) bool {
-	return ignoredRefreshResources[key.Group+"/"+key.Kind]
+	return key.Group == "" && key.Kind == kube.EndpointsKind
 }
