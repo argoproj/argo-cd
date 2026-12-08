@@ -3551,16 +3551,18 @@ func TestLogsGetSelectedPodWithCyclicParentRefs(t *testing.T) {
 
 	t.Run("ParentsWithoutUID", func(t *testing.T) {
 		// Parent lookup matches on group/kind/namespace/name, so the memo must not conflate
-		// distinct nodes that share an empty UID.
+		// distinct nodes that share an empty UID. pod-x must come before pod-y: once x is
+		// cached as matching under the empty UID, an implementation keyed on UID wrongly
+		// selects pod-y too.
 		x := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "x"}
 		y := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "y"}
-		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
 		podX := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-x", UID: "px"}
+		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
 		treeNodes := []v1alpha1.ResourceNode{
 			{ResourceRef: x},
 			{ResourceRef: y},
-			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
 			{ResourceRef: podX, ParentRefs: []v1alpha1.ResourceRef{x}},
+			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
 		}
 
 		assert.Equal(t, []string{"pod-x"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "x"))))
