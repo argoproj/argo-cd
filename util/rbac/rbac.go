@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,9 @@ const (
 	ConfigMapMatchModeKey     = "policy.matchMode"
 	GlobMatchMode             = "glob"
 	RegexMatchMode            = "regex"
+	// ConfigMapCaseInsensitiveSubjectsKey is the argocd-rbac-cm key that, when set to "true", makes the
+	// subject of policy rules, role bindings and requests compare case-insensitively.
+	ConfigMapCaseInsensitiveSubjectsKey = "policy.caseInsensitiveSubjects"
 
 	defaultRBACSyncPeriod = 10 * time.Minute
 )
@@ -79,6 +83,7 @@ const (
 	ActionOverride = "override"
 	ActionAction   = "action"
 	ActionInvoke   = "invoke"
+	ActionRollback = "rollback"
 )
 
 var (
@@ -103,6 +108,7 @@ var (
 		ActionUpdate,
 		ActionDelete,
 		ActionSync,
+		ActionRollback,
 		ActionOverride,
 		ActionAction,
 		ActionInvoke,
@@ -137,12 +143,31 @@ type Enforcer struct {
 	model              model.Model
 	defaultRole        string
 	matchMode          string
+	// caseInsensitiveSubjects lowercases every subject (policy, grouping and request side) before matching
+	caseInsensitiveSubjects bool
 }
 
 // cachedEnforcer holds the Casbin enforcer instances and optional custom project policy
 type cachedEnforcer struct {
 	enforcer CasbinEnforcer
 	policy   string
+}
+
+// boundEnforcer pairs a Casbin enforcer with the subject normalization setting its policies were
+// loaded with. Enforcement reads the setting from the enforcer it uses, so a concurrent change of the
+// setting can never combine normalized policies with a raw request subject or the other way round.
+type boundEnforcer struct {
+	CasbinEnforcer
+	caseInsensitiveSubjects bool
+}
+
+// caseInsensitiveSubjectsOf returns the subject normalization setting bound to the given enforcer, or
+// fallback for enforcers that were not created by this package.
+func caseInsensitiveSubjectsOf(enf CasbinEnforcer, fallback bool) bool {
+	if b, ok := enf.(*boundEnforcer); ok {
+		return b.caseInsensitiveSubjects
+	}
+	return fallback
 }
 
 func (e *Enforcer) invalidateCache(actions ...func()) {
@@ -185,7 +210,7 @@ func (e *Enforcer) tryGetCasbinEnforcer(project string, policy string) (CasbinEn
 	var err error
 	var enforcer CasbinEnforcer
 	if policy != "" {
-		if enforcer, err = newEnforcerSafe(matchFunc, e.model, newAdapter(e.adapter.builtinPolicy, e.adapter.userDefinedPolicy, policy)); err != nil {
+		if enforcer, err = newEnforcerSafe(matchFunc, e.model, newAdapter(e.adapter.builtinPolicy, e.adapter.userDefinedPolicy, policy, e.caseInsensitiveSubjects)); err != nil {
 			// fallback to default policy if project policy is invalid
 			log.Errorf("Failed to load project '%s' policy", project)
 			enforcer, err = newEnforcerSafe(matchFunc, e.model, e.adapter)
@@ -194,14 +219,15 @@ func (e *Enforcer) tryGetCasbinEnforcer(project string, policy string) (CasbinEn
 		enforcer, err = newEnforcerSafe(matchFunc, e.model, e.adapter)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("error creating casbin enforcer: %w", err)
 	}
 
 	enforcer.AddFunction("globOrRegexMatch", matchFunc)
 	enforcer.EnableLog(e.enableLog)
 	enforcer.EnableEnforce(e.enabled)
-	e.enforcerCache.SetDefault(project, &cachedEnforcer{enforcer: enforcer, policy: policy})
-	return enforcer, nil
+	bound := &boundEnforcer{CasbinEnforcer: enforcer, caseInsensitiveSubjects: e.caseInsensitiveSubjects}
+	e.enforcerCache.SetDefault(project, &cachedEnforcer{enforcer: bound, policy: policy})
+	return bound, nil
 }
 
 // ClaimsEnforcerFunc is func template to enforce a JWT claims. The subject is replaced
@@ -223,7 +249,7 @@ func newEnforcerSafe(matchFunction govaluate.ExpressionFunction, params ...any) 
 }
 
 func NewEnforcer(clientset kubernetes.Interface, namespace, configmap string, claimsEnforcer ClaimsEnforcerFunc) *Enforcer {
-	adapter := newAdapter("", "", "")
+	adapter := newAdapter("", "", "", false)
 	builtInModel := newBuiltInModel()
 	return &Enforcer{
 		enforcerCache:      gocache.New(time.Hour, time.Hour),
@@ -254,20 +280,23 @@ func (e *Enforcer) EnableEnforce(s bool) {
 // LoadPolicy executes casbin.Enforcer functionality and will invalidate cache if required.
 func (e *Enforcer) LoadPolicy() error {
 	_, err := e.tryGetCasbinEnforcer("", "")
-	return err
+	if err != nil {
+		return fmt.Errorf("error loading RBAC policy: %w", err)
+	}
+	return nil
 }
 
 // CheckUserDefinedRoleReferentialIntegrity iterates over roles and policies to validate the existence of a matching policy subject for every defined role
 func CheckUserDefinedRoleReferentialIntegrity(e CasbinEnforcer) error {
 	allRoles, err := e.GetAllRoles()
 	if err != nil {
-		return err
+		return fmt.Errorf("error getting all RBAC roles: %w", err)
 	}
 	notFound := make([]string, 0)
 	for _, roleName := range allRoles {
 		permissions, err := e.GetImplicitPermissionsForUser(roleName)
 		if err != nil {
-			return err
+			return fmt.Errorf("error getting permissions for role %q: %w", roleName, err)
 		}
 		if len(permissions) == 0 {
 			notFound = append(notFound, roleName)
@@ -308,9 +337,59 @@ func (e *Enforcer) SetMatchMode(mode string) {
 	})
 }
 
+// SetCaseInsensitiveSubjects enables or disables case-insensitive subject matching. When enabled, the
+// ASCII letters of the subject of every policy rule and role binding are lowercased when the policy is
+// loaded, and the request subject (user identifier, group claim value or default role) is folded the same
+// way before enforcement (see foldSubject). Resources, actions and objects are not affected.
+func (e *Enforcer) SetCaseInsensitiveSubjects(enabled bool) {
+	e.invalidateCache(func() {
+		e.caseInsensitiveSubjects = enabled
+		e.adapter.caseInsensitiveSubjects = enabled
+	})
+}
+
+// NormalizeSubject returns the subject in the form that is used for matching against the policies of
+// the given enforcer: lowercased when the enforcer was created with case-insensitive subject matching,
+// unchanged otherwise. Callers that compare a subject with the enforcer's grouping policies or call
+// its Enforce method directly must use this to stay consistent with Enforce.
+func (e *Enforcer) NormalizeSubject(enf CasbinEnforcer, subject string) string {
+	e.lock.Lock()
+	current := e.caseInsensitiveSubjects
+	e.lock.Unlock()
+	return normalizeSubject(subject, caseInsensitiveSubjectsOf(enf, current))
+}
+
+func normalizeSubject(subject string, caseInsensitive bool) string {
+	if caseInsensitive {
+		return foldSubject(subject)
+	}
+	return subject
+}
+
+// foldSubject lowercases the ASCII letters A-Z of a subject and leaves every other byte untouched. Unicode
+// case mapping is deliberately not used: it maps some non-ASCII code points onto ASCII letters (the Kelvin
+// sign U+212A becomes 'k', for example), which would let a subject containing such characters match a
+// different user's subject.
+func foldSubject(subject string) string {
+	for i := range len(subject) {
+		if c := subject[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(subject)
+			for j := i; j < len(b); j++ {
+				if b[j] >= 'A' && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return subject
+}
+
 // SetDefaultRole sets a default role to use during enforcement. Will fall back to this role if
 // normal enforcement fails
 func (e *Enforcer) SetDefaultRole(roleName string) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
 	e.defaultRole = roleName
 }
 
@@ -318,13 +397,27 @@ func (e *Enforcer) SetDefaultRole(roleName string) {
 // can extract claims from JWT token and do the proper enforcement based on user, group or any information
 // available in the input parameter list
 func (e *Enforcer) SetClaimsEnforcerFunc(claimsEnforcer ClaimsEnforcerFunc) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
 	e.claimsEnforcerFunc = claimsEnforcer
+}
+
+// snapshotEnforceState returns the defaultRole, claimsEnforcerFunc and caseInsensitiveSubjects
+// fields under the Enforcer's lock so enforcement is not racy with concurrent updates — defaultRole
+// and caseInsensitiveSubjects from the informer's syncUpdate path, and claimsEnforcerFunc from
+// SetClaimsEnforcerFunc.
+func (e *Enforcer) snapshotEnforceState() (string, ClaimsEnforcerFunc, bool) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+	return e.defaultRole, e.claimsEnforcerFunc, e.caseInsensitiveSubjects
 }
 
 // Enforce is a wrapper around casbin.Enforce to additionally enforce a default role and a custom
 // claims function
 func (e *Enforcer) Enforce(rvals ...any) bool {
-	return enforce(e.getCasbinEnforcer("", ""), e.defaultRole, e.claimsEnforcerFunc, rvals...)
+	enf := e.getCasbinEnforcer("", "")
+	defaultRole, claimsEnforcerFunc, caseInsensitiveSubjects := e.snapshotEnforceState()
+	return enforce(enf, defaultRole, claimsEnforcerFunc, caseInsensitiveSubjectsOf(enf, caseInsensitiveSubjects), rvals...)
 }
 
 // EnforceErr is a convenience helper to wrap a failed enforcement with a detailed error about the request
@@ -374,14 +467,18 @@ func (e *Enforcer) CreateEnforcerWithRuntimePolicy(project string, policy string
 
 // EnforceWithCustomEnforcer wraps enforce with an custom enforcer
 func (e *Enforcer) EnforceWithCustomEnforcer(enf CasbinEnforcer, rvals ...any) bool {
-	return enforce(enf, e.defaultRole, e.claimsEnforcerFunc, rvals...)
+	defaultRole, claimsEnforcerFunc, caseInsensitiveSubjects := e.snapshotEnforceState()
+	return enforce(enf, defaultRole, claimsEnforcerFunc, caseInsensitiveSubjectsOf(enf, caseInsensitiveSubjects), rvals...)
 }
 
-// enforce is a helper to additionally check a default role and invoke a custom claims enforcement function
-func enforce(enf CasbinEnforcer, defaultRole string, claimsEnforcerFunc ClaimsEnforcerFunc, rvals ...any) bool {
+// enforce is a helper to additionally check a default role and invoke a custom claims enforcement function.
+// When caseInsensitiveSubjects is set, string subjects and the default role are lowercased so they match
+// the (already lowercased) policy subjects. The flag must be the one the enforcer's policies were loaded
+// with (see boundEnforcer).
+func enforce(enf CasbinEnforcer, defaultRole string, claimsEnforcerFunc ClaimsEnforcerFunc, caseInsensitiveSubjects bool, rvals ...any) bool {
 	// check the default role
 	if defaultRole != "" && len(rvals) >= 2 {
-		if ok, err := enf.Enforce(append([]any{defaultRole}, rvals[1:]...)...); ok && err == nil {
+		if ok, err := enf.Enforce(append([]any{normalizeSubject(defaultRole, caseInsensitiveSubjects)}, rvals[1:]...)...); ok && err == nil {
 			return true
 		}
 	}
@@ -393,7 +490,7 @@ func enforce(enf CasbinEnforcer, defaultRole string, claimsEnforcerFunc ClaimsEn
 	sub := rvals[0]
 	switch s := sub.(type) {
 	case string:
-		// noop
+		rvals = append([]any{normalizeSubject(s, caseInsensitiveSubjects)}, rvals[1:]...)
 	case jwt.Claims:
 		if claimsEnforcerFunc != nil && claimsEnforcerFunc(s, rvals...) {
 			return true
@@ -437,12 +534,12 @@ func (e *Enforcer) RunPolicyLoader(ctx context.Context, onUpdated func(cm *corev
 	cm, err := e.clientset.CoreV1().ConfigMaps(e.namespace).Get(ctx, e.configmap, metav1.GetOptions{})
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			return err
+			return fmt.Errorf("error getting RBAC configmap %q: %w", e.configmap, err)
 		}
 	} else {
 		err = e.syncUpdate(cm, onUpdated)
 		if err != nil {
-			return err
+			return fmt.Errorf("error syncing RBAC policy update: %w", err)
 		}
 	}
 	e.runInformer(ctx, onUpdated)
@@ -451,39 +548,50 @@ func (e *Enforcer) RunPolicyLoader(ctx context.Context, onUpdated func(cm *corev
 
 func (e *Enforcer) runInformer(ctx context.Context, onUpdated func(cm *corev1.ConfigMap) error) {
 	cmInformer := e.newInformer()
-	_, err := cmInformer.AddEventHandler(
-		cache.ResourceEventHandlerFuncs{
-			AddFunc: func(obj any) {
-				if cm, ok := obj.(*corev1.ConfigMap); ok {
-					err := e.syncUpdate(cm, onUpdated)
-					if err != nil {
-						log.Error(err)
-					} else {
-						log.Infof("RBAC ConfigMap '%s' added", e.configmap)
-					}
-				}
-			},
-			UpdateFunc: func(old, new any) {
-				oldCM := old.(*corev1.ConfigMap)
-				newCM := new.(*corev1.ConfigMap)
-				if oldCM.ResourceVersion == newCM.ResourceVersion {
-					return
-				}
-				err := e.syncUpdate(newCM, onUpdated)
-				if err != nil {
-					log.Error(err)
-				} else {
-					log.Infof("RBAC ConfigMap '%s' updated", e.configmap)
-				}
-			},
-		},
-	)
+	_, err := cmInformer.AddEventHandler(e.rbacConfigMapEventHandler(onUpdated))
 	if err != nil {
 		log.Error(err)
 	}
 	log.Info("Starting rbac config informer")
 	cmInformer.Run(ctx.Done())
 	log.Info("rbac configmap informer cancelled")
+}
+
+// rbacConfigMapEventHandler returns the informer event handlers for the RBAC ConfigMap.
+// Add and update events resync the enforcer's policy from the ConfigMap via syncUpdate.
+// Updates whose ResourceVersion is unchanged (e.g. informer resyncs) are skipped. The
+// type assertions are guarded so that unexpected object types (including
+// cache.DeletedFinalStateUnknown tombstones, which carry no UpdateFunc) are safely
+// ignored rather than causing a panic.
+func (e *Enforcer) rbacConfigMapEventHandler(onUpdated func(cm *corev1.ConfigMap) error) cache.ResourceEventHandlerFuncs {
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if cm, ok := obj.(*corev1.ConfigMap); ok {
+				err := e.syncUpdate(cm, onUpdated)
+				if err != nil {
+					log.Error(err)
+				} else {
+					log.Infof("RBAC ConfigMap '%s' added", e.configmap)
+				}
+			}
+		},
+		UpdateFunc: func(old, new any) {
+			oldCM, oldOK := old.(*corev1.ConfigMap)
+			newCM, newOK := new.(*corev1.ConfigMap)
+			if !oldOK || !newOK {
+				return
+			}
+			if oldCM.ResourceVersion == newCM.ResourceVersion {
+				return
+			}
+			err := e.syncUpdate(newCM, onUpdated)
+			if err != nil {
+				log.Error(err)
+			} else {
+				log.Infof("RBAC ConfigMap '%s' updated", e.configmap)
+			}
+		},
+	}
 }
 
 // PolicyCSV will generate the final policy csv to be used
@@ -523,14 +631,33 @@ func (e *Enforcer) syncUpdate(cm *corev1.ConfigMap, onUpdated func(cm *corev1.Co
 	e.SetMatchMode(cm.Data[ConfigMapMatchModeKey])
 	policyCSV := PolicyCSV(cm.Data)
 	if err := onUpdated(cm); err != nil {
-		return err
+		return fmt.Errorf("error running policy update callback: %w", err)
 	}
+	// The folding setting changes how the policy is loaded, so it is applied together with the policy
+	// it belongs to and never ahead of a callback that may still reject the update.
+	e.SetCaseInsensitiveSubjects(ParseCaseInsensitiveSubjects(cm.Data[ConfigMapCaseInsensitiveSubjectsKey]))
 	return e.SetUserPolicy(policyCSV)
+}
+
+// ParseCaseInsensitiveSubjects parses the value of the policy.caseInsensitiveSubjects config map key.
+// An empty or unparsable value disables the option (the default), so existing configurations keep the
+// exact, case-sensitive subject matching.
+func ParseCaseInsensitiveSubjects(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		log.Warnf("Invalid value %q for %s, expected a boolean, falling back to case-sensitive subject matching", value, ConfigMapCaseInsensitiveSubjectsKey)
+		return false
+	}
+	return enabled
 }
 
 // ValidatePolicy verifies a policy string is acceptable to casbin
 func ValidatePolicy(policy string) error {
-	casbinEnforcer, err := newEnforcerSafe(globMatchFunc, newBuiltInModel(), newAdapter("", "", policy))
+	casbinEnforcer, err := newEnforcerSafe(globMatchFunc, newBuiltInModel(), newAdapter("", "", policy, false))
 	if err != nil {
 		return fmt.Errorf("policy syntax error: %s", policy)
 	}
@@ -558,21 +685,24 @@ type argocdAdapter struct {
 	builtinPolicy     string
 	userDefinedPolicy string
 	runtimePolicy     string
+	// caseInsensitiveSubjects lowercases the subject tokens of 'p' and 'g' lines while loading
+	caseInsensitiveSubjects bool
 }
 
-func newAdapter(builtinPolicy, userDefinedPolicy, runtimePolicy string) *argocdAdapter {
+func newAdapter(builtinPolicy, userDefinedPolicy, runtimePolicy string, caseInsensitiveSubjects bool) *argocdAdapter {
 	return &argocdAdapter{
-		builtinPolicy:     builtinPolicy,
-		userDefinedPolicy: userDefinedPolicy,
-		runtimePolicy:     runtimePolicy,
+		builtinPolicy:           builtinPolicy,
+		userDefinedPolicy:       userDefinedPolicy,
+		runtimePolicy:           runtimePolicy,
+		caseInsensitiveSubjects: caseInsensitiveSubjects,
 	}
 }
 
 func (a *argocdAdapter) LoadPolicy(model model.Model) error {
 	for _, policyStr := range []string{a.builtinPolicy, a.userDefinedPolicy, a.runtimePolicy} {
 		for line := range strings.SplitSeq(policyStr, "\n") {
-			if err := loadPolicyLine(strings.TrimSpace(line), model); err != nil {
-				return err
+			if err := loadPolicyLine(strings.TrimSpace(line), model, a.caseInsensitiveSubjects); err != nil {
+				return fmt.Errorf("error loading policy line: %w", err)
 			}
 		}
 	}
@@ -580,8 +710,10 @@ func (a *argocdAdapter) LoadPolicy(model model.Model) error {
 }
 
 // The modified version of LoadPolicyLine function defined in "persist" package of github.com/casbin/casbin.
-// Uses CVS parser to correctly handle quotes in policy line.
-func loadPolicyLine(line string, model model.Model) error {
+// Uses CVS parser to correctly handle quotes in policy line. When caseInsensitiveSubjects is set, the
+// subject of a 'p' line and both sides of a 'g' line are folded with foldSubject, so that request subjects
+// which are folded the same way match regardless of their ASCII letter case.
+func loadPolicyLine(line string, model model.Model, caseInsensitiveSubjects bool) error {
 	if line == "" || strings.HasPrefix(line, "#") {
 		return nil
 	}
@@ -590,7 +722,7 @@ func loadPolicyLine(line string, model model.Model) error {
 	reader.TrimLeadingSpace = true
 	tokens, err := reader.Read()
 	if err != nil {
-		return err
+		return fmt.Errorf("error parsing policy line %q: %w", line, err)
 	}
 
 	tokenLen := len(tokens)
@@ -603,6 +735,15 @@ func loadPolicyLine(line string, model model.Model) error {
 	}
 
 	key := tokens[0]
+	if caseInsensitiveSubjects {
+		switch key {
+		case "p":
+			tokens[1] = foldSubject(tokens[1])
+		case "g":
+			tokens[1] = foldSubject(tokens[1])
+			tokens[2] = foldSubject(tokens[2])
+		}
+	}
 	sec := key[:1]
 	if _, ok := model[sec]; !ok {
 		return fmt.Errorf("invalid RBAC policy: %s", line)

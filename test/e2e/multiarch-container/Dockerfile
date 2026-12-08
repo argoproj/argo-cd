@@ -1,2 +1,2 @@
-FROM docker.io/library/busybox@sha256:1487d0af5f52b4ba31c7e465126ee2123fe3f2305d638e7827681e7cf6c83d5e
+FROM docker.io/library/busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
 CMD exec sh -c "trap : TERM INT; echo 'Hi' && tail -f /dev/null"

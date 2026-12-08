@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/text"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/text"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -60,7 +60,7 @@ func NewServer(
 		repoClientset:   repoClientset,
 		enf:             enf,
 		cache:           cache,
-		appLister:       appLister,
+		appLister:       argo.NewDeepCopyApplicationLister(appLister),
 		projLister:      projLister,
 		namespace:       namespace,
 		settings:        settings,
@@ -212,7 +212,7 @@ func (s *Server) ListWriteRepositories(ctx context.Context, q *repositorypkg.Rep
 	return &v1alpha1.RepositoryList{Items: items}, nil
 }
 
-// ListRepositoriesByAppProject returns a list of all configured repositories and the state of their connections. It
+// prepareRepoList returns a list of all configured repositories and the state of their connections. It
 // normalizes, sanitizes, and filters out repositories that the user does not have access to in the specified project.
 // It also sorts the repositories by project and repo name.
 func (s *Server) prepareRepoList(ctx context.Context, resourceType string, repos []*v1alpha1.Repository, forceRefresh bool) (v1alpha1.Repositories, error) {
@@ -480,7 +480,9 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 			repo, err = existing, nil
 		case q.Upsert:
 			r.Project = q.Repo.Project
-			return s.db.UpdateRepository(ctx, r)
+			// Go through the update handler so upsert needs the same
+			// `repositories, update` permission as a direct update.
+			return s.UpdateRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: r})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("repository", existing, r))
 		}
@@ -525,7 +527,9 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		case reflect.DeepEqual(existing, q.Repo):
 			repo, err = existing, nil
 		case q.Upsert:
-			return s.db.UpdateWriteRepository(ctx, q.Repo)
+			// Go through the update handler so upsert needs the same
+			// `write-repositories, update` permission as a direct update.
+			return s.UpdateWriteRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: q.Repo})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("write repository", existing, q.Repo))
 		}

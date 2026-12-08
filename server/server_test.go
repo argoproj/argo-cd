@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,9 +19,16 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -31,6 +39,10 @@ import (
 
 	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/pkg/apiclient"
+	applicationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/application"
+	clusterpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/cluster"
+	repocredspkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/repocreds"
+	repositorypkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/repository"
 	"github.com/argoproj/argo-cd/v3/pkg/apiclient/session"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	apps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
@@ -116,7 +128,7 @@ func TestEnforceProjectToken(t *testing.T) {
 	jwtTokenByRole[roleName] = v1alpha1.JWTTokens{Items: []v1alpha1.JWTToken{{IssuedAt: defaultIssuedAt}, {ID: defaultId}}}
 
 	existingProj := v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{Name: projectName, Namespace: test.FakeArgoCDNamespace},
+		Name: projectName, Namespace: test.FakeArgoCDNamespace,
 		Spec: v1alpha1.AppProjectSpec{
 			Roles: []v1alpha1.ProjectRole{role},
 		},
@@ -264,8 +276,8 @@ func TestInitializingExistingDefaultProject(t *testing.T) {
 	secret := test.NewFakeSecret()
 	kubeclientset := fake.NewClientset(cm, secret)
 	defaultProj := &v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DefaultAppProjectName, Namespace: test.FakeArgoCDNamespace},
-		Spec:       v1alpha1.AppProjectSpec{},
+		Name: v1alpha1.DefaultAppProjectName, Namespace: test.FakeArgoCDNamespace,
+		Spec: v1alpha1.AppProjectSpec{},
 	}
 	appClientSet := apps.NewSimpleClientset(defaultProj)
 
@@ -325,10 +337,8 @@ func TestEnforceProjectGroups(t *testing.T) {
 	defaultPolicy := fmt.Sprintf(policyTemplate, defaultSub, projectName, defaultObject, defaultEffect)
 
 	existingProj := v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      projectName,
-			Namespace: test.FakeArgoCDNamespace,
-		},
+		Name:      projectName,
+		Namespace: test.FakeArgoCDNamespace,
 		Spec: v1alpha1.AppProjectSpec{
 			Roles: []v1alpha1.ProjectRole{
 				{
@@ -383,10 +393,8 @@ func TestRevokedToken(t *testing.T) {
 	jwtTokenByRole[roleName] = v1alpha1.JWTTokens{Items: []v1alpha1.JWTToken{{IssuedAt: defaultIssuedAt}}}
 
 	existingProj := v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      projectName,
-			Namespace: test.FakeArgoCDNamespace,
-		},
+		Name:      projectName,
+		Namespace: test.FakeArgoCDNamespace,
 		Spec: v1alpha1.AppProjectSpec{
 			Roles: []v1alpha1.ProjectRole{
 				{
@@ -896,6 +904,62 @@ func TestGetClaims(t *testing.T) {
 	}
 }
 
+func TestGetClaims_RefreshOnExpiredOIDCToken(t *testing.T) {
+	t.Parallel()
+
+	oidcServer := testutil.GetOIDCTestServer(t, nil)
+	t.Cleanup(oidcServer.Close)
+
+	cm := test.NewFakeConfigMap()
+	cm.Data["url"] = "https://argocd.example.com"
+	cm.Data["oidc.tls.insecure.skip.verify"] = "true"
+	cm.Data["oidc.config"] = fmt.Sprintf(`
+name: Test
+issuer: %s
+clientID: test-client-id
+clientSecret: $oidc.clientSecret`, oidcServer.URL)
+	secret := test.NewFakeSecret()
+	secret.Data["oidc.clientSecret"] = []byte("test-client-secret")
+
+	argocd := NewServer(t.Context(), ArgoCDServerOpts{
+		Namespace:     test.FakeArgoCDNamespace,
+		KubeClientset: fake.NewSimpleClientset(cm, secret),
+		AppClientset:  apps.NewSimpleClientset(),
+		RepoClientset: &mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}},
+	}, ApplicationSetOpts{})
+	var err error
+	argocd.ssoClientApp, err = oidc.NewClientApp(argocd.settings, "", nil, "/", cache.NewInMemoryCache(24*time.Hour))
+	require.NoError(t, err)
+
+	sub, sid := "randomUser", "1111"
+	cacheJSON, err := json.Marshal(&oidc.OidcTokenCache{Token: &oauth2.Token{RefreshToken: "not empty"}})
+	require.NoError(t, err)
+	require.NoError(t, argocd.ssoClientApp.SetValueInEncryptedCache(t.Context(),
+		fmt.Sprintf("%s_%s_%s", oidc.OidcTokenCachePrefix, sub, sid), cacheJSON, time.Minute))
+
+	expired := jwt.NewWithClaims(jwt.SigningMethodRS512, jwt.MapClaims{
+		"iss": oidcServer.URL,
+		"aud": "test-client-id",
+		"sub": sub,
+		"sid": sid,
+		"exp": jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+	})
+	key, err := jwt.ParseRSAPrivateKeyFromPEM(testutil.PrivateKey)
+	require.NoError(t, err)
+	tokenString, err := expired.SignedString(key)
+	require.NoError(t, err)
+
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(apiclient.MetaDataTokenKey, tokenString))
+	gotClaims, newToken, err := argocd.getClaims(ctx)
+	require.NoError(t, err)
+	assert.NotEmpty(t, newToken)
+	assert.NotEqual(t, tokenString, newToken, "newToken should differ from the original expired token")
+
+	mapClaims, ok := gotClaims.(jwt.MapClaims)
+	require.True(t, ok)
+	assert.Equal(t, "1234567890", mapClaims["sub"], "claims should come from the refreshed token (mock returns sub=1234567890), proving reactive refresh ran")
+}
+
 func TestAuthenticate_3rd_party_JWTs(t *testing.T) {
 	t.Parallel()
 
@@ -1359,10 +1423,8 @@ func TestInitializeDefaultProject_ProjectDoesNotExist(t *testing.T) {
 
 func TestInitializeDefaultProject_ProjectAlreadyInitialized(t *testing.T) {
 	existingDefaultProject := v1alpha1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      v1alpha1.DefaultAppProjectName,
-			Namespace: test.FakeArgoCDNamespace,
-		},
+		Name:      v1alpha1.DefaultAppProjectName,
+		Namespace: test.FakeArgoCDNamespace,
 		Spec: v1alpha1.AppProjectSpec{
 			SourceRepos:  []string{"some repo"},
 			Destinations: []v1alpha1.ApplicationDestination{{Server: "some cluster", Namespace: "*"}},
@@ -1518,43 +1580,78 @@ func TestOIDCConfigChangeDetection_NoChange(t *testing.T) {
 	assert.False(t, result, "no error since no config change")
 }
 
-func TestIsMainJsBundle(t *testing.T) {
+func TestIsHashedJsBundle(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name           string
-		url            string
-		isMainJsBundle bool
+		name             string
+		url              string
+		isHashedJsBundle bool
 	}{
 		{
-			name:           "localhost with valid main bundle",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: true,
+			name:             "localhost with valid main bundle",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: true,
 		},
 		{
-			name:           "localhost and deep path with valid main bundle",
-			url:            "https://localhost:8080/some/argo-cd-instance/main.e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: true,
+			name:             "localhost and deep path with valid main bundle",
+			url:              "https://localhost:8080/some/argo-cd-instance/main.e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: true,
 		},
 		{
-			name:           "font file",
-			url:            "https://localhost:8080/assets/fonts/google-fonts/Heebo-Bols.woff2",
-			isMainJsBundle: false,
+			name:             "font file",
+			url:              "https://localhost:8080/assets/fonts/google-fonts/Heebo-Bols.woff2",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "no dot after main",
-			url:            "https://localhost:8080/main/e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: false,
+			name:             "no dot after main",
+			url:              "https://localhost:8080/main/e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "wrong extension character",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3/js",
-			isMainJsBundle: false,
+			name:             "wrong extension character",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3/js",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "wrong hash length",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3abcdefg.js",
-			isMainJsBundle: false,
+			name:             "vendors bundle",
+			url:              "https://localhost:8080/vendors.1a64bfbed4f625c48d2f.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "runtime bundle",
+			url:              "https://localhost:8080/runtime.533d73ada1af150aaa3a.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "numbered lazy chunk",
+			url:              "https://localhost:8080/1391.8d4d757f0ee82837c27f.chunk.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "named lazy chunk under a root path",
+			url:              "https://localhost:8080/some/argo-cd-instance/pod-logs.8d4d757f0ee82837c27f.chunk.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "unhashed worker",
+			url:              "https://localhost:8080/json.worker.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "unhashed extensions script",
+			url:              "https://localhost:8080/extensions.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "chunk with a short hash",
+			url:              "https://localhost:8080/1391.8d4d757f.chunk.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "wrong hash length",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3abcdefg.js",
+			isHashedJsBundle: false,
 		},
 	}
 	for _, testCase := range testCases {
@@ -1562,8 +1659,8 @@ func TestIsMainJsBundle(t *testing.T) {
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 			testURL, _ := url.Parse(testCaseCopy.url)
-			isMainJsBundle := isMainJsBundle(testURL)
-			assert.Equal(t, testCaseCopy.isMainJsBundle, isMainJsBundle)
+			isHashedJsBundle := isHashedJsBundle(testURL)
+			assert.Equal(t, testCaseCopy.isHashedJsBundle, isHashedJsBundle)
 		})
 	}
 }
@@ -1755,6 +1852,34 @@ func TestReplaceBaseHRef(t *testing.T) {
 	}
 }
 
+func TestRegisterSwaggerUI(t *testing.T) {
+	t.Run("registers /swagger-ui when not disabled", func(t *testing.T) {
+		mux := http.NewServeMux()
+		registerSwaggerUI(mux, "", false)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/swagger-ui", http.NoBody)
+		_, pattern := mux.Handler(req)
+		assert.Equal(t, "/swagger-ui", pattern, "expected /swagger-ui to be registered on the mux when swagger UI is not disabled")
+
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		assert.NotEqual(t, http.StatusNotFound, w.Result().StatusCode, "expected the swagger UI handler to actually serve the request")
+	})
+
+	t.Run("skips registering /swagger-ui when disabled", func(t *testing.T) {
+		mux := http.NewServeMux()
+		registerSwaggerUI(mux, "", true)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/swagger-ui", http.NoBody)
+		_, pattern := mux.Handler(req)
+		assert.Empty(t, pattern, "expected /swagger-ui to not be registered on the mux when swagger UI is disabled")
+
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusNotFound, w.Result().StatusCode, "expected requests to /swagger-ui to 404 when swagger UI is disabled")
+	})
+}
+
 func Test_enforceContentTypes(t *testing.T) {
 	t.Parallel()
 
@@ -1803,6 +1928,39 @@ func Test_enforceContentTypes(t *testing.T) {
 	})
 }
 
+func TestServeExtensions_IsolatesEachFile(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Write two extension files
+	err := os.WriteFile(filepath.Join(tmpDir, "extension-a.js"), []byte(`console.log("ext-a");`), 0o644)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(tmpDir, "extension-b.js"), []byte(`console.log("ext-b");`), 0o644)
+	require.NoError(t, err)
+
+	argocd, closer := fakeServer(t)
+	defer closer()
+
+	w := httptest.NewRecorder()
+	argocd.serveExtensions(tmpDir, w)
+	body := w.Body.String()
+
+	// Each file must be wrapped in its own try/catch so a failure in one
+	// does not prevent subsequent extensions from loading.
+	assert.Contains(t, body, "try {")
+	assert.Contains(t, body, "} catch(e) {")
+	assert.Contains(t, body, `console.log("ext-a");`)
+	assert.Contains(t, body, `console.log("ext-b");`)
+
+	// Verify the try/catch for ext-a appears before ext-b's content
+	idxTry := strings.Index(body, "try {")
+	idxExtB := strings.Index(body, `console.log("ext-b");`)
+	assert.Less(t, idxTry, idxExtB, "try block should wrap ext-a before ext-b content appears")
+
+	// There should be two separate try/catch blocks (one per file)
+	assert.Equal(t, 2, strings.Count(body, "try {"), "each extension file should have its own try block")
+	assert.Equal(t, 2, strings.Count(body, "} catch(e) {"), "each extension file should have its own catch block")
+}
+
 func Test_StaticAssetsDir_no_symlink_traversal(t *testing.T) {
 	tmpDir := t.TempDir()
 	assetsDir := filepath.Join(tmpDir, "assets")
@@ -1838,4 +1996,249 @@ func Test_StaticAssetsDir_no_symlink_traversal(t *testing.T) {
 	argocd.newStaticAssetsHandler()(w, req)
 	resp = w.Result()
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "should have been able to access the normal file")
+}
+
+// Covers what the util/grpc unit tests cannot: that grpc-gateway puts this server's own metadata after
+// the caller's Grpc-Metadata-* headers, and that the HTTP-layer resolution reaches the call logs.
+func TestSourceIPLoggingThroughGateway(t *testing.T) {
+	s, closer := fakeServer(t)
+	defer closer()
+	logger, hook := logtest.NewNullLogger()
+	s.log = log.NewEntry(logger)
+	s.EnableSourceIPLogging = true
+	s.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	s.ClientIPHeader = "X-Real-IP"
+	defer test.StartInformer(s.projInformer)()
+	defer test.StartInformer(s.appInformer)()
+	defer test.StartInformer(s.appsetInformer)()
+	defer test.StartInformer(s.clusterInformer)()
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	var wg gosync.WaitGroup
+	wg.Go(func() { s.Run(t.Context(), lns) })
+	defer func() {
+		s.stopCh <- syscall.SIGINT
+		wg.Wait()
+	}()
+	for !s.available.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// loggedCall sends a request through the gateway and returns the fields of the call it logged.
+	loggedCall := func(t *testing.T, header http.Header) log.Fields {
+		t.Helper()
+		hook.Reset()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/version", s.ListenPort), http.NoBody)
+		require.NoError(t, err)
+		req.Header = header
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		var fields log.Fields
+		require.Eventually(t, func() bool {
+			for _, e := range hook.AllEntries() {
+				if e.Message == "finished call" && e.Data["grpc.method"] == "Version" {
+					fields = e.Data
+					return true
+				}
+			}
+			return false
+		}, 5*time.Second, 10*time.Millisecond)
+		return fields
+	}
+
+	t.Run("caller-supplied gateway metadata is ignored", func(t *testing.T) {
+		fields := loggedCall(t, http.Header{
+			"Grpc-Metadata-X-Argocd-Gateway":   {"not-the-token"},
+			"Grpc-Metadata-X-Argocd-Client-Ip": {"9.9.9.9"},
+			"X-Real-Ip":                        {"203.0.113.9"},
+		})
+		assert.Equal(t, "203.0.113.9", fields["source.ip"])
+	})
+
+	t.Run("rightmost untrusted forwarded entry", func(t *testing.T) {
+		fields := loggedCall(t, http.Header{"X-Forwarded-For": {"9.9.9.9, 198.51.100.7"}})
+		assert.Equal(t, "198.51.100.7", fields["source.ip"])
+		assert.Equal(t, "9.9.9.9, 198.51.100.7", fields["forwarded.for"], "the address the gateway appends is dropped")
+	})
+}
+
+func TestGRPCHealthCheckWithoutAuth(t *testing.T) {
+	s, closer := fakeServer(t)
+	defer closer()
+	s.DisableAuth = false
+	defer test.StartInformer(s.projInformer)()
+	defer test.StartInformer(s.appInformer)()
+	defer test.StartInformer(s.appsetInformer)()
+	defer test.StartInformer(s.clusterInformer)()
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	var wg gosync.WaitGroup
+	wg.Go(func() { s.Run(t.Context(), lns) })
+	defer func() {
+		s.stopCh <- syscall.SIGINT
+		wg.Wait()
+	}()
+	for !s.available.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", s.ListenPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+
+	_, err = applicationpkg.NewApplicationServiceClient(conn).List(t.Context(), &applicationpkg.ApplicationQuery{})
+	require.Equal(t, codes.Unauthenticated, status.Code(err), "other services should still require auth")
+
+	healthClient := grpc_health_v1.NewHealthClient(conn)
+	resp, err := healthClient.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
+
+	stream, err := healthClient.Watch(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	resp, err = stream.Recv()
+	require.NoError(t, err)
+	assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
+}
+
+func TestAPIResponsesAreNotCacheable(t *testing.T) {
+	s, closer := fakeServer(t)
+	defer closer()
+	defer test.StartInformer(s.projInformer)()
+	defer test.StartInformer(s.appInformer)()
+	defer test.StartInformer(s.appsetInformer)()
+	defer test.StartInformer(s.clusterInformer)()
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	var wg gosync.WaitGroup
+	wg.Go(func() { s.Run(t.Context(), lns) })
+	defer func() {
+		s.stopCh <- syscall.SIGINT
+		wg.Wait()
+	}()
+	for !s.available.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	for _, path := range []string{"/api/version", "/api/v1/applications", "/api/v1/applications/does-not-exist"} {
+		t.Run(path, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", s.ListenPort, path), http.NoBody)
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			for k, v := range noCacheHeaders {
+				assert.Equal(t, v, resp.Header.Get(k), "unexpected %s header", k)
+			}
+		})
+	}
+}
+
+func TestBug21955WorkaroundInterceptor(t *testing.T) {
+	passthrough := func(_ context.Context, req any) (any, error) { return req, nil }
+
+	t.Run("nil sub-messages do not panic", func(t *testing.T) {
+		for _, req := range []any{
+			&repositorypkg.RepoAppDetailsQuery{},
+			&repositorypkg.RepoUpdateRequest{},
+			&clusterpkg.ClusterQuery{},
+			&clusterpkg.ClusterUpdateRequest{},
+		} {
+			assert.NotPanics(t, func() {
+				resp, err := bug21955WorkaroundInterceptor(t.Context(), req, nil, passthrough)
+				require.NoError(t, err)
+				assert.Same(t, req, resp)
+			}, "%T", req)
+		}
+	})
+
+	t.Run("unescapes URL fields", func(t *testing.T) {
+		const escaped = "https%3A%2F%2Fgithub.com%2Fargoproj%2Fargo-cd"
+		const unescaped = "https://github.com/argoproj/argo-cd"
+
+		repoQuery := &repositorypkg.RepoQuery{Repo: escaped}
+		appsQuery := &repositorypkg.RepoAppsQuery{Repo: escaped}
+		detailsQuery := &repositorypkg.RepoAppDetailsQuery{Source: &v1alpha1.ApplicationSource{RepoURL: escaped}}
+		updateReq := &repositorypkg.RepoUpdateRequest{Repo: &v1alpha1.Repository{Repo: escaped}}
+		credsQuery := &repocredspkg.RepoCredsQuery{Url: escaped}
+		credsDelete := &repocredspkg.RepoCredsDeleteRequest{Url: escaped}
+		clusterQuery := &clusterpkg.ClusterQuery{Id: &clusterpkg.ClusterID{Value: escaped}}
+		clusterUpdate := &clusterpkg.ClusterUpdateRequest{Id: &clusterpkg.ClusterID{Value: escaped}}
+
+		for _, req := range []any{repoQuery, appsQuery, detailsQuery, updateReq, credsQuery, credsDelete, clusterQuery, clusterUpdate} {
+			_, err := bug21955WorkaroundInterceptor(t.Context(), req, nil, passthrough)
+			require.NoError(t, err, "%T", req)
+		}
+		assert.Equal(t, unescaped, repoQuery.Repo)
+		assert.Equal(t, unescaped, appsQuery.Repo)
+		assert.Equal(t, unescaped, detailsQuery.Source.RepoURL)
+		assert.Equal(t, unescaped, updateReq.Repo.Repo)
+		assert.Equal(t, unescaped, credsQuery.Url)
+		assert.Equal(t, unescaped, credsDelete.Url)
+		assert.Equal(t, unescaped, clusterQuery.Id.Value)
+		assert.Equal(t, unescaped, clusterUpdate.Id.Value)
+	})
+}
+
+// TestUnauthenticatedEmptyMessagesDoNotCrashServer sends empty messages, without credentials, to methods whose
+// pre-authentication interceptor handling previously dereferenced nil sub-messages and crashed the process.
+func TestUnauthenticatedEmptyMessagesDoNotCrashServer(t *testing.T) {
+	s, closer := fakeServer(t)
+	defer closer()
+	s.DisableAuth = false
+	defer test.StartInformer(s.projInformer)()
+	defer test.StartInformer(s.appInformer)()
+	defer test.StartInformer(s.appsetInformer)()
+	defer test.StartInformer(s.clusterInformer)()
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	var wg gosync.WaitGroup
+	wg.Go(func() { s.Run(t.Context(), lns) })
+	defer func() {
+		s.stopCh <- syscall.SIGINT
+		wg.Wait()
+	}()
+	for !s.available.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", s.ListenPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+	repoClient := repositorypkg.NewRepositoryServiceClient(conn)
+
+	// Every RPC taking a RepoAppDetailsQuery or RepoUpdateRequest goes through the affected interceptor cases.
+	calls := map[string]func() error{
+		"GetAppDetails": func() error {
+			_, err := repoClient.GetAppDetails(t.Context(), &repositorypkg.RepoAppDetailsQuery{})
+			return err
+		},
+		"Update": func() error {
+			_, err := repoClient.Update(t.Context(), &repositorypkg.RepoUpdateRequest{}) //nolint:staticcheck // deprecated but still served
+			return err
+		},
+		"UpdateRepository": func() error {
+			_, err := repoClient.UpdateRepository(t.Context(), &repositorypkg.RepoUpdateRequest{})
+			return err
+		},
+		"UpdateWriteRepository": func() error {
+			_, err := repoClient.UpdateWriteRepository(t.Context(), &repositorypkg.RepoUpdateRequest{})
+			return err
+		},
+	}
+	for name, call := range calls {
+		assert.Equal(t, codes.Unauthenticated, status.Code(call()), name)
+	}
+
+	resp, err := grpc_health_v1.NewHealthClient(conn).Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
 }

@@ -16,13 +16,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/kube-openapi/pkg/util/proto"
 	"k8s.io/kubectl/pkg/util/openapi"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/diff"
-	utils "github.com/argoproj/argo-cd/gitops-engine/pkg/utils/io"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/tracing"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
+	utils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/io"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 )
 
 type CleanupFunc func()
@@ -30,8 +31,9 @@ type CleanupFunc func()
 type OnKubectlRunFunc func(command string) (CleanupFunc, error)
 
 type Kubectl interface {
-	ManageResources(config *rest.Config, openAPISchema openapi.Resources) (ResourceOperations, func(), error)
-	LoadOpenAPISchema(config *rest.Config) (openapi.Resources, *managedfields.GvkParser, error)
+	ManageResources(config *rest.Config) (ResourceOperations, func(), error)
+	ManageServerSideDiffDryRuns(config *rest.Config) (diff.KubeApplier, func(), error)
+	NewOpenAPISchemaResolver(config *rest.Config, cache *OpenAPISchemaCache) OpenAPISchemaResolver
 	ConvertToVersion(obj *unstructured.Unstructured, group, version string) (*unstructured.Unstructured, error)
 	DeleteResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, deleteOptions metav1.DeleteOptions) error
 	GetResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error)
@@ -53,6 +55,9 @@ type APIResourceInfo struct {
 	GroupKind            schema.GroupKind
 	Meta                 metav1.APIResource
 	GroupVersionResource schema.GroupVersionResource
+	// LabelSelector holds the label selector that must be applied to the list/watch calls of the
+	// resource. An empty string means that every object of the resource must be listed.
+	LabelSelector string
 }
 
 type filterFunc func(apiResource *metav1.APIResource) bool
@@ -97,6 +102,7 @@ func (k *KubectlCmd) filterAPIResources(config *rest.Config, preferred bool, res
 					GroupKind:            schema.GroupKind{Group: gv.Group, Kind: apiResource.Kind},
 					Meta:                 apiResource,
 					GroupVersionResource: resource,
+					LabelSelector:        resourceFilter.GetLabelSelector(gv.Group, apiResource.Kind, config.Host),
 				}
 				apiResIfs = append(apiResIfs, apiResIf)
 			}
@@ -119,42 +125,36 @@ func isSupportedVerb(apiResource *metav1.APIResource, verb string) bool {
 	return false
 }
 
-// LoadOpenAPISchema will load all existing resource schemas from the cluster
-// and return:
-// - openapi.Resources: used for getting the proto.Schema from a GVK
-// - managedfields.GvkParser: used for building a ParseableType to be used in
-// structured-merge-diffs
-func (k *KubectlCmd) LoadOpenAPISchema(config *rest.Config) (openapi.Resources, *managedfields.GvkParser, error) {
-	disco, err := discovery.NewDiscoveryClientForConfig(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create discovery client: %w", err)
-	}
+// NewOpenAPISchemaResolver returns a resolver that lazily fetches OpenAPI schemas from the cluster.
+func (k *KubectlCmd) NewOpenAPISchemaResolver(config *rest.Config, cache *OpenAPISchemaCache) OpenAPISchemaResolver {
+	return NewCachedOpenAPISchemaResolver(config, k.Log, cache)
+}
 
-	oapiGetter := openapi.NewOpenAPIGetter(disco)
-	oapiResources, err := openapi.NewOpenAPIParser(oapiGetter).Parse()
+// loadOpenAPISchemaV2 parses the whole OpenAPI v2 document once and builds both the
+// openapi.Resources and the GVK parser from the same models. Neither keeps a reference to the
+// decoded document.
+func loadOpenAPISchemaV2(oapiGetter discovery.OpenAPISchemaInterface, log logr.Logger) (openapi.Resources, *managedfields.GvkParser, error) {
+	doc, err := oapiGetter.OpenAPISchema()
+	if err != nil {
+		return nil, nil, fmt.Errorf("error getting openapi schema: %w", err)
+	}
+	models, err := proto.NewOpenAPIData(doc)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error getting openapi resources: %w", err)
 	}
-	gvkParser, err := k.newGVKParser(oapiGetter)
+	oapiResources := newOpenAPIResources(models)
+	gvkParser, err := newGVKParser(models, log)
 	if err != nil {
 		return oapiResources, nil, fmt.Errorf("error getting gvk parser: %w", err)
 	}
 	return oapiResources, gvkParser, nil
 }
 
-func (k *KubectlCmd) newGVKParser(oapiGetter discovery.OpenAPISchemaInterface) (*managedfields.GvkParser, error) {
-	doc, err := oapiGetter.OpenAPISchema()
-	if err != nil {
-		return nil, fmt.Errorf("error getting openapi schema: %w", err)
-	}
-	models, err := proto.NewOpenAPIData(doc)
-	if err != nil {
-		return nil, fmt.Errorf("error getting openapi data: %w", err)
-	}
+func newGVKParser(models proto.Models, log logr.Logger) (*managedfields.GvkParser, error) {
 	var taintedGVKs []schema.GroupVersionKind
 	models, taintedGVKs = newUniqueModels(models)
 	if len(taintedGVKs) > 0 {
-		k.Log.Info("Duplicate GVKs detected in OpenAPI schema. This could cause inaccurate diffs.", "gvks", taintedGVKs)
+		log.Info("Duplicate GVKs detected in OpenAPI schema. This could cause inaccurate diffs.", "gvks", taintedGVKs)
 	}
 	gvkParser, err := managedfields.NewGVKParser(models, false)
 	if err != nil {
@@ -276,7 +276,7 @@ func (k *KubectlCmd) DeleteResource(ctx context.Context, config *rest.Config, gv
 	return resourceIf.Delete(ctx, name, deleteOptions)
 }
 
-func (k *KubectlCmd) ManageResources(config *rest.Config, openAPISchema openapi.Resources) (ResourceOperations, func(), error) {
+func (k *KubectlCmd) ManageResources(config *rest.Config) (ResourceOperations, func(), error) {
 	f, err := os.CreateTemp(utils.TempDir, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate temp file for kubeconfig: %w", err)
@@ -292,16 +292,22 @@ func (k *KubectlCmd) ManageResources(config *rest.Config, openAPISchema openapi.
 		utils.DeleteFile(f.Name())
 	}
 	return &kubectlResourceOperations{
-		config:        config,
-		fact:          fact,
-		openAPISchema: openAPISchema,
-		tracer:        k.Tracer,
-		log:           k.Log,
-		onKubectlRun:  k.OnKubectlRun,
+		config: config,
+		getClientFunc: func() (kubernetes.Interface, error) {
+			return kubernetes.NewForConfig(config)
+		},
+		fact:   fact,
+		tracer: k.Tracer,
+		log:    k.Log,
+		optionsRunner: &realKubectlOptionsRunner{
+			onKubectlRun: k.OnKubectlRun,
+		},
+		outputMode: outputModeLog,
 	}, cleanup, nil
 }
 
-func ManageServerSideDiffDryRuns(config *rest.Config, openAPISchema openapi.Resources, tracer tracing.Tracer, log logr.Logger, onKubectlRun OnKubectlRunFunc) (diff.KubeApplier, func(), error) {
+// ManageServerSideDiffDryRuns creates a KubeApplier for server-side diff dry runs
+func (k *KubectlCmd) ManageServerSideDiffDryRuns(config *rest.Config) (diff.KubeApplier, func(), error) {
 	f, err := os.CreateTemp(utils.TempDir, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate temp file for kubeconfig: %w", err)
@@ -316,13 +322,18 @@ func ManageServerSideDiffDryRuns(config *rest.Config, openAPISchema openapi.Reso
 	cleanup := func() {
 		utils.DeleteFile(f.Name())
 	}
-	return &kubectlServerSideDiffDryRunApplier{
-		config:        config,
-		fact:          fact,
-		openAPISchema: openAPISchema,
-		tracer:        tracer,
-		log:           log,
-		onKubectlRun:  onKubectlRun,
+	return &kubectlResourceOperations{
+		config: config,
+		getClientFunc: func() (kubernetes.Interface, error) {
+			return kubernetes.NewForConfig(config)
+		},
+		fact:   fact,
+		tracer: k.Tracer,
+		log:    k.Log,
+		optionsRunner: &realKubectlOptionsRunner{
+			onKubectlRun: k.OnKubectlRun,
+		},
+		outputMode: outputModeJSON,
 	}, cleanup, nil
 }
 
@@ -373,7 +384,7 @@ func (k *KubectlCmd) SetOnKubectlRun(onKubectlRun OnKubectlRunFunc) {
 func RunAllAsync(count int, action func(i int) error) error {
 	g, ctx := errgroup.WithContext(context.Background())
 loop:
-	for i := 0; i < count; i++ {
+	for i := range count {
 		index := i
 		g.Go(func() error {
 			return action(index)

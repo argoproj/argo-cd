@@ -6,7 +6,7 @@ You can click on the "Details" link next to the failed step to get more informat
 
 ![Failed GitHub Action](ci-pipeline-failed.png)
 
-To read more about The GitHub actions are configured in [`ci-build.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/ci-build.yaml).
+The GitHub actions are configured in [`ci-build.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/ci-build.yaml).
 
 ### Can I retrigger the checks without pushing a new commit?
 
@@ -45,9 +45,25 @@ Your code failed to lint correctly, or modifications were performed by the `gola
 
 * If you receive an error like, ```File is not `goimports`-ed (goimports)```, the file is not formatted correctly. Run `gofmt -w $file.go` to resolve this linter error.
 
+* `make lint` and `make lint-local` also run `actionlint` on `.github/workflows`, which checks workflow syntax, expressions and `run:` scripts. To run only that check, use `make actionlint` or `make actionlint-local`.
+
+* `make kubeconform` or `make kubeconform-local` validates the generated install manifests in `manifests/` and `manifests/ha/` against the Kubernetes schemas for the `k8s.io/api` version in `go.mod` and the three minor versions before it. It needs network access to download the schemas. If it reports an error, fix the source manifests and regenerate with `make manifests-local`.
+
 ### Why does the test or e2e steps fail?
 
 You should check for the cause of the failure in the check's detail page as described above. This will give you the name of the test that has failed, and details about why. If your test is passing locally (using the virtualized toolchain), chances are that the test might be flaky and will pass the next time it is run. Please retrigger the CI pipeline as described above and see if the test step now passes.
+
+## E2E shuffle check
+
+The e2e tests normally run in the same order every time. That can hide a problem: a test may pass only because an earlier test left something behind for it, and then fail as soon as the order changes.
+
+The [`e2e-shuffle.yaml`](https://github.com/argoproj/argo-cd/blob/master/.github/workflows/e2e-shuffle.yaml) workflow runs the e2e suite in a random order, five times at once. It skips `TestProgressiveSyncRefreshAnnotationOnRevisionChange`, which fails on timing whatever the order is; the normal e2e run still covers it. Failed tests are not retried, because a retry runs the test on its own and would hide exactly this kind of problem. The summary of each run shows how to repeat a single order on your machine.
+
+To run it on a pull request, add the `ci/e2e-shuffle` label. Adding labels needs triage access to the repository, so if you don't have it, ask a maintainer to add the label for you. Remove the label and add it again to replace the run that is already going.
+
+To run it on a branch instead, such as master, open the workflow on the Actions tab and use Run workflow. This needs write access to the repository.
+
+The check is not part of the normal PR run, because one run costs about 320 machine-minutes. It does not run on a schedule yet. Running it about once a week on master is recommended, so that a new test that depends on the tests around it is found within a week. It is also worth running on pull requests that add or change many e2e tests.
 
 ## Updating The Builder Image
 

@@ -1,13 +1,13 @@
 import * as React from 'react';
-import {FormApi, Text} from 'react-form';
-import {AutocompleteField, FormField} from 'argo-ui';
+import {FormApi, Text} from 'argo-ui';
+import {AutocompleteField, AutocompleteOption, FormField} from 'argo-ui';
 
 import * as models from '../../../shared/models';
 import {RevisionFormField} from '../revision-form-field/revision-form-field';
 
 interface HydratorSourcePanelProps {
     formApi: FormApi;
-    repos: string[];
+    repos: models.Repository[];
 }
 
 interface LabeledRevisionFieldProps {
@@ -47,6 +47,8 @@ const subsectionBodyStyle: React.CSSProperties = {
 export const HydratorSourcePanel = (props: HydratorSourcePanelProps) => {
     const app = props.formApi.getFormState().values as models.Application;
     const drySourceRepoURL = app.spec.sourceHydrator?.drySource?.repoURL || '';
+    const syncSourceRepoURL = app.spec.sourceHydrator?.syncSource?.repoURL || drySourceRepoURL;
+    const repoOptions = props.repos.map((r): AutocompleteOption => ({value: r.repo, label: r.repo, description: r.name}));
 
     return (
         <div style={{display: 'flex', flexDirection: 'column', gap: '1rem'}}>
@@ -61,7 +63,7 @@ export const HydratorSourcePanel = (props: HydratorSourcePanelProps) => {
                                 field='spec.sourceHydrator.drySource.repoURL'
                                 component={AutocompleteField}
                                 componentProps={{
-                                    items: props.repos,
+                                    items: repoOptions,
                                     filterSuggestions: true
                                 }}
                             />
@@ -84,9 +86,23 @@ export const HydratorSourcePanel = (props: HydratorSourcePanelProps) => {
             <div style={{display: 'flex', flexDirection: 'column'}}>
                 <p style={{marginBottom: 0, fontWeight: 600}}>SYNC SOURCE</p>
                 <div style={subsectionBodyStyle}>
+                    <div style={{display: 'flex', width: '100%'}}>
+                        <div style={{flex: 1, minWidth: 0}}>
+                            <FormField
+                                formApi={props.formApi}
+                                label='Repository URL (optional)'
+                                field='spec.sourceHydrator.syncSource.repoURL'
+                                component={AutocompleteField}
+                                componentProps={{
+                                    items: repoOptions,
+                                    filterSuggestions: true
+                                }}
+                            />
+                        </div>
+                    </div>
                     <LabeledRevisionField
                         formApi={props.formApi}
-                        repoURL={drySourceRepoURL}
+                        repoURL={syncSourceRepoURL}
                         repoType='git'
                         fieldValue='spec.sourceHydrator.syncSource.targetBranch'
                         revisionType='Branches'
@@ -103,7 +119,7 @@ export const HydratorSourcePanel = (props: HydratorSourcePanelProps) => {
                 <div style={subsectionBodyStyle}>
                     <LabeledRevisionField
                         formApi={props.formApi}
-                        repoURL={drySourceRepoURL}
+                        repoURL={syncSourceRepoURL}
                         repoType='git'
                         fieldValue='spec.sourceHydrator.hydrateTo.targetBranch'
                         revisionType='Branches'

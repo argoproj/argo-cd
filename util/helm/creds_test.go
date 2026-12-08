@@ -13,11 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	argoutils "github.com/argoproj/argo-cd/v3/util"
+	"github.com/argoproj/argo-cd/v3/util/proxy"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity/mocks"
 )
 
 func TestWorkLoadIdentityUserNameShouldBeEmptyGuid(t *testing.T) {
+	t.Parallel()
 	workloadIdentityMock := &mocks.TokenProvider{}
 	creds := NewAzureWorkloadIdentityCreds("contoso.azurecr.io/charts", "", nil, nil, false, workloadIdentityMock)
 	username := creds.GetUsername()
@@ -26,6 +28,7 @@ func TestWorkLoadIdentityUserNameShouldBeEmptyGuid(t *testing.T) {
 }
 
 func TestGetAccessTokenShouldReturnTokenFromCacheIfPresent(t *testing.T) {
+	t.Parallel()
 	workloadIdentityMock := &mocks.TokenProvider{}
 	creds := NewAzureWorkloadIdentityCreds("contoso.azurecr.io/charts", "", nil, nil, false, workloadIdentityMock)
 
@@ -42,6 +45,7 @@ func TestGetAccessTokenShouldReturnTokenFromCacheIfPresent(t *testing.T) {
 }
 
 func TestGetPasswordShouldReturnTokenFromCacheIfPresent(t *testing.T) {
+	t.Parallel()
 	workloadIdentityMock := &mocks.TokenProvider{}
 	creds := NewAzureWorkloadIdentityCreds("contoso.azurecr.io/charts", "", nil, nil, false, workloadIdentityMock)
 
@@ -58,6 +62,7 @@ func TestGetPasswordShouldReturnTokenFromCacheIfPresent(t *testing.T) {
 }
 
 func TestGetPasswordShouldGenerateTokenIfNotPresentInCache(t *testing.T) {
+	t.Parallel()
 	mockServerURL := ""
 	mockedServerURL := func() string {
 		return mockServerURL
@@ -90,7 +95,38 @@ func TestGetPasswordShouldGenerateTokenIfNotPresentInCache(t *testing.T) {
 	assert.Equal(t, "newRefreshToken", token, "The retrieved token should match the stored token")
 }
 
+func TestAzureWorkloadIdentityCredsHTTPTransportUsesProxy(t *testing.T) {
+	proxy.UseTestingProxyCallback()
+	const proxyURL = "http://proxy-from-env:7878"
+	// Pin HTTP_PROXY/HTTPS_PROXY and the lowercase aliases to this test proxy.
+	// httpproxy.FromEnvironment prefers HTTP_PROXY over http_proxy, so a proxied
+	// CI job would otherwise override the expected URL. Empty NO_PROXY so an
+	// inherited bypass list cannot skip the synthetic registry host.
+	t.Setenv("HTTP_PROXY", proxyURL)
+	t.Setenv("HTTPS_PROXY", proxyURL)
+	t.Setenv("http_proxy", proxyURL)
+	t.Setenv("https_proxy", proxyURL)
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("all_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	workloadIdentityMock := &mocks.TokenProvider{}
+	creds := NewAzureWorkloadIdentityCreds("contoso.azurecr.io/charts", "", nil, nil, false, workloadIdentityMock)
+
+	transport := creds.azureRegistryHTTPTransport()
+	require.NotNil(t, transport.Proxy)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://contoso.azurecr.io/v2/", http.NoBody)
+	require.NoError(t, err)
+	got, err := transport.Proxy(req)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, proxyURL, got.String())
+}
+
 func TestChallengeAzureContainerRegistry(t *testing.T) {
+	t.Parallel()
 	// Set up the mock server
 	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/", r.URL.Path)
@@ -113,6 +149,7 @@ func TestChallengeAzureContainerRegistry(t *testing.T) {
 }
 
 func TestChallengeAzureContainerRegistryNoChallenge(t *testing.T) {
+	t.Parallel()
 	// Set up the mock server without Www-Authenticate header
 	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/", r.URL.Path)
@@ -130,6 +167,7 @@ func TestChallengeAzureContainerRegistryNoChallenge(t *testing.T) {
 }
 
 func TestChallengeAzureContainerRegistryNonBearer(t *testing.T) {
+	t.Parallel()
 	// Set up the mock server with a non-Bearer Www-Authenticate header
 	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/", r.URL.Path)
@@ -147,6 +185,7 @@ func TestChallengeAzureContainerRegistryNonBearer(t *testing.T) {
 }
 
 func TestChallengeAzureContainerRegistryNoService(t *testing.T) {
+	t.Parallel()
 	// Set up the mock server with a non-Bearer Www-Authenticate header
 	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/", r.URL.Path)
@@ -164,6 +203,7 @@ func TestChallengeAzureContainerRegistryNoService(t *testing.T) {
 }
 
 func TestChallengeAzureContainerRegistryNoRealm(t *testing.T) {
+	t.Parallel()
 	// Set up the mock server with a non-Bearer Www-Authenticate header
 	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/", r.URL.Path)
@@ -181,6 +221,7 @@ func TestChallengeAzureContainerRegistryNoRealm(t *testing.T) {
 }
 
 func TestGetAccessTokenAfterChallenge_Success(t *testing.T) {
+	t.Parallel()
 	// Mock the server to return a successful response
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/oauth2/exchange", r.URL.Path)
@@ -207,6 +248,7 @@ func TestGetAccessTokenAfterChallenge_Success(t *testing.T) {
 }
 
 func TestGetAccessTokenAfterChallenge_Failure(t *testing.T) {
+	t.Parallel()
 	// Mock the server to return an error response
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/oauth2/exchange", r.URL.Path)
@@ -232,6 +274,7 @@ func TestGetAccessTokenAfterChallenge_Failure(t *testing.T) {
 }
 
 func TestGetAccessTokenAfterChallenge_MalformedResponse(t *testing.T) {
+	t.Parallel()
 	// Mock the server to return a malformed JSON response
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/oauth2/exchange", r.URL.Path)

@@ -5,13 +5,11 @@
 package mocks
 
 import (
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/cache"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	mock "github.com/stretchr/testify/mock"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/managedfields"
-	"k8s.io/kubectl/pkg/util/openapi"
 )
 
 // NewClusterCache creates a new instance of ClusterCache. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
@@ -20,10 +18,19 @@ func NewClusterCache(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *ClusterCache {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &ClusterCache{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -88,11 +95,11 @@ func (_c *ClusterCache_EnsureSynced_Call) RunAndReturn(run func() error) *Cluste
 // FindResources provides a mock function for the type ClusterCache
 func (_mock *ClusterCache) FindResources(namespace string, predicates ...func(r *cache.Resource) bool) map[kube.ResourceKey]*cache.Resource {
 	// func(r *cache.Resource) bool
-	_va := make([]interface{}, len(predicates))
+	_va := make([]any, len(predicates))
 	for _i := range predicates {
 		_va[_i] = predicates[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, namespace)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -120,9 +127,9 @@ type ClusterCache_FindResources_Call struct {
 // FindResources is a helper method to define mock.On call
 //   - namespace string
 //   - predicates ...func(r *cache.Resource) bool
-func (_e *ClusterCache_Expecter) FindResources(namespace interface{}, predicates ...interface{}) *ClusterCache_FindResources_Call {
+func (_e *ClusterCache_Expecter) FindResources(namespace any, predicates ...any) *ClusterCache_FindResources_Call {
 	return &ClusterCache_FindResources_Call{Call: _e.mock.On("FindResources",
-		append([]interface{}{namespace}, predicates...)...)}
+		append([]any{namespace}, predicates...)...)}
 }
 
 func (_c *ClusterCache_FindResources_Call) Run(run func(namespace string, predicates ...func(r *cache.Resource) bool)) *ClusterCache_FindResources_Call {
@@ -247,52 +254,6 @@ func (_c *ClusterCache_GetClusterInfo_Call) RunAndReturn(run func() cache.Cluste
 	return _c
 }
 
-// GetGVKParser provides a mock function for the type ClusterCache
-func (_mock *ClusterCache) GetGVKParser() *managedfields.GvkParser {
-	ret := _mock.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetGVKParser")
-	}
-
-	var r0 *managedfields.GvkParser
-	if returnFunc, ok := ret.Get(0).(func() *managedfields.GvkParser); ok {
-		r0 = returnFunc()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*managedfields.GvkParser)
-		}
-	}
-	return r0
-}
-
-// ClusterCache_GetGVKParser_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetGVKParser'
-type ClusterCache_GetGVKParser_Call struct {
-	*mock.Call
-}
-
-// GetGVKParser is a helper method to define mock.On call
-func (_e *ClusterCache_Expecter) GetGVKParser() *ClusterCache_GetGVKParser_Call {
-	return &ClusterCache_GetGVKParser_Call{Call: _e.mock.On("GetGVKParser")}
-}
-
-func (_c *ClusterCache_GetGVKParser_Call) Run(run func()) *ClusterCache_GetGVKParser_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run()
-	})
-	return _c
-}
-
-func (_c *ClusterCache_GetGVKParser_Call) Return(gvkParser *managedfields.GvkParser) *ClusterCache_GetGVKParser_Call {
-	_c.Call.Return(gvkParser)
-	return _c
-}
-
-func (_c *ClusterCache_GetGVKParser_Call) RunAndReturn(run func() *managedfields.GvkParser) *ClusterCache_GetGVKParser_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetManagedLiveObjs provides a mock function for the type ClusterCache
 func (_mock *ClusterCache) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isManaged func(r *cache.Resource) bool) (map[kube.ResourceKey]*unstructured.Unstructured, error) {
 	ret := _mock.Called(targetObjs, isManaged)
@@ -329,7 +290,7 @@ type ClusterCache_GetManagedLiveObjs_Call struct {
 // GetManagedLiveObjs is a helper method to define mock.On call
 //   - targetObjs []*unstructured.Unstructured
 //   - isManaged func(r *cache.Resource) bool
-func (_e *ClusterCache_Expecter) GetManagedLiveObjs(targetObjs interface{}, isManaged interface{}) *ClusterCache_GetManagedLiveObjs_Call {
+func (_e *ClusterCache_Expecter) GetManagedLiveObjs(targetObjs any, isManaged any) *ClusterCache_GetManagedLiveObjs_Call {
 	return &ClusterCache_GetManagedLiveObjs_Call{Call: _e.mock.On("GetManagedLiveObjs", targetObjs, isManaged)}
 }
 
@@ -357,52 +318,6 @@ func (_c *ClusterCache_GetManagedLiveObjs_Call) Return(resourceKeyToUnstructured
 }
 
 func (_c *ClusterCache_GetManagedLiveObjs_Call) RunAndReturn(run func(targetObjs []*unstructured.Unstructured, isManaged func(r *cache.Resource) bool) (map[kube.ResourceKey]*unstructured.Unstructured, error)) *ClusterCache_GetManagedLiveObjs_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// GetOpenAPISchema provides a mock function for the type ClusterCache
-func (_mock *ClusterCache) GetOpenAPISchema() openapi.Resources {
-	ret := _mock.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetOpenAPISchema")
-	}
-
-	var r0 openapi.Resources
-	if returnFunc, ok := ret.Get(0).(func() openapi.Resources); ok {
-		r0 = returnFunc()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(openapi.Resources)
-		}
-	}
-	return r0
-}
-
-// ClusterCache_GetOpenAPISchema_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetOpenAPISchema'
-type ClusterCache_GetOpenAPISchema_Call struct {
-	*mock.Call
-}
-
-// GetOpenAPISchema is a helper method to define mock.On call
-func (_e *ClusterCache_Expecter) GetOpenAPISchema() *ClusterCache_GetOpenAPISchema_Call {
-	return &ClusterCache_GetOpenAPISchema_Call{Call: _e.mock.On("GetOpenAPISchema")}
-}
-
-func (_c *ClusterCache_GetOpenAPISchema_Call) Run(run func()) *ClusterCache_GetOpenAPISchema_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run()
-	})
-	return _c
-}
-
-func (_c *ClusterCache_GetOpenAPISchema_Call) Return(resources openapi.Resources) *ClusterCache_GetOpenAPISchema_Call {
-	_c.Call.Return(resources)
-	return _c
-}
-
-func (_c *ClusterCache_GetOpenAPISchema_Call) RunAndReturn(run func() openapi.Resources) *ClusterCache_GetOpenAPISchema_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -454,11 +369,11 @@ func (_c *ClusterCache_GetServerVersion_Call) RunAndReturn(run func() string) *C
 // Invalidate provides a mock function for the type ClusterCache
 func (_mock *ClusterCache) Invalidate(opts ...cache.UpdateSettingsFunc) {
 	// cache.UpdateSettingsFunc
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, _va...)
 	_mock.Called(_ca...)
 	return
@@ -471,9 +386,9 @@ type ClusterCache_Invalidate_Call struct {
 
 // Invalidate is a helper method to define mock.On call
 //   - opts ...cache.UpdateSettingsFunc
-func (_e *ClusterCache_Expecter) Invalidate(opts ...interface{}) *ClusterCache_Invalidate_Call {
+func (_e *ClusterCache_Expecter) Invalidate(opts ...any) *ClusterCache_Invalidate_Call {
 	return &ClusterCache_Invalidate_Call{Call: _e.mock.On("Invalidate",
-		append([]interface{}{}, opts...)...)}
+		append([]any{}, opts...)...)}
 }
 
 func (_c *ClusterCache_Invalidate_Call) Run(run func(opts ...cache.UpdateSettingsFunc)) *ClusterCache_Invalidate_Call {
@@ -536,7 +451,7 @@ type ClusterCache_IsNamespaced_Call struct {
 
 // IsNamespaced is a helper method to define mock.On call
 //   - gk schema.GroupKind
-func (_e *ClusterCache_Expecter) IsNamespaced(gk interface{}) *ClusterCache_IsNamespaced_Call {
+func (_e *ClusterCache_Expecter) IsNamespaced(gk any) *ClusterCache_IsNamespaced_Call {
 	return &ClusterCache_IsNamespaced_Call{Call: _e.mock.On("IsNamespaced", gk)}
 }
 
@@ -577,7 +492,7 @@ type ClusterCache_IterateHierarchyV2_Call struct {
 // IterateHierarchyV2 is a helper method to define mock.On call
 //   - keys []kube.ResourceKey
 //   - action func(resource *cache.Resource, namespaceResources map[kube.ResourceKey]*cache.Resource) bool
-func (_e *ClusterCache_Expecter) IterateHierarchyV2(keys interface{}, action interface{}) *ClusterCache_IterateHierarchyV2_Call {
+func (_e *ClusterCache_Expecter) IterateHierarchyV2(keys any, action any) *ClusterCache_IterateHierarchyV2_Call {
 	return &ClusterCache_IterateHierarchyV2_Call{Call: _e.mock.On("IterateHierarchyV2", keys, action)}
 }
 
@@ -609,6 +524,52 @@ func (_c *ClusterCache_IterateHierarchyV2_Call) RunAndReturn(run func(keys []kub
 	return _c
 }
 
+// NewOpenAPISchemaResolver provides a mock function for the type ClusterCache
+func (_mock *ClusterCache) NewOpenAPISchemaResolver() kube.OpenAPISchemaResolver {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for NewOpenAPISchemaResolver")
+	}
+
+	var r0 kube.OpenAPISchemaResolver
+	if returnFunc, ok := ret.Get(0).(func() kube.OpenAPISchemaResolver); ok {
+		r0 = returnFunc()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(kube.OpenAPISchemaResolver)
+		}
+	}
+	return r0
+}
+
+// ClusterCache_NewOpenAPISchemaResolver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'NewOpenAPISchemaResolver'
+type ClusterCache_NewOpenAPISchemaResolver_Call struct {
+	*mock.Call
+}
+
+// NewOpenAPISchemaResolver is a helper method to define mock.On call
+func (_e *ClusterCache_Expecter) NewOpenAPISchemaResolver() *ClusterCache_NewOpenAPISchemaResolver_Call {
+	return &ClusterCache_NewOpenAPISchemaResolver_Call{Call: _e.mock.On("NewOpenAPISchemaResolver")}
+}
+
+func (_c *ClusterCache_NewOpenAPISchemaResolver_Call) Run(run func()) *ClusterCache_NewOpenAPISchemaResolver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *ClusterCache_NewOpenAPISchemaResolver_Call) Return(openAPISchemaResolver kube.OpenAPISchemaResolver) *ClusterCache_NewOpenAPISchemaResolver_Call {
+	_c.Call.Return(openAPISchemaResolver)
+	return _c
+}
+
+func (_c *ClusterCache_NewOpenAPISchemaResolver_Call) RunAndReturn(run func() kube.OpenAPISchemaResolver) *ClusterCache_NewOpenAPISchemaResolver_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OnEvent provides a mock function for the type ClusterCache
 func (_mock *ClusterCache) OnEvent(handler cache.OnEventHandler) cache.Unsubscribe {
 	ret := _mock.Called(handler)
@@ -635,7 +596,7 @@ type ClusterCache_OnEvent_Call struct {
 
 // OnEvent is a helper method to define mock.On call
 //   - handler cache.OnEventHandler
-func (_e *ClusterCache_Expecter) OnEvent(handler interface{}) *ClusterCache_OnEvent_Call {
+func (_e *ClusterCache_Expecter) OnEvent(handler any) *ClusterCache_OnEvent_Call {
 	return &ClusterCache_OnEvent_Call{Call: _e.mock.On("OnEvent", handler)}
 }
 
@@ -688,7 +649,7 @@ type ClusterCache_OnProcessEventsHandler_Call struct {
 
 // OnProcessEventsHandler is a helper method to define mock.On call
 //   - handler cache.OnProcessEventsHandler
-func (_e *ClusterCache_Expecter) OnProcessEventsHandler(handler interface{}) *ClusterCache_OnProcessEventsHandler_Call {
+func (_e *ClusterCache_Expecter) OnProcessEventsHandler(handler any) *ClusterCache_OnProcessEventsHandler_Call {
 	return &ClusterCache_OnProcessEventsHandler_Call{Call: _e.mock.On("OnProcessEventsHandler", handler)}
 }
 
@@ -741,7 +702,7 @@ type ClusterCache_OnResourceUpdated_Call struct {
 
 // OnResourceUpdated is a helper method to define mock.On call
 //   - handler cache.OnResourceUpdatedHandler
-func (_e *ClusterCache_Expecter) OnResourceUpdated(handler interface{}) *ClusterCache_OnResourceUpdated_Call {
+func (_e *ClusterCache_Expecter) OnResourceUpdated(handler any) *ClusterCache_OnResourceUpdated_Call {
 	return &ClusterCache_OnResourceUpdated_Call{Call: _e.mock.On("OnResourceUpdated", handler)}
 }
 

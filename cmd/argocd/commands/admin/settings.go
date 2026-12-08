@@ -8,12 +8,11 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
-	healthutil "github.com/argoproj/argo-cd/gitops-engine/pkg/health"
+	healthutil "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -24,8 +23,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
 
+	cmdutil "github.com/argoproj/argo-cd/v3/cmd/util"
 	"github.com/argoproj/argo-cd/v3/common"
-	applicationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
 	"github.com/argoproj/argo-cd/v3/util/cli"
@@ -55,6 +54,9 @@ func collectLogs(callback func()) string {
 }
 
 func setSettingsMeta(obj metav1.Object) {
+	if obj == nil || reflect.ValueOf(obj).IsNil() {
+		return
+	}
 	obj.SetNamespace("default")
 	labels := obj.GetLabels()
 	if labels == nil {
@@ -88,6 +90,11 @@ func (opts *settingsOpts) createSettingsManager(ctx context.Context) (*settings.
 		if err != nil {
 			return nil, err
 		}
+		if argocdCM == nil {
+			argocdCM = &corev1.ConfigMap{
+				Name: common.ArgoCDConfigMapName,
+			}
+		}
 	}
 	setSettingsMeta(argocdCM)
 
@@ -102,6 +109,11 @@ func (opts *settingsOpts) createSettingsManager(ctx context.Context) (*settings.
 		if err != nil {
 			return nil, err
 		}
+		if argocdSecret == nil {
+			argocdSecret = &corev1.Secret{
+				Name: common.ArgoCDSecretName,
+			}
+		}
 		setSettingsMeta(argocdSecret)
 	case opts.loadClusterSettings:
 		realClientset, ns, err := opts.getK8sClient()
@@ -114,9 +126,7 @@ func (opts *settingsOpts) createSettingsManager(ctx context.Context) (*settings.
 		}
 	default:
 		argocdSecret = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: common.ArgoCDSecretName,
-			},
+			Name: common.ArgoCDSecretName,
 			Data: map[string][]byte{
 				"admin.password":   []byte("test"),
 				"server.secretkey": []byte("test"),
@@ -546,9 +556,6 @@ argocd admin settings resource-overrides action list /tmp/deploy.yaml --argocd-c
 
 				availableActions, err := luaVM.ExecuteResourceActionDiscovery(&res, discoveryScript)
 				errors.CheckError(err)
-				sort.Slice(availableActions, func(i, j int) bool {
-					return availableActions[i].Name < availableActions[j].Name
-				})
 
 				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 				_, _ = fmt.Fprint(w, "NAME\tDISABLED\n")
@@ -582,20 +589,10 @@ argocd admin settings resource-overrides action /tmp/deploy.yaml restart --argoc
 			action := args[1]
 
 			// Parse resource action parameters
-			parsedParams := make([]*applicationpkg.ResourceActionParameters, 0)
-			if len(resourceActionParameters) > 0 {
-				for _, param := range resourceActionParameters {
-					parts := strings.SplitN(param, "=", 2)
-					if len(parts) != 2 {
-						log.Fatalf("Invalid parameter format: %s", param)
-					}
-					name := parts[0]
-					value := parts[1]
-					parsedParams = append(parsedParams, &applicationpkg.ResourceActionParameters{
-						Name:  &name,
-						Value: &value,
-					})
-				}
+			parsedParams, err := cmdutil.ParseActionParameters(resourceActionParameters)
+			errors.CheckError(err)
+			if dupes := cmdutil.DuplicateActionParameterNames(parsedParams); len(dupes) > 0 {
+				log.Warnf("Duplicate parameter names provided (%s): the last value for each parameter will be used", strings.Join(dupes, ", "))
 			}
 
 			executeResourceOverrideCommand(ctx, cmdCtx, args, func(res unstructured.Unstructured, override v1alpha1.ResourceOverride, overrides map[string]v1alpha1.ResourceOverride) {

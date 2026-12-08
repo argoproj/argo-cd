@@ -71,19 +71,20 @@ Syntax: `p, <role/user/group>, <resource>, <action>, <object>, <effect>`
 
 Below is a table that summarizes all possible resources and which actions are valid for each of them.
 
-| Resource\Action     | get | create | update | delete | sync | action | override | invoke |
-| :------------------ | :-: | :----: | :----: | :----: | :--: | :----: | :------: | :----: |
-| **applications**    | ✅  |   ✅   |   ✅   |   ✅   |  ✅  |   ✅   |    ✅    |   ❌   |
-| **applicationsets** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **clusters**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **projects**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **repositories**    | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **accounts**        | ✅  |   ❌   |   ✅   |   ❌   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **certificates**    | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **gpgkeys**         | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **logs**            | ✅  |   ❌   |   ❌   |   ❌   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **exec**            | ❌  |   ✅   |   ❌   |   ❌   |  ❌  |   ❌   |    ❌    |   ❌   |
-| **extensions**      | ❌  |   ❌   |   ❌   |   ❌   |  ❌  |   ❌   |    ❌    |   ✅   |
+| Resource\Action     | get | create | update | delete | sync | rollback | action | override | invoke |
+| :------------------ | :-: | :----: | :----: | :----: | :--: | :------: | :----: | :------: | :----: |
+| **applications**    | ✅  |   ✅   |   ✅   |   ✅   |  ✅  |    ✅    |   ✅   |    ✅    |   ❌   |
+| **applicationsets** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **clusters**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **projects**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **repositories**    | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **write-repositories** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **accounts**        | ✅  |   ❌   |   ✅   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **certificates**    | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **gpgkeys**         | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **logs**            | ✅  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **exec**            | ❌  |   ✅   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
+| **extensions**      | ❌  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ✅   |
 
 ### Application-Specific Policy
 
@@ -164,6 +165,24 @@ p, example-user, applications, update/*, default/prod-app, deny
 ```
 
 > [!NOTE]
+> **Deleting child Applications from the resource tree (Since v3.2.0)**
+>
+> In the app-of-apps pattern, deleting a child Application from the parent Application's resource tree in the UI
+> checks the `get` and `delete` permissions on the child Application, in the child's own project. A fine-grained
+> permission on the parent, such as `delete/*` or `delete/argoproj.io/Application/*/*`, is not enough for this action.
+>
+> For instance, to allow `example-user` to delete the child Applications of `parent-app` that belong to the
+> `child-project` project, the policy could be:
+>
+> ```csv
+> p, example-user, applications, get, child-project/*, allow
+> p, example-user, applications, delete, child-project/*, allow
+> ```
+>
+> These grant `get` and `delete` on every Application in `child-project`, in any namespace, so the user can also see
+> and delete any of them from the Applications list.
+
+> [!NOTE]
 > **Preserve Application permission Inheritance (Since v3.0.0)**
 >
 > Prior to v3, `update` and `delete` actions (without a `/*`) were also evaluated
@@ -208,6 +227,43 @@ To allow the user to perform any actions:
 
 ```csv
 p, example-user, applications, action/*, default/*, allow
+```
+
+#### The `rollback` action
+
+The `rollback` action allows rolling back applications to previously synced revisions. This is a restricted operation compared to the `sync` action with the following constraints:
+
+* Can only rollback to revisions in the application's revision history (up to the configured `revisionHistoryLimit`)
+* Cannot rollback when auto-sync is enabled
+* Supports `dryRun` and `prune` options but cannot override other sync options
+* Cannot use partial sync on specific resources
+
+#### Enabling Separate Rollback Permission
+
+The `rollback` action is **opt-in** and disabled by default for backwards compatibility. To enable it, set the following in `argocd-cm`:
+
+```yaml
+server.rbac.rollback.enforce.enable: 'true'
+```
+
+When disabled (the default), rollback operations continue to use the `sync` permission check, so existing RBAC policies continue to work without changes.
+
+> [!NOTE]
+> Once enabled, users who previously relied on `sync` permission to perform rollbacks will need to be explicitly granted the `rollback` permission.
+
+**Examples:**
+
+Allow a developer to rollback applications in the dev project:
+
+```csv
+p, developer, applications, rollback, dev-project/*, allow
+```
+
+Allow a team to rollback specific applications:
+
+```csv
+p, release-team, applications, rollback, prod-project/critical-app, allow
+p, release-team, applications, rollback, prod-project/api-service, allow
 ```
 
 #### The `override` action
@@ -280,6 +336,52 @@ p, example-user, applications, get, default/*, allow
 p, example-user, extensions, invoke, httpbin, allow
 ```
 
+### The `clusters` resource
+
+The clusters resource controls which Argo CD cluster entries a user can list, create, update, or delete via the Argo CD API/UI/CLI. Registered cluster credentials are typically stored as Kubernetes Secrets in the Argo CD namespace with the argocd.argoproj.io/secret-type: cluster label. Such Secrets may optionally carry a project field, which scopes the cluster to a single AppProject.
+
+The `<object>` value in a `clusters` policy is derived from the cluster Secret's
+`server` (its API URL, e.g. `https://kubernetes.default.svc`) and its optional
+`project` field, following [`CreateClusterRBACObject`](https://github.com/argoproj/argo-cd/blob/master/server/cluster/cluster.go):
+
+- **Unscoped cluster** (Secret's `project` is empty): the object is the cluster
+  server URL, e.g. `https://kubernetes.default.svc`.
+- **Project-scoped cluster** (Secret's `project` is set): the object is
+  `<project>/<server-url>`, e.g. `my-project/https://api.example.com:6443`.
+
+Examples:
+
+```csv
+# Grant the default role visibility of the unscoped in-cluster entry
+p, role:defaultrole, clusters, get, https://kubernetes.default.svc, allow
+
+# Grant a role full access to a project-scoped external cluster.
+p, role:my-role, clusters, *, my-project/https://api.example.com:6443, allow
+```
+
+Because `policy.matchMode` defaults to `glob`, wildcards are supported:
+
+```csv
+# Any authenticated user can get every cluster Secret owned by "my-project".
+p, role:defaultrole, clusters, get, my-project/*, allow
+```
+
+> [!NOTE]
+> **The cluster name is not accepted as the RBAC object**
+>
+> The `<object>` for a `clusters` policy must be the cluster server URL,
+> optionally prefixed with the project. The cluster's logical `name` field
+> (`data.name` / `stringData.name` in a declarative cluster Secret) is not an
+> accepted object format. For example, a policy such as
+> `p, ..., clusters, get, my-cluster, allow` will not match a cluster whose
+> server is a URL such as `https://api.example.com:6443`. See
+> [issue #13244](https://github.com/argoproj/argo-cd/issues/13244) for the
+> feature request to also accept cluster names.
+
+For the setup side of project-scoped clusters (how to attach a `project` to a
+cluster Secret and let developers self-register clusters into a project) see
+[Project scoped Repositories and Clusters](../user-guide/projects.md#project-scoped-repositories-and-clusters).
+
 ### The `deny` effect
 
 When `deny` is used as an effect in a policy, it will be effective if the policy matches.
@@ -324,6 +426,48 @@ When the `example-user` executes the `extensions/DaemonSet/test` action, the fol
 > [!TIP]
 > For performance tuning of glob pattern matching, see the `server.glob.cache.size` config key in
 > [High Availability - argocd-server](high_availability.md#argocd-server).
+
+### Subject matching
+
+`policy.matchMode` only applies to the resource, action and object tokens. The subject (the user identifier,
+a group claim value, or a role such as `role:admin`) is always compared as a whole and, by default,
+case-sensitively: `User.Name@example.org` in an OIDC token does not match `user.name@example.org` in
+`policy.csv` or in the `groups` of an AppProject role.
+
+Email addresses are case-insensitive for most identity providers, and some providers return them with the
+letter case in which they were entered. To compare subjects case-insensitively, set
+`policy.caseInsensitiveSubjects` to `"true"` in `argocd-rbac-cm`:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.csv: |
+    g, user.name@example.org, role:admin
+  policy.caseInsensitiveSubjects: "true"
+  scopes: '[email, groups]'
+```
+
+When enabled, the subject of every `p` rule, both sides of every `g` binding (including those generated from
+AppProject roles), the default role and the subject of each request have their ASCII letters `A-Z` lowercased
+before matching. Only ASCII letters are folded: non-ASCII characters are compared exactly as written, so a
+subject containing look-alike characters (for example the Kelvin sign `U+212A`) can never match a subject
+written with a plain `k`. Folding also applies to role names, so `role:Admin` and `role:admin` refer to the
+same role. Resources, actions and objects are not affected and keep their case-sensitive glob or regex
+matching.
+
+> [!WARNING]
+> With this option enabled, subjects that differ only in letter case are treated as the same subject. Only
+> enable it when your identity provider guarantees that the claims you use as RBAC subjects (`sub`, `email`,
+> group names, ...) are unique regardless of case. If two different users or groups can have claim values that
+> differ only in case, one of them would receive the permissions of the other.
+
+The option is off by default, so existing policies keep their exact matching. Invalid values are treated as
+`"false"` and logged as a warning. `argocd admin settings rbac can` honours the setting when it reads a
+ConfigMap, either from the cluster or via `--policy-file`.
 
 ## Using SSO Users/Groups
 

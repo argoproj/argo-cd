@@ -7,8 +7,8 @@ package mocks
 import (
 	"context"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/cache"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	cache0 "github.com/argoproj/argo-cd/v3/controller/cache"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	mock "github.com/stretchr/testify/mock"
@@ -22,10 +22,19 @@ func NewLiveStateCache(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *LiveStateCache {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &LiveStateCache{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -78,7 +87,7 @@ type LiveStateCache_GetClusterCache_Call struct {
 
 // GetClusterCache is a helper method to define mock.On call
 //   - server *v1alpha1.Cluster
-func (_e *LiveStateCache_Expecter) GetClusterCache(server interface{}) *LiveStateCache_GetClusterCache_Call {
+func (_e *LiveStateCache_Expecter) GetClusterCache(server any) *LiveStateCache_GetClusterCache_Call {
 	return &LiveStateCache_GetClusterCache_Call{Call: _e.mock.On("GetClusterCache", server)}
 }
 
@@ -101,6 +110,82 @@ func (_c *LiveStateCache_GetClusterCache_Call) Return(clusterCache cache.Cluster
 }
 
 func (_c *LiveStateCache_GetClusterCache_Call) RunAndReturn(run func(server *v1alpha1.Cluster) (cache.ClusterCache, error)) *LiveStateCache_GetClusterCache_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetClusterHosts provides a mock function for the type LiveStateCache
+func (_mock *LiveStateCache) GetClusterHosts(server *v1alpha1.Cluster, pods []kube.ResourceKey) (map[kube.ResourceKey]cache0.PodInfo, *cache0.ClusterHosts, error) {
+	ret := _mock.Called(server, pods)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetClusterHosts")
+	}
+
+	var r0 map[kube.ResourceKey]cache0.PodInfo
+	var r1 *cache0.ClusterHosts
+	var r2 error
+	if returnFunc, ok := ret.Get(0).(func(*v1alpha1.Cluster, []kube.ResourceKey) (map[kube.ResourceKey]cache0.PodInfo, *cache0.ClusterHosts, error)); ok {
+		return returnFunc(server, pods)
+	}
+	if returnFunc, ok := ret.Get(0).(func(*v1alpha1.Cluster, []kube.ResourceKey) map[kube.ResourceKey]cache0.PodInfo); ok {
+		r0 = returnFunc(server, pods)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(map[kube.ResourceKey]cache0.PodInfo)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(*v1alpha1.Cluster, []kube.ResourceKey) *cache0.ClusterHosts); ok {
+		r1 = returnFunc(server, pods)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).(*cache0.ClusterHosts)
+		}
+	}
+	if returnFunc, ok := ret.Get(2).(func(*v1alpha1.Cluster, []kube.ResourceKey) error); ok {
+		r2 = returnFunc(server, pods)
+	} else {
+		r2 = ret.Error(2)
+	}
+	return r0, r1, r2
+}
+
+// LiveStateCache_GetClusterHosts_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetClusterHosts'
+type LiveStateCache_GetClusterHosts_Call struct {
+	*mock.Call
+}
+
+// GetClusterHosts is a helper method to define mock.On call
+//   - server *v1alpha1.Cluster
+//   - pods []kube.ResourceKey
+func (_e *LiveStateCache_Expecter) GetClusterHosts(server any, pods any) *LiveStateCache_GetClusterHosts_Call {
+	return &LiveStateCache_GetClusterHosts_Call{Call: _e.mock.On("GetClusterHosts", server, pods)}
+}
+
+func (_c *LiveStateCache_GetClusterHosts_Call) Run(run func(server *v1alpha1.Cluster, pods []kube.ResourceKey)) *LiveStateCache_GetClusterHosts_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *v1alpha1.Cluster
+		if args[0] != nil {
+			arg0 = args[0].(*v1alpha1.Cluster)
+		}
+		var arg1 []kube.ResourceKey
+		if args[1] != nil {
+			arg1 = args[1].([]kube.ResourceKey)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *LiveStateCache_GetClusterHosts_Call) Return(resourceKeyToPodInfo map[kube.ResourceKey]cache0.PodInfo, clusterHosts *cache0.ClusterHosts, err error) *LiveStateCache_GetClusterHosts_Call {
+	_c.Call.Return(resourceKeyToPodInfo, clusterHosts, err)
+	return _c
+}
+
+func (_c *LiveStateCache_GetClusterHosts_Call) RunAndReturn(run func(server *v1alpha1.Cluster, pods []kube.ResourceKey) (map[kube.ResourceKey]cache0.PodInfo, *cache0.ClusterHosts, error)) *LiveStateCache_GetClusterHosts_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -188,7 +273,7 @@ type LiveStateCache_GetManagedLiveObjs_Call struct {
 //   - destCluster *v1alpha1.Cluster
 //   - a *v1alpha1.Application
 //   - targetObjs []*unstructured.Unstructured
-func (_e *LiveStateCache_Expecter) GetManagedLiveObjs(destCluster interface{}, a interface{}, targetObjs interface{}) *LiveStateCache_GetManagedLiveObjs_Call {
+func (_e *LiveStateCache_Expecter) GetManagedLiveObjs(destCluster any, a any, targetObjs any) *LiveStateCache_GetManagedLiveObjs_Call {
 	return &LiveStateCache_GetManagedLiveObjs_Call{Call: _e.mock.On("GetManagedLiveObjs", destCluster, a, targetObjs)}
 }
 
@@ -261,7 +346,7 @@ type LiveStateCache_GetNamespaceTopLevelResources_Call struct {
 // GetNamespaceTopLevelResources is a helper method to define mock.On call
 //   - server *v1alpha1.Cluster
 //   - namespace string
-func (_e *LiveStateCache_Expecter) GetNamespaceTopLevelResources(server interface{}, namespace interface{}) *LiveStateCache_GetNamespaceTopLevelResources_Call {
+func (_e *LiveStateCache_Expecter) GetNamespaceTopLevelResources(server any, namespace any) *LiveStateCache_GetNamespaceTopLevelResources_Call {
 	return &LiveStateCache_GetNamespaceTopLevelResources_Call{Call: _e.mock.On("GetNamespaceTopLevelResources", server, namespace)}
 }
 
@@ -334,7 +419,7 @@ type LiveStateCache_GetVersionsInfo_Call struct {
 
 // GetVersionsInfo is a helper method to define mock.On call
 //   - server *v1alpha1.Cluster
-func (_e *LiveStateCache_Expecter) GetVersionsInfo(server interface{}) *LiveStateCache_GetVersionsInfo_Call {
+func (_e *LiveStateCache_Expecter) GetVersionsInfo(server any) *LiveStateCache_GetVersionsInfo_Call {
 	return &LiveStateCache_GetVersionsInfo_Call{Call: _e.mock.On("GetVersionsInfo", server)}
 }
 
@@ -439,7 +524,7 @@ type LiveStateCache_IsNamespaced_Call struct {
 // IsNamespaced is a helper method to define mock.On call
 //   - server *v1alpha1.Cluster
 //   - gk schema.GroupKind
-func (_e *LiveStateCache_Expecter) IsNamespaced(server interface{}, gk interface{}) *LiveStateCache_IsNamespaced_Call {
+func (_e *LiveStateCache_Expecter) IsNamespaced(server any, gk any) *LiveStateCache_IsNamespaced_Call {
 	return &LiveStateCache_IsNamespaced_Call{Call: _e.mock.On("IsNamespaced", server, gk)}
 }
 
@@ -497,7 +582,7 @@ type LiveStateCache_IterateHierarchyV2_Call struct {
 //   - server *v1alpha1.Cluster
 //   - keys []kube.ResourceKey
 //   - action func(child v1alpha1.ResourceNode, appName string) bool
-func (_e *LiveStateCache_Expecter) IterateHierarchyV2(server interface{}, keys interface{}, action interface{}) *LiveStateCache_IterateHierarchyV2_Call {
+func (_e *LiveStateCache_Expecter) IterateHierarchyV2(server any, keys any, action any) *LiveStateCache_IterateHierarchyV2_Call {
 	return &LiveStateCache_IterateHierarchyV2_Call{Call: _e.mock.On("IterateHierarchyV2", server, keys, action)}
 }
 
@@ -534,63 +619,6 @@ func (_c *LiveStateCache_IterateHierarchyV2_Call) RunAndReturn(run func(server *
 	return _c
 }
 
-// IterateResources provides a mock function for the type LiveStateCache
-func (_mock *LiveStateCache) IterateResources(server *v1alpha1.Cluster, callback func(res *cache.Resource, info *cache0.ResourceInfo)) error {
-	ret := _mock.Called(server, callback)
-
-	if len(ret) == 0 {
-		panic("no return value specified for IterateResources")
-	}
-
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(*v1alpha1.Cluster, func(res *cache.Resource, info *cache0.ResourceInfo)) error); ok {
-		r0 = returnFunc(server, callback)
-	} else {
-		r0 = ret.Error(0)
-	}
-	return r0
-}
-
-// LiveStateCache_IterateResources_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IterateResources'
-type LiveStateCache_IterateResources_Call struct {
-	*mock.Call
-}
-
-// IterateResources is a helper method to define mock.On call
-//   - server *v1alpha1.Cluster
-//   - callback func(res *cache.Resource, info *cache0.ResourceInfo)
-func (_e *LiveStateCache_Expecter) IterateResources(server interface{}, callback interface{}) *LiveStateCache_IterateResources_Call {
-	return &LiveStateCache_IterateResources_Call{Call: _e.mock.On("IterateResources", server, callback)}
-}
-
-func (_c *LiveStateCache_IterateResources_Call) Run(run func(server *v1alpha1.Cluster, callback func(res *cache.Resource, info *cache0.ResourceInfo))) *LiveStateCache_IterateResources_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *v1alpha1.Cluster
-		if args[0] != nil {
-			arg0 = args[0].(*v1alpha1.Cluster)
-		}
-		var arg1 func(res *cache.Resource, info *cache0.ResourceInfo)
-		if args[1] != nil {
-			arg1 = args[1].(func(res *cache.Resource, info *cache0.ResourceInfo))
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *LiveStateCache_IterateResources_Call) Return(err error) *LiveStateCache_IterateResources_Call {
-	_c.Call.Return(err)
-	return _c
-}
-
-func (_c *LiveStateCache_IterateResources_Call) RunAndReturn(run func(server *v1alpha1.Cluster, callback func(res *cache.Resource, info *cache0.ResourceInfo)) error) *LiveStateCache_IterateResources_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // Run provides a mock function for the type LiveStateCache
 func (_mock *LiveStateCache) Run(ctx context.Context) error {
 	ret := _mock.Called(ctx)
@@ -615,7 +643,7 @@ type LiveStateCache_Run_Call struct {
 
 // Run is a helper method to define mock.On call
 //   - ctx context.Context
-func (_e *LiveStateCache_Expecter) Run(ctx interface{}) *LiveStateCache_Run_Call {
+func (_e *LiveStateCache_Expecter) Run(ctx any) *LiveStateCache_Run_Call {
 	return &LiveStateCache_Run_Call{Call: _e.mock.On("Run", ctx)}
 }
 
@@ -666,7 +694,7 @@ type LiveStateCache_UpdateShard_Call struct {
 
 // UpdateShard is a helper method to define mock.On call
 //   - shard int
-func (_e *LiveStateCache_Expecter) UpdateShard(shard interface{}) *LiveStateCache_UpdateShard_Call {
+func (_e *LiveStateCache_Expecter) UpdateShard(shard any) *LiveStateCache_UpdateShard_Call {
 	return &LiveStateCache_UpdateShard_Call{Call: _e.mock.On("UpdateShard", shard)}
 }
 

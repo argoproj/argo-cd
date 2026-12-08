@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
+	"github.com/argoproj/argo-cd/v3/server/rbacpolicy"
 	"github.com/argoproj/argo-cd/v3/util/assets"
 	"github.com/argoproj/argo-cd/v3/util/cli"
 	"github.com/argoproj/argo-cd/v3/util/rbac"
@@ -53,17 +54,18 @@ var resourceMap = map[string]string{
 
 // List of allowed RBAC resources
 var validRBACResourcesActions = map[string]actionTraitMap{
-	rbac.ResourceAccounts:        accountsActions,
-	rbac.ResourceApplications:    applicationsActions,
-	rbac.ResourceApplicationSets: defaultCRUDActions,
-	rbac.ResourceCertificates:    defaultCRDActions,
-	rbac.ResourceClusters:        defaultCRUDActions,
-	rbac.ResourceExtensions:      extensionActions,
-	rbac.ResourceGPGKeys:         defaultCRDActions,
-	rbac.ResourceLogs:            logsActions,
-	rbac.ResourceExec:            execActions,
-	rbac.ResourceProjects:        defaultCRUDActions,
-	rbac.ResourceRepositories:    defaultCRUDActions,
+	rbac.ResourceAccounts:          accountsActions,
+	rbac.ResourceApplications:      applicationsActions,
+	rbac.ResourceApplicationSets:   defaultCRUDActions,
+	rbac.ResourceCertificates:      defaultCRDActions,
+	rbac.ResourceClusters:          defaultCRUDActions,
+	rbac.ResourceExtensions:        extensionActions,
+	rbac.ResourceGPGKeys:           defaultCRDActions,
+	rbac.ResourceLogs:              logsActions,
+	rbac.ResourceExec:              execActions,
+	rbac.ResourceProjects:          defaultCRUDActions,
+	rbac.ResourceRepositories:      defaultCRUDActions,
+	rbac.ResourceWriteRepositories: defaultCRUDActions,
 }
 
 // List of allowed RBAC actions
@@ -88,6 +90,7 @@ var applicationsActions = actionTraitMap{
 	rbac.ActionAction:   rbacTrait{allowPath: true},
 	rbac.ActionOverride: rbacTrait{},
 	rbac.ActionSync:     rbacTrait{},
+	rbac.ActionRollback: rbacTrait{},
 }
 
 var accountsActions = actionTraitMap{
@@ -194,7 +197,7 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				log.Fatalf("could not create k8s client: %v", err)
 			}
 
-			userPolicy, newDefaultRole, matchMode := getPolicy(ctx, policyFile, realClientset, namespace)
+			userPolicy, newDefaultRole, matchMode, caseInsensitiveSubjects := getPolicy(ctx, policyFile, realClientset, namespace)
 
 			// Use built-in policy as augmentation if requested
 			builtinPolicy := ""
@@ -208,7 +211,13 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				defaultRole = newDefaultRole
 			}
 
-			res := checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode, strict)
+			// In quiet mode, only the Yes/No result matters, so raise the log
+			// level to suppress the advisory group-binding warning.
+			if quiet {
+				log.SetLevel(log.ErrorLevel)
+			}
+
+			res := checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode, caseInsensitiveSubjects, strict)
 			if res {
 				if !quiet {
 					fmt.Println("Yes")
@@ -281,7 +290,7 @@ argocd admin settings rbac validate --namespace argocd
 				log.Fatalf("could not create k8s client: %v", err)
 			}
 
-			userPolicy, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
+			userPolicy, _, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
 			if userPolicy != "" {
 				if err := rbac.ValidatePolicy(userPolicy); err == nil {
 					fmt.Print("Policy is valid.\n")
@@ -302,55 +311,55 @@ argocd admin settings rbac validate --namespace argocd
 
 // Load user policy file if requested or use Kubernetes client to get the
 // appropriate ConfigMap from the current context
-func getPolicy(ctx context.Context, policyFile string, kubeClient kubernetes.Interface, namespace string) (userPolicy string, defaultRole string, matchMode string) {
-	var err error
+func getPolicy(ctx context.Context, policyFile string, kubeClient kubernetes.Interface, namespace string) (userPolicy string, defaultRole string, matchMode string, caseInsensitiveSubjects bool) {
 	if policyFile != "" {
 		// load from file
-		userPolicy, defaultRole, matchMode, err = getPolicyFromFile(policyFile)
-		if err != nil {
-			log.Fatalf("could not read policy file: %v", err)
-		}
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects = getPolicyFromFile(policyFile)
 	} else {
 		cm, err := getPolicyConfigMap(ctx, kubeClient, namespace)
 		if err != nil {
 			log.Fatalf("could not get configmap: %v", err)
 		}
-		userPolicy, defaultRole, matchMode = getPolicyFromConfigMap(cm)
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects = getPolicyFromConfigMap(cm)
 	}
 
-	return userPolicy, defaultRole, matchMode
+	return userPolicy, defaultRole, matchMode, caseInsensitiveSubjects
 }
 
-// getPolicyFromFile loads a RBAC policy from given path
-// nolint:unparam // complains about the error being always nil which is false-positive
-func getPolicyFromFile(policyFile string) (string, string, string, error) {
+// getPolicyFromFile loads an RBAC policy from the given path. The file may be
+// raw policy text or a serialized ConfigMap. If [os.ReadFile] fails, it calls
+// log.Fatalf (which exits the process) and does not return to the caller.
+func getPolicyFromFile(policyFile string) (string, string, string, bool) {
 	var (
-		userPolicy  string
-		defaultRole string
-		matchMode   string
+		userPolicy              string
+		defaultRole             string
+		matchMode               string
+		caseInsensitiveSubjects bool
 	)
 
 	upol, err := os.ReadFile(policyFile)
 	if err != nil {
 		log.Fatalf("error opening policy file: %v", err)
-		return "", "", "", err
 	}
 
 	// Try to unmarshal the input file as ConfigMap first. If it succeeds, we
 	// assume config map input. Otherwise, we treat it as
 	var upolCM *corev1.ConfigMap
 	err = yaml.Unmarshal(upol, &upolCM)
-	if err != nil {
+	if err != nil || upolCM == nil {
 		userPolicy = string(upol)
 	} else {
-		userPolicy, defaultRole, matchMode = getPolicyFromConfigMap(upolCM)
+		userPolicy, defaultRole, matchMode, caseInsensitiveSubjects = getPolicyFromConfigMap(upolCM)
 	}
 
-	return userPolicy, defaultRole, matchMode, nil
+	return userPolicy, defaultRole, matchMode, caseInsensitiveSubjects
 }
 
 // Retrieve policy information from a ConfigMap
-func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string) {
+func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string, bool) {
+	if cm == nil || cm.Data == nil {
+		return "", "", "", false
+	}
 	var (
 		defaultRole string
 		ok          bool
@@ -361,7 +370,7 @@ func getPolicyFromConfigMap(cm *corev1.ConfigMap) (string, string, string) {
 		defaultRole = ""
 	}
 
-	return rbac.PolicyCSV(cm.Data), defaultRole, cm.Data[rbac.ConfigMapMatchModeKey]
+	return rbac.PolicyCSV(cm.Data), defaultRole, cm.Data[rbac.ConfigMapMatchModeKey], rbac.ParseCaseInsensitiveSubjects(cm.Data[rbac.ConfigMapCaseInsensitiveSubjectsKey])
 }
 
 // getPolicyConfigMap fetches the RBAC config map from K8s cluster
@@ -375,10 +384,11 @@ func getPolicyConfigMap(ctx context.Context, client kubernetes.Interface, namesp
 
 // checkPolicy checks whether given subject is allowed to execute specified
 // action against specified resource
-func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode string, strict bool) bool {
+func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPolicy, defaultRole, matchMode string, caseInsensitiveSubjects, strict bool) bool {
 	enf := rbac.NewEnforcer(nil, "argocd", "argocd-rbac-cm", nil)
 	enf.SetDefaultRole(defaultRole)
 	enf.SetMatchMode(matchMode)
+	enf.SetCaseInsensitiveSubjects(caseInsensitiveSubjects)
 	if builtinPolicy != "" {
 		if err := enf.SetBuiltinPolicy(builtinPolicy); err != nil {
 			log.Fatalf("could not set built-in policy: %v", err)
@@ -412,12 +422,73 @@ func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPoli
 	// Some project scoped resources have a special notation - for simplicity's sake,
 	// if user gives no sub-resource (or specifies simple '*'), we construct
 	// the required notation by setting subresource to '*/*'.
-	if rbac.ProjectScoped[realResource] {
+	// write-repositories uses the same '<project>/<repo>' object format as repositories.
+	if rbac.ProjectScoped[realResource] || realResource == rbac.ResourceWriteRepositories {
 		if subResource == "*" || subResource == "" {
 			subResource = "*/*"
 		}
 	}
-	return enf.Enforce(subject, realResource, action, subResource)
+	result := enf.Enforce(subject, realResource, action, subResource)
+	if result {
+		warnIfUnenforcedGroupGrant(enf, subject, realResource, action, subResource)
+	}
+	return result
+}
+
+// warnIfUnenforcedGroupGrant warns when a group subject has a grant of its own
+// but no `g,` binding. The API server only evaluates a group that appears in a
+// grouping policy (see server/rbacpolicy.EnforceClaims), so such a grant is
+// silently ignored at runtime even though this command reports it as allowed.
+func warnIfUnenforcedGroupGrant(enf *rbac.Enforcer, subject, resource, action, subResource string) {
+	if !isGroupSubject(subject) {
+		return
+	}
+	if !hasDirectGrant(enf, subject, resource, action, subResource) {
+		return
+	}
+	if hasGroupBinding(enf, subject) {
+		return
+	}
+	log.Warnf("subject %q is a group with a direct 'p,' policy but no 'g, %s, role:...' binding; "+
+		"the API server ignores such grants at runtime, so this permission will NOT take effect. "+
+		"Bind the group to a role instead.", subject, subject)
+}
+
+// isGroupSubject reports whether the subject looks like an SSO group ("org:team")
+// rather than a role, project role, or local user (which contain no ":").
+func isGroupSubject(subject string) bool {
+	if strings.HasPrefix(subject, "role:") || rbacpolicy.IsProjectSubject(subject) {
+		return false
+	}
+	return strings.Contains(subject, ":")
+}
+
+// hasDirectGrant reports whether the subject is granted the request by its own
+// policy, ignoring the default role (which is enforced independently of groups).
+func hasDirectGrant(enf *rbac.Enforcer, subject, resource, action, subResource string) bool {
+	casbinEnf := enf.CreateEnforcerWithRuntimePolicy("", "")
+	// the raw casbin call bypasses Enforcer.Enforce, so normalize the subject the same way it would
+	ok, err := casbinEnf.Enforce(enf.NormalizeSubject(casbinEnf, subject), resource, action, subResource)
+	return err == nil && ok
+}
+
+// hasGroupBinding reports whether a grouping ("g,") policy binds the subject to
+// a role, using the same GetGroupingPolicy primitive as EnforceClaims.
+func hasGroupBinding(enf *rbac.Enforcer, subject string) bool {
+	casbinEnf := enf.CreateEnforcerWithRuntimePolicy("", "")
+	groupingPolicies, err := casbinEnf.GetGroupingPolicy()
+	if err != nil {
+		log.WithError(err).Warn("could not read grouping policy to check group binding")
+		return false
+	}
+	// grouping policies are stored normalized (lowercased when case-insensitive subjects are enabled)
+	subject = enf.NormalizeSubject(casbinEnf, subject)
+	for _, gp := range groupingPolicies {
+		if len(gp) > 0 && gp[0] == subject {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveRBACResourceName resolves a user supplied value to a valid RBAC

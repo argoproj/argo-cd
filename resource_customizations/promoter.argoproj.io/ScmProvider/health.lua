@@ -1,14 +1,43 @@
+-- CRD spec: https://gitops-promoter.readthedocs.io/en/latest/crd-specs/#scmprovider
+-- Promoter finalizers: https://gitops-promoter.readthedocs.io/en/latest/debugging/finalizers/
+
+local function formatDeletingWithFinalizers(base, finalizers, catalog)
+    if not finalizers then
+        return base
+    end
+    local parts = { base }
+    for _, f in ipairs(finalizers) do
+        local e = catalog[f]
+        if e then
+            table.insert(parts, f .. ": " .. e.wait .. " Risk if removed manually: " .. e.risk)
+        else
+            table.insert(parts, f .. ": still present.")
+        end
+    end
+    return table.concat(parts, " ")
+end
+
+-- ScmProvider (gitops-promoter v1alpha1): credentials / SCM API reachability via standard Ready condition.
+
+if obj.metadata and obj.metadata.deletionTimestamp then
+    local hs = {}
+    hs.status = "Progressing"
+    hs.deletionMessage = formatDeletingWithFinalizers(
+        "ScmProvider is being deleted.",
+        obj.metadata.finalizers,
+        {
+            ["scmprovider.promoter.argoproj.io/finalizer"] = {
+                wait = "Waiting until no GitRepository in this namespace still references this provider.",
+                risk = "GitRepository objects can reference a provider that no longer exists.",
+            },
+        }
+    )
+    return hs
+end
 local hs = {}
 hs.status = "Progressing"
 hs.message = "Initializing SCM provider"
 
--- ScmProvider (gitops-promoter v1alpha1): credentials / SCM API reachability via standard Ready condition.
-
-if obj.metadata.deletionTimestamp then
-    hs.status = "Progressing"
-    hs.message = "ScmProvider is being deleted"
-    return hs
-end
 
 if not obj.status then
     return hs

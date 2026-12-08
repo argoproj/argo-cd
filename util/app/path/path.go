@@ -14,17 +14,24 @@ import (
 
 const ErrMessageAppPathDoesNotExist = "app path does not exist"
 
+// ErrAppPathDoesNotExist is returned when the requested app path does not exist
+// in the repository. It is a user input error rather than a server fault.
+var ErrAppPathDoesNotExist = errors.New(ErrMessageAppPathDoesNotExist)
+
 func Path(root, path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s: app path is absolute", path)
 	}
 	appPath := filepath.Join(root, path)
-	if !strings.HasPrefix(appPath, filepath.Clean(root)) {
+	// Compare path components, not strings: a plain prefix check would accept
+	// a sibling such as "<root>-other" as being inside "<root>".
+	rel, err := filepath.Rel(filepath.Clean(root), appPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%s: app path outside root", path)
 	}
 	info, err := os.Stat(appPath)
 	if os.IsNotExist(err) {
-		return "", fmt.Errorf("%s: %s", path, ErrMessageAppPathDoesNotExist)
+		return "", fmt.Errorf("%s: %w", path, ErrAppPathDoesNotExist)
 	}
 	if err != nil {
 		return "", err
@@ -119,7 +126,7 @@ func GetSourceRefreshPaths(app *v1alpha1.Application, source v1alpha1.Applicatio
 		syncSource := app.Spec.SourceHydrator.GetSyncSource()
 
 		// if source is syncSource use the source path
-		if (source).Equals(&syncSource) {
+		if source.Equals(&syncSource) {
 			return []string{source.Path}
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,10 +58,34 @@ func (db *db) getLocalCluster() *appv1.Cluster {
 			}
 		}
 	})
+
 	cluster := localCluster.DeepCopy()
+
+	cluster.ConfigHash = new(cluster.HashIdentity(rand.Uint64()))
+
 	now := metav1.Now()
 	cluster.Info.ConnectionState.ModifiedAt = &now
+
+	db.applyClusterCABundle(cluster)
 	return cluster
+}
+
+func (db *db) applyClusterCABundle(clusters ...*appv1.Cluster) {
+	caBundle, err := db.settingsMgr.GetClusterCABundle()
+	if err != nil {
+		log.Warnf("Failed to load default cluster CA bundle, treating it as absent for the clusters relying on it: %v", err)
+		return
+	}
+	for _, c := range clusters {
+		if c != nil {
+			c.DefaultCABundle = caBundle
+		}
+	}
+}
+
+// GetClusterCABundle returns the default CA bundle for cluster API server connections, or nil if none is configured.
+func (db *db) GetClusterCABundle(_ context.Context) ([]byte, error) {
+	return db.settingsMgr.GetClusterCABundle()
 }
 
 // ListClusters returns list of clusters
@@ -94,6 +119,11 @@ func (db *db) ListClusters(_ context.Context) (*appv1.ClusterList, error) {
 	if inClusterEnabled && !hasInClusterCredentials {
 		clusterList.Items = append(clusterList.Items, *db.getLocalCluster())
 	}
+	items := make([]*appv1.Cluster, len(clusterList.Items))
+	for i := range clusterList.Items {
+		items[i] = &clusterList.Items[i]
+	}
+	db.applyClusterCABundle(items...)
 	return &clusterList, nil
 }
 
@@ -114,9 +144,7 @@ func (db *db) CreateCluster(ctx context.Context, c *appv1.Cluster) (*appv1.Clust
 	}
 
 	clusterSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: secName,
-		},
+		Name: secName,
 	}
 
 	err = clusterToSecret(c, clusterSecret)
@@ -173,6 +201,7 @@ func (db *db) WatchClusters(ctx context.Context,
 				log.Errorf("could not unmarshal cluster secret %s", secret.Name)
 				return
 			}
+			db.applyClusterCABundle(cluster)
 			if cluster.Server == appv1.KubernetesInternalAPIServerAddr {
 				if inClusterEnabled {
 					// change local cluster event to modified, since it cannot be added at runtime
@@ -195,6 +224,7 @@ func (db *db) WatchClusters(ctx context.Context,
 				log.Errorf("could not unmarshal cluster secret %s", newSecret.Name)
 				return
 			}
+			db.applyClusterCABundle(oldCluster, newCluster)
 			if newCluster.Server == appv1.KubernetesInternalAPIServerAddr {
 				localCls = newCluster
 			}
@@ -258,6 +288,7 @@ func (db *db) GetCluster(_ context.Context, server string) (*appv1.Cluster, erro
 		// If so, use that instead of the hardcoded local cluster
 		cluster, err := informer.GetClusterByURL(server)
 		if err == nil {
+			db.applyClusterCABundle(cluster)
 			return cluster, nil
 		}
 		if !apierrors.IsNotFound(err) {
@@ -275,7 +306,7 @@ func (db *db) GetCluster(_ context.Context, server string) (*appv1.Cluster, erro
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get cluster %q: %v", server, err)
 	}
-
+	db.applyClusterCABundle(cluster)
 	return cluster, nil
 }
 
@@ -289,6 +320,7 @@ func (db *db) GetProjectClusters(_ context.Context, project string) ([]*appv1.Cl
 	if err != nil {
 		return nil, fmt.Errorf("failed to get index by project clusters for project %q: %w", project, err)
 	}
+	db.applyClusterCABundle(clusters...)
 	return clusters, nil
 }
 
@@ -414,7 +446,9 @@ func clusterToSecret(c *appv1.Cluster, secret *corev1.Secret) error {
 	} else {
 		delete(secret.Annotations, appv1.AnnotationKeyRefresh)
 	}
+
 	addSecretMetadata(secret, common.LabelValueSecretTypeCluster)
+
 	return nil
 }
 
@@ -479,5 +513,11 @@ func SecretToCluster(s *corev1.Secret) (*appv1.Cluster, error) {
 		Labels:             labels,
 		Annotations:        annotations,
 	}
+
+	// Always recompute the config hash as the secret may have been directly updated.
+	// In case of hashing failure, fall back to a random value as it is safer to trigger
+	// observers' change detection anyway.
+	cluster.ConfigHash = new(cluster.HashIdentity(rand.Uint64()))
+
 	return &cluster, nil
 }
