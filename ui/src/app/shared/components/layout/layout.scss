@@ -74,12 +74,26 @@ a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
     }
 }
 
-.argo-button:where(:not(.argo-button--base):not(.argo-button--special):not(.argo-button--radius):not(.disabled):not([disabled])) {
-    color: $argo-color-teal-7;
-}
+.argo-button:where(:not(.argo-button--base):not(.argo-button--base-o):not(.argo-button--special):not(.argo-button--radius)) {
+    &:not(.disabled):not([disabled]) {
+        color: $argo-color-teal-7;
 
-:where(.theme-dark) .argo-button:where(:not(.argo-button--base):not(.argo-button--special):not(.argo-button--radius):not(.disabled):not([disabled])) {
-    color: $argo-color-teal-5;
+        &:hover,
+        &:focus {
+            color: $argo-color-teal-8;
+            background-color: $argo-color-gray-2;
+        }
+
+        .theme-dark & {
+            color: $argo-color-teal-5;
+
+            &:hover,
+            &:focus {
+                color: $argo-color-teal-4;
+                background-color: $argo-color-gray-7;
+            }
+        }
+    }
 }
 
 .argo-button {
@@ -89,11 +103,9 @@ a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
 
         &:not(.disabled):not([disabled]) {
             color: $argo-color-gray-1;
-            background-color: $argo-color-gray-7;
 
             .theme-dark & {
                 color: $argo-color-gray-1;
-                background-color: $argo-color-gray-7;
             }
 
             &:hover {
@@ -105,16 +117,6 @@ a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
                 color: $argo-color-gray-1;
                 background-color: $argo-color-gray-8;
                 border: 1px solid $argo-color-teal-5 !important;
-            }
-        }
-    }
-
-    &--link {
-        &:not(.disabled):not([disabled]) {
-            color: $argo-color-teal-7;
-
-            .theme-dark & {
-                color: $argo-color-teal-5;
             }
         }
     }

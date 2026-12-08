@@ -1,13 +1,26 @@
 import * as React from 'react';
-import {cleanup, render, screen} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import '@testing-library/jest-dom';
+import {BehaviorSubject, of} from 'rxjs';
 import type {ApplicationSet} from '../../../shared/models';
+import {services} from '../../../shared/services';
 import {VIRTUAL_THRESHOLD} from './virtual-scroll';
 
 jest.mock('argo-ui', () => {
     const actual = jest.requireActual('argo-ui');
     return {
         ...actual,
-        DataLoader: ({children}: {children: (data: unknown) => React.ReactNode}) => children({appList: {favoritesAppList: []}}),
+        DataLoader: ({load, children}: {load: () => any; children: (data: unknown) => React.ReactNode}) => {
+            let value: unknown = {appList: {favoritesAppList: []}};
+            const result = load?.();
+            if (result && typeof result.subscribe === 'function') {
+                const sub = result.subscribe((v: unknown) => {
+                    value = v;
+                });
+                sub?.unsubscribe?.();
+            }
+            return children(value);
+        },
         Tooltip: ({children}: {children?: React.ReactNode}) => <>{children}</>
     };
 });
@@ -18,6 +31,7 @@ jest.mock('argo-ui/v2', () => ({
     NumPadKey: {},
     NumKeyToNumber: () => 0,
     KeybindingContext: React.createContext({registerKeybinding: jest.fn()}),
+    KeybindingProvider: ({children}: {children: React.ReactNode}) => <>{children}</>,
     useNav: () => [-1, jest.fn(), jest.fn()]
 }));
 
@@ -27,18 +41,50 @@ jest.mock('../../../shared/context', () => ({
     AuthSettingsCtx: React.createContext({})
 }));
 
+const mockPrefs = new BehaviorSubject<any>({
+    appList: {
+        favoritesAppList: [],
+        labelsFilter: [],
+        healthFilter: [],
+        annotationsFilter: [],
+        view: 'list'
+    }
+});
+
 jest.mock('../../../shared/services', () => ({
     services: {
         viewPreferences: {
-            getPreferences: () => ({
-                subscribe: (observer: {next: (v: unknown) => void}) => {
-                    observer.next({appList: {favoritesAppList: []}});
-                    return {unsubscribe: jest.fn()};
-                }
-            }),
+            getPreferences: () => mockPrefs,
             updatePreferences: jest.fn()
         }
-    }
+    },
+    AppsListViewKey: {List: 'list', Tiles: 'tiles', Summary: 'summary'},
+    AppSetsListPreferences: {clearFilters: jest.fn()}
+}));
+
+jest.mock('../../../shared/components', () => ({
+    ...jest.requireActual('../../../shared/components'),
+    Page: ({children}: {children: React.ReactNode}) => <>{children}</>,
+    FlexTopBar: ({toolbar}: {toolbar?: {tools?: React.ReactNode}}) => <>{toolbar?.tools}</>,
+    Paginate: ({children, data}: {children: (rows: ApplicationSet[], virtual: boolean) => React.ReactNode; data: ApplicationSet[]}) => <>{children(data, false)}</>
+}));
+
+jest.mock('../../../shared/hooks/query', () => ({
+    useObservableQuery: () => of(new URLSearchParams())
+}));
+
+jest.mock('../../../sidebar/sidebar', () => {
+    const target = {current: document.createElement('div')};
+    return {useSidebarTarget: () => target};
+});
+
+jest.mock('./application-sets-list-client', () => ({
+    useApplicationSetsList: jest.fn()
+}));
+
+jest.mock('./applications-filter', () => ({
+    AppSetsFilter: () => null,
+    getAppSetFilterResults: (appSets: ApplicationSet[]) => appSets.map(app => ({...app, filterResult: {health: true, labels: true, annotations: true, favorites: true}}))
 }));
 
 jest.mock('./appset-tile', () => ({
@@ -76,7 +122,8 @@ jest.mock('react-virtualized/dist/commonjs/List', () => ({
     )
 }));
 
-import {ApplicationSetTable, ApplicationSetTiles} from './application-sets-list';
+import {ApplicationSetTable, ApplicationSetTiles, ApplicationSetsList} from './application-sets-list';
+import {useApplicationSetsList} from './application-sets-list-client';
 
 const makeAppSets = (count: number): ApplicationSet[] =>
     Array.from({length: count}, (_, i) => ({
@@ -141,5 +188,69 @@ describe('ApplicationSetTable virtual scrolling', () => {
         expect(screen.queryByTestId('virtualized-table-list')).toBeNull();
         expect(screen.getByTestId('appset-row-appset-0')).toBeInTheDocument();
         expect(screen.getByTestId(`appset-row-appset-${VIRTUAL_THRESHOLD - 1}`)).toBeInTheDocument();
+    });
+});
+
+describe('ApplicationSetsList accessibility', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockPrefs.next({
+            appList: {
+                favoritesAppList: [],
+                labelsFilter: [],
+                healthFilter: [],
+                annotationsFilter: [],
+                view: 'list'
+            }
+        });
+        jest.mocked(useApplicationSetsList).mockReturnValue({
+            loading: false,
+            failed: false,
+            retry: jest.fn(),
+            appSets: makeAppSets(1)
+        });
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    it('renders the health status bar toggle with accessible name, aria-pressed state, and hidden icon', () => {
+        render(<ApplicationSetsList {...({match: {url: '/applicationsets'}} as any)} />);
+        const accordionButton = screen.getByRole('button', {name: 'Toggle Health Status Bar'});
+
+        expect(accordionButton).toHaveClass('applications-list__accordion');
+        expect(accordionButton).toHaveAttribute('type', 'button');
+        expect(accordionButton).toHaveAttribute('aria-pressed', 'false');
+        expect(accordionButton).not.toHaveAttribute('aria-expanded');
+        expect(accordionButton.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
+
+        fireEvent.click(accordionButton);
+        expect(services.viewPreferences.updatePreferences).toHaveBeenCalledWith(
+            expect.objectContaining({
+                appList: expect.objectContaining({
+                    statusBarView: expect.objectContaining({showHealthStatusBar: true})
+                })
+            })
+        );
+    });
+
+    it('reports aria-pressed="true" when health status bar preference is enabled even with one item', () => {
+        mockPrefs.next({
+            appList: {
+                favoritesAppList: [],
+                labelsFilter: [],
+                healthFilter: [],
+                annotationsFilter: [],
+                view: 'list',
+                statusBarView: {showHealthStatusBar: true}
+            }
+        });
+
+        render(<ApplicationSetsList {...({match: {url: '/applicationsets'}} as any)} />);
+        const accordionButton = screen.getByRole('button', {name: 'Toggle Health Status Bar'});
+
+        expect(accordionButton).toHaveAttribute('aria-pressed', 'true');
+        expect(accordionButton).not.toHaveAttribute('aria-expanded');
     });
 });
