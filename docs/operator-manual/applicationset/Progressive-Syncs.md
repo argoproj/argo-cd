@@ -3,6 +3,9 @@
 This feature allows you to control the order in which the ApplicationSet controller will create or update the Applications
 owned by an ApplicationSet resource.
 
+> [!NOTE]
+> The maintainers are exploring moving Progressive Syncs out of the ApplicationSet controller into a dedicated controller and CRD, to decouple sync orchestration from Application generation. This architectural change is still in the design/discussion stage. The capability described on this page will not be removed; if the change goes ahead, the current `strategy` configuration would keep working for a deprecation period before any migration is required, and the timeline for that would be announced well in advance. See [#28927](https://github.com/argoproj/argo-cd/issues/28927) for ongoing discussion.
+
 ## Use Cases
 
 The Progressive Syncs feature set is intended to be light and flexible. The feature only interacts with the health of managed Applications. It is not intended to support direct integrations with other Rollout controllers (such as the native ReplicaSet controller or Argo Rollouts).
