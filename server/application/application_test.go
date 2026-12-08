@@ -6192,4 +6192,47 @@ func TestGenerate(t *testing.T) {
 		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
 		assert.ErrorContains(t, err, "application repo https://github.com/argoproj/argocd-example-apps.git is not permitted in project 'restricted'")
 	})
+
+	t.Run("application in a namespace that is not enabled is refused", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/argocd-1/test-app, allow")
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		assert.ErrorContains(t, err, "namespace 'argocd-1' is not permitted")
+	})
+
+	t.Run("application in a namespace not allowed by the project is refused", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/argocd-1/test-app, allow")
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		assert.ErrorContains(t, err, "app is not allowed in project")
+	})
+
+	t.Run("application in a namespace allowed by the project is rendered", func(t *testing.T) {
+		nsTestProj := &v1alpha1.AppProject{
+			Name: "ns-test", Namespace: testNamespace,
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:      []string{"*"},
+				Destinations:     []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SourceNamespaces: []string{"argocd-1"},
+			},
+		}
+		appServer := setupServer(t, "p, user1, applications, generate, ns-test/argocd-1/test-app, allow", nsTestProj)
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+			app.Spec.Project = "ns-test"
+		})
+
+		res, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		require.NoError(t, err)
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], "my-cm")
+	})
 }
