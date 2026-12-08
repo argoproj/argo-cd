@@ -431,6 +431,10 @@ specified more than once, the last one will be used.
 
 All trailers are optional. If a trailer is not specified, the corresponding field in the metadata will be omitted.
 
+The `repoURL` field is the dry source repository, `spec.sourceHydrator.drySource.repoURL`. This is also the case when
+`spec.sourceHydrator.syncSource.repoURL` hydrates to a different repository. The README's `{{ .RepoURL }}` has the
+same value.
+
 The `targetBranch` field is the branch the hydrated manifests were pushed to: `spec.sourceHydrator.hydrateTo.targetBranch`
 if it is set, otherwise `spec.sourceHydrator.syncSource.targetBranch`. It is also written to the `hydrator.metadata`
 file in each application path.
