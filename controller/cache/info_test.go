@@ -1594,6 +1594,7 @@ metadata:
   namespace: default
   annotations:
     argocd.argoproj.io/ignore-default-links: "true"
+    link.argocd.argoproj.io/external-link: https://custom-link.example.com
 spec:
   parentRef:
     name: example-gateway
@@ -1606,7 +1607,8 @@ spec:
 	info := &ResourceInfo{}
 	populateNodeInfo(listenerSet, info, []string{})
 	require.NotNil(t, info.NetworkingInfo)
-	assert.Empty(t, info.NetworkingInfo.ExternalURLs)
+	// Only the annotated link remains, the generated https://app.example.com is dropped
+	assert.Equal(t, []string{"https://custom-link.example.com"}, info.NetworkingInfo.ExternalURLs)
 	// The parent Gateway defaults to the ListenerSet's own namespace
 	assert.Equal(t, []v1alpha1.ResourceRef{{
 		Group:     "gateway.networking.k8s.io",
