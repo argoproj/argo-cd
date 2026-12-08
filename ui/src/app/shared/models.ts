@@ -23,6 +23,7 @@ export interface SyncOperationResource {
     group: string;
     kind: string;
     name: string;
+    namespace?: string;
 }
 
 export interface SyncStrategy {
