@@ -2879,6 +2879,45 @@ func TestSettingsManager_GetAllowedNodeLabels(t *testing.T) {
 	}
 }
 
+func TestSettingsManager_GetResourceCustomLabels(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		output []string
+	}{
+		{
+			name:   "Empty input",
+			input:  "",
+			output: []string{},
+		},
+		{
+			name:   "Comma separated data",
+			input:  "tier,example.com/team",
+			output: []string{"tier", "example.com/team"},
+		},
+		{
+			name:   "Comma separated data with space",
+			input:  "tier, example.com/team,    app",
+			output: []string{"tier", "example.com/team", "app"},
+		},
+		{
+			name:   "Comma separated data with empty entries",
+			input:  "tier,, app,",
+			output: []string{"tier", "app"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, settingsManager := fixtures(t.Context(), map[string]string{
+				resourceCustomLabelsKey: tt.input,
+			})
+			labels, err := settingsManager.GetResourceCustomLabels()
+			require.NoError(t, err)
+			assert.Equal(t, tt.output, labels)
+		})
+	}
+}
+
 func TestGetHydratorReadmeTemplate(t *testing.T) {
 	t.Run("DefaultTemplate", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), map[string]string{})
@@ -3323,6 +3362,49 @@ func Test_updateSettingsFromConfigMap_DexAuthConnectorID(t *testing.T) {
 			settings := &ArgoCDSettings{}
 			updateSettingsFromConfigMap(settings, &corev1.ConfigMap{Data: tc.cmData})
 			assert.Equal(t, tc.expectedConnectorID, settings.DexAuthConnectorID)
+		})
+	}
+}
+
+func Test_updateSettingsFromConfigMap_ExecShells(t *testing.T) {
+	defaultShells := []string{"bash", "sh", "powershell", "cmd"}
+	tests := []struct {
+		name     string
+		cmData   map[string]string
+		expected []string
+	}{
+		{
+			name:     "unset uses the default shells",
+			cmData:   map[string]string{},
+			expected: defaultShells,
+		},
+		{
+			name:     "comma separated",
+			cmData:   map[string]string{execShellsKey: "sh,bash"},
+			expected: []string{"sh", "bash"},
+		},
+		{
+			name:     "comma separated with spaces",
+			cmData:   map[string]string{execShellsKey: "bash, sh,    ash"},
+			expected: []string{"bash", "sh", "ash"},
+		},
+		{
+			name:     "empty entries are skipped",
+			cmData:   map[string]string{execShellsKey: "bash,, sh,"},
+			expected: []string{"bash", "sh"},
+		},
+		{
+			name:     "only separators and spaces uses the default shells",
+			cmData:   map[string]string{execShellsKey: " , "},
+			expected: defaultShells,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := &ArgoCDSettings{}
+			updateSettingsFromConfigMap(settings, &corev1.ConfigMap{Data: tc.cmData})
+			assert.Equal(t, tc.expected, settings.ExecShells)
 		})
 	}
 }

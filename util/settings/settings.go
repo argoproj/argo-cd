@@ -1833,13 +1833,18 @@ func updateSettingsFromConfigMap(settings *ArgoCDSettings, argoCDCM *corev1.Conf
 		}
 	}
 	settings.ExecEnabled = argoCDCM.Data[execEnabledKey] == "true"
-	execShells := argoCDCM.Data[execShellsKey]
-	if execShells != "" {
-		settings.ExecShells = strings.Split(execShells, ",")
-	} else {
-		// Fall back to default. If you change this list, also change docs/operator-manual/argocd-cm.yaml.
-		settings.ExecShells = []string{"bash", "sh", "powershell", "cmd"}
+	var execShells []string
+	for shell := range strings.SplitSeq(argoCDCM.Data[execShellsKey], ",") {
+		// Each entry is run as the exec command, so surrounding spaces must not be kept.
+		if shell = strings.TrimSpace(shell); shell != "" {
+			execShells = append(execShells, shell)
+		}
 	}
+	if len(execShells) == 0 {
+		// Fall back to default. If you change this list, also change docs/operator-manual/argocd-cm.yaml.
+		execShells = []string{"bash", "sh", "powershell", "cmd"}
+	}
+	settings.ExecShells = execShells
 	settings.TrackingMethod = argoCDCM.Data[settingsResourceTrackingMethodKey]
 	settings.OIDCTLSInsecureSkipVerify = argoCDCM.Data[oidcTLSInsecureSkipVerifyKey] == "true"
 	settings.ExtensionConfig = getExtensionConfigs(argoCDCM.Data)
@@ -2901,11 +2906,13 @@ func (mgr *SettingsManager) GetResourceCustomLabels() ([]string, error) {
 	if err != nil {
 		return []string{}, fmt.Errorf("failed getting configmap: %w", err)
 	}
-	labels := argoCDCM.Data[resourceCustomLabelsKey]
-	if labels != "" {
-		return strings.Split(labels, ","), nil
+	labels := []string{}
+	for label := range strings.SplitSeq(argoCDCM.Data[resourceCustomLabelsKey], ",") {
+		if label = strings.TrimSpace(label); label != "" {
+			labels = append(labels, label)
+		}
 	}
-	return []string{}, nil
+	return labels, nil
 }
 
 func (mgr *SettingsManager) GetIncludeEventLabelKeys() []string {
