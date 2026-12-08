@@ -55,7 +55,7 @@ type TerminalOptions struct {
 // NewHandler returns a new terminal handler.
 func NewHandler(appLister applisters.ApplicationLister, namespace string, enabledNamespaces []string, db db.ArgoDB, appResourceTree AppResourceTreeFn, allowedShells []string, sessionManager *util_session.SessionManager, terminalOptions *TerminalOptions) *terminalHandler {
 	return &terminalHandler{
-		appLister:         appLister,
+		appLister:         argo.NewDeepCopyApplicationLister(appLister),
 		db:                db,
 		appResourceTreeFn: appResourceTree,
 		allowedShells:     allowedShells,

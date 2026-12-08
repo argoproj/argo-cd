@@ -43,11 +43,19 @@ const ApplicationsSummary = lazyWithBoundary(
 // Reads the sidebar flag itself, so toggling the sidebar re-renders only the filter.
 const SidebarFilter = (props: AppFilterProps) => <ApplicationsFilter {...props} collapsed={useViewPreferences(pref => pref.hideSidebar)} />;
 
-const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}) => React.ReactNode}) => {
+// ViewPref turns the URL into list preferences. Only the search text is deferred: a keystroke repaints the search box
+// first, and the (possibly slow) re-filtering of every app runs afterwards, interruptibly. Every other parameter
+// (filters, page, view) applies immediately, as before. searchInput is the live search text, for the search box.
+const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}, searchInput: string) => React.ReactNode}) => {
     const appList = useViewPreferences(pref => pref.appList);
-    const search = useLocationSearch();
+    const liveParams = new URLSearchParams(useLocationSearch());
+    const searchInput = liveParams.get('search') || '';
+    const searchText = React.useDeferredValue(searchInput);
+    liveParams.delete('search');
+    // the memo key leaves the search text out, so a keystroke doesn't rebuild the other preferences
+    const otherParams = liveParams.toString();
     const pref = React.useMemo(() => {
-        const params = new URLSearchParams(search);
+        const params = new URLSearchParams(otherParams);
         const viewPref: AppsListPreferences = {...appList};
         if (params.get('proj') != null) {
             viewPref.projectsFilter = params
@@ -134,10 +142,10 @@ const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: num
         return {
             ...viewPref,
             page: parseInt(params.get('page') || '0', 10),
-            search: params.get('search') || ''
+            search: searchText
         };
-    }, [appList, search]);
-    return <>{children(pref)}</>;
+    }, [appList, otherParams, searchText]);
+    return <>{children(pref, searchInput)}</>;
 };
 
 // Render-prop wrapper so the list body, which still sits inside render callbacks, can use the hook.
@@ -198,12 +206,13 @@ export const ApplicationsListSearchBar = (props: {content: string; searchRegex: 
 interface ApplicationsToolbarProps {
     applications: models.Application[];
     pref: AppsListPreferences & {page: number; search: string};
+    searchInput: string;
     ctx: ContextApis;
     healthBarPrefs: HealthStatusBarPreferences;
 }
 
-const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, pref, ctx, healthBarPrefs}) => {
-    const regexInvalid = pref.searchRegex && isInvalidRegex(pref.search);
+const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, pref, searchInput, ctx, healthBarPrefs}) => {
+    const regexInvalid = pref.searchRegex && isInvalidRegex(searchInput);
 
     const regexToggleClass = `applications-list__regex-toggle argo-button argo-button--base${pref.searchRegex ? '' : '-o'}${
         regexInvalid ? ' applications-list__regex-toggle--invalid' : ''
@@ -211,7 +220,7 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
 
     return (
         <div className='applications-list__toolbar-controls' key='app-list-tools'>
-            <ApplicationsListSearchBar content={pref.search} searchRegex={pref.searchRegex} apps={applications} ctx={ctx} />
+            <ApplicationsListSearchBar content={searchInput} searchRegex={pref.searchRegex} apps={applications} ctx={ctx} />
             <Tooltip content={pref.searchRegex ? (regexInvalid ? 'Invalid regex pattern' : 'Regex search enabled, click to switch to plain text') : 'Click to enable regex search'}>
                 <button
                     type='button'
@@ -305,7 +314,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                 <Consumer>
                     {ctx => (
                         <ViewPref>
-                            {pref => (
+                            {(pref, searchInput) => (
                                 <Page
                                     key={pref.view}
                                     title={getPageTitle(pref.view)}
@@ -354,7 +363,13 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                         key={`toolbar-${healthBarPrefs.showHealthStatusBar}-${pref.view}`}
                                                         toolbar={{
                                                             tools: (
-                                                                <ApplicationsToolbar applications={list.searchSuggestions} pref={pref} ctx={ctx} healthBarPrefs={healthBarPrefs} />
+                                                                <ApplicationsToolbar
+                                                                    applications={list.searchSuggestions}
+                                                                    pref={pref}
+                                                                    searchInput={searchInput}
+                                                                    ctx={ctx}
+                                                                    healthBarPrefs={healthBarPrefs}
+                                                                />
                                                             ),
                                                             options: <ViewTypeSwitcher pref={pref} ctx={ctx} />,
                                                             actionMenu: {
