@@ -2398,7 +2398,7 @@ func TestUpdateApplicationSetApplicationStatusProgressRecordsNegativeMaxUpdate(t
 	for _, maxUpdate := range []intstr.IntOrString{intstr.FromInt32(-1), intstr.FromString("-10%")} {
 		t.Run(maxUpdate.String(), func(t *testing.T) {
 			appSet := &v1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{Name: "name", Namespace: "argocd"},
+				Name: "name", Namespace: "argocd",
 				Spec: v1alpha1.ApplicationSetSpec{
 					Strategy: &v1alpha1.ApplicationSetStrategy{
 						Type: "RollingSync",
