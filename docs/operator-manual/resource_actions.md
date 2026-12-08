@@ -245,6 +245,13 @@ argocd app actions run APPNAME ACTION --kind KIND --resource-name RESOURCE --par
 > [!NOTE]
 > If the same parameter is specified more than once, the last provided value for that parameter will be used.
 
+## Audit Events
+
+Successful resource actions emit Kubernetes audit events with reason `ResourceActionRan` on both the
+Application (in the Argo CD namespace) and the target resource (on the destination cluster). See
+[Auditing](security.md#resource-action-audit-events) for details, including required RBAC and
+`--enable-k8s-event` configuration.
+
 ## Contributing a Custom Resource Action
 
 A resource action can be bundled into Argo CD. Custom resource action scripts are located in the `resource_customizations` directory of [https://github.com/argoproj/argo-cd](https://github.com/argoproj/argo-cd). Each contributed custom action needs to have a Lua script for discovery and a Lua script for the actual action logic. It also needs to have testdata and expected K8s resource manifests, which represent the outcome of performing the action.
