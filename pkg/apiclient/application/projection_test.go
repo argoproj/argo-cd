@@ -184,11 +184,43 @@ func TestWatchProjectionMatchesGatewayOutput(t *testing.T) {
 			query := watchFields(paths)
 			p := NewWatchProjection(query)
 			require.NotNil(t, p)
-			want := encodeWatch(t, apps, query)
+			want := encodeWatch(t, withoutUnselectedSource(apps, paths), query)
 			require.Contains(t, want, `"result"`)
 			assert.Equal(t, want, encodeWatch(t, projectAll(p, apps), query))
 		})
 	}
+}
+
+// withoutUnselectedSource returns apps without spec.source when the selection doesn't include it.
+// The gateway's watch filter keeps spec.source of a whole application when spec.sources or
+// spec.sourceHydrator is selected, because it matches paths as string prefixes. The projection
+// doesn't copy it, so the reference output must not hold it either.
+func withoutUnselectedSource(apps []v1alpha1.Application, paths []string) []v1alpha1.Application {
+	if slices.Contains(paths, "spec") || slices.Contains(paths, "spec.source") || slices.ContainsFunc(paths, func(p string) bool { return strings.HasPrefix(p, "spec.source.") }) {
+		return apps
+	}
+	out := slices.Clone(apps)
+	for i := range out {
+		out[i].Spec.Source = nil
+	}
+	return out
+}
+
+// Selecting spec.sources doesn't also send an empty spec.source, which the gateway's filter keeps
+// for a whole application.
+func TestWatchProjectionLeavesOutPrefixSiblings(t *testing.T) {
+	apps := []v1alpha1.Application{{
+		Spec: v1alpha1.ApplicationSpec{
+			Source:  &v1alpha1.ApplicationSource{RepoURL: "https://example.com/single"},
+			Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/multi"}},
+		},
+	}}
+	apps[0].Name = "app"
+	query := watchFields([]string{"spec.sources"})
+	require.Contains(t, encodeWatch(t, apps, query), `"source":{}`, "the gateway's filter no longer keeps spec.source")
+	got := encodeWatch(t, projectAll(NewWatchProjection(query), apps), query)
+	assert.Contains(t, got, "https://example.com/multi")
+	assert.NotContains(t, got, `"source"`)
 }
 
 // The watch stream skips an event when the application's selected fields haven't changed since

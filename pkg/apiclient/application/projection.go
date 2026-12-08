@@ -45,11 +45,14 @@ func NewListProjection(fieldsQuery string) *Projection {
 // NewWatchProjection returns the projection for the "fields" value of a watch request, or nil when
 // the request needs whole applications.
 //
-// The gateway filters watch events generically: it keeps a value when its path is selected, when
-// an ancestor's path is selected, or when its path is a string prefix of a selected path (so
-// selecting metadata.namespace also keeps metadata.name). The projection copies every appFields
-// entry that filter could keep. It returns nil for an exclude selection, and when a selected path
-// reaches data that no appFields entry covers.
+// The gateway filters watch events generically: it keeps a value when its path or an ancestor's
+// path is selected. The projection copies the appFields entries that hold the selected paths. It
+// returns nil for an exclude selection, and when a selected path reaches data that no appFields
+// entry covers.
+//
+// The gateway's filter also keeps a key whose path is a string prefix of a selected path without
+// being its ancestor: selecting spec.sources also sends an empty spec.source. That is a bug in
+// the filter, and the projection does not copy those values, so they are no longer sent.
 func NewWatchProjection(fieldsQuery string) *Projection {
 	fields, exclude := parseFields(fieldsQuery)
 	if fields == nil || exclude {
@@ -69,11 +72,6 @@ func NewWatchProjection(fieldsQuery string) *Projection {
 		for name := range appFields {
 			if (path == name || strings.HasPrefix(path, name+".")) && len(name) > len(holder) {
 				holder = name
-			}
-			// An entry whose name is a string prefix of the path without being its ancestor,
-			// such as metadata.name for metadata.namespace, is also kept by the filter.
-			if strings.HasPrefix(path, name) && path != name && !strings.HasPrefix(path, name+".") {
-				selected[name] = true
 			}
 		}
 		if holder == "" {
