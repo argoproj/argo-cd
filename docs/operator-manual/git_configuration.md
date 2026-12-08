@@ -119,6 +119,11 @@ characters are rejected when the repository is created or updated. If Git still 
 because an entry names a file), manifest generation fails with an error
 rather than falling back to a full checkout.
 
+> [!TIP]
+> Set the repository's `depth` as well. Partial clone skips file contents but
+> still downloads every commit and tree in the repository's history, which can
+> take minutes on a large repository. A shallow depth bounds that history.
+
 ### Incompatibilities and caveats
 
 > [!WARNING]

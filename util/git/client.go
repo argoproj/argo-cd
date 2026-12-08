@@ -642,12 +642,8 @@ func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int6
 		// Only add --tags if we're doing a full fetch (no partial clone, no depth limit)
 		args = append(args, "--tags")
 	default:
-		// Partial clone with no depth limit. --filter=blob:none omits blobs, but git
-		// still transfers every commit and tree in the repo's entire history. On large
-		// repositories this can take minutes and can look like a hang. A shallow depth
-		// (set Repository.depth) bounds the history and is almost always what you want
-		// when pairing partial clone with sparse checkout. Warn so the cost is visible.
-		log.Warnf("Partial clone of %s requested without a depth limit; fetching full history (commits and trees) which may be slow on large repositories. Set the repository's depth to bound history.", m.repoURL)
+		// Debug, not Warn: this runs on every fetch. The docs recommend setting depth with sparse paths.
+		log.Debugf("Partial clone of %s requested without a depth limit; fetching full history (commits and trees) which may be slow on large repositories. Set the repository's depth to bound history.", m.repoURL)
 	}
 
 	args = append(args, "--force")
@@ -916,7 +912,10 @@ func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) erro
 	for i := 0; i < len(missingBlobs); i += batchSize {
 		end := min(i+batchSize, len(missingBlobs))
 		batch := missingBlobs[i:end]
-		if err := m.runCredentialedCmd(ctx, slices.Concat([]string{"fetch", "origin"}, batch)...); err != nil {
+		// Like git's own promisor fetch: no tag auto-follow or ref negotiation, and keep FETCH_HEAD,
+		// which the checkout fallback reads right after this pre-fetch.
+		args := []string{"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "origin"}
+		if err := m.runCredentialedCmd(ctx, slices.Concat(args, batch)...); err != nil {
 			log.Warnf("Sparse-checkout blob pre-fetch failed for batch %d-%d of %d; falling back to on-demand lazy fetching from the promisor remote during checkout: %v", i, end, len(missingBlobs), err)
 			return nil // Non-fatal: checkout will still work via lazy fetching
 		}

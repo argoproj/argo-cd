@@ -3766,6 +3766,11 @@ func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
 	err = client.FetchSparseBlobs(revision, []string{"/subdir"})
 	require.NoError(t, err)
 
+	// The checkout fallback checks out FETCH_HEAD right after the pre-fetch, so it must not be overwritten.
+	fetchHead, err := outputCmd(ctx, clientRoot, "git", "rev-parse", "FETCH_HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, revision, strings.TrimSpace(string(fetchHead)), "blob pre-fetch must not overwrite FETCH_HEAD")
+
 	// Verify blobs are now present
 	missingAfter, err := outputCmd(ctx, clientRoot, "git", "rev-list", "--objects", "--no-object-names", "--missing=print", revision, "--", "subdir")
 	require.NoError(t, err)
