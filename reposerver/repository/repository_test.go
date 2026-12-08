@@ -7050,7 +7050,6 @@ func TestGetOciFiles(t *testing.T) {
 	})
 }
 
-<<<<<<< HEAD
 // A primary source with a tagPrefix that references its own repository at the same targetRevision must
 // reuse the already-resolved commit: resolving the ref again without the prefix would yield a different
 // commit and trip the same-repository guard.
@@ -7133,33 +7132,22 @@ func TestHelmChartReferencingOCIValues_ResolvesRevisionOnce(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestGenerateManifests_AppliesTrackingLabelToCRDsWhenEnabled(t *testing.T) {
-	src := v1alpha1.ApplicationSource{Path: "."}
-	q := apiclient.ManifestRequest{
-		Repo:               &v1alpha1.Repository{},
-		ApplicationSource:  &src,
-		AppLabelKey:        "test",
-		AppName:            "crd-tracking",
-		ProjectName:        "something",
-		ProjectSourceRepos: []string{"*"},
-=======
-func TestGenerateManifests_TrackingLabelOnCRDs(t *testing.T) {
+func TestGenerateManifests_TrackingOnCRDs(t *testing.T) {
 	tests := []struct {
-		name                      string
-		enableTrackingLabelOnCRDs bool
-		shouldHaveLabel           bool
+		name                 string
+		enableTrackingOnCRDs bool
+		shouldHaveLabel      bool
 	}{
 		{
-			name:                      "enable tracking label on CRDs",
-			enableTrackingLabelOnCRDs: true,
-			shouldHaveLabel:           true,
+			name:                 "enable tracking label on CRDs",
+			enableTrackingOnCRDs: true,
+			shouldHaveLabel:      true,
 		},
 		{
-			name:                      "label should not be on CRDs when disabled",
-			enableTrackingLabelOnCRDs: false,
-			shouldHaveLabel:           false,
+			name:                 "label should not be on CRDs when disabled",
+			enableTrackingOnCRDs: false,
+			shouldHaveLabel:      false,
 		},
->>>>>>> f534cf169 (fix: address feedback)
 	}
 
 	for _, tt := range tests {
@@ -7174,7 +7162,7 @@ func TestGenerateManifests_TrackingLabelOnCRDs(t *testing.T) {
 				ProjectSourceRepos: []string{"*"},
 			}
 
-			res, err := GenerateManifests(t.Context(), "./testdata/crd-tracking", "/", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil, WithTrackingLabelOnCRDs(tt.enableTrackingLabelOnCRDs))
+			res, err := GenerateManifests(t.Context(), "./testdata/crd-tracking", "/", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil, WithTrackingOnCRDs(tt.enableTrackingOnCRDs))
 			require.NoError(t, err)
 
 			obj := unstructured.Unstructured{}
