@@ -182,13 +182,14 @@ test('the "/" search shortcut is off while the New App panel is open', async () 
     expect(input).not.toHaveFocus();
 });
 
-test('applications-list accordion button exposes an accessible name, aria-expanded state, and hides decorative icon', async () => {
+test('applications-list accordion button exposes an accessible name, aria-pressed state, and hides decorative icon', async () => {
     renderAt('/applications?view=list');
     const accordionButton = await screen.findByRole('button', {name: 'Toggle Health Status Bar'});
 
     expect(accordionButton).toHaveClass('applications-list__accordion');
     expect(accordionButton).toHaveAttribute('type', 'button');
-    expect(accordionButton).toHaveAttribute('aria-expanded', 'false');
+    expect(accordionButton).toHaveAttribute('aria-pressed', 'false');
+    expect(accordionButton).not.toHaveAttribute('aria-expanded');
     expect(accordionButton.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
 
     fireEvent.click(accordionButton);
@@ -199,4 +200,16 @@ test('applications-list accordion button exposes an accessible name, aria-expand
             })
         })
     );
+});
+
+test('applications-list accordion button reports aria-pressed="true" when health status bar preference is enabled', async () => {
+    const prefs = new BehaviorSubject({appList: {view: 'list', statusBarView: {showHealthStatusBar: true}}} as any);
+    jest.mocked(services.viewPreferences.getPreferences).mockReturnValue(prefs);
+    jest.mocked(services.viewPreferences.getCurrentPreferences).mockImplementation(() => prefs.getValue());
+
+    renderAt('/applications?view=list');
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle Health Status Bar'});
+
+    expect(accordionButton).toHaveAttribute('aria-pressed', 'true');
+    expect(accordionButton).not.toHaveAttribute('aria-expanded');
 });

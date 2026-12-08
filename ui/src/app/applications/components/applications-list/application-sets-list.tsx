@@ -182,7 +182,7 @@ const ApplicationSetsToolbar = (props: {
                 <button
                     type='button'
                     aria-label='Toggle Health Status Bar'
-                    aria-expanded={!!props.healthBarPrefs.showHealthStatusBar}
+                    aria-pressed={!!props.healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${props.healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {

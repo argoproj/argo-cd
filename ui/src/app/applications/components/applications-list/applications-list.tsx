@@ -239,7 +239,7 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                 <button
                     type='button'
                     aria-label='Toggle Health Status Bar'
-                    aria-expanded={!!healthBarPrefs.showHealthStatusBar}
+                    aria-pressed={!!healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {

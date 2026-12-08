@@ -74,18 +74,28 @@ a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
     }
 }
 
-.argo-button {
+.argo-button:where(:not(.argo-button--base):not(.argo-button--special):not(.argo-button--radius):not(.disabled):not([disabled])) {
     color: $argo-color-teal-7;
+}
 
-    .theme-dark & {
-        color: $argo-color-teal-5;
-    }
+:where(.theme-dark) .argo-button:where(:not(.argo-button--base):not(.argo-button--special):not(.argo-button--radius):not(.disabled):not([disabled])) {
+    color: $argo-color-teal-5;
+}
 
+.argo-button {
     &--base {
         color: $argo-color-gray-1;
         background-color: $argo-color-gray-7;
 
         &:not(.disabled):not([disabled]) {
+            color: $argo-color-gray-1;
+            background-color: $argo-color-gray-7;
+
+            .theme-dark & {
+                color: $argo-color-gray-1;
+                background-color: $argo-color-gray-7;
+            }
+
             &:hover {
                 color: $argo-color-gray-1;
                 background-color: $argo-color-gray-8;
@@ -100,23 +110,25 @@ a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
     }
 
     &--link {
-        color: $argo-color-teal-7;
+        &:not(.disabled):not([disabled]) {
+            color: $argo-color-teal-7;
 
-        .theme-dark & {
-            color: $argo-color-teal-5;
+            .theme-dark & {
+                color: $argo-color-teal-5;
+            }
         }
     }
 
     &--base-o {
-        color: $argo-color-teal-7;
-        box-shadow: inset 0 0 0 1px $argo-color-teal-7;
-
-        .theme-dark & {
-            color: $argo-color-teal-5;
-            box-shadow: inset 0 0 0 1px $argo-color-teal-5;
-        }
-
         &:not(.disabled):not([disabled]) {
+            color: $argo-color-teal-7;
+            box-shadow: inset 0 0 0 1px $argo-color-teal-7;
+
+            .theme-dark & {
+                color: $argo-color-teal-5;
+                box-shadow: inset 0 0 0 1px $argo-color-teal-5;
+            }
+
             &:hover,
             &:focus {
                 color: $argo-color-gray-1;
