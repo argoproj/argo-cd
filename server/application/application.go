@@ -121,7 +121,8 @@ type Server struct {
 
 	// sharedAppLister returns the informer's own objects, not copies. Callers must not modify
 	// them. Use it only on read-only paths where copying every application costs too much,
-	// such as List. Everything else uses appLister, which returns deep copies.
+	// such as List. Everything else in this server uses appLister, which returns deep copies.
+	// Watch events also carry the informer's objects, so the watch path must not modify them either.
 	sharedAppLister applisters.ApplicationLister
 }
 
@@ -162,7 +163,7 @@ func NewServer(
 	s := &Server{
 		ns:                     namespace,
 		appclientset:           &deepCopyAppClientset{appclientset},
-		appLister:              &deepCopyApplicationLister{appLister},
+		appLister:              argo.NewDeepCopyApplicationLister(appLister),
 		sharedAppLister:        appLister,
 		appInformer:            appInformer,
 		appBroadcaster:         appBroadcaster,
@@ -351,8 +352,8 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 			continue
 		}
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
-			// List only marshals the items, so a shallow copy of the informer's object is
-			// enough. Deep copying every application was most of List's cost on large instances.
+			// List only sorts and marshals the items, so a shallow copy of the informer's object
+			// is enough. Deep copying every application was most of List's cost on large instances.
 			if projection != nil {
 				newItems = append(newItems, projection.Apply(a))
 			} else {
@@ -832,7 +833,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 	}
 
 	if q.Refresh == nil {
-		s.inferResourcesStatusHealth(a)
+		a.Status.Resources = s.resourcesWithInferredHealth(a)
 		return a.DeepCopy(), nil
 	}
 
@@ -921,7 +922,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 				}
 				if _, ok := annotations[v1alpha1.AnnotationKeyRefresh]; !ok {
 					refreshedApp := event.Application.DeepCopy()
-					s.inferResourcesStatusHealth(refreshedApp)
+					refreshedApp.Status.Resources = s.resourcesWithInferredHealth(refreshedApp)
 					return refreshedApp, nil
 				}
 			}
@@ -1059,7 +1060,7 @@ func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newAp
 			if err != nil {
 				return fmt.Errorf("error getting application: %w", err)
 			}
-			s.inferResourcesStatusHealth(latest)
+			latest.Status.Resources = s.resourcesWithInferredHealth(latest)
 			app = latest
 		}
 		firstAttempt = false
@@ -1331,7 +1332,7 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		s.inferResourcesStatusHealth(&a)
+		a.Status.Resources = s.resourcesWithInferredHealth(&a)
 		if projection != nil {
 			a = projection.Apply(&a)
 		}
@@ -2163,7 +2164,7 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 		return nil, err
 	}
 
-	s.inferResourcesStatusHealth(a)
+	a.Status.Resources = s.resourcesWithInferredHealth(a)
 
 	canSync, err := proj.Spec.SyncWindows.Matches(a).CanSync(true, nil)
 	if err != nil {
@@ -2368,7 +2369,7 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 		return nil, err
 	}
 
-	s.inferResourcesStatusHealth(a)
+	a.Status.Resources = s.resourcesWithInferredHealth(a)
 
 	if a.DeletionTimestamp != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
@@ -3014,27 +3015,34 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 	return res, nil
 }
 
-func (s *Server) inferResourcesStatusHealth(app *v1alpha1.Application) {
-	if app.Status.ResourceHealthSource == v1alpha1.ResourceHealthLocationAppTree {
-		tree := &v1alpha1.ApplicationTree{}
-		if err := s.cache.GetAppResourcesTree(app.InstanceName(s.ns), tree); err == nil {
-			healthByKey := map[kube.ResourceKey]*v1alpha1.HealthStatus{}
-			for _, node := range tree.Nodes {
-				if node.Health != nil {
-					healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = node.Health
-				} else if node.ResourceVersion == "" && node.UID == "" && node.CreatedAt == nil {
-					healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = &v1alpha1.HealthStatus{
-						Status:  health.HealthStatusMissing,
-						Message: "Resource has not been created",
-					}
-				}
-			}
-			for i, res := range app.Status.Resources {
-				res.Health = healthByKey[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]
-				app.Status.Resources[i] = res
+// resourcesWithInferredHealth returns the application's resources with their health filled in from
+// the cached resource tree. It never modifies app, so app may be the informer's own object. When
+// there is nothing to infer it returns app.Status.Resources itself.
+func (s *Server) resourcesWithInferredHealth(app *v1alpha1.Application) []v1alpha1.ResourceStatus {
+	if app.Status.ResourceHealthSource != v1alpha1.ResourceHealthLocationAppTree || len(app.Status.Resources) == 0 {
+		return app.Status.Resources
+	}
+	tree := &v1alpha1.ApplicationTree{}
+	if err := s.cache.GetAppResourcesTree(app.InstanceName(s.ns), tree); err != nil {
+		return app.Status.Resources
+	}
+	healthByKey := map[kube.ResourceKey]*v1alpha1.HealthStatus{}
+	for _, node := range tree.Nodes {
+		if node.Health != nil {
+			healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = node.Health
+		} else if node.ResourceVersion == "" && node.UID == "" && node.CreatedAt == nil {
+			healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = &v1alpha1.HealthStatus{
+				Status:  health.HealthStatusMissing,
+				Message: "Resource has not been created",
 			}
 		}
 	}
+	resources := make([]v1alpha1.ResourceStatus, len(app.Status.Resources))
+	for i, res := range app.Status.Resources {
+		res.Health = healthByKey[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]
+		resources[i] = res
+	}
+	return resources
 }
 
 func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncWindow {
