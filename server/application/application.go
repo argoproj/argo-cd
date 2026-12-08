@@ -354,11 +354,7 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
 			// List only sorts and marshals the items, so a shallow copy of the informer's object
 			// is enough. Deep copying every application was most of List's cost on large instances.
-			if projection != nil {
-				newItems = append(newItems, projection.Apply(a))
-			} else {
-				newItems = append(newItems, *a)
-			}
+			newItems = append(newItems, projection.Apply(a))
 		}
 	}
 
@@ -1333,9 +1329,7 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return
 		}
 		a.Status.Resources = s.resourcesWithInferredHealth(&a)
-		if projection != nil {
-			a = projection.Apply(&a)
-		}
+		a = projection.Apply(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
 			Application: a,

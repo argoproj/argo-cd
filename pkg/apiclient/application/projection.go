@@ -14,11 +14,19 @@ const watchApplicationPrefix = "result.application."
 // applications it builds share their values with the source application, so the source must
 // not be modified afterwards, and neither may the result.
 type Projection struct {
+	// whole means the request needs every field, so Apply returns a shallow copy of the source.
+	whole  bool
 	copies []func(dst, src *v1alpha1.Application)
 }
 
+// wholeApplication is the projection for requests that need whole applications.
+var wholeApplication = &Projection{whole: true}
+
 // Apply returns an application holding only the projection's fields of src.
 func (p *Projection) Apply(src *v1alpha1.Application) v1alpha1.Application {
+	if p.whole {
+		return *src
+	}
 	var dst v1alpha1.Application
 	for _, copyField := range p.copies {
 		copyField(&dst, src)
@@ -26,13 +34,13 @@ func (p *Projection) Apply(src *v1alpha1.Application) v1alpha1.Application {
 	return dst
 }
 
-// NewListProjection returns the projection for the "fields" value of a list request, or nil when
-// the request needs whole applications. The HTTP gateway writes only the appFields entries a
+// NewListProjection returns the projection for the "fields" value of a list request. Without a
+// selection it keeps whole applications. The HTTP gateway writes only the appFields entries a
 // selection resolves to, so the projection copies exactly those.
 func NewListProjection(fieldsQuery string) *Projection {
 	fields, exclude := parseFields(fieldsQuery)
 	if fields == nil {
-		return nil
+		return wholeApplication
 	}
 	specs := selectAppFields(fields, exclude)
 	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs))}
@@ -42,13 +50,12 @@ func NewListProjection(fieldsQuery string) *Projection {
 	return p
 }
 
-// NewWatchProjection returns the projection for the "fields" value of a watch request, or nil when
-// the request needs whole applications.
+// NewWatchProjection returns the projection for the "fields" value of a watch request.
 //
 // The gateway filters watch events generically: it keeps a value when its path or an ancestor's
 // path is selected. The projection copies the appFields entries that hold the selected paths. It
-// returns nil for an exclude selection, and when a selected path reaches data that no appFields
-// entry covers.
+// keeps whole applications when there is no selection, for an exclude selection, and when a
+// selected path reaches data that no appFields entry covers.
 //
 // The gateway's filter also keeps a key whose path is a string prefix of a selected path without
 // being its ancestor: selecting spec.sources also sends an empty spec.source. That is a bug in
@@ -56,7 +63,7 @@ func NewListProjection(fieldsQuery string) *Projection {
 func NewWatchProjection(fieldsQuery string) *Projection {
 	fields, exclude := parseFields(fieldsQuery)
 	if fields == nil || exclude {
-		return nil
+		return wholeApplication
 	}
 	selected := make(map[string]bool)
 	for field := range fields {
@@ -65,7 +72,7 @@ func NewWatchProjection(fieldsQuery string) *Projection {
 		}
 		path, ok := strings.CutPrefix(field, watchApplicationPrefix)
 		if !ok || path == "" {
-			return nil
+			return wholeApplication
 		}
 		// The entry that holds the path: the path itself, or its nearest ancestor in appFields.
 		holder := ""
@@ -75,7 +82,7 @@ func NewWatchProjection(fieldsQuery string) *Projection {
 			}
 		}
 		if holder == "" {
-			return nil
+			return wholeApplication
 		}
 		selected[holder] = true
 	}

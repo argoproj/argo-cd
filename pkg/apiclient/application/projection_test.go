@@ -150,7 +150,7 @@ func TestListProjectionMatchesGatewayOutput(t *testing.T) {
 	for name, query := range queries {
 		t.Run(name, func(t *testing.T) {
 			p := NewListProjection(query)
-			require.NotNil(t, p)
+			require.False(t, p.whole)
 			assert.Equal(t, encodeList(t, apps, query), encodeList(t, projectAll(p, apps), query))
 		})
 	}
@@ -183,7 +183,7 @@ func TestWatchProjectionMatchesGatewayOutput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			query := watchFields(paths)
 			p := NewWatchProjection(query)
-			require.NotNil(t, p)
+			require.False(t, p.whole)
 			want := encodeWatch(t, withoutUnselectedSource(apps, paths), query)
 			require.Contains(t, want, `"result"`)
 			assert.Equal(t, want, encodeWatch(t, projectAll(p, apps), query))
@@ -251,13 +251,16 @@ func TestNewWatchProjectionNeedsWholeApplication(t *testing.T) {
 		"result",
 		"result.type,result.application.metadata.name,items.metadata.name",
 	} {
-		assert.Nil(t, NewWatchProjection(query), query)
+		assert.True(t, NewWatchProjection(query).whole, query)
 	}
-	assert.NotNil(t, NewWatchProjection("result.type"))
+	assert.False(t, NewWatchProjection("result.type").whole)
 }
 
 func TestNewListProjectionEmptyQuery(t *testing.T) {
-	assert.Nil(t, NewListProjection(""))
+	app := randomApps(t, 1)[0]
+	p := NewListProjection("")
+	assert.True(t, p.whole)
+	assert.Equal(t, app, p.Apply(&app))
 }
 
 // The projection leaves out the large fields the UI's list never asks for.
