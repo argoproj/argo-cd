@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -2389,6 +2390,47 @@ func TestPerformReverseDeletionTerminatingApp(t *testing.T) {
 			}
 			assert.Equal(t, tc.expectRequeue, requeue)
 			assert.Zero(t, deleteAttempts, "must not re-Delete an already terminating Application")
+		})
+	}
+}
+
+func TestUpdateApplicationSetApplicationStatusProgressRecordsNegativeMaxUpdate(t *testing.T) {
+	for _, maxUpdate := range []intstr.IntOrString{intstr.FromInt32(-1), intstr.FromString("-10%")} {
+		t.Run(maxUpdate.String(), func(t *testing.T) {
+			appSet := &v1alpha1.ApplicationSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "name", Namespace: "argocd"},
+				Spec: v1alpha1.ApplicationSetSpec{
+					Strategy: &v1alpha1.ApplicationSetStrategy{
+						Type: "RollingSync",
+						RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+							Steps: []v1alpha1.ApplicationSetRolloutStep{{MaxUpdate: &maxUpdate}},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationSetStatus{
+					ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+						{Application: "app1", Status: v1alpha1.ProgressiveSyncWaiting, Step: "1"},
+						{Application: "app2", Status: v1alpha1.ProgressiveSyncWaiting, Step: "1"},
+						{Application: "app3", Status: v1alpha1.ProgressiveSyncWaiting, Step: "1"},
+					},
+				},
+			}
+			m := &Manager{dependencies: testDeps{}, validationIssues: &ValidationIssues{}}
+
+			statuses, err := m.UpdateApplicationSetApplicationStatusProgress(t.Context(), log.NewEntry(log.StandardLogger()), appSet,
+				map[string]bool{"app1": true, "app2": true, "app3": true},
+				map[string]int{"app1": 0, "app2": 0, "app3": 0})
+			require.NoError(t, err)
+
+			pending := 0
+			for _, s := range statuses {
+				if s.Status == v1alpha1.ProgressiveSyncPending {
+					pending++
+				}
+			}
+			assert.Equal(t, 1, pending)
+			require.Len(t, m.validationIssues.InvalidMaxUpdates, 1)
+			assert.Equal(t, 0, m.validationIssues.InvalidMaxUpdates[0].StepIndex)
 		})
 	}
 }
