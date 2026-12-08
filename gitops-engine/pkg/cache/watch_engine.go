@@ -557,8 +557,8 @@ func (e *watchEngine) processEventWithResource(key kube.ResourceKey, evMeta even
 }
 
 // relistDrift counts listed objects of gk missing from the cache or cached at another resource version.
-// Objects changed after appliedRV, the newest resource version the watch applied, can't be checked and are
-// counted as newer: a few on a healthy watch, many when it stalled before the relist. ok is false when the
+// Objects changed after appliedRV, the newest resource version the cache applied from the watch, can't be checked
+// and are counted as newer: a few on a healthy watch, many when it stalled before the relist. ok is false when the
 // relist can't be measured. Caller must hold c.lock.
 func (e *watchEngine) relistDrift(gk schema.GroupKind, items []*Resource, appliedRV string) (missing, stale, newer int, ok bool) {
 	// Endpoints updates are dropped on purpose, so they would read as stale.

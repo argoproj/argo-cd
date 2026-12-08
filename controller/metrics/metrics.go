@@ -45,6 +45,7 @@ type MetricsServer struct {
 	resourceEventsNumberGauge         *prometheus.GaugeVec
 	relistDriftCounter                *prometheus.CounterVec
 	relistCounter                     *prometheus.CounterVec
+	relistNewerCounter                *prometheus.CounterVec
 	registry                          *prometheus.Registry
 	hostname                          string
 	cron                              *cron.Cron
@@ -167,13 +168,18 @@ var (
 
 	relistDriftCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "argocd_cluster_cache_relist_drift_total",
-		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing, stale, or newer (changed after the watch's last event, so unchecked). Series appear once drift is seen.",
+		Help: "Number of resources a watch relist found differing from the cluster cache, by type: missing or stale. Series appear once drift is seen.",
 	}, []string{"server", "group", "kind", "type"})
 
 	relistCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "argocd_cluster_cache_relists_total",
 		Help: "Number of watch relists checked for drift against the cluster cache.",
 	}, []string{"server"})
+
+	relistNewerCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "argocd_cluster_cache_relist_newer_total",
+		Help: "Number of resources a watch relist could not check for drift because they changed after the last event the cluster cache applied. A few per relist are normal; a jump suggests a stalled watch.",
+	}, []string{"server", "group", "kind"})
 
 	resourceEventsProcessingHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -258,6 +264,7 @@ func NewMetricsServer(addr string, appLister applister.ApplicationLister, appFil
 	registry.MustRegister(resourceEventsNumberGauge)
 	registry.MustRegister(relistDriftCounter)
 	registry.MustRegister(relistCounter)
+	registry.MustRegister(relistNewerCounter)
 
 	kubectl.RegisterWithClientGo()
 	kubectl.RegisterWithPrometheus(registry)
@@ -282,6 +289,7 @@ func NewMetricsServer(addr string, appLister applister.ApplicationLister, appFil
 		resourceEventsNumberGauge:         resourceEventsNumberGauge,
 		relistDriftCounter:                relistDriftCounter,
 		relistCounter:                     relistCounter,
+		relistNewerCounter:                relistNewerCounter,
 		hostname:                          hostname,
 		// This cron is used to expire the metrics cache.
 		// Currently clearing the metrics cache is logging and deleting from the map
@@ -388,7 +396,7 @@ func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stal
 		m.relistDriftCounter.WithLabelValues(server, group, kind, "stale").Add(float64(stale))
 	}
 	if newer > 0 {
-		m.relistDriftCounter.WithLabelValues(server, group, kind, "newer").Add(float64(newer))
+		m.relistNewerCounter.WithLabelValues(server, group, kind).Add(float64(newer))
 	}
 }
 
@@ -424,6 +432,7 @@ func (m *MetricsServer) SetExpiration(cacheExpiration time.Duration) error {
 		m.resourceEventsNumberGauge.Reset()
 		m.relistDriftCounter.Reset()
 		m.relistCounter.Reset()
+		m.relistNewerCounter.Reset()
 		kubectl.ResetAll()
 	})
 	if err != nil {
