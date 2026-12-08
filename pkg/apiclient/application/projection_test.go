@@ -67,11 +67,11 @@ func randomApps(t *testing.T, n int) []v1alpha1.Application {
 		},
 		// Managed fields must hold valid JSON.
 		func(f *metav1.FieldsV1, c randfill.Continue) {
-			f.SetRawBytes(fmt.Appendf(nil, `{"f:%s":{}}`, c.String(8)))
+			f.SetRawBytes(fmt.Appendf(nil, `{"f:%x":{}}`, c.Uint32()))
 		},
 		// Raw extensions must hold valid JSON.
 		func(e *k8sruntime.RawExtension, c randfill.Continue) {
-			e.Raw = fmt.Appendf(nil, `{"key":%q}`, c.String(8))
+			e.Raw = fmt.Appendf(nil, `{"key":"%x"}`, c.Uint32())
 		},
 	)
 	apps := make([]v1alpha1.Application, n)
