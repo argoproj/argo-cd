@@ -2581,7 +2581,7 @@ func TestPerformReverseDeletionTerminatingApp(t *testing.T) {
 // application, while a zero percentage admits none regardless of spelling.
 // "00%" parses to zero just like "0%" (intstr uses strconv.Atoi after
 // trimming "%"), so it must not gain the minimum. Invalid values, including
-// a negative percentage, are reported and admit one application.
+// a negative percentage or integer, are reported and admit one application.
 func TestResolveMaxUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -2613,6 +2613,7 @@ func TestResolveMaxUpdate(t *testing.T) {
 		{"fractional percent admits one", intstrPtr(intstr.FromString("0.5%")), 10, 1, true, true},
 		{"quoted integer admits one", intstrPtr(intstr.FromString("2")), 10, 1, true, true},
 		{"negative percent admits one", intstrPtr(intstr.FromString("-10%")), 10, 1, true, true},
+		{"negative integer admits one", intstrPtr(intstr.FromInt(-1)), 10, 1, true, true},
 		{"negative percent of a small step admits one", intstrPtr(intstr.FromString("-1%")), 3, 1, true, true},
 		{"one percent admits one", intstrPtr(intstr.FromString("1%")), 10, 1, true, false},
 		{"fifty percent scales", intstrPtr(intstr.FromString("50%")), 10, 5, true, false},

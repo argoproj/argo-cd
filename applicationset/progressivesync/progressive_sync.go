@@ -420,7 +420,7 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 
 // resolveMaxUpdate returns the effective maxUpdate for a step and whether
 // maxUpdate admission applies to it. An unset maxUpdate allows all updates.
-// An invalid value, one that fails to parse or a negative percentage, is
+// An invalid value, one that fails to parse or is negative, is
 // logged, recorded as a validation issue once per step and admits one
 // application at a time, so both admission sites enforce the same limit.
 func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
@@ -432,12 +432,12 @@ func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argo
 		return 0, false
 	}
 	maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCount, false)
-	if err == nil && maxUpdate.Type == intstr.String && maxUpdateVal < 0 {
-		err = fmt.Errorf("negative percentage %q", maxUpdate.StrVal)
+	if err == nil && maxUpdateVal < 0 {
+		err = fmt.Errorf("negative value %q", maxUpdate.String())
 	}
 	if err != nil {
-		// A value that is invalid (for example "0.5%", a quoted "2" or
-		// "-10%") still admits one application at a time: resolving it to
+		// A value that is invalid (for example "0.5%", a quoted "2", "-10%"
+		// or -1) still admits one application at a time: resolving it to
 		// zero or below would leave every application in the step that
 		// needs a sync stuck forever, and the docs promise values above 0%
 		// are floored at one application. The misconfiguration stays
