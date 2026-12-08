@@ -126,4 +126,14 @@ func TestResolveNamespace(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "explicit-ns", namespace)
 	})
+
+	t.Run("unusable kube config falls back to the core namespace", func(t *testing.T) {
+		emptyConfig := clientcmd.NewDefaultClientConfig(clientcmdapi.Config{}, &clientcmd.ConfigOverrides{})
+		namespace, err := resolveNamespace(emptyConfig, "argocd-ns")
+		require.NoError(t, err)
+		assert.Equal(t, "argocd-ns", namespace)
+
+		_, err = resolveNamespace(emptyConfig, "")
+		require.Error(t, err)
+	})
 }
