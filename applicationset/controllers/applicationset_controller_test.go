@@ -4469,10 +4469,8 @@ func TestUpdateResourceStatus_SkipsUpdateWhenUnchanged(t *testing.T) {
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 
 	appSet := v1alpha1.ApplicationSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "name",
-			Namespace: "argocd",
-		},
+		Name:      "name",
+		Namespace: "argocd",
 		Status: v1alpha1.ApplicationSetStatus{
 			Resources: []v1alpha1.ResourceStatus{
 				{
@@ -4489,9 +4487,7 @@ func TestUpdateResourceStatus_SkipsUpdateWhenUnchanged(t *testing.T) {
 
 	apps := []v1alpha1.Application{
 		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "app1",
-			},
+			Name: "app1",
 			Status: v1alpha1.ApplicationStatus{
 				Sync: v1alpha1.SyncStatus{
 					Status: v1alpha1.SyncStatusCodeSynced,
