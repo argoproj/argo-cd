@@ -2,7 +2,7 @@
   "name": "argo-cd-ui",
   "version": "1.0.0",
   "license": "Apache-2.0",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.27.0",
   "scarfSettings": {
     "enabled": false
   },
