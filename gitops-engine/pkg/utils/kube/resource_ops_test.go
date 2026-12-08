@@ -651,6 +651,7 @@ func (f *countingFactory) Validator(validationDirective string) (validation.Sche
 }
 
 func TestValidatorIsSharedByTheObjectsOfASync(t *testing.T) {
+	t.Parallel()
 	k, _ := newTestKubectlResourceOperations(t)
 	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}}
 	k.fact = fact
@@ -675,6 +676,7 @@ func TestValidatorIsSharedByTheObjectsOfASync(t *testing.T) {
 }
 
 func TestValidatorErrorIsNotRemembered(t *testing.T) {
+	t.Parallel()
 	k, _ := newTestKubectlResourceOperations(t)
 	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}, err: errors.New("no connection")}
 	k.fact = fact
@@ -704,6 +706,7 @@ func (s *busySchema) ValidateBytes([]byte) error {
 }
 
 func TestSerializedSchemaIsCalledByOneGoroutineAtATime(t *testing.T) {
+	t.Parallel()
 	schema := &serializedSchema{schema: &busySchema{}}
 
 	errs := make([]error, 20)
