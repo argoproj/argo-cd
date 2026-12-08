@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitlab "gitlab.com/gitlab-org/api/client-go"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
@@ -1756,17 +1757,51 @@ func TestGitlabHasPath(t *testing.T) {
 	}
 }
 
-func TestGitlabRepoHasPathAfter404(t *testing.T) {
+func TestGitlabRepoHasPathLookups(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name    string
-		path    string
-		sha     string
-		trees   map[string]string
-		exists  bool
-		wantErr bool
+		name             string
+		path             string
+		sha              string
+		trees            map[string]string
+		fileStatus       int
+		directTreeStatus int
+		wantFilePath     string
+		exists           bool
+		wantErr          bool
 	}{
+		{
+			name:       "file lookup returns 403",
+			path:       "app/deploy.yaml",
+			fileStatus: http.StatusForbidden,
+			wantErr:    true,
+		},
+		{
+			name:             "direct tree lookup returns 403",
+			path:             "app/charts",
+			directTreeStatus: http.StatusForbidden,
+			wantErr:          true,
+		},
+		{
+			name:         "leading slash is removed",
+			path:         "/argocd",
+			wantFilePath: "argocd",
+			trees:        map[string]string{"argocd:": `[{"name":"Chart.yaml","type":"blob"}]`},
+			exists:       true,
+		},
+		{
+			name:         "repeated slash is collapsed",
+			path:         "a//b",
+			wantFilePath: "a/b",
+			trees:        map[string]string{"a/b:": `[{"name":"Chart.yaml","type":"blob"}]`},
+			exists:       true,
+		},
+		{
+			name:   "empty path checks the repository root",
+			trees:  map[string]string{":": `[]`},
+			exists: true,
+		},
 		{
 			name:   "directory found by the direct tree lookup",
 			path:   "app/charts",
@@ -1845,9 +1880,18 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 					_, err := io.WriteString(w, `{"id":1}`)
 					assert.NoError(t, err)
 				case "/api/v4/projects/1/repository/tree":
+					assert.NotEqual(t, http.StatusForbidden, c.fileStatus, "should stop after a forbidden file lookup")
 					query := r.URL.Query()
 					assert.Equal(t, ref, query.Get("ref"))
 					parent, page := query.Get("path"), query.Get("page")
+					if c.path == "" {
+						assert.NotContains(t, query, "path")
+					}
+					if c.directTreeStatus != 0 {
+						assert.Equal(t, c.path, parent, "should only query the exact path")
+						w.WriteHeader(c.directTreeStatus)
+						return
+					}
 					body := c.trees[parent+":"+page]
 					if body == "" {
 						http.NotFound(w, r)
@@ -1859,8 +1903,17 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 					_, err := io.WriteString(w, body)
 					assert.NoError(t, err)
 				default:
-					assert.Contains(t, r.URL.Path, "/repository/files/")
+					const filePrefix = "/api/v4/projects/1/repository/files/"
+					assert.NotEmpty(t, c.path, "should skip the file lookup for the repository root")
+					assert.True(t, strings.HasPrefix(r.URL.Path, filePrefix), "unexpected request path %q", r.URL.Path)
 					assert.Equal(t, ref, r.URL.Query().Get("ref"))
+					if c.wantFilePath != "" {
+						assert.Equal(t, filePrefix+c.wantFilePath, r.URL.Path)
+					}
+					if c.fileStatus != 0 {
+						w.WriteHeader(c.fileStatus)
+						return
+					}
 					http.NotFound(w, r)
 				}
 			}))
@@ -1871,6 +1924,11 @@ func TestGitlabRepoHasPathAfter404(t *testing.T) {
 			exists, err := provider.RepoHasPath(t.Context(), &Repository{Organization: "group", Repository: "repo", Branch: "main", SHA: c.sha}, c.path)
 			if c.wantErr {
 				require.Error(t, err)
+				if c.fileStatus == http.StatusForbidden || c.directTreeStatus == http.StatusForbidden {
+					var response *gitlab.ErrorResponse
+					require.ErrorAs(t, err, &response)
+					assert.True(t, response.HasStatusCode(http.StatusForbidden), "expected forbidden response, got %v", err)
+				}
 			} else {
 				require.NoError(t, err)
 			}
@@ -1917,7 +1975,6 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 		defaultRef  string
 		allBranches bool
 		pages       map[string]string
-		project     string
 		listStatus  int
 		wantBranch  bool
 		wantErr     bool
@@ -1964,23 +2021,15 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:        "branch listing 404 even when project metadata says empty",
+			name:        "all branches listing 404 with a configured default branch",
 			defaultRef:  "main",
 			allBranches: true,
-			project:     `{"id":1,"empty_repo":true}`,
 			wantErr:     true,
 		},
 		{
 			name:       "empty branch listing with a configured default branch name",
 			defaultRef: "main",
 			pages:      map[string]string{"": `[]`},
-		},
-		{
-			name:        "all branches listing 404 with no confirmed empty repository",
-			defaultRef:  "main",
-			allBranches: true,
-			project:     `{"id":1,"empty_repo":false}`,
-			wantErr:     true,
 		},
 		{
 			name:        "later page returns 404 without a default branch",
@@ -1995,20 +2044,18 @@ func TestGitlabGetBranchesAfter404(t *testing.T) {
 			t.Parallel()
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				var body string
-				switch r.URL.Path {
-				case "/api/v4/projects/1":
-					body = c.project
-				case "/api/v4/projects/1/repository/branches":
-					if c.listStatus != 0 {
-						w.WriteHeader(c.listStatus)
-						return
-					}
-					page := r.URL.Query().Get("page")
-					body = c.pages[page]
-					if _, hasSecondPage := c.pages["2"]; page == "" && hasSecondPage {
-						w.Header().Set("X-Next-Page", "2")
-					}
+				if r.URL.Path != "/api/v4/projects/1/repository/branches" {
+					http.NotFound(w, r)
+					return
+				}
+				if c.listStatus != 0 {
+					w.WriteHeader(c.listStatus)
+					return
+				}
+				page := r.URL.Query().Get("page")
+				body := c.pages[page]
+				if _, hasSecondPage := c.pages["2"]; page == "" && hasSecondPage {
+					w.Header().Set("X-Next-Page", "2")
 				}
 				if body == "" {
 					http.NotFound(w, r)
