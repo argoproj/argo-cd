@@ -173,7 +173,13 @@ func (s *Service) handleCommitRequest(ctx context.Context, logCtx *log.Entry, r 
 	}
 
 	logCtx.Debug("Writing manifests")
-	shouldCommit, err := WriteForPaths(ctx, root, r.Repo.Repo, r.DrySha, r.TargetBranch, r.DryCommitMetadata, r.Paths, gitClient, r.ReadmeMessage)
+	// The README and hydrator.metadata describe where the manifests came from, which is the dry source repository.
+	// A controller from before the field existed doesn't send it; it then is the repository being written to.
+	drySourceRepoURL := r.DrySourceRepoURL
+	if drySourceRepoURL == "" {
+		drySourceRepoURL = r.Repo.Repo
+	}
+	shouldCommit, err := WriteForPaths(ctx, root, drySourceRepoURL, r.DrySha, r.TargetBranch, r.DryCommitMetadata, r.Paths, gitClient, r.ReadmeMessage)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to write manifests: %w", err)
 	}
