@@ -873,7 +873,8 @@ kubectl apply -f argocd-aws-credentials.yaml
 Next, patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`.
 
 > [!NOTE]
-> A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them first (for example, with `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[0].envFrom}'` and similarly for `deployment/argocd-server`) and include any existing entries in the patch.
+> - A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them first (for example, with `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[0].envFrom}'` and similarly for `deployment/argocd-server`) and include any existing entries in the patch.
+> - Explicit `env` entries override `envFrom` on Kubernetes containers. Before patching, check both containers for any existing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or `AWS_REGION` entries under `env` and remove or update them so they do not shadow or conflict with the Secret.
 
 ```bash
 kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
