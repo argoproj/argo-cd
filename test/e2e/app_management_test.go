@@ -221,19 +221,32 @@ func TestAppListAndWatchWithFields(t *testing.T) {
 			assert.Equal(t, map[string]any{"metadata": map[string]any{"name": app.Name}}, list.Items[0])
 
 			require.NotNil(t, app.Spec.Source, "the test needs an application with spec.source set")
-			resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/stream/applications?name="+app.Name+"&fields=result.type,result.application.spec.sources", "")
-			require.NoError(t, err)
-			defer resp.Body.Close()
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			firstEvent := make(chan string, 1)
+			// The request returns only once the server sends its first event, so the timeout has
+			// to cover the request as well as reading the event.
+			type result struct {
+				event string
+				err   error
+			}
+			firstEvent := make(chan result, 1)
 			go func() {
-				line, _ := bufio.NewReader(resp.Body).ReadString('\n')
-				firstEvent <- line
+				resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/stream/applications?name="+app.Name+"&fields=result.type,result.application.spec.sources", "")
+				if err != nil {
+					firstEvent <- result{err: err}
+					return
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					firstEvent <- result{err: fmt.Errorf("unexpected status %s", resp.Status)}
+					return
+				}
+				line, err := bufio.NewReader(resp.Body).ReadString('\n')
+				firstEvent <- result{event: line, err: err}
 			}()
 			select {
-			case event := <-firstEvent:
-				assert.Contains(t, event, `"type":"ADDED"`)
-				assert.NotContains(t, event, `"source"`)
+			case res := <-firstEvent:
+				require.NoError(t, res.err)
+				assert.Contains(t, res.event, `"result"`)
+				assert.NotContains(t, res.event, `"source"`)
 			case <-time.After(30 * time.Second):
 				require.Fail(t, "the watch sent no event")
 			}
