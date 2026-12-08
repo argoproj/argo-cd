@@ -492,11 +492,11 @@ export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
     function getPageTitle(view: string) {
         switch (view) {
             case List:
-                return 'ApplicationSets List';
+                return 'Application Sets List';
             case Tiles:
-                return 'ApplicationSets Tiles';
+                return 'Application Sets Tiles';
             case Summary:
-                return 'ApplicationSets Summary';
+                return 'Application Sets Summary';
         }
         return '';
     }
@@ -507,7 +507,7 @@ export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
                 {ctx => (
                     <ViewPref>
                         {pref => (
-                            <Page key={pref.view} title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'ApplicationSets', path: props.match.url}]}}>
+                            <Page key={pref.view} title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'Application Sets', path: props.match.url}]}}>
                                 <AppSetsListData>
                                     {list => {
                                         if (list.loading) {
@@ -549,8 +549,8 @@ export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
                                                 <div className='applications-list'>
                                                     {appSets.length === 0 && (pref.labelsFilter || []).length === 0 ? (
                                                         <EmptyState icon='argo-icon-applicationset'>
-                                                            <h4>No ApplicationSets available to you just yet</h4>
-                                                            <h5>ApplicationSets will appear here once created</h5>
+                                                            <h4>No Application Sets available to you just yet</h4>
+                                                            <h5>Application Sets will appear here once created</h5>
                                                         </EmptyState>
                                                     ) : (
                                                         <>

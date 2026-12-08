@@ -928,7 +928,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         toolbar={{
                                             breadcrumbs: [
                                                 {
-                                                    title: isApplication ? 'Applications' : 'ApplicationSets',
+                                                    title: isApplication ? 'Applications' : 'Application Sets',
                                                     path: isApplication ? '/applications' : '/applicationsets'
                                                 },
                                                 {

@@ -73,8 +73,8 @@ const navItems: NavItem[] = [
         iconClassName: 'argo-icon argo-icon-application'
     },
     {
-        title: 'ApplicationSets',
-        tooltip: 'Manage your ApplicationSets, and diagnose health problems.',
+        title: 'Application Sets',
+        tooltip: 'Manage your Application Sets, and diagnose health problems.',
         path: '/applicationsets',
         iconClassName: 'argo-icon argo-icon-applicationset'
     },
