@@ -658,7 +658,16 @@ stringData:
   # AWS_SESSION_TOKEN: <your-session-token>
 ```
 
-Patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`:
+Save the Secret manifest (for example, as `argocd-aws-credentials.yaml`) and apply it before patching the workloads:
+
+```bash
+kubectl apply -f argocd-aws-credentials.yaml
+```
+
+Next, patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`.
+
+> [!NOTE]
+> A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them first (for example, with `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[0].envFrom}'` and similarly for `deployment/argocd-server`) and include any existing entries in the patch.
 
 ```bash
 kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
@@ -686,7 +695,7 @@ spec:
 
 #### ⚠️ Limitations
 
-- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, configure `execProviderConfig.env` instead)
+- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, replace `awsAuthConfig` with a complete `execProviderConfig`—including `execProviderConfig.env` and `--role-arn` if needed—because `awsAuthConfig` takes precedence over `execProviderConfig`)
 - No automatic credential rotation (requires restarting components)
 - Increased risk of credential exposure via environment variables
 
