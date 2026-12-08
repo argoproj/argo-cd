@@ -682,13 +682,15 @@ check, and only when:
 
 * the last hydrate operation succeeded;
 * no annotated path changed between the last successfully hydrated dry SHA and the new one;
-* the Application is the only one hydrating to its `hydrateTo` branch; and
+* the project permits the Application's dry source and the repository it hydrates to;
+* the Application is the only one hydrating to its hydrated branch (`hydrateTo` if set, otherwise `syncSource`); and
 * the project does not require [source integrity](#signature-verification) verification for the dry source, since
   only a full hydration verifies the dry revision.
 
-Otherwise the note is left as is until the next full hydration. In particular, when several Applications share a
-hydrated branch, or the dry source requires verification, the note attests only dry commits for which the hydrator
-actually ran.
+Otherwise the note is left as is until the next full hydration, and it attests only dry commits for which the
+hydrator actually ran. In particular, a hydrated branch shared by several Applications, such as an environment branch
+with one Application per component, does not get this optimization: its note does not move for dry commits that skip
+hydration.
 
 ### Signature Verification
 

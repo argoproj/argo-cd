@@ -685,10 +685,12 @@ func (h *Hydrator) canAdvanceHydratorNote(ctx context.Context, app *appv1.Applic
 
 	// LastComparedDryRevision already points at resolvedDryRevision while a hydration is queued, so
 	// "no changes" must be judged against what was actually hydrated.
-	project, err := h.dependencies.GetProcessableAppProj(app)
-	if err != nil {
-		return false, fmt.Sprintf("failed to get project: %v", err)
+	// Apply the same project checks as a full hydration, since advancing the note pushes to the destination repo.
+	projects, validationErrors := h.validateApplications([]*appv1.Application{app})
+	if err := validationErrors[app.QualifiedName()]; err != nil {
+		return false, fmt.Sprintf("application failed validation: %v", err)
 	}
+	project := projects[app.Spec.Project]
 	// Only a full hydration verifies the dry revision (see getManifests); never attest an unverified one.
 	if sourceintegrity.HasCriteria(project.EffectiveSourceIntegrity(), app.Spec.SourceHydrator.GetDrySource()) {
 		return false, "dry source requires source integrity verification"

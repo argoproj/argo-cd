@@ -2456,3 +2456,19 @@ func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenSourceIntegrityRequired(t 
 	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
 	h.ProcessAppHydrateQueueItem(app)
 }
+
+// Advancing the note pushes to the destination repo, so it needs the same project permissions as a full hydration.
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenDestinationRepoNotPermitted(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	app.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/not-permitted"
+	app.Status.SourceHydrator.CurrentOperation.SourceHydrator = *app.Spec.SourceHydrator
+	require.False(t, proj.IsSourcePermitted(app.Spec.GetHydrateToSource()))
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+
+	// No baseline comparison, branch lookup, credential lookup, or AdvanceHydratorNote call is expected.
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
