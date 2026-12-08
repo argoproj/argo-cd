@@ -100,12 +100,13 @@ users:
 }
 
 func TestResolveNamespace(t *testing.T) {
-	clientConfig := clientcmd.NewDefaultClientConfig(clientcmdapi.Config{
+	kubeConfig := clientcmdapi.Config{
 		Clusters:       map[string]*clientcmdapi.Cluster{"current-cluster": {Server: "https://current.example.com"}},
 		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"current-user": {Token: "current-token"}},
 		Contexts:       map[string]*clientcmdapi.Context{"current-context": {Cluster: "current-cluster", AuthInfo: "current-user", Namespace: "current-ns"}},
 		CurrentContext: "current-context",
-	}, &clientcmd.ConfigOverrides{})
+	}
+	clientConfig := clientcmd.NewDefaultClientConfig(kubeConfig, &clientcmd.ConfigOverrides{})
 
 	t.Run("core namespace overrides the kube context namespace", func(t *testing.T) {
 		namespace, err := resolveNamespace(clientConfig, "argocd-ns")
@@ -117,5 +118,12 @@ func TestResolveNamespace(t *testing.T) {
 		namespace, err := resolveNamespace(clientConfig, "")
 		require.NoError(t, err)
 		assert.Equal(t, "current-ns", namespace)
+	})
+
+	t.Run("explicit namespace flag overrides the core namespace", func(t *testing.T) {
+		explicitConfig := clientcmd.NewDefaultClientConfig(kubeConfig, &clientcmd.ConfigOverrides{Context: clientcmdapi.Context{Namespace: "explicit-ns"}})
+		namespace, err := resolveNamespace(explicitConfig, "argocd-ns")
+		require.NoError(t, err)
+		assert.Equal(t, "explicit-ns", namespace)
 	})
 }

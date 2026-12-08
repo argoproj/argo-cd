@@ -374,9 +374,9 @@ func resolveAndApplyKubeContext(opts *apiclient.ClientOptions, c *cobra.Command)
 }
 
 func resolveNamespace(clientConfig clientcmd.ClientConfig, coreNamespace string) (string, error) {
-	if coreNamespace != "" {
-		return coreNamespace, nil
+	namespace, overridden, err := clientConfig.Namespace()
+	if coreNamespace == "" || (err == nil && overridden) {
+		return namespace, err
 	}
-	namespace, _, err := clientConfig.Namespace()
-	return namespace, err
+	return coreNamespace, nil
 }
