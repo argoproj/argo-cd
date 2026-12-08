@@ -421,7 +421,7 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 // resolveMaxUpdate returns the effective maxUpdate for a step and whether
 // maxUpdate admission applies to it. An unset maxUpdate allows all updates.
 // An invalid value, one that fails to parse or a negative percentage, is
-// reported once per step (log warning + validation issue) and admits one
+// logged, recorded as a validation issue once per step and admits one
 // application at a time, so both admission sites enforce the same limit.
 func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
 	if !RollingSyncStrategyEnabled(applicationSet) {
