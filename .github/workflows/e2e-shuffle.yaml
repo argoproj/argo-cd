@@ -23,7 +23,7 @@ concurrency:
 
 env:
   # renovate: datasource=golang-version packageName=golang
-  GOLANG_VERSION: '1.27.4'
+  GOLANG_VERSION: '1.27.5'
   # Order dependence is not specific to a Kubernetes version, so pin one and spend the
   # runner budget on more orderings instead.
   K3S_VERSION: v1.37.0
