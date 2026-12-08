@@ -834,100 +834,6 @@ and in the connection state of the cluster once Argo CD connects to it.
 > The ConfigMap must carry the `app.kubernetes.io/part-of: argocd` label, like the other Argo CD ConfigMaps, to be
 > picked up. An empty `argocd-default-cluster-ca-cm` is created by the default installation manifests.
 
-### Alternative: Using AWS Environment Variables (Not Recommended)
-
-In environments where IAM Roles for Service Accounts (IRSA) or AWS profile-based authentication is not available, Argo CD can use AWS credentials provided via environment variables instead of the `profile` field.
-
-Argo CD components (such as `argocd-application-controller` and `argocd-server`) read credentials and region configuration from:
-
-- `AWS_ACCESS_KEY_ID`
-- `AWS_SECRET_ACCESS_KEY`
-- `AWS_SESSION_TOKEN` (optional for long-lived access keys; required when using temporary credentials)
-- `AWS_REGION` (required so the AWS SDK can presign STS requests)
-
-These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`. Follow the [EKS](#eks) section to create the cluster Secret, configure the target cluster's IAM role and EKS Access Entry, and allow the IAM identity for these environment-variable credentials to assume each target cluster's role; this alternative replaces only the IRSA or Pod Identity setup on the Argo CD cluster.
-
-#### Example: Inject credentials via Kubernetes Secret
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: argocd-aws-credentials
-  namespace: argocd
-type: Opaque
-stringData:
-  AWS_ACCESS_KEY_ID: <your-access-key>
-  AWS_SECRET_ACCESS_KEY: <your-secret-key>
-  AWS_REGION: <your-aws-region>
-  # Required when using temporary credentials:
-  # AWS_SESSION_TOKEN: <your-session-token>
-```
-
-Save the Secret manifest (for example, as `argocd-aws-credentials.yaml`) and apply it before patching the workloads:
-
-```bash
-kubectl apply -f argocd-aws-credentials.yaml
-```
-
-Next, patch the active `argocd-application-controller` workload and the `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`. (By default, `argocd-application-controller` is a `StatefulSet`; if you use [Dynamic Cluster Distribution](dynamic-cluster-distribution.md), patch `deployment/argocd-application-controller` instead, since the `StatefulSet` is scaled to `0`.)
-
-> [!WARNING]
-> Static AWS environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing `awsAuthConfig` cluster without a `profile` will switch to using these static credentials, so verify existing cluster secrets and target IAM role trust policies before applying these patches.
-
-> [!NOTE]
-> - A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them by container name first (for example, `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-application-controller")].envFrom}'`—or `deployment argocd-application-controller` when using dynamic cluster distribution—and `kubectl -n argocd get deployment argocd-server -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-server")].envFrom}'`) and include any existing entries in the patch.
-> - Check any preserved `envFrom` ConfigMaps/Secrets as well as explicit `env` entries on both containers for existing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or `AWS_REGION` keys and remove or update them before patching. Explicit `env` entries override `envFrom`, and a stale `AWS_SESSION_TOKEN` from a preserved source or `env` entry will be combined with long-lived keys from `argocd-aws-credentials` and break STS authentication.
-
-```bash
-# Default installation (StatefulSet):
-kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
-spec:
-  template:
-    spec:
-      containers:
-      - name: argocd-application-controller
-        envFrom:
-        - secretRef:
-            name: argocd-aws-credentials
-'
-
-# If using Dynamic Cluster Distribution (Deployment instead of StatefulSet):
-# kubectl -n argocd patch deployment argocd-application-controller --type strategic --patch '
-# spec:
-#   template:
-#     spec:
-#       containers:
-#       - name: argocd-application-controller
-#         envFrom:
-#         - secretRef:
-#             name: argocd-aws-credentials
-# '
-
-kubectl -n argocd patch deployment argocd-server --type strategic --patch '
-spec:
-  template:
-    spec:
-      containers:
-      - name: argocd-server
-        envFrom:
-        - secretRef:
-            name: argocd-aws-credentials
-'
-```
-
-#### ⚠️ Limitations
-
-- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, replace `awsAuthConfig` with a complete `execProviderConfig`—including `execProviderConfig.env` and `--role-arn` if needed—because `awsAuthConfig` takes precedence over `execProviderConfig`)
-- No automatic credential rotation (requires restarting components)
-- Increased risk of credential exposure via environment variables
-
-#### Recommendation
-
-This approach is **not recommended for production use**.
-
-Prefer IAM Roles for Service Accounts (IRSA) or AWS profile-based authentication.
-
 ### Skipping Cluster Reconciliation
 
 You can prevent the application controller from reconciling all apps targeting a cluster by annotating its
@@ -1297,11 +1203,12 @@ Use the role ARN for both `rolearn` and `username`.
 
 #### Alternative EKS Authentication Methods
 In some scenarios it may not be possible to use IRSA, such as when the Argo CD cluster is running on a different cloud
-provider's platform. In this case, there are two options:
+provider's platform. In this case, there are three options:
 1. Use `execProviderConfig` to call the AWS authentication mechanism which enables the injection of environment variables to supply credentials
 2. Leverage the new AWS profile option available in Argo CD release 2.10
+3. Provide AWS credentials via environment variables on the Argo CD components (not recommended for production)
 
-Both of these options will require the steps involving IAM and the `aws-auth` config map (defined above) to provide the 
+These options will require the steps involving IAM and Access Entries (or the deprecated `aws-auth` config map) defined above to provide the
 principal with access to the cluster.
 
 ##### Using execProviderConfig with Environment Variables
@@ -1426,6 +1333,103 @@ stringData:
 ```
 
 > ⚠️ Secret mounts are updated on an interval, not real time. If rotation is a requirement ensure the token lifetime outlives the mount update interval and the rotation process doesn't immediately invalidate the existing token
+
+##### Using AWS Environment Variables on Argo CD Components (Not Recommended)
+
+In environments where IAM Roles for Service Accounts (IRSA) or AWS profile-based authentication is not available, Argo CD can use AWS credentials provided via environment variables instead of the `profile` field.
+
+Argo CD components (such as `argocd-application-controller` and `argocd-server`) read credentials and region configuration from:
+
+- `AWS_ACCESS_KEY_ID`
+- `AWS_SECRET_ACCESS_KEY`
+- `AWS_SESSION_TOKEN` (optional for long-lived access keys; required when using temporary credentials)
+- `AWS_REGION` (required so the AWS SDK can presign STS requests)
+
+These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`. Follow the [EKS](#eks) steps above to create the cluster Secret, configure the target cluster's IAM role and EKS Access Entry, and allow the IAM identity for these environment-variable credentials to assume each target cluster's role; this alternative replaces only the IRSA or Pod Identity setup on the Argo CD cluster.
+
+###### Example: Inject credentials via Kubernetes Secret
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: argocd-aws-credentials
+  namespace: argocd
+type: Opaque
+stringData:
+  AWS_ACCESS_KEY_ID: <your-access-key>
+  AWS_SECRET_ACCESS_KEY: <your-secret-key>
+  AWS_REGION: <your-aws-region>
+  # Required when using temporary credentials:
+  # AWS_SESSION_TOKEN: <your-session-token>
+```
+
+Save the Secret manifest (for example, as `argocd-aws-credentials.yaml`) and apply it before patching the workloads:
+
+```bash
+kubectl apply -f argocd-aws-credentials.yaml
+```
+
+> [!WARNING]
+> - Static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing `awsAuthConfig` cluster without a `profile` will switch to using these static credentials, so verify existing cluster secrets and target IAM role trust policies before applying these patches.
+> - Injecting `AWS_REGION` also overrides the region configured in AWS profiles for `profile`-based clusters, because `argocd-k8s-auth` loads the profile without pinning a region. Set `AWS_REGION` to a region enabled in every target AWS account (or matching each configured profile).
+
+> [!NOTE]
+> - A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them by container name first (for example, `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-application-controller")].envFrom}'`—or `deployment argocd-application-controller` when using dynamic cluster distribution—and `kubectl -n argocd get deployment argocd-server -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-server")].envFrom}'`) and include any existing entries in the patch.
+> - Check any preserved `envFrom` ConfigMaps/Secrets as well as explicit `env` entries on both containers for existing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or `AWS_REGION` keys and remove or update them before patching. Explicit `env` entries override `envFrom`, and a stale `AWS_SESSION_TOKEN` from a preserved source or `env` entry will be combined with long-lived keys from `argocd-aws-credentials` and break STS authentication.
+
+Patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`:
+
+```bash
+kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
+spec:
+  template:
+    spec:
+      containers:
+      - name: argocd-application-controller
+        envFrom:
+        - secretRef:
+            name: argocd-aws-credentials
+'
+
+kubectl -n argocd patch deployment argocd-server --type strategic --patch '
+spec:
+  template:
+    spec:
+      containers:
+      - name: argocd-server
+        envFrom:
+        - secretRef:
+            name: argocd-aws-credentials
+'
+```
+
+If you use [Dynamic Cluster Distribution](dynamic-cluster-distribution.md), patch the `argocd-application-controller` Deployment instead of the StatefulSet (which is scaled to `0`):
+
+```bash
+kubectl -n argocd patch deployment argocd-application-controller --type strategic --patch '
+spec:
+  template:
+    spec:
+      containers:
+      - name: argocd-application-controller
+        envFrom:
+        - secretRef:
+            name: argocd-aws-credentials
+'
+```
+
+###### ⚠️ Limitations
+
+- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, replace `awsAuthConfig` with a complete `execProviderConfig`—including `execProviderConfig.env` and `--role-arn` if needed—because `awsAuthConfig` takes precedence over `execProviderConfig`)
+- No automatic credential rotation (requires restarting components)
+- Increased risk of credential exposure via environment variables
+
+###### Recommendation
+
+This approach is **not recommended for production use**.
+
+Prefer IAM Roles for Service Accounts (IRSA) or AWS profile-based authentication.
 
 ### GKE
 
