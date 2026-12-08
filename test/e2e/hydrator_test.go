@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
@@ -764,6 +765,32 @@ func TestHydratorHydratesAutomatically_NewCommit_WithoutChanges(t *testing.T) {
 			t.Logf("After change outside watched path - drySHA: %s, hydratedSHA: %s",
 				app.Status.SourceHydrator.CurrentOperation.DrySHA,
 				app.Status.SourceHydrator.CurrentOperation.HydratedSHA)
+		})
+}
+
+func TestHydratorEmptyListInSpec(t *testing.T) {
+	// An Application applied with kubectl keeps empty lists in its spec (here, helm.valueFiles: []). The copy of
+	// spec.sourceHydrator stored in the status does not. That difference must not be taken for a config change, or
+	// the hydrator starts a new hydrate operation every time it writes the status.
+	var firstStartedAt metav1.Time
+
+	Given(t).
+		Path("hydrator-helm").
+		When().
+		Declarative("declarative-apps/hydrator-empty-value-files.yaml").
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(HydrationPhaseIs(HydrateOperationPhaseHydrated)).
+		And(func(app *Application) {
+			require.Empty(t, app.Spec.SourceHydrator.DrySource.Helm.ValueFiles)
+			require.NotNil(t, app.Spec.SourceHydrator.DrySource.Helm.ValueFiles, "the empty list should be stored in the spec")
+			firstStartedAt = app.Status.SourceHydrator.CurrentOperation.StartedAt
+		}).
+		ExpectConsistently(HydrationPhaseIs(HydrateOperationPhaseHydrated), 1*time.Second, 5*time.Second).
+		And(func(app *Application) {
+			require.Equal(t, firstStartedAt, app.Status.SourceHydrator.CurrentOperation.StartedAt,
+				"StartedAt should not change: nothing changed, so no new hydrate operation should have started")
 		})
 }
 
