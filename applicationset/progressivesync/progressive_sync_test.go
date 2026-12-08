@@ -2640,3 +2640,50 @@ func TestResolveMaxUpdate(t *testing.T) {
 func intstrPtr(v intstr.IntOrString) *intstr.IntOrString {
 	return &v
 }
+
+func TestResolveMaxUpdateEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	invalid := intstr.FromString("-10%")
+	appSet := &v1alpha1.ApplicationSet{
+		Spec: v1alpha1.ApplicationSetSpec{
+			Strategy: &v1alpha1.ApplicationSetStrategy{
+				Type: "RollingSync",
+				RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+					Steps: []v1alpha1.ApplicationSetRolloutStep{
+						{MaxUpdate: &invalid, MatchExpressions: []v1alpha1.ApplicationMatchExpression{}},
+					},
+				},
+			},
+		},
+	}
+	logCtx := log.NewEntry(log.StandardLogger())
+
+	t.Run("records an invalid value once per step", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		for range 3 {
+			gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+			assert.Equal(t, 1, gotVal)
+			assert.True(t, gotOK)
+		}
+		require.Len(t, m.validationIssues.InvalidMaxUpdates, 1)
+	})
+
+	t.Run("admits one without a validation issue collector", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+		assert.Equal(t, 1, gotVal)
+		assert.True(t, gotOK)
+	})
+
+	t.Run("disables admission without a RollingSync strategy", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, &v1alpha1.ApplicationSet{}, 0, 10)
+		assert.Equal(t, 0, gotVal)
+		assert.False(t, gotOK)
+		assert.Empty(t, m.validationIssues.InvalidMaxUpdates)
+	})
+}
