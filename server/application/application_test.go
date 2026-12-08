@@ -1599,6 +1599,10 @@ func TestWatchWithFieldsSendsOnlySelectedFields(t *testing.T) {
 		app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
 	}))
 
+	// The test server's broadcaster replays the application to every subscriber. Without it, the
+	// only event is the initial one, whichever of the event and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	// Cancel immediately so Watch returns after the initial ADDED events.
 	cancel()

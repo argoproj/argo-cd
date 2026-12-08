@@ -60,7 +60,7 @@ type ApplicationQuery struct {
 	Project []string `protobuf:"bytes,8,rep,name=project" json:"project,omitempty"`
 	// the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace
 	Names []string `protobuf:"bytes,9,rep,name=names" json:"names,omitempty"`
-	// the fields to return, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. When set, List and Watch return applications that hold only the selected fields
+	// the fields to return, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. When set, List returns applications that hold only the selected fields. Watch does the same for a selection of fields the HTTP API can select from a list; for any other selection, including one with a leading '-', Watch returns whole applications
 	Fields               *string  `protobuf:"bytes,10,opt,name=fields" json:"fields,omitempty"`
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
