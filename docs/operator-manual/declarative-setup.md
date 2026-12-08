@@ -845,7 +845,7 @@ Argo CD components (such as `argocd-application-controller` and `argocd-server`)
 - `AWS_SESSION_TOKEN` (optional for long-lived access keys; required when using temporary credentials)
 - `AWS_REGION` (required so the AWS SDK can presign STS requests)
 
-These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`.
+These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`. Follow the [EKS](#eks) section to create the cluster Secret, configure the target cluster's IAM role and EKS Access Entry, and allow the IAM identity for these environment-variable credentials to assume each target cluster's role; this alternative replaces only the IRSA or Pod Identity setup on the Argo CD cluster.
 
 #### Example: Inject credentials via Kubernetes Secret
 
@@ -870,13 +870,17 @@ Save the Secret manifest (for example, as `argocd-aws-credentials.yaml`) and app
 kubectl apply -f argocd-aws-credentials.yaml
 ```
 
-Next, patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`.
+Next, patch the active `argocd-application-controller` workload and the `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`. (By default, `argocd-application-controller` is a `StatefulSet`; if you use [Dynamic Cluster Distribution](dynamic-cluster-distribution.md), patch `deployment/argocd-application-controller` instead, since the `StatefulSet` is scaled to `0`.)
+
+> [!WARNING]
+> Static AWS environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing `awsAuthConfig` cluster without a `profile` will switch to using these static credentials, so verify existing cluster secrets and target IAM role trust policies before applying these patches.
 
 > [!NOTE]
-> - A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them first (for example, with `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[0].envFrom}'` and similarly for `deployment/argocd-server`) and include any existing entries in the patch.
-> - Explicit `env` entries override `envFrom` on Kubernetes containers. Before patching, check both containers for any existing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or `AWS_REGION` entries under `env` and remove or update them so they do not shadow or conflict with the Secret.
+> - A strategic merge patch replaces the container's `envFrom` list. If your installation already defines `envFrom` entries on these containers, inspect them by container name first (for example, `kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-application-controller")].envFrom}'`—or `deployment argocd-application-controller` when using dynamic cluster distribution—and `kubectl -n argocd get deployment argocd-server -o jsonpath='{.spec.template.spec.containers[?(@.name=="argocd-server")].envFrom}'`) and include any existing entries in the patch.
+> - Check any preserved `envFrom` ConfigMaps/Secrets as well as explicit `env` entries on both containers for existing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or `AWS_REGION` keys and remove or update them before patching. Explicit `env` entries override `envFrom`, and a stale `AWS_SESSION_TOKEN` from a preserved source or `env` entry will be combined with long-lived keys from `argocd-aws-credentials` and break STS authentication.
 
 ```bash
+# Default installation (StatefulSet):
 kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
 spec:
   template:
@@ -887,6 +891,18 @@ spec:
         - secretRef:
             name: argocd-aws-credentials
 '
+
+# If using Dynamic Cluster Distribution (Deployment instead of StatefulSet):
+# kubectl -n argocd patch deployment argocd-application-controller --type strategic --patch '
+# spec:
+#   template:
+#     spec:
+#       containers:
+#       - name: argocd-application-controller
+#         envFrom:
+#         - secretRef:
+#             name: argocd-aws-credentials
+# '
 
 kubectl -n argocd patch deployment argocd-server --type strategic --patch '
 spec:
