@@ -3551,7 +3551,7 @@ func driftPod(name, rv string) *corev1.Pod {
 func TestRelistDrift(t *testing.T) {
 	t.Parallel()
 	podGK := schema.GroupKind{Kind: kube.PodKind}
-	cluster := newCluster(t, driftPod("same", "100"), driftPod("stale", "100"), driftPod("updated-later", "100"))
+	cluster := newCluster(t, driftPod("same", "100"), driftPod("stale", "100"), driftPod("updated-later", "100"), driftPod("applied-later", "170"))
 	require.NoError(t, cluster.EnsureSynced())
 	listed := []*Resource{
 		cluster.newResource(mustToUnstructured(driftPod("same", "100"))),
@@ -3559,25 +3559,27 @@ func TestRelistDrift(t *testing.T) {
 		cluster.newResource(mustToUnstructured(driftPod("missing", "110"))),
 		cluster.newResource(mustToUnstructured(driftPod("updated-later", "160"))),
 		cluster.newResource(mustToUnstructured(driftPod("created-later", "200"))),
+		cluster.newResource(mustToUnstructured(driftPod("applied-later", "170"))),
 	}
 
 	cluster.lock.Lock()
 	defer cluster.lock.Unlock()
 	e := watchEngineOf(cluster)
 
-	missing, stale, newer, ok := e.relistDrift(podGK, listed, "150")
+	missing, stale, newerMissing, newerStale, ok := e.relistDrift(podGK, listed, "150")
 	assert.True(t, ok)
 	assert.Equal(t, 1, missing)
 	assert.Equal(t, 1, stale)
-	assert.Equal(t, 2, newer)
+	assert.Equal(t, 1, newerMissing)
+	assert.Equal(t, 1, newerStale, "applied-later matches the cache")
 
-	_, _, _, ok = e.relistDrift(podGK, listed, "")
+	_, _, _, _, ok = e.relistDrift(podGK, listed, "")
 	assert.False(t, ok, "unknown applied version")
-	_, _, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
+	_, _, _, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
 	assert.False(t, ok, "Endpoints")
-	_, _, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
+	_, _, _, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
 	assert.False(t, ok, "non-numeric version")
-	_, _, _, ok = e.relistDrift(podGK, nil, "abc")
+	_, _, _, _, ok = e.relistDrift(podGK, nil, "abc")
 	assert.False(t, ok, "non-numeric applied version with an empty relist")
 }
 
@@ -3605,7 +3607,7 @@ func TestCancelledRelistLeavesCacheAlone(t *testing.T) {
 	cluster := newCluster(t, driftPod("cached", "100"))
 	require.NoError(t, cluster.EnsureSynced())
 	var calls int
-	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int) { calls++ })
+	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int, int) { calls++ })
 
 	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("deleted-since", "110"))
 	api := kube.APIResourceInfo{
@@ -3637,9 +3639,9 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))
 	require.NoError(t, cluster.EnsureSynced())
-	var got [][3]int
-	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, newer int) {
-		got = append(got, [3]int{missing, stale, newer})
+	var got [][4]int
+	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, newerMissing, newerStale int) {
+		got = append(got, [4]int{missing, stale, newerMissing, newerStale})
 	})
 
 	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"), driftPod("during-stall", "200"))
@@ -3659,5 +3661,5 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "300", rv)
 	assert.Equal(t, "300", appliedRV)
-	assert.Equal(t, [][3]int{{1, 0, 1}}, got, "missing, stale, newer")
+	assert.Equal(t, [][4]int{{1, 0, 1, 0}}, got, "missing, stale, newerMissing, newerStale")
 }

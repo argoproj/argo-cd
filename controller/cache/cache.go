@@ -703,8 +703,8 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 		c.metricsServer.ObserveResourceEventsProcessingDuration(cluster.Server, duration, processedEventsNumber)
 	})
 
-	_ = clusterCache.OnRelistDrift(func(gk schema.GroupKind, missing, stale, newer int) {
-		c.metricsServer.AddRelistDrift(cluster.Server, gk.Group, gk.Kind, missing, stale, newer)
+	_ = clusterCache.OnRelistDrift(func(gk schema.GroupKind, missing, stale, newerMissing, newerStale int) {
+		c.metricsServer.AddRelistDrift(cluster.Server, gk.Group, gk.Kind, missing, stale, newerMissing, newerStale)
 	})
 
 	c.clusters[cluster.Server] = clusterCache

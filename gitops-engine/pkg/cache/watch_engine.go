@@ -339,7 +339,7 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 				c.replaceResourceCache(api.GroupKind, items, ns)
 				return nil
 			}
-			missing, stale, newer, measured := e.relistDrift(api.GroupKind, items, *appliedRV)
+			missing, stale, newerMissing, newerStale, measured := e.relistDrift(api.GroupKind, items, *appliedRV)
 			extra := c.replaceResourceCache(api.GroupKind, items, ns)
 			*appliedRV = resourceVersion
 			if !measured {
@@ -347,10 +347,10 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 			}
 			// extra is only logged: a missed delete looks the same as one made after the watch stopped.
 			if missing+stale > 0 {
-				c.log.Info("Relist differs from cache", "groupKind", api.GroupKind.String(), "namespace", ns, "missing", missing, "stale", stale, "newer", newer, "extra", extra)
+				c.log.Info("Relist differs from cache", "groupKind", api.GroupKind.String(), "namespace", ns, "missing", missing, "stale", stale, "newerMissing", newerMissing, "newerStale", newerStale, "extra", extra)
 			}
 			for _, h := range c.getRelistDriftHandlers() {
-				h(api.GroupKind, missing, stale, newer)
+				h(api.GroupKind, missing, stale, newerMissing, newerStale)
 			}
 			return nil
 		})
@@ -557,32 +557,35 @@ func (e *watchEngine) processEventWithResource(key kube.ResourceKey, evMeta even
 }
 
 // relistDrift counts listed objects of gk missing from the cache or cached at another resource version.
-// Objects changed after appliedRV, the newest resource version the cache applied from the watch, can't be checked
-// and are counted as newer: a few on a healthy watch, many when it stalled before the relist. ok is false when the
-// relist can't be measured. Caller must hold c.lock.
-func (e *watchEngine) relistDrift(gk schema.GroupKind, items []*Resource, appliedRV string) (missing, stale, newer int, ok bool) {
+// Objects changed after appliedRV, the newest resource version the cache applied from the watch, may simply not
+// have been watched yet, so they are counted apart as newerMissing and newerStale: a few on a healthy watch, many
+// when it stalled before the relist. ok is false when the relist can't be measured. Caller must hold c.lock.
+func (e *watchEngine) relistDrift(gk schema.GroupKind, items []*Resource, appliedRV string) (missing, stale, newerMissing, newerStale int, ok bool) {
 	// Endpoints updates are dropped on purpose, so they would read as stale.
 	if skipAppRequeuing(kube.ResourceKey{Group: gk.Group, Kind: gk.Kind}) {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	// Also rejects "": an empty relist never compares an item, so check appliedRV itself.
 	if _, err := resourceversion.CompareResourceVersion(appliedRV, appliedRV); err != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	for _, res := range items {
 		cmp, err := resourceversion.CompareResourceVersion(res.ResourceVersion, appliedRV)
 		if err != nil {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
 		}
-		if cmp > 0 {
-			newer++
-			continue
-		}
-		if cached, found := e.c.resources[res.ResourceKey()]; !found {
+		cached, found := e.c.resources[res.ResourceKey()]
+		switch {
+		case found && cached.ResourceVersion == res.ResourceVersion:
+		case cmp > 0 && !found:
+			newerMissing++
+		case cmp > 0:
+			newerStale++
+		case !found:
 			missing++
-		} else if cached.ResourceVersion != res.ResourceVersion {
+		default:
 			stale++
 		}
 	}
-	return missing, stale, newer, true
+	return missing, stale, newerMissing, newerStale, true
 }

@@ -790,9 +790,9 @@ func TestRelistDriftMetric(t *testing.T) {
 	resetRelistCounters()
 	t.Cleanup(resetRelistCounters)
 
-	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2, 3)
-	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0, 0)
-	metricsServ.AddRelistDrift("https://localhost:6443", "", "Pod", 0, 0, 0)
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2, 3, 0)
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0, 0, 4)
+	metricsServ.AddRelistDrift("https://localhost:6443", "", "Pod", 0, 0, 0, 0)
 
 	// Exact comparison: assertMetricsPrinted's substring match would accept 20 for 2, and it
 	// couldn't show that the zero Pod counts created no drift series.
@@ -804,9 +804,10 @@ argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="h
 # HELP argocd_cluster_cache_relists_total Number of watch relists checked for drift against the cluster cache.
 # TYPE argocd_cluster_cache_relists_total counter
 argocd_cluster_cache_relists_total{server="https://localhost:6443"} 3
-# HELP argocd_cluster_cache_relist_newer_total Number of resources a watch relist could not check for drift because they changed after the last event the cluster cache applied. A few per relist are normal; a jump suggests a stalled watch.
+# HELP argocd_cluster_cache_relist_newer_total Number of resources a watch relist found differing from the cluster cache that changed after the last event the cache applied, by type: missing or stale. A few per relist are normal; a jump suggests a stalled watch.
 # TYPE argocd_cluster_cache_relist_newer_total counter
-argocd_cluster_cache_relist_newer_total{group="apps",kind="Deployment",server="https://localhost:6443"} 3
+argocd_cluster_cache_relist_newer_total{group="apps",kind="Deployment",server="https://localhost:6443",type="missing"} 3
+argocd_cluster_cache_relist_newer_total{group="apps",kind="Deployment",server="https://localhost:6443",type="stale"} 4
 `), "argocd_cluster_cache_relist_drift_total", "argocd_cluster_cache_relists_total", "argocd_cluster_cache_relist_newer_total"))
 }
 

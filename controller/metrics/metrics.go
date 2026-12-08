@@ -178,8 +178,8 @@ var (
 
 	relistNewerCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "argocd_cluster_cache_relist_newer_total",
-		Help: "Number of resources a watch relist could not check for drift because they changed after the last event the cluster cache applied. A few per relist are normal; a jump suggests a stalled watch.",
-	}, []string{"server", "group", "kind"})
+		Help: "Number of resources a watch relist found differing from the cluster cache that changed after the last event the cache applied, by type: missing or stale. A few per relist are normal; a jump suggests a stalled watch.",
+	}, []string{"server", "group", "kind", "type"})
 
 	resourceEventsProcessingHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -386,8 +386,8 @@ func (m *MetricsServer) ObserveResourceEventsProcessingDuration(server string, d
 }
 
 // AddRelistDrift counts a relist checked for drift and the resources it found differing from the cluster
-// cache. Zero counts create no drift series, which keeps the per group/kind labels sparse.
-func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stale, newer int) {
+// cache. Zero counts create no series, which keeps the per group/kind labels sparse.
+func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stale, newerMissing, newerStale int) {
 	m.relistCounter.WithLabelValues(server).Inc()
 	if missing > 0 {
 		m.relistDriftCounter.WithLabelValues(server, group, kind, "missing").Add(float64(missing))
@@ -395,8 +395,11 @@ func (m *MetricsServer) AddRelistDrift(server, group, kind string, missing, stal
 	if stale > 0 {
 		m.relistDriftCounter.WithLabelValues(server, group, kind, "stale").Add(float64(stale))
 	}
-	if newer > 0 {
-		m.relistNewerCounter.WithLabelValues(server, group, kind).Add(float64(newer))
+	if newerMissing > 0 {
+		m.relistNewerCounter.WithLabelValues(server, group, kind, "missing").Add(float64(newerMissing))
+	}
+	if newerStale > 0 {
+		m.relistNewerCounter.WithLabelValues(server, group, kind, "stale").Add(float64(newerStale))
 	}
 }
 
