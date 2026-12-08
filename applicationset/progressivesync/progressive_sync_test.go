@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -30,7 +31,7 @@ func (testDeps) SetAppSetApplicationStatus(_ context.Context, _ *log.Entry, _ *v
 	return nil
 }
 
-func (testDeps) SetApplicationSetStatusCondition(_ context.Context, _ *v1alpha1.ApplicationSet, _ []v1alpha1.ApplicationSetCondition, _ bool) error {
+func (testDeps) SetApplicationSetStatusCondition(_ context.Context, _ *v1alpha1.ApplicationSet, _ []v1alpha1.ApplicationSetCondition, _ bool, _ int64) error {
 	return nil
 }
 
@@ -1373,7 +1374,7 @@ func TestSyncApplication(t *testing.T) {
 	tests := []struct {
 		name      string
 		input     v1alpha1.Application
-		prune     bool
+		opts      progressiveSyncOptions
 		revisions []string
 		expected  v1alpha1.Application
 	}{
@@ -1382,7 +1383,7 @@ func TestSyncApplication(t *testing.T) {
 			input: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{},
 			},
-			prune: false,
+			opts: progressiveSyncOptions{},
 			expected: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{},
 				Operation: &v1alpha1.Operation{
@@ -1417,7 +1418,7 @@ func TestSyncApplication(t *testing.T) {
 					},
 				},
 			},
-			prune: true,
+			opts: progressiveSyncOptions{prune: true},
 			expected: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{
 					SyncPolicy: &v1alpha1.SyncPolicy{
@@ -1449,13 +1450,55 @@ func TestSyncApplication(t *testing.T) {
 			},
 		},
 		{
+			name: "manualDefaults force is applied to the operation",
+			input: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					SyncPolicy: &v1alpha1.SyncPolicy{
+						ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+							Force: new(true),
+						},
+					},
+				},
+			},
+			opts: progressiveSyncOptions{
+				strategy: &v1alpha1.SyncStrategy{Hook: &v1alpha1.SyncStrategyHook{Force: true}},
+			},
+			expected: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					SyncPolicy: &v1alpha1.SyncPolicy{
+						ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+							Force: new(true),
+						},
+					},
+				},
+				Operation: &v1alpha1.Operation{
+					InitiatedBy: v1alpha1.OperationInitiator{
+						Username:  "applicationset-controller",
+						Automated: true,
+					},
+					Info: []*v1alpha1.Info{
+						{
+							Name:  "Reason",
+							Value: "ApplicationSet RollingSync triggered a sync of this Application resource",
+						},
+					},
+					Sync: &v1alpha1.SyncOperation{
+						SyncStrategy: &v1alpha1.SyncStrategy{Hook: &v1alpha1.SyncStrategyHook{Force: true}},
+					},
+					Retry: v1alpha1.RetryStrategy{
+						Limit: 5,
+					},
+				},
+			},
+		},
+		{
 			name: "single-source application pins Sync.Revision from the recorded target revision",
 			input: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{
 					Source: &v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo.git"},
 				},
 			},
-			prune:     false,
+			opts:      progressiveSyncOptions{},
 			revisions: []string{"abc123"},
 			expected: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{
@@ -1492,7 +1535,7 @@ func TestSyncApplication(t *testing.T) {
 					},
 				},
 			},
-			prune:     false,
+			opts:      progressiveSyncOptions{},
 			revisions: []string{"abc123", "def456"},
 			expected: v1alpha1.Application{
 				Spec: v1alpha1.ApplicationSpec{
@@ -1527,10 +1570,150 @@ func TestSyncApplication(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			result := syncApplication(tt.input, tt.prune, tt.revisions)
+			result := syncApplication(tt.input, tt.opts, tt.revisions)
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+func TestSyncDesiredApplications_PrunePrefersAutomatedThenManualDefaults(t *testing.T) {
+	t.Parallel()
+	m := &Manager{dependencies: testDeps{}}
+	logCtx := log.NewEntry(log.New())
+
+	appSet := &v1alpha1.ApplicationSet{
+		Status: v1alpha1.ApplicationSetStatus{
+			ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{Application: "app-manual-prune", Status: v1alpha1.ProgressiveSyncPending},
+				{Application: "app-auto-prune-only", Status: v1alpha1.ProgressiveSyncPending},
+				{Application: "app-auto-wins", Status: v1alpha1.ProgressiveSyncPending},
+			},
+		},
+	}
+	appsToSync := map[string]bool{
+		"app-manual-prune":    true,
+		"app-auto-prune-only": true,
+		"app-auto-wins":       true,
+	}
+	desired := []v1alpha1.Application{
+		{
+			Name: "app-manual-prune",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy: &v1alpha1.SyncPolicy{
+					// Automated disabled so progressive sync falls back to ManualDefaults.
+					Automated:      &v1alpha1.SyncPolicyAutomated{Enabled: new(false), Prune: new(false)},
+					ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{Prune: new(true)},
+				},
+			},
+		},
+		{
+			Name: "app-auto-prune-only",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy: &v1alpha1.SyncPolicy{
+					Automated: &v1alpha1.SyncPolicyAutomated{Prune: new(true)},
+				},
+			},
+		},
+		{
+			Name: "app-auto-wins",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy: &v1alpha1.SyncPolicy{
+					Automated:      &v1alpha1.SyncPolicyAutomated{Prune: new(false)},
+					ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{Prune: new(true)},
+				},
+			},
+		},
+	}
+
+	result := m.SyncDesiredApplications(logCtx, appSet, appsToSync, desired)
+	require.Len(t, result, 3)
+	require.NotNil(t, result[0].Operation)
+	require.NotNil(t, result[0].Operation.Sync)
+	assert.True(t, result[0].Operation.Sync.Prune, "when automated sync is disabled, progressive sync should fall back to manualDefaults.prune")
+	require.NotNil(t, result[1].Operation)
+	require.NotNil(t, result[1].Operation.Sync)
+	assert.True(t, result[1].Operation.Sync.Prune, "when automated sync is enabled, progressive sync keeps legacy automated.prune")
+	require.NotNil(t, result[2].Operation)
+	require.NotNil(t, result[2].Operation.Sync)
+	assert.False(t, result[2].Operation.Sync.Prune, "when automated sync is enabled, automated.prune takes precedence over manualDefaults.prune")
+}
+
+func TestSyncDesiredApplications_AppliesManualDefaultsStrategyButIgnoresDryRun(t *testing.T) {
+	t.Parallel()
+	m := &Manager{dependencies: testDeps{}}
+	logCtx := log.NewEntry(log.New())
+
+	appSet := &v1alpha1.ApplicationSet{
+		Status: v1alpha1.ApplicationSetStatus{
+			ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{Application: "app-manual-defaults", Status: v1alpha1.ProgressiveSyncPending},
+			},
+		},
+	}
+	desired := []v1alpha1.Application{
+		{
+			Name: "app-manual-defaults",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy: &v1alpha1.SyncPolicy{
+					Automated: &v1alpha1.SyncPolicyAutomated{Enabled: new(false)},
+					ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+						Prune:     new(false),
+						DryRun:    new(true),
+						ApplyOnly: new(true),
+						Force:     new(true),
+					},
+				},
+			},
+		},
+	}
+
+	result := m.SyncDesiredApplications(logCtx, appSet, map[string]bool{"app-manual-defaults": true}, desired)
+	require.Len(t, result, 1)
+	require.NotNil(t, result[0].Operation)
+	require.NotNil(t, result[0].Operation.Sync)
+	assert.False(t, result[0].Operation.Sync.Prune)
+	assert.False(t, result[0].Operation.Sync.DryRun, "RollingSync ignores manualDefaults.dryRun so the rollout can progress")
+	require.NotNil(t, result[0].Operation.Sync.SyncStrategy)
+	require.NotNil(t, result[0].Operation.Sync.SyncStrategy.Apply)
+	assert.True(t, result[0].Operation.Sync.SyncStrategy.Force())
+}
+
+func TestResolveProgressiveSyncOptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil syncPolicy", func(t *testing.T) {
+		t.Parallel()
+		opts := resolveProgressiveSyncOptions(nil)
+		assert.False(t, opts.prune)
+		assert.Nil(t, opts.strategy)
+	})
+
+	t.Run("manualDefaults supplies force applyOnly and prune but not dryRun", func(t *testing.T) {
+		t.Parallel()
+		opts := resolveProgressiveSyncOptions(&v1alpha1.SyncPolicy{
+			ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+				Prune:     new(true),
+				DryRun:    new(true),
+				ApplyOnly: new(true),
+				Force:     new(true),
+			},
+		})
+		assert.True(t, opts.prune)
+		require.NotNil(t, opts.strategy)
+		require.NotNil(t, opts.strategy.Apply)
+		assert.True(t, opts.strategy.Force())
+	})
+
+	t.Run("automated prune wins over manualDefaults prune", func(t *testing.T) {
+		t.Parallel()
+		opts := resolveProgressiveSyncOptions(&v1alpha1.SyncPolicy{
+			Automated:      &v1alpha1.SyncPolicyAutomated{Prune: new(false)},
+			ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{Prune: new(true), DryRun: new(true), Force: new(true)},
+		})
+		assert.False(t, opts.prune)
+		require.NotNil(t, opts.strategy)
+		assert.True(t, opts.strategy.Force(), "force still comes from manualDefaults even when automated is enabled")
+	})
 }
 
 func TestIsRollingSyncDeletionReversed(t *testing.T) {
@@ -2391,4 +2574,116 @@ func TestPerformReverseDeletionTerminatingApp(t *testing.T) {
 			assert.Zero(t, deleteAttempts, "must not re-Delete an already terminating Application")
 		})
 	}
+}
+
+// TestResolveMaxUpdate pins the one-slot minimum for percentage maxUpdate
+// values: a positive percentage that scales down to zero still admits one
+// application, while a zero percentage admits none regardless of spelling.
+// "00%" parses to zero just like "0%" (intstr uses strconv.Atoi after
+// trimming "%"), so it must not gain the minimum. Invalid values, including
+// a negative percentage or integer, are reported and admit one application.
+func TestResolveMaxUpdate(t *testing.T) {
+	t.Parallel()
+
+	newAppSet := func(maxUpdate *intstr.IntOrString) *v1alpha1.ApplicationSet {
+		return &v1alpha1.ApplicationSet{
+			Spec: v1alpha1.ApplicationSetSpec{
+				Strategy: &v1alpha1.ApplicationSetStrategy{
+					Type: "RollingSync",
+					RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+						Steps: []v1alpha1.ApplicationSetRolloutStep{
+							{MaxUpdate: maxUpdate, MatchExpressions: []v1alpha1.ApplicationMatchExpression{}},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		maxUpdate   *intstr.IntOrString
+		totalCount  int
+		wantVal     int
+		wantOK      bool
+		wantInvalid bool
+	}{
+		{"zero percent admits none", intstrPtr(intstr.FromString("0%")), 10, 0, true, false},
+		{"double-zero percent admits none", intstrPtr(intstr.FromString("00%")), 10, 0, true, false},
+		{"fractional percent admits one", intstrPtr(intstr.FromString("0.5%")), 10, 1, true, true},
+		{"quoted integer admits one", intstrPtr(intstr.FromString("2")), 10, 1, true, true},
+		{"negative percent admits one", intstrPtr(intstr.FromString("-10%")), 10, 1, true, true},
+		{"negative integer admits one", intstrPtr(intstr.FromInt(-1)), 10, 1, true, true},
+		{"negative percent of a small step admits one", intstrPtr(intstr.FromString("-1%")), 3, 1, true, true},
+		{"one percent admits one", intstrPtr(intstr.FromString("1%")), 10, 1, true, false},
+		{"fifty percent scales", intstrPtr(intstr.FromString("50%")), 10, 5, true, false},
+		{"zero count admits none", intstrPtr(intstr.FromInt(0)), 10, 0, true, false},
+		{"integer count passes through", intstrPtr(intstr.FromInt(2)), 10, 2, true, false},
+		{"unset maxUpdate disables admission", nil, 10, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &Manager{validationIssues: &ValidationIssues{}}
+			gotVal, gotOK := m.resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount)
+			assert.Equal(t, tc.wantOK, gotOK)
+			assert.Equal(t, tc.wantVal, gotVal)
+			if tc.wantInvalid {
+				require.Len(t, m.validationIssues.InvalidMaxUpdates, 1, "an invalid maxUpdate must be reported")
+				assert.Equal(t, 0, m.validationIssues.InvalidMaxUpdates[0].StepIndex)
+			} else {
+				assert.Empty(t, m.validationIssues.InvalidMaxUpdates, "a valid maxUpdate must not be reported")
+			}
+		})
+	}
+}
+
+func intstrPtr(v intstr.IntOrString) *intstr.IntOrString {
+	return &v
+}
+
+func TestResolveMaxUpdateEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	invalid := intstr.FromString("-10%")
+	appSet := &v1alpha1.ApplicationSet{
+		Spec: v1alpha1.ApplicationSetSpec{
+			Strategy: &v1alpha1.ApplicationSetStrategy{
+				Type: "RollingSync",
+				RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+					Steps: []v1alpha1.ApplicationSetRolloutStep{
+						{MaxUpdate: &invalid, MatchExpressions: []v1alpha1.ApplicationMatchExpression{}},
+					},
+				},
+			},
+		},
+	}
+	logCtx := log.NewEntry(log.StandardLogger())
+
+	t.Run("records an invalid value once per step", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		for range 3 {
+			gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+			assert.Equal(t, 1, gotVal)
+			assert.True(t, gotOK)
+		}
+		require.Len(t, m.validationIssues.InvalidMaxUpdates, 1)
+	})
+
+	t.Run("admits one without a validation issue collector", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+		assert.Equal(t, 1, gotVal)
+		assert.True(t, gotOK)
+	})
+
+	t.Run("disables admission without a RollingSync strategy", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, &v1alpha1.ApplicationSet{}, 0, 10)
+		assert.Equal(t, 0, gotVal)
+		assert.False(t, gotOK)
+		assert.Empty(t, m.validationIssues.InvalidMaxUpdates)
+	})
 }

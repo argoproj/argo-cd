@@ -1,5 +1,5 @@
 import {AutocompleteField, FormField, HelpIcon, NotificationsApi, NotificationType, SlidingPanel, Tabs, Tooltip} from 'argo-ui';
-import {useQuery, useQueryClient} from '@tanstack/react-query';
+import {useQuery} from '@tanstack/react-query';
 import classNames from 'classnames';
 import * as React from 'react';
 import {FormApi, Text} from 'argo-ui';
@@ -13,12 +13,15 @@ import {CreateJWTTokenParams, DeleteJWTTokenParams, ProjectRoleParams, services}
 
 import {SyncWindowStatusIcon} from '../../../shared/components/app-utils';
 import {ProjectSyncWindowsParams} from '../../../shared/services';
-import {applicationQueries, clusterQueries, gpgkeyQueries, projectQueries, repoQueries} from '../../../shared/queries';
+import {useProjectMutations} from '../../../shared/mutations';
+import {applicationQueries, clusterQueries, projectQueries, repoQueries} from '../../../shared/queries';
+import {loadFailed, loading} from '../../../shared/query-client';
 import {ProjectEvents} from '../project-events/project-events';
 import {ProjectRoleEditPanel} from '../project-role-edit-panel/project-role-edit-panel';
 import {ProjectSyncWindowsEditPanel} from '../project-sync-windows-edit-panel/project-sync-windows-edit-panel';
 import {ResourceListsPanel} from './resource-lists-panel';
 import {DeepLinks} from '../../../shared/components/deep-links';
+import {SourceIntegrityTab} from './source-integrity';
 
 require('./project-details.scss');
 
@@ -142,16 +145,6 @@ function reduceGlobal(projs: Project[]): ProjectSpec & {count: number} {
             roles: [],
             count: 0
         }
-    );
-}
-
-const loading = <p style={{padding: '0.5em', textAlign: 'center'}}>Loading...</p>;
-
-function loadFailed(retry: () => void) {
-    return (
-        <p style={{padding: '0.5em', textAlign: 'center'}}>
-            Failed to load data, please <a onClick={() => retry()}>try again</a>.
-        </p>
     );
 }
 
@@ -368,50 +361,19 @@ const DestinationServiceAccountsEdit = ({formApi}: {formApi: FormApi}) => {
     );
 };
 
-const SignatureKeysEdit = ({formApi}: {formApi: FormApi}) => {
-    const {data: keys = []} = useQuery(gpgkeyQueries.list());
-    return (
-        <React.Fragment>
-            {(formApi.values.spec.signatureKeys || []).map((_: Project, i: number) => (
-                <div className='row white-box__details-row' key={i}>
-                    <div className='columns small-12'>
-                        <FormField formApi={formApi} field={`spec.signatureKeys[${i}].keyID`} component={AutocompleteField} componentProps={{items: keys.map(key => key.keyID)}} />
-                    </div>
-                    <i className='fa fa-times' onClick={() => formApi.setValue('spec.signatureKeys', removeEl(formApi.values.spec.signatureKeys, i))} />
-                </div>
-            ))}
-            <button
-                className='argo-button argo-button--short'
-                onClick={() =>
-                    formApi.setValue(
-                        'spec.signatureKeys',
-                        (formApi.values.spec.signatureKeys || []).concat({
-                            keyID: ''
-                        })
-                    )
-                }>
-                ADD KEY
-            </button>
-        </React.Fragment>
-    );
-};
-
 export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {objectListKind?: string}> = props => {
     const [token, setToken] = React.useState('');
     const projectRoleFormApi = React.useRef<FormApi>(null);
     const projectSyncWindowsFormApi = React.useRef<FormApi>(null);
     const ctx = React.useContext(Context) as ContextApis;
     const objectListKind = props.objectListKind || 'application';
-    const queryClient = useQueryClient();
     const name = props.match.params.name;
     const detailed = useQuery(projectQueries.detailed(name));
-    // Prefix also covers the sync window states and links queries below.
-    const refreshProject = () => queryClient.invalidateQueries({queryKey: projectQueries.byName(name)});
+    const projectMutations = useProjectMutations(name);
 
     const deleteJWTToken = async (params: DeleteJWTTokenParams, notifications: NotificationsApi) => {
         try {
-            await services.projects.deleteJWTToken(params);
-            await refreshProject();
+            await projectMutations.deleteJWTToken.mutateAsync(params);
         } catch (e) {
             notifications.show({
                 content: <ErrorNotification title='Unable to delete JWT token' e={e} />,
@@ -422,8 +384,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
 
     const createJWTToken = async (params: CreateJWTTokenParams, notifications: NotificationsApi) => {
         try {
-            const jwtToken = await services.projects.createJWTToken(params);
-            await refreshProject();
+            const jwtToken = await projectMutations.createJWTToken.mutateAsync(params);
             setToken(jwtToken.token);
         } catch (e) {
             notifications.show({
@@ -488,8 +449,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
             proj.metadata.labels = updatedProj.metadata.labels;
             proj.spec = updatedProj.spec;
 
-            await services.projects.update(proj);
-            await refreshProject();
+            await projectMutations.update.mutateAsync(proj);
         } catch (e) {
             ctx.notifications.show({
                 content: <ErrorNotification title='Unable to update project' e={e} />,
@@ -725,25 +685,6 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                 <EditablePanel
                     save={item => saveProject(item)}
                     values={proj}
-                    title={<React.Fragment>GPG SIGNATURE KEYS {helpTip('IDs of GnuPG keys that commits must be signed with in order to be allowed to sync to')}</React.Fragment>}
-                    view={
-                        <React.Fragment>
-                            {proj.spec.signatureKeys
-                                ? proj.spec.signatureKeys.map((key, i) => (
-                                      <div className='row white-box__details-row' key={i}>
-                                          <div className='columns small-12'>{key.keyID}</div>
-                                      </div>
-                                  ))
-                                : emptyMessage('signature keys')}
-                        </React.Fragment>
-                    }
-                    edit={formApi => <SignatureKeysEdit formApi={formApi} />}
-                    items={[]}
-                />
-
-                <EditablePanel
-                    save={item => saveProject(item)}
-                    values={proj}
                     title={<React.Fragment>RESOURCE MONITORING {helpTip('Enables monitoring of top level resources in the application target namespace')}</React.Fragment>}
                     view={
                         proj.spec.orphanedResources ? (
@@ -883,7 +824,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                 const confirmed = await ctx.popup.confirm('Delete project', 'Are you sure you want to delete project?');
                                 if (confirmed) {
                                     try {
-                                        await services.projects.delete(props.match.params.name);
+                                        await projectMutations.delete.mutateAsync();
                                         ctx.navigation.goto('/settings/projects', {replace: true});
                                     } catch (e) {
                                         ctx.notifications.show({
@@ -930,6 +871,12 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                             key: 'events',
                                             title: 'Events',
                                             content: eventsTab(proj)
+                                        },
+                                        {
+                                            key: 'source-integrity',
+                                            title: 'Source Integrity',
+                                            content: <SourceIntegrityTab proj={proj} saveProject={item => saveProject(item)} />,
+                                            noPadding: true
                                         }
                                     ].map(tab => ({...tab, isOnlyContentScrollable: true, extraVerticalScrollPadding: 160}))}
                                 />
@@ -942,7 +889,10 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                     }}
                                     header={
                                         <div>
-                                            <button onClick={() => projectRoleFormApi.current.submitForm(null)} className='argo-button argo-button--base'>
+                                            <button
+                                                disabled={projectMutations.updateRole.isPending}
+                                                onClick={() => projectRoleFormApi.current.submitForm(null)}
+                                                className='argo-button argo-button--base'>
                                                 {params.get('newRole') != null ? 'Create' : 'Update'}
                                             </button>{' '}
                                             <button
@@ -955,6 +905,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                             </button>{' '}
                                             {params.get('newRole') === null ? (
                                                 <button
+                                                    disabled={projectMutations.updateRole.isPending}
                                                     onClick={async () => {
                                                         const confirmed = await ctx.popup.confirm('Delete project role', 'Are you sure you want to delete project role?');
                                                         if (confirmed) {
@@ -997,9 +948,8 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                             }}
                                             submit={async (projRoleParams: ProjectRoleParams) => {
                                                 try {
-                                                    await services.projects.updateRole(projRoleParams);
+                                                    await projectMutations.updateRole.mutateAsync(projRoleParams);
                                                     ctx.navigation.goto('.', {editRole: null, newRole: null}, {replace: true});
-                                                    refreshProject();
                                                 } catch (e) {
                                                     ctx.notifications.show({
                                                         content: <ErrorNotification title='Unable to edit project' e={e} />,
@@ -1025,6 +975,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                     header={
                                         <div>
                                             <button
+                                                disabled={projectMutations.updateWindow.isPending}
                                                 onClick={() => {
                                                     if (params.get('newWindow') === null) {
                                                         projectSyncWindowsFormApi.current.setValue('id', Number(params.get('editWindow')));
@@ -1044,6 +995,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                             </button>{' '}
                                             {params.get('newWindow') === null ? (
                                                 <button
+                                                    disabled={projectMutations.updateWindow.isPending}
                                                     onClick={async () => {
                                                         const confirmed = await ctx.popup.confirm('Delete sync window', 'Are you sure you want to delete sync window?');
                                                         if (confirmed) {
@@ -1082,9 +1034,8 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                                             }}
                                             submit={async (projectSyncWindowsParams: ProjectSyncWindowsParams) => {
                                                 try {
-                                                    await services.projects.updateWindow(projectSyncWindowsParams);
+                                                    await projectMutations.updateWindow.mutateAsync(projectSyncWindowsParams);
                                                     ctx.navigation.goto('.', {editWindow: null, newWindow: null}, {replace: true});
-                                                    refreshProject();
                                                 } catch (e) {
                                                     ctx.notifications.show({
                                                         content: <ErrorNotification title='Unable to edit project' e={e} />,

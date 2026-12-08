@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Snyk test report</title>
-  <meta name="description" content="50 known vulnerabilities found in 78 vulnerable dependency paths.">
+  <meta name="description" content="68 known vulnerabilities found in 177 vulnerable dependency paths.">
   <base target="_blank">
   <link rel="icon" type="image/png" href="https://res.cloudinary.com/snyk/image/upload/v1468845142/favicon/favicon.png"
     sizes="194x194">
@@ -492,7 +492,7 @@
               <div class="header-wrap">
                   <h1 class="project__header__title">Snyk test report</h1>
     
-                <p class="timestamp">October 25th 2026, 12:31:53 am (UTC+00:00)</p>
+                <p class="timestamp">December 6th 2026, 12:20:40 am (UTC+00:00)</p>
               </div>
               <div class="source-panel">
                 <span>Scanned the following paths:</span>
@@ -505,8 +505,8 @@
               </div>
     
               <div class="meta-counts">
-                <div class="meta-count"><span>50</span> <span>known vulnerabilities</span></div>
-                <div class="meta-count"><span>78 vulnerable dependency paths</span></div>
+                <div class="meta-count"><span>68</span> <span>known vulnerabilities</span></div>
+                <div class="meta-count"><span>177 vulnerable dependency paths</span></div>
                 <div class="meta-count"><span>1260</span> <span>dependencies</span></div>
               </div><!-- .meta-counts -->
             </div><!-- .layout-container--short -->
@@ -595,7 +595,7 @@
               <h2 id="nvd-description">NVD Description</h2>
         <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>zlib</code> package and not the <code>zlib</code> package as distributed by <code>Alpine</code>.</em>
         <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
-        <p>zlib versions 1.3.1.2 through 1.3.2 contain a heap buffer overflow vulnerability in the gz_vacate() function when processing non-blocking gzwrite() operations with stale external buffer pointers. Attackers can trigger the overflow by calling gzprintf() or gzvprintf() after a write stall, causing an unchecked memmove() to write beyond the internal input buffer boundary.</p>
+        <p>zlib 1.2.11 through 1.3.2 contains a heap buffer overflow: after an underlying write() fails, gz_write() returns without resetting strm.next_in, leaving it pointed at the caller&#39;s buffer. A later gz* write call then derives a position from the stale pointer and writes past a heap allocation; any write() failure reaches it, including EPIPE on a blocking descriptor, and in versions before 1.3.1.2 the failed write must be followed by a gzclearerr() call.</p>
         <h2 id="remediation">Remediation</h2>
         <p>Upgrade <code>Alpine:3.24</code> <code>zlib</code> to version 1.3.2-r1 or higher.</p>
         <h2 id="references">References</h2>
@@ -604,6 +604,7 @@
         <li><a href="https://github.com/madler/zlib">https://github.com/madler/zlib</a></li>
         <li><a href="https://github.com/madler/zlib/blob/v1.3.2/gzwrite.c#L393">https://github.com/madler/zlib/blob/v1.3.2/gzwrite.c#L393</a></li>
         <li><a href="https://www.vulncheck.com/advisories/zlib-1.3.1.2-through-1.3.2-heap-buffer-overflow-via-gz-vacate">https://www.vulncheck.com/advisories/zlib-1.3.1.2-through-1.3.2-heap-buffer-overflow-via-gz-vacate</a></li>
+        <li><a href="https://github.com/madler/zlib/commit/df84af25dc1942490e1d1c899a07619152a46148">https://github.com/madler/zlib/commit/df84af25dc1942490e1d1c899a07619152a46148</a></li>
         </ul>
         
               <hr/>
@@ -1956,6 +1957,89 @@
         
         </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Inefficient Algorithmic Complexity</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: ghcr.io/dexidp/dex:v2.46.1/hairyhenderson/gomplate/v5 <span class="list-paths__item__arrow">›</span> /usr/local/bin/gomplate
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            github.com/go-jose/go-jose/v4
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                github.com/hairyhenderson/gomplate/v5@* and github.com/go-jose/go-jose/v4@v4.1.4
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/hairyhenderson/gomplate/v5@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        github.com/go-jose/go-jose/v4@v4.1.4
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/dexidp/dex@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        github.com/go-jose/go-jose/v4@v4.1.5
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p>Affected versions of this package are vulnerable to Inefficient Algorithmic Complexity in the parsing process of JWKs containing RSA keys due to lack of size and consistency checks on RSA modulus and prime values before validation. An attacker can cause excessive CPU consumption and disrupt service availability by submitting specially crafted JWKs with large or malformed RSA parameters.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>github.com/go-jose/go-jose/v4</code> to version 4.1.6 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q">GitHub Advisory</a></li>
+        <li><a href="https://github.com/go-jose/go-jose/commit/a0111f82742fa92bceec9ede40845e73319e6230">GitHub Commit</a></li>
+        <li><a href="https://github.com/go-jose/go-jose/releases/tag/v4.1.6">GitHub Release</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GITHUBCOMGOJOSEGOJOSEV4-21755478">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
             <h2 class="card__title">Directory Traversal</h2>
             <div class="card__section">
         
@@ -2514,6 +2598,88 @@
         
         </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
+            <h2 class="card__title">Allocation of Resources Without Limits or Throttling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--medium">
+                        <span class="label__text">medium severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: ghcr.io/dexidp/dex:v2.46.1/hairyhenderson/gomplate/v5 <span class="list-paths__item__arrow">›</span> /usr/local/bin/gomplate
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            go.opentelemetry.io/otel/trace
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                github.com/hairyhenderson/gomplate/v5@* and go.opentelemetry.io/otel/trace@v1.43.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/hairyhenderson/gomplate/v5@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        go.opentelemetry.io/otel/trace@v1.43.0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/dexidp/dex@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        go.opentelemetry.io/otel/trace@v1.45.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p>Affected versions of this package are vulnerable to Allocation of Resources Without Limits or Throttling via the <code>truncate</code> function in SDK attribute normalization. When an application records attacker-controlled attribute values with a value-length limit enabled, an attacker can supply strings containing valid U+FFFD runes that <code>truncate</code> fails to count, causing oversized values to be retained and increasing memory use across the span and log pipelines. The same flaw affects auto-instrumentation span attributes in <code>go.opentelemetry.io/otel/trace</code>.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>go.opentelemetry.io/otel/trace</code> to version 1.47.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-q7gw-24fr-5p69">GitHub Advisory</a></li>
+        <li><a href="https://github.com/open-telemetry/opentelemetry-go/commit/017b08c7f1018b619991aaf6b2299d4beb9da1d3">GitHub Commit</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOOPENTELEMETRYIOOTELTRACE-22566152">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
             <h2 class="card__title">Memory Allocation with Excessive Size Value</h2>
             <div class="card__section">
         
@@ -2583,6 +2749,97 @@
         
             <div class="cta card__cta">
                 <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOOPENTELEMETRYIOOTELPROPAGATION-17054905">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
+            <h2 class="card__title">Asymmetric Resource Consumption (Amplification)</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--medium">
+                        <span class="label__text">medium severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: ghcr.io/dexidp/dex:v2.46.1/hairyhenderson/gomplate/v5 <span class="list-paths__item__arrow">›</span> /usr/local/bin/gomplate
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            go.opentelemetry.io/otel/propagation
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                github.com/hairyhenderson/gomplate/v5@* and go.opentelemetry.io/otel/propagation@v1.43.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/hairyhenderson/gomplate/v5@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        go.opentelemetry.io/otel/propagation@v1.43.0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/dexidp/dex@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        go.opentelemetry.io/otel/propagation@v1.45.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p>Affected versions of this package are vulnerable to Asymmetric Resource Consumption (Amplification) via the <code>parseMember</code> function in the baggage parser. When Baggage propagation is enabled and extraction processes attacker-controlled headers before authentication or on a public route, an attacker can send a valid near-limit W3C baggage header with thousands of short properties; parsing eagerly materializes and copies property objects, causing disproportionate bounded allocations that increase memory use and garbage-collection pressure under repeated or concurrent requests.</p>
+        <p><strong>Notes</strong></p>
+        <ul>
+        <li>At the parsing step, input size bounds the amplification: v1.46.0 and v1.47.0-rc.1 enforce an 8,192-byte raw-input limit and a 64-member limit; earlier releases use a 4,096-byte per-member limit, so the 8,191-byte example does not apply across the full affected range.</li>
+        </ul>
+        <p><strong>Workarounds</strong></p>
+        <ul>
+        <li>Place authentication middleware before <code>otelhttp</code> extraction so unauthenticated requests are rejected before attacker-controlled baggage is parsed.</li>
+        </ul>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>go.opentelemetry.io/otel/propagation</code> to version 1.47.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-rrfc-gjm9-cgrj">GitHub Advisory</a></li>
+        <li><a href="https://github.com/open-telemetry/opentelemetry-go/commit/f09d1de32f4ac7e5ef16394533721106b1a57b89">GitHub Commit</a></li>
+        <li><a href="https://github.com/open-telemetry/opentelemetry-go/pull/9024">GitHub PR</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOOPENTELEMETRYIOOTELPROPAGATION-22566137">More about this vulnerability</a></p>
             </div>
         
         </div><!-- .card -->
@@ -4218,8 +4475,2229 @@
             </div>
         
         </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--medium" data-snyk-test="medium">
+            <h2 class="card__title">Uncontrolled Recursion</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--medium">
+                        <span class="label__text">medium severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: ghcr.io/dexidp/dex:v2.46.1/hairyhenderson/gomplate/v5 <span class="list-paths__item__arrow">›</span> /usr/local/bin/gomplate
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            github.com/go-jose/go-jose/v4/json
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                github.com/hairyhenderson/gomplate/v5@* and github.com/go-jose/go-jose/v4/json@v4.1.4
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        github.com/hairyhenderson/gomplate/v5@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        github.com/go-jose/go-jose/v4/json@v4.1.4
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p>Affected versions of this package are vulnerable to Uncontrolled Recursion through the JSON parsing process. An attacker can cause the application to crash by submitting deeply nested arrays or objects, leading to stack exhaustion.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>github.com/go-jose/go-jose/v4/json</code> to version 4.1.5 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/go-jose/go-jose/security/advisories/GHSA-vvm8-gf78-28g4">GitHub Advisory</a></li>
+        <li><a href="https://github.com/go-jose/go-jose/commit/a31af25836222f4c45d366d6e8f9b1049dd9935a">GitHub Commit</a></li>
+        <li><a href="https://github.com/go-jose/go-jose/pull/290">GitHub PR</a></li>
+        <li><a href="https://github.com/go-jose/go-jose/releases/tag/v4.1.5">GitHub Release</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GITHUBCOMGOJOSEGOJOSEV4JSON-21755481">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
-            <h2 class="card__title">CVE-2026-107891</h2>
+            <h2 class="card__title">CVE-2026-4738</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            zlib/zlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and zlib/zlib@1.3.2-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        zlib/zlib@1.3.2-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        zlib/zlib@1.3.2-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        zlib/zlib@1.3.2-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>zlib</code> package and not the <code>zlib</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Improper Restriction of Operations within the Bounds of a Memory Buffer vulnerability in OSGeo gdal (frmts/zlib/contrib/infback9 modules). This vulnerability is associated with program files inftree9.C‎.</p>
+        <p>This issue affects gdal: before 3.11.0.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>zlib</code> to version 1.4-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/OSGeo/gdal/pull/12244">https://github.com/OSGeo/gdal/pull/12244</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-ZLIB-22265522">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-88822</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: QUIC, when performing automated peer detection, may allow
+        uninitialized stack data to leak into the received address which is then used
+        as the destination for outgoing packets.</p>
+        <p>Impact summary: Applications using QUIC&#39;s automated peer detection mechanism
+        may receive an invalid address, leading to connection loss and disclosure of
+        uninitialized stack data to an attacker observing the outgoing network traffic.</p>
+        <p>CWE: CWE-457 (Use of Uninitialized Variable)</p>
+        <p>Description: The OpenSSL QUIC stack contains a feature in which, when using an
+        already connected socket, it will auto-detect the peer address during the SSL
+        handshake.  This feature uses the getpeername() function, passing a buffer of
+        sufficient length to hold any supported address family, but passes a buffer
+        length that is only sized such that larger addresses, such as IPv6, cannot be
+        retrieved. The getpeername() function however, still returns the full address
+        length, which is accepted as the valid input buffer length, leading to the
+        address buffer containing uninitialized stack data instead of the actual peer
+        address. The invalid peer address is then used as destination for the outgoing
+        packets which leads to a connectivity breakage and a leakage of the
+        uninitialized stack data to passive network observers.</p>
+        <p>FIPS impact: no
+        The FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as
+        the affected protocol is not implemented in the FIPS module.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/1a73dc590cbad62d6f0329ea4779eadaa8d8fd75">https://github.com/openssl/openssl/commit/1a73dc590cbad62d6f0329ea4779eadaa8d8fd75</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/7b4f5344aa0401e7b777640050b5257ed2a70e88">https://github.com/openssl/openssl/commit/7b4f5344aa0401e7b777640050b5257ed2a70e88</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/911eee8eb7550b95a206f1ad8cbdb986098982f3">https://github.com/openssl/openssl/commit/911eee8eb7550b95a206f1ad8cbdb986098982f3</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-22602641">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-88823</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: The AES-GCM-SIV implementation treats a zero-length Additional
+        Authenticated Data (AAD) update as a reset of all the AAD supplied so far,
+        instead of leaving the AAD unchanged. An application that supplies its AAD in
+        several fragments, one of which is empty, therefore produces or verifies
+        messages whose authentication tag does not cover the AAD supplied before
+        the empty fragment.</p>
+        <p>Impact summary: Data an application intended to authenticate alongside a
+        message is silently left unauthenticated. An attacker can forge the AAD of such
+        a message.</p>
+        <p>CWE: CWE-325: Missing Cryptographic Step</p>
+        <p>Description: An application passing AAD in multiple chunks of which some have
+        zero length will have the previous AAD chunks effectively unauthenticated. Also,
+        on context re-initialisation, the AAD was not reset, which meant that any AAD
+        accumulated from the previous context usage were also included in the AAD of the
+        new message.</p>
+        <p>The fix makes a zero-length AAD update a no-op and clears any accumulated AAD
+        whenever the context is re-initialised with a key or a nonce.
+        A re-initialisation that only changes parameters keeps the AAD.</p>
+        <p>FIPS impact: no
+        The FIPS modules are not affected, as AES-GCM-SIV is not a FIPS approved
+        algorithm and is implemented only in the default provider, outside the
+        OpenSSL FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/159e1de0c448d7b9f09ad768c8e141def4aa1eb4">https://github.com/openssl/openssl/commit/159e1de0c448d7b9f09ad768c8e141def4aa1eb4</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/2f5fc833ff9b5bfe00b32f8b5c74f73c5773c682">https://github.com/openssl/openssl/commit/2f5fc833ff9b5bfe00b32f8b5c74f73c5773c682</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/6747b1a278816dd7db46438040a70b0b5e5e0a90">https://github.com/openssl/openssl/commit/6747b1a278816dd7db46438040a70b0b5e5e0a90</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-22602642">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-107496</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: Encrypting a CMS message to an EC certificate whose group order
+        is 1 may cause CMS_encrypt() or CMS_encrypt_ex() to loop indefinitely.</p>
+        <p>Impact summary: An attacker able to supply the recipient certificate to an
+        application performing CMS encryption can cause that application to loop
+        indefinitely, consuming CPU and resulting in Denial of Service.</p>
+        <p>CWE: CWE-835: Loop with Unreachable Exit Condition (&#39;Infinite Loop&#39;)</p>
+        <p>Description: CMS_encrypt() and CMS_encrypt_ex() encrypt a message to one or
+        more recipient certificates and, for an EC recipient, generate an ephemeral
+        key in the recipient&#39;s group. If the certificate declares a group order of 1,
+        random scalar generation can only produce zero. The key generation routine
+        then retries without limit while waiting for a nonzero private scalar, so the
+        call never returns.</p>
+        <p>The OpenSSL TLS and QUIC implementations do not use this path. An application
+        is exposed only if it calls CMS_encrypt() or CMS_encrypt_ex() with a recipient
+        certificate whose EC parameters are attacker-controlled. Certificates with
+        normal EC group orders do not trigger the loop.</p>
+        <p>OpenSSL 4.0 and later reject unknown explicit EC groups in default builds.
+        These versions are affected only when configured with the
+        enable-ec_explicit_curves option.</p>
+        <p>The result is a hang that consumes a CPU core until the process is
+        interrupted, a Denial of Service. The severity is Low because the attacker
+        must supply the recipient certificate and the application must choose to
+        encrypt to it; ordinary CMS encryption to trusted recipients is unaffected.</p>
+        <p>The fix makes EC key generation fail when the group has no valid nonzero
+        private scalar, instead of retrying indefinitely.</p>
+        <p>FIPS impact: no
+        The FIPS modules in 4.1, 4.0, 3.5 and 3.0 are not affected. The FIPS provider
+        does not support arbitrary explicit EC domain parameters, so an order-1 group
+        is rejected during key import before the vulnerable key generation path is
+        reached.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/36e15b618decdff1b116eead6747718e6e729ad2">https://github.com/openssl/openssl/commit/36e15b618decdff1b116eead6747718e6e729ad2</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a0051cfe699bf5a047bc1c4faef65f80f7987366">https://github.com/openssl/openssl/commit/a0051cfe699bf5a047bc1c4faef65f80f7987366</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a8531368ddb1f86d2a2782a8b693926bb67b59e7">https://github.com/openssl/openssl/commit/a8531368ddb1f86d2a2782a8b693926bb67b59e7</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-22602643">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-95692</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: Setting an AES-GCM-SIV IV shorter than the expected nonce
+        length via EVP_CipherInit_ex() may trigger a heap out-of-bounds read.
+        Supplying a longer IV is silently truncated instead of rejected.</p>
+        <p>Impact summary: An application passing a caller-supplied IV of the wrong
+        length may crash or read beyond its buffer. Because trailing IV bytes are
+        ignored, an attacker who knows one message and tag may forge messages under a
+        different IV.</p>
+        <p>CWE: CWE-125: Out-of-bounds Read</p>
+        <p>Description: AES-GCM-SIV copies the caller-supplied IV or nonce into its
+        internal state using a copy whose length is taken from the expected nonce size
+        rather than from the length the caller actually provided. When the caller
+        passes a shorter IV, the copy reads past the end of the caller&#39;s buffer;
+        AddressSanitizer confirms a heap out-of-bounds read reached through
+        EVP_CipherInit_ex() into ossl_aes_gcm_siv_init(). When the caller passes a
+        longer IV, the implementation silently discards the trailing bytes instead of
+        rejecting the length.</p>
+        <p>The truncation breaks the binding between the IV and the computed
+        authentication tag. An attacker who has observed a message and its tag under
+        one IV can produce a message and tag that verify under a different IV whose
+        first bytes match, since the surplus bytes never influence the computation.
+        The message itself is unchanged, so this is a failure of IV commitment rather
+        than a classic existential forgery.</p>
+        <p>Only applications that call EVP_CipherInit_ex() (or the equivalent provider
+        cipher initialization) with an IV length other than the standard 12 bytes for
+        AES-GCM-SIV are affected. The severity is limited because the out-of-bounds
+        read is small and attacker-controlled only in length, and the forgery requires
+        an unusual IV length choice by the application.</p>
+        <p>FIPS impact: no
+        The FIPS modules are not affected by this issue, as AES-GCM-SIV is not an
+        approved algorithm.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/257a3427aa0ef8d9dd2ef5b3e2d1c021a221b116">https://github.com/openssl/openssl/commit/257a3427aa0ef8d9dd2ef5b3e2d1c021a221b116</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/510872388f5d145cf870868b3d288a23822cb776">https://github.com/openssl/openssl/commit/510872388f5d145cf870868b3d288a23822cb776</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/70a47ac78b6f3be1b22fb1551bd0bfcff4f29613">https://github.com/openssl/openssl/commit/70a47ac78b6f3be1b22fb1551bd0bfcff4f29613</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-22602645">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-95691</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A retransmitted QUIC CRYPTO frame can release packet storage
+        while the TLS record layer retains a direct pointer into that storage causing
+        use after free.</p>
+        <p>Impact summary: A malicious QUIC server can cause a heap-use-after-free read
+        in the OpenSSL QUIC client. The server can also identify one allocator-adjacent
+        byte through the client&#39;s protected Handshake response.</p>
+        <p>CWE: CWE-416: Use After Free</p>
+        <p>Description: During CRYPTO stream processing, a pointer into the first frame&#39;s
+        memory on the stream is lent to the TLS handshake processing. The memory
+        must remain stable until it is processed and released. However the processing
+        of retransmitted CRYPTO frames could release the memory if the retransmitted
+        frame fully overlapped the existing frame. This then causes use-after-free read
+        when the TLS handshake processing continues.</p>
+        <p>The use-after-free read can lead to a Denial-of-Service of the client
+        application or a minor leak of information about the heap memory contents
+        that might be overwritten with other data, subsequently allocated by
+        the application, to the peer.</p>
+        <p>FIPS impact: no
+        The FIPS module is not affected as the QUIC implementation is outside of
+        the OpenSSL FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r1 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/dd90ceb99a3c2ddba336bb4a00be9ebabd84c2a1">https://github.com/openssl/openssl/commit/dd90ceb99a3c2ddba336bb4a00be9ebabd84c2a1</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/ec9d4de9d03989b29db5a3d7efdb4c285deaf386">https://github.com/openssl/openssl/commit/ec9d4de9d03989b29db5a3d7efdb4c285deaf386</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/f6244675833e097c2429a40d1b206d95385bd42f">https://github.com/openssl/openssl/commit/f6244675833e097c2429a40d1b206d95385bd42f</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261110.txt">https://openssl-library.org/news/secadv/20261110.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-22602647">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-124709</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A QUIC server that rejects a stream opened by the peer may
+        retain that stream&#39;s state for the lifetime of the connection if the peer
+        resets the stream before the rejection is signalled, even though the peer&#39;s
+        stream credit is returned.</p>
+        <p>Impact summary: A remote client that completes a QUIC handshake can repeatedly
+        open and reset streams, causing server memory to grow without bound until the
+        process runs out of memory and every connection on it is lost. This is a
+        Denial of Service.</p>
+        <p>CWE: CWE-401: Missing Release of Memory after Effective Lifetime</p>
+        <p>Description: QUIC servers track each stream the peer opens. When the incoming
+        stream policy rejects a stream, OpenSSL schedules a STOP_SENDING frame, marks
+        the stream deleted and returns the peer&#39;s stream credit. A deleted stream is
+        collected only once its receive part is fully drained, which for a rejected
+        stream means the STOP_SENDING has been acknowledged. If the peer sends
+        RESET_STREAM first, the reset cancels the pending STOP_SENDING, so it is never
+        sent or acknowledged and the stream is never collected.</p>
+        <p>The default configuration reaches this path. Once a connection has a default
+        stream, meaning the application has read from or written to the connection as
+        the tutorial server does, the effective incoming stream policy rejects streams
+        the application does not accept. Applications that set the REJECT policy
+        explicitly are affected too.</p>
+        <p>Each retained stream costs about 300 bytes, and the peer&#39;s stream credit
+        window paces how quickly they accumulate. A client that keeps the connection
+        open and keeps opening and resetting streams grows server memory without
+        bound. The severity is Low because growth is slow, needs a long-lived
+        connection, and causes no memory corruption or disclosure.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/22291a6af12f158fbb13bfbd572a33dbdbf290d2">https://github.com/openssl/openssl/commit/22291a6af12f158fbb13bfbd572a33dbdbf290d2</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/ead311df1037e7994a6d86c7e862d71ad59c52c7">https://github.com/openssl/openssl/commit/ead311df1037e7994a6d86c7e862d71ad59c52c7</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/f3acb0a3328046741479482c51cec815839e1b05">https://github.com/openssl/openssl/commit/f3acb0a3328046741479482c51cec815839e1b05</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261117.txt">https://openssl-library.org/news/secadv/20261117.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23202100">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-107493</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: When an application passes a stack to
+        PEM_X509_INFO_read_bio_ex() to add entries to, and reading fails,
+        OpenSSL frees every entry in the stack, both the old ones and any new
+        ones, but leaves them in the stack.</p>
+        <p>Impact summary: An application that passes an existing stack to
+        PEM_X509_INFO_read_bio_ex() and keeps using it after a failed read may
+        use memory that was already freed. This can cause a crash or, in
+        principle, memory corruption. Malformed PEM data can make the read fail,
+        but only applications that pass an existing stack are affected, and
+        OpenSSL itself does not do this.</p>
+        <p>CWE: CWE-416: Use After Free</p>
+        <p>Description: PEM_X509_INFO_read_bio_ex() reads certificates, CRLs and
+        private keys from PEM data and adds them to a stack of X509_INFO
+        structures. If the application passes a stack that is not NULL, the
+        function adds the new entries to it and must leave the entries that are
+        already there unchanged.</p>
+        <p>If reading fails, the function frees every entry in the stack. This
+        includes the entries that were there before the call, and the entries
+        added by the call. It does not remove these entries from the stack, so
+        the stack keeps pointers to freed memory. The failure can happen at any
+        point, even before any entry was added. A PEM item with invalid content
+        is enough.  This also happens if the stack was empty: entries added
+        before the failure are freed but stay in the stack.</p>
+        <p>An application that then reads or frees the stack will use memory that
+        was already freed. This can crash the application or, in principle,
+        corrupt memory.</p>
+        <p>Only applications that pass a stack that is not NULL are affected.
+        OpenSSL itself never does this. Its own callers, including the code that
+        TLS uses to load CA certificates, always pass NULL. When the stack is
+        NULL, the function frees only the entries that it created itself, which
+        is safe. We expect that very few applications pass an existing stack. An
+        attacker can make the read fail with malformed PEM data, but cannot make
+        an application pass an existing stack.</p>
+        <p>The same problem affects PEM_X509_INFO_read_bio(), PEM_X509_INFO_read()
+        and PEM_X509_INFO_read_ex(), which use the same code. OpenSSL 1.1.1 and
+        1.0.2 have only the first two of these functions.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.9-r2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/0486dfadfec558e1808f59d35a8d79e541c4e7d7">https://github.com/openssl/openssl/commit/0486dfadfec558e1808f59d35a8d79e541c4e7d7</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c57a5ccf0c060755b5494a6870922b7c6cdd7dd8">https://github.com/openssl/openssl/commit/c57a5ccf0c060755b5494a6870922b7c6cdd7dd8</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c8f6d04f8e6d40b1bf83334e4a2ec9daf5943a3d">https://github.com/openssl/openssl/commit/c8f6d04f8e6d40b1bf83334e4a2ec9daf5943a3d</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261117.txt">https://openssl-library.org/news/secadv/20261117.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23202101">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-84786</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A DANE-enabled TLS client may crash by dereferencing a NULL
+        pointer when processing an unusual combination of certificate and TLSA
+        records.</p>
+        <p>Impact summary: The impact is limited to a client crash (potential Denial
+        of Service).</p>
+        <p>CWE: CWE-476: NULL Pointer Dereference</p>
+        <p>Description: A DANE-enabled TLS client that supports TLSA records with at
+        least one of the PKIX-TA(0) or PKIX-EE(1) usages alongside the DANE-TA(2)
+        usage may crash by dereferencing a NULL pointer if the server claims a trusted
+        CA&#39;s certificate to be its end-entity certificate and has an unusual mix of
+        associated TLSA records.</p>
+        <p>DANE SMTP clients should not be affected since only the
+        DANE-TA(2) and DANE-EE(3) TLSA record usages are specified applicable
+        in SMTP.  For example, the Postfix MTA is not affected, while the Exim
+        MTA does not at present use OpenSSL&#39;s DANE implementation.</p>
+        <p>Use of DANE in validation of RFC7250 raw public keys (RPKs) is also
+        unaffected, as these only use DANE-EE(3) TLSA records.</p>
+        <p>Only applications that support combining the DANE PKI with a traditional PKI
+        are potentially affected.  A DANE-enabled browser or similar, that uses
+        OpenSSL&#39;s DANE API could be affected.</p>
+        <p>FIPS impact: no
+        The DANE API is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.10-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/pull/33634">https://github.com/openssl/openssl/pull/33634</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/1ad851363d5b8588b0d40edcc045fd633e93f0c2">https://github.com/openssl/openssl/commit/1ad851363d5b8588b0d40edcc045fd633e93f0c2</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a7e57082ccb27330a42f5f116a4e125b13bdcfef">https://github.com/openssl/openssl/commit/a7e57082ccb27330a42f5f116a4e125b13bdcfef</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/fecc9ee387f3be48afdaced3aeef243dc1566aab">https://github.com/openssl/openssl/commit/fecc9ee387f3be48afdaced3aeef243dc1566aab</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261124.txt">https://openssl-library.org/news/secadv/20261124.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23221325">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-84785</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments
+        while withholding the first byte of the stream may cause OpenSSL to buffer
+        a large number of reassembly nodes occupying much larger memory than
+        the actual data sent.</p>
+        <p>Impact summary: A remote peer can pin large amounts of memory on a server that
+        accepts incoming QUIC streams, potentially exhausting memory and causing
+        Denial of Service.</p>
+        <p>CWE: CWE-770: Allocation of Resources Without Limits or Throttling</p>
+        <p>Description: QUIC receive flow control limits the highest byte offset a peer
+        may reach on a stream. It does not limit how many out-of-order fragments the
+        receiver buffers. OpenSSL allocates a reassembly node for each non-adjacent
+        STREAM fragment and never caps the count. A peer that opens a stream and sends
+        many one-byte fragments at increasing offsets, while withholding the first
+        byte, makes the receiver retain one node per fragment without delivering any
+        data.</p>
+        <p>Only applications that accept incoming streams are exposed. With the default
+        policy, which rejects peer-initiated streams, the stream is torn down before
+        state accumulates. Because the read side never advances past the missing
+        prefix, the flow control window never slides and the nodes stay pinned for the
+        life of the connection.</p>
+        <p>The per-stream window bounds the highest offset, so the memory one stream can
+        pin is finite, but it can reach tens of megabytes and, across many streams and
+        connections, drive memory pressure and Denial of Service. The severity is
+        limited because the exhaustion is bounded by flow control and requires a
+        non-default configuration.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.10-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/05bfccf68184665b989dc7001fc5f1f885f84194">https://github.com/openssl/openssl/commit/05bfccf68184665b989dc7001fc5f1f885f84194</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/7a14b6e410c881365881596231ea6f88e7d27c6e">https://github.com/openssl/openssl/commit/7a14b6e410c881365881596231ea6f88e7d27c6e</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/fead004f52d6e5efffa62019ea451218c0aa79e9">https://github.com/openssl/openssl/commit/fead004f52d6e5efffa62019ea451218c0aa79e9</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261124.txt">https://openssl-library.org/news/secadv/20261124.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23221326">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-107494</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: The QUIC stack queues a RETIRE_CONNECTION_ID frame also for
+        retransmitted NEW_CONNECTION_ID frames. This allows a remote malicious
+        QUIC stack to queue an unlimited number of RETIRE_CONNECTION_ID frames.</p>
+        <p>Impact summary: A malicious remote QUIC peer can trigger an out-of-memory
+        condition causing a Denial of Service.</p>
+        <p>CWE: CWE-770: Allocation of Resources Without Limits or Throttling</p>
+        <p>Description: The earlier fix for CVE-2026-84784 was not complete. It
+        failed to ignore retransmissions of the NEW_CONNECTION_ID frame. The QUIC
+        implementation created and inserted a RETIRE_CONNECTION_ID frame for every
+        retransmitted NEW_CONNECTION_ID frame it received and there was no limit
+        on how many RETIRE_CONNECTION_ID frames were queued.</p>
+        <p>This issue allows a malicious remote QUIC stack to trigger an unbounded
+        allocation of memory and eventually an out-of-memory (OOM) condition.</p>
+        <p>FIPS impact: no
+        The FIPS module is not affected as the QUIC implementation is outside the
+        OpenSSL FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.10-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/pull/33544">https://github.com/openssl/openssl/pull/33544</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/734c6cd7444bdbf589bfec917e47598c1b21ddd3">https://github.com/openssl/openssl/commit/734c6cd7444bdbf589bfec917e47598c1b21ddd3</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c94e74a0d6273109ac86ad98ce42354c60499d1d">https://github.com/openssl/openssl/commit/c94e74a0d6273109ac86ad98ce42354c60499d1d</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/dec00b87a89e8f81cef0e50cbbecdfad4d377849">https://github.com/openssl/openssl/commit/dec00b87a89e8f81cef0e50cbbecdfad4d377849</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261124.txt">https://openssl-library.org/news/secadv/20261124.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23221327">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-121482</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: Verifying a maliciously crafted CMS or PKCS#7 SignedData
+        message with CRL checking enabled may consume excessive CPU time, growing with
+        the square of the message size.</p>
+        <p>Impact summary: An attacker who can submit a CMS or PKCS#7 SignedData message
+        to an application that verifies it with CRL checking enabled can occupy a CPU
+        core for seconds to minutes, causing Denial of Service. Applications that
+        leave CRL checking disabled are not affected.</p>
+        <p>CWE: CWE-407: Inefficient Algorithmic Complexity</p>
+        <p>Description: With CRL checking enabled, OpenSSL compares each CRL distribution
+        point of a certificate against the issuing distribution point of every
+        candidate CRL. For a nameRelativeToCRLIssuer distribution point, the full name
+        is the CRL issuer name with the relative name appended. Since the change that
+        deferred this computation, crl_crldp_check() rebuilds that full name for each
+        candidate CRL and frees it again.</p>
+        <p>CMS_verify() and PKCS7_verify() take both the distribution points and the
+        candidate CRLs from the message, and this scoring runs before any signature is
+        checked. An application is exposed only if it sets X509_V_FLAG_CRL_CHECK on
+        the store and does not pass CMS_NOCRL or PKCS7_NOCRL; CRL checking is off by
+        default. In TLS the CRLs come from the local store, so a peer controls only
+        the distribution point count.</p>
+        <p>The cost grows with the product of the distribution point count, the CRL count
+        and the issuer name length, all chosen by the message author; a few hundred
+        kilobytes can occupy a CPU core for tens of seconds. Verification still fails
+        as it should, with no crash, no incorrect result and no memory growth.
+        Requiring CRL checking is what limits the severity.</p>
+        <p>FIPS impact: no
+        The affected code is outside the FIPS module boundary.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.10-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/pull/33546">https://github.com/openssl/openssl/pull/33546</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/14a9f9ad6e8a17437fb75545f33e4fc56e9d41f6">https://github.com/openssl/openssl/commit/14a9f9ad6e8a17437fb75545f33e4fc56e9d41f6</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/468c287cf451a834b370b69ab321b8ffdfac23aa">https://github.com/openssl/openssl/commit/468c287cf451a834b370b69ab321b8ffdfac23aa</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/c37874e29c43e86f5ed94d02275f1c31cf68afb3">https://github.com/openssl/openssl/commit/c37874e29c43e86f5ed94d02275f1c31cf68afb3</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261124.txt">https://openssl-library.org/news/secadv/20261124.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23221328">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">CVE-2026-120666</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            openssl/libcrypto3
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and openssl/libcrypto3@3.5.8-r0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libcrypto3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/apk-tools@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        apk-tools/libapk@3.0.8-r0
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        openssl/libssl3@3.5.8-r0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>openssl</code> package and not the <code>openssl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Issue summary: An application that passes additional authenticated data to
+        EVP_EncryptUpdate() or EVP_DecryptUpdate() after the plaintext when using
+        AES-SIV may have that data excluded from authentication, while the call still
+        reports success.</p>
+        <p>Impact summary: Data an application intended to authenticate within a message
+        is silently left unauthenticated. An attacker can forge the AAD in messages
+        sent or received by such an application.</p>
+        <p>CWE: CWE-345: Insufficient Verification of Data Authenticity</p>
+        <p>Description: AES-SIV in the default provider is an AEAD mode, and
+        EVP_EncryptUpdate() and EVP_DecryptUpdate() are expected to fold every piece
+        of additional authenticated data (AAD) into the S2V state before the tag is
+        computed. When an application supplies AAD after the plaintext,
+        aes_siv_cipher() still hands it to ossl_siv128_aad(), but the tag has already
+        been computed and that state is never read again. The call returns success and
+        leaves nothing on the error queue.</p>
+        <p>Only applications that use AES-SIV through the default provider and pass AAD
+        in that order are exposed. The usual sequence, setting the tag and supplying
+        AAD before the ciphertext, is unaffected, and OpenSSL&#39;s own TLS, QUIC and CMS
+        implementations do not use AES-SIV this way. Other AEAD ciphers either reject
+        late AAD or authenticate it.</p>
+        <p>A signer that supplies AAD after the plaintext produces a tag covering only
+        the AAD sent before it, so an attacker can drop the later AAD and the message
+        still verifies. The severity is Low because the flaw depends on an unusual
+        call order chosen by the application.</p>
+        <p>FIPS impact: no
+        The AES-SIV algorithms are not FIPS validated.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>openssl</code> to version 3.5.10-r0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://github.com/openssl/openssl/commit/429ed93eed02e337ac260d45a583353edab40070">https://github.com/openssl/openssl/commit/429ed93eed02e337ac260d45a583353edab40070</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/a35cd3a5625b83643e4896115683cc12f39a8df6">https://github.com/openssl/openssl/commit/a35cd3a5625b83643e4896115683cc12f39a8df6</a></li>
+        <li><a href="https://github.com/openssl/openssl/commit/d48c5f13ade12430eb6ada25224ba04261310c41">https://github.com/openssl/openssl/commit/d48c5f13ade12430eb6ada25224ba04261310c41</a></li>
+        <li><a href="https://openssl-library.org/news/secadv/20261201.txt">https://openssl-library.org/news/secadv/20261201.txt</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-OPENSSL-23221329">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">Integer Overflow or Wraparound</h2>
             <div class="card__section">
         
                 <div class="card__labels">
@@ -4400,14 +6878,139 @@
               <hr/>
               <!-- Overview -->
               <h2 id="nvd-description">NVD Description</h2>
-        <p><em>This vulnerability has not been analyzed by NVD yet.</em></p>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>musl</code> package and not the <code>musl</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>musl libc before 1.2.7, when an untrusted regular expression is used with regcomp, has multiple integer overflows, possibly leading to incorrect allocation sizes and out-of-bounds heap writes.</p>
         <h2 id="remediation">Remediation</h2>
         <p>Upgrade <code>Alpine:3.24</code> <code>musl</code> to version 1.2.6-r3 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://git.musl-libc.org/cgit/musl/commit/?id=7813e9119eb5fe681b6750b8a033a0490bca0941">https://git.musl-libc.org/cgit/musl/commit/?id=7813e9119eb5fe681b6750b8a033a0490bca0941</a></li>
+        <li><a href="https://musl.libc.org">https://musl.libc.org</a></li>
+        <li><a href="https://www.openwall.com/lists/musl/2026/10/21/1">https://www.openwall.com/lists/musl/2026/10/21/1</a></li>
+        <li><a href="http://www.openwall.com/lists/oss-security/2026/10/21/18">http://www.openwall.com/lists/oss-security/2026/10/21/18</a></li>
+        </ul>
         
               <hr/>
         
             <div class="cta card__cta">
                 <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-MUSL-21430842">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--low" data-snyk-test="low">
+            <h2 class="card__title">Files or Directories Accessible to External Parties</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--low">
+                        <span class="label__text">low severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Package Manager: alpine:3.24
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            busybox/busybox
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                docker-image|ghcr.io/dexidp/dex@v2.46.1 and busybox/busybox@1.37.0-r31
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/busybox@1.37.0-r31
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        alpine-baselayout/alpine-baselayout@3.7.2-r1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/busybox-binsh@1.37.0-r31
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/busybox@1.37.0-r31
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/busybox-binsh@1.37.0-r31
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        alpine-baselayout/alpine-baselayout@3.7.2-r1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/busybox-binsh@1.37.0-r31
+                                        
+                                </span>
+        
+                            </li>
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        docker-image|ghcr.io/dexidp/dex@v2.46.1
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        busybox/ssl_client@1.37.0-r31
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="nvd-description">NVD Description</h2>
+        <p><strong><em>Note:</em></strong> <em>Versions mentioned in the description apply only to the upstream <code>busybox</code> package and not the <code>busybox</code> package as distributed by <code>Alpine</code>.</em>
+        <em>See <code>How to fix?</code> for <code>Alpine:3.24</code> relevant fixed versions and status.</em></p>
+        <p>Alpine Linux busybox-extras-openrc 1.38.0-r8 starts BusyBox httpd without an explicit document root or reduced-privilege user when HTTPD_OPTS is unset. In the validated standard OpenRC boot path, the service runs as UID/GID 0 with / as its working directory and listens on port 80. Because BusyBox uses its current directory as the default HTTP home, an unauthenticated network client can retrieve URL-addressable files and special filesystem objects that the root process can open.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>Alpine:3.24</code> <code>busybox</code> to version 1.37.0-r32 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://fluidattacks.com/advisories/pulp">https://fluidattacks.com/advisories/pulp</a></li>
+        <li><a href="https://gitlab.alpinelinux.org/alpine/aports/-/blob/06463674236653aa3ba0795479b04675c29e668c/main/busybox/httpd.initd">https://gitlab.alpinelinux.org/alpine/aports/-/blob/06463674236653aa3ba0795479b04675c29e668c/main/busybox/httpd.initd</a></li>
+        <li><a href="https://gitlab.alpinelinux.org/alpine/aports/-/commit/670c4c332e98ff2e88db95867c088c82161d1cf5">https://gitlab.alpinelinux.org/alpine/aports/-/commit/670c4c332e98ff2e88db95867c088c82161d1cf5</a></li>
+        <li><a href="https://pkgs.alpinelinux.org/package/edge/main/x86_64/busybox-extras-openrc">https://pkgs.alpinelinux.org/package/edge/main/x86_64/busybox-extras-openrc</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-ALPINE324-BUSYBOX-23200925">More about this vulnerability</a></p>
             </div>
         
         </div><!-- .card -->

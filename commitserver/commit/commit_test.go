@@ -1,6 +1,7 @@
 package commit
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ import (
 	gitmocks "github.com/argoproj/argo-cd/v3/util/git/mocks"
 	"github.com/argoproj/argo-cd/v3/util/gpgsign"
 	"github.com/argoproj/argo-cd/v3/util/gpgsign/gpgsigntest"
+	"github.com/argoproj/argo-cd/v3/util/hydrator"
 )
 
 func Test_CommitHydratedManifests(t *testing.T) {
@@ -382,6 +384,7 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		mockGitClient.EXPECT().CheckoutOrNew(mock.Anything, "main", "env/test", false).Return("", nil).Once()
 		mockGitClient.EXPECT().GetCommitNote(mock.Anything, mock.Anything, mock.Anything).Return(strnote, nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("dupe-test-sha", nil).Once()
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "manifest.yaml").Return(false, nil).Once()
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		request := &apiclient.CommitHydratedManifestsRequest{
@@ -408,6 +411,62 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, resp)
 		assert.Equal(t, "dupe-test-sha", resp.HydratedSha, "Should return existing hydrated SHA when already hydrated")
+	})
+
+	t.Run("already hydrated but new path added - should proceed with full hydration", func(t *testing.T) {
+		t.Parallel()
+
+		strnote := "{\"drySha\":\"abc123\"}"
+		service, mockRepoClientFactory := newServiceWithMocks(t)
+		mockGitClient := gitmocks.NewClient(t)
+		mockGitClient.EXPECT().Init().Return(nil).Once()
+		mockGitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		mockGitClient.EXPECT().SetAuthor(mock.Anything, "Argo CD", "argo-cd@example.com").Return("", nil).Once()
+		mockGitClient.EXPECT().CheckoutOrOrphan(mock.Anything, "env/test", false).Return("", nil).Once()
+		mockGitClient.EXPECT().CheckoutOrNew(mock.Anything, "main", "env/test", false).Return("", nil).Once()
+		mockGitClient.EXPECT().GetCommitNote(mock.Anything, mock.Anything, mock.Anything).Return(strnote, nil).Once()
+		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("hydrated-sha-before-new-path", nil).Once()
+		// app1 is an existing, unchanged path; app2 is the new path added to this batch.
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app1/manifest.yaml").Return(false, nil).Once()
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app2/manifest.yaml").Return(true, nil).Once()
+		mockGitClient.EXPECT().Commit("test commit message", "").Return("", nil).Once()
+		mockGitClient.EXPECT().Push("main").Return("", nil).Once()
+		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("new-hydrated-sha", nil).Once()
+		mockGitClient.EXPECT().AddAndPushNote(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
+
+		request := &apiclient.CommitHydratedManifestsRequest{
+			Repo: &v1alpha1.Repository{
+				Repo: "https://github.com/argoproj/argocd-example-apps.git",
+			},
+			TargetBranch:  "main",
+			SyncBranch:    "env/test",
+			DrySha:        "abc123",
+			CommitMessage: "test commit message",
+			Paths: []*apiclient.PathDetails{
+				{
+					Path: "app1",
+					Manifests: []*apiclient.HydratedManifestDetails{
+						{
+							ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app1"}}`,
+						},
+					},
+				},
+				{
+					Path: "app2",
+					Manifests: []*apiclient.HydratedManifestDetails{
+						{
+							ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app2"}}`,
+						},
+					},
+				},
+			},
+		}
+
+		resp, err := service.CommitHydratedManifests(t.Context(), request)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "new-hydrated-sha", resp.HydratedSha, "Should create new commit when new path is added")
 	})
 
 	t.Run("root path with dot - no changes to manifest - should commit note only", func(t *testing.T) {
@@ -641,6 +700,67 @@ func Test_CommitHydratedManifests_Signing_FullFlow(t *testing.T) {
 	require.True(t, found, "unexpected signature output: %q", out)
 	assert.Contains(t, []string{git.SignatureStatusGood, git.SignatureStatusGoodUnknownTrust}, status)
 	assert.True(t, signingCfg.MatchesSigningKey(key), "commit signed by unexpected key %q", key)
+}
+
+// The README and hydrator.metadata files name the repository the manifests were hydrated from, which is not the
+// repository they are written to when the two differ.
+func Test_CommitHydratedManifests_DrySourceRepoURL(t *testing.T) {
+	const dryRepoURL = "https://git.example.com/org/dry-repo"
+
+	tests := []struct {
+		name             string
+		drySourceRepoURL string
+		wantRepoURL      func(origin string) string
+	}{
+		{
+			name:             "hydrating to a different repository",
+			drySourceRepoURL: dryRepoURL,
+			wantRepoURL:      func(string) string { return dryRepoURL },
+		},
+		{
+			// A controller from before the field existed doesn't send it.
+			name:             "no dry source repository in the request",
+			drySourceRepoURL: "",
+			wantRepoURL:      func(origin string) string { return "file://" + origin },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origin := newOriginRepo(t)
+			service := NewService(git.NoopCredsStore{}, metrics.NewMetricsServer(), nil)
+
+			resp, err := service.CommitHydratedManifests(t.Context(), &apiclient.CommitHydratedManifestsRequest{
+				Repo:             &v1alpha1.Repository{Repo: "file://" + origin},
+				DrySourceRepoURL: tt.drySourceRepoURL,
+				TargetBranch:     "hydrated",
+				SyncBranch:       "env/test",
+				CommitMessage:    "hydrate manifests",
+				DrySha:           "0123456789abcdef0123456789abcdef01234567",
+				ReadmeMessage:    "git clone {{ .RepoURL }}",
+				Paths: []*apiclient.PathDetails{{
+					Path: "app",
+					Manifests: []*apiclient.HydratedManifestDetails{{
+						ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}`,
+					}},
+				}},
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, resp.HydratedSha)
+
+			show := func(path string) string {
+				out, err := exec.CommandContext(t.Context(), "git", "-C", origin, "show", "hydrated:"+path).CombinedOutput()
+				require.NoError(t, err, "git show %s: %s", path, out)
+				return string(out)
+			}
+			want := tt.wantRepoURL(origin)
+			assert.Equal(t, "git clone "+want, show("app/README.md"))
+			for _, path := range []string{"hydrator.metadata", "app/hydrator.metadata"} {
+				var metadata hydrator.HydratorCommitMetadata
+				require.NoError(t, json.Unmarshal([]byte(show(path)), &metadata), path)
+				assert.Equal(t, want, metadata.RepoURL, path)
+			}
+		})
+	}
 }
 
 // newOriginRepo creates a non-bare git repo seeded with an empty initial commit

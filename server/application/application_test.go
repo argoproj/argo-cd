@@ -44,6 +44,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	k8scache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -53,9 +54,11 @@ import (
 	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
+	"github.com/argoproj/argo-cd/v3/server/broadcast"
 	servercache "github.com/argoproj/argo-cd/v3/server/cache"
 	"github.com/argoproj/argo-cd/v3/server/rbacpolicy"
 	"github.com/argoproj/argo-cd/v3/test"
+	applog "github.com/argoproj/argo-cd/v3/util/app/log"
 	"github.com/argoproj/argo-cd/v3/util/argo"
 	"github.com/argoproj/argo-cd/v3/util/assets"
 	"github.com/argoproj/argo-cd/v3/util/cache"
@@ -1469,6 +1472,202 @@ func TestListApps(t *testing.T) {
 	assert.Equal(t, []string{"abc", "bcd", "def"}, names)
 }
 
+// List returns the informer's objects without copying them, because copying every application on
+// every list call dominated List's cost on large instances. If List copied applications again, its
+// allocations would grow with the size of each application's status.
+func TestListDoesNotCopyApplications(t *testing.T) {
+	listAllocs := func(statusSize int) float64 {
+		apps := make([]runtime.Object, 0, 50)
+		for i := range 50 {
+			apps = append(apps, newTestApp(func(app *v1alpha1.Application) {
+				app.Name = fmt.Sprintf("app-%02d", i)
+				app.Status.Resources = make([]v1alpha1.ResourceStatus, statusSize)
+				for j := range app.Status.Resources {
+					app.Status.Resources[j] = v1alpha1.ResourceStatus{Kind: "ConfigMap", Name: fmt.Sprintf("cm-%d", j), Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}}
+				}
+				app.Status.History = make(v1alpha1.RevisionHistories, statusSize/5)
+				for j := range app.Status.History {
+					app.Status.History[j] = v1alpha1.RevisionHistory{ID: int64(j), Revision: strconv.Itoa(j), Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/repo.git"}}}
+				}
+			}))
+		}
+		appServer := newTestAppServer(t, apps...)
+		return testing.AllocsPerRun(20, func() {
+			res, err := appServer.List(t.Context(), &application.ApplicationQuery{})
+			require.NoError(t, err)
+			require.Len(t, res.Items, 50)
+		})
+	}
+
+	small := listAllocs(1)
+	large := listAllocs(500)
+	// A deep copy of 50 applications with 500 resources and 100 history entries each allocates
+	// tens of thousands of objects, so the tolerance only absorbs background noise.
+	assert.InDelta(t, small, large, small*0.1+20,
+		"List allocations grew with the size of the applications' status (%.0f with 1 resource, %.0f with 500), so it is probably copying them", small, large)
+}
+
+// Without copies, List hands out the informer's own objects, so it must never modify them:
+// a modification would corrupt the cache for every other reader.
+func TestListDoesNotModifyInformerCache(t *testing.T) {
+	newApp := func(name, project, repo string, appLabels map[string]string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = appLabels
+			app.Annotations = map[string]string{"note": name}
+			app.Spec.Project = project
+			app.Spec.Source.RepoURL = repo
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	// Names out of order, so List has to sort.
+	appServer := newTestAppServer(t,
+		newApp("zeta", "default", "https://example.com/a.git", map[string]string{"team": "a"}),
+		newApp("alpha", "default", "https://example.com/b.git", map[string]string{"team": "b"}),
+		newApp("mid", "other", "https://example.com/a.git", map[string]string{"team": "a"}),
+	)
+
+	cached, err := appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	snapshot := make(map[string]*v1alpha1.Application, len(cached))
+	for _, app := range cached {
+		snapshot[app.Name] = app.DeepCopy()
+	}
+
+	queries := []*application.ApplicationQuery{
+		{},
+		{AppNamespace: ptr.To(testNamespace)},
+		{Selector: ptr.To("team=a")},
+		{Projects: []string{"default"}},
+		{Repo: ptr.To("https://example.com/a.git")},
+		{Name: ptr.To("alpha")},
+	}
+	for _, q := range queries {
+		res, err := appServer.List(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Items)
+	}
+
+	cached, err = appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	for _, app := range cached {
+		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
+	}
+}
+
+// chanWatchServer hands every sent event to the test, so the test can wait for a specific one.
+type chanWatchServer struct {
+	googlegrpc.ServerStream
+	ctx    context.Context
+	events chan *v1alpha1.ApplicationWatchEvent
+}
+
+func (c *chanWatchServer) Send(event *v1alpha1.ApplicationWatchEvent) error {
+	select {
+	case c.events <- event:
+	case <-c.ctx.Done():
+	}
+	return nil
+}
+
+func (c *chanWatchServer) Context() context.Context {
+	return c.ctx
+}
+
+// Watch events carry the informer's own objects, so the watch path must not modify them either:
+// List serializes the same objects without copying them. This uses the real broadcaster, so the
+// event that reaches Watch is the one the informer produced for a real update.
+func TestWatchDoesNotModifyInformerCache(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	_, err := appServer.appInformer.AddEventHandler(broadcaster)
+	require.NoError(t, err)
+	appServer.appBroadcaster = broadcaster
+
+	// The health of the resources comes from the cached tree, which is what makes Watch fill it in.
+	appStateCache := appstate.NewCache(cache.NewCache(cache.NewInMemoryCache(time.Hour)), time.Minute)
+	err = appStateCache.SetAppResourcesTree(testApp.InstanceName(appServer.appNamespaceOrDefault(testApp.Namespace)), &v1alpha1.ApplicationTree{
+		Nodes: []v1alpha1.ResourceNode{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default", Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded}}},
+	})
+	require.NoError(t, err)
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ws := &chanWatchServer{ctx: ctx, events: make(chan *v1alpha1.ApplicationWatchEvent)}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- appServer.Watch(&application.ApplicationQuery{}, ws)
+	}()
+
+	// Update the application through the API until Watch reports a change. Watch subscribes to the
+	// broadcaster only after it has sent the existing applications, so an early update can be missed.
+	var modified *v1alpha1.ApplicationWatchEvent
+	for attempt := 0; modified == nil; attempt++ {
+		require.Less(t, attempt, 100, "Watch never reported the update")
+		updated := testApp.DeepCopy()
+		updated.Annotations = map[string]string{"attempt": strconv.Itoa(attempt)}
+		_, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Update(ctx, updated, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		timeout := time.After(100 * time.Millisecond)
+	drain:
+		for {
+			select {
+			case event := <-ws.events:
+				if event.Type == watch.Modified {
+					modified = event
+					break drain
+				}
+			case <-timeout:
+				break drain
+			}
+		}
+	}
+	cancel()
+	require.NoError(t, <-watchDone)
+
+	// The event has the health from the tree...
+	require.Len(t, modified.Application.Status.Resources, 1)
+	require.NotNil(t, modified.Application.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, modified.Application.Status.Resources[0].Health.Status)
+
+	// ...and the informer's object is exactly what the API server has: nothing Watch did reached it.
+	stored, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Get(t.Context(), testApp.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, stored, cached, "Watch modified the informer's copy of the application")
+}
+
+// The terminal handler only reads one application per session, so it gets copies: nothing it does
+// with the application can reach the informer's cache.
+func TestTerminalHandlerGetsCopiesOfApplications(t *testing.T) {
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+
+	handler := NewHandler(appServer.sharedAppLister, testNamespace, nil, nil, nil, nil, nil, &TerminalOptions{})
+
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	got, err := handler.appLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, cached, got)
+	assert.NotSame(t, cached, got, "the terminal handler was given the informer's own object")
+}
+
 func TestCoupleAppsListApps(t *testing.T) {
 	var objects []runtime.Object
 	ctx := t.Context()
@@ -2471,6 +2670,204 @@ func TestSyncMultiSource_PosTooSmall(t *testing.T) {
 	_, err = appServer.Sync(ctx, syncReq)
 	require.EqualError(t, err, "source position is out of range",
 		"should fail because source position is less than 1")
+}
+
+func TestSync_UsesSyncPolicyPruneDefault(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-prune-default"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{Prune: new(true)}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.Prune, "nil sync request prune should use syncPolicy.manualDefaults.prune")
+
+	// Clear in-progress operation so a second sync can be initiated.
+	syncedApp.Operation = nil
+	syncedApp.Status.OperationState = nil
+	_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(syncedApp.Namespace).Update(ctx, syncedApp, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	explicitFalse := false
+	syncedApp, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name, Prune: &explicitFalse})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.False(t, syncedApp.Operation.Sync.Prune, "explicit prune=false should override syncPolicy.manualDefaults.prune")
+}
+
+// TestSync_NoManualDefaults_OmittedPruneIsFalse ensures backwards compatibility:
+// apps without syncPolicy.manualDefaults must not prune when the sync request
+// omits prune (e.g. `argocd app sync myapp` without --prune).
+func TestSync_NoManualDefaults_OmittedPruneIsFalse(t *testing.T) {
+	cases := []struct {
+		name       string
+		syncPolicy *v1alpha1.SyncPolicy
+	}{
+		{name: "nil syncPolicy", syncPolicy: nil},
+		// SyncPolicy without ManualDefaults: GetPrune() is false (legacy); Sync must not prune.
+		{name: "syncPolicy without manualDefaults", syncPolicy: &v1alpha1.SyncPolicy{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			//nolint:staticcheck
+			ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+			appServer := newTestAppServer(t)
+
+			testApp := newTestApp()
+			testApp.Name = "test-app-sync-prune-unset-" + strings.ReplaceAll(tc.name, " ", "-")
+			testApp.Spec.SyncPolicy = tc.syncPolicy
+			app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+			require.NoError(t, err)
+			require.True(t, app.Spec.SyncPolicy == nil || app.Spec.SyncPolicy.ManualDefaults == nil)
+
+			// Request without prune field (nil pointer), same as CLI/API omitting prune.
+			syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+			require.NoError(t, err)
+			require.NotNil(t, syncedApp.Operation)
+			require.NotNil(t, syncedApp.Operation.Sync)
+			assert.False(t, syncedApp.Operation.Sync.Prune, "no manualDefaults + request without prune → Prune == false")
+			assert.False(t, syncedApp.Operation.Sync.DryRun, "without manualDefaults, omitted dryRun must keep legacy false")
+			assert.Nil(t, syncedApp.Operation.Sync.SyncStrategy, "without manualDefaults, omitted strategy must stay nil")
+		})
+	}
+}
+
+func TestSync_EmptyManualDefaultsAppliesFieldDefaults(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-empty-manual-defaults"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.Prune, "empty manualDefaults should apply prune default true")
+	assert.False(t, syncedApp.Operation.Sync.DryRun, "empty manualDefaults should apply dryRun default false")
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy.Hook, "empty manualDefaults should use hook strategy")
+	assert.False(t, syncedApp.Operation.Sync.SyncStrategy.Force())
+}
+
+func TestSync_UsesSyncPolicyManualDefaults(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-manual-defaults"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+		Prune:     new(false),
+		DryRun:    new(true),
+		ApplyOnly: new(true),
+		Force:     new(true),
+	}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.False(t, syncedApp.Operation.Sync.Prune)
+	assert.True(t, syncedApp.Operation.Sync.DryRun)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy.Apply)
+	assert.True(t, syncedApp.Operation.Sync.SyncStrategy.Force())
+}
+
+func TestSync_LocalManifestsWithAutomatedUsesManualDefaultsDryRun(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-local-manual-defaults-dry-run"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{
+		Automated:      &v1alpha1.SyncPolicyAutomated{},
+		ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)},
+	}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	manifests := []string{`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: test
+  namespace: default
+data:
+  foo: bar`}
+
+	// Omit DryRun on the request so manualDefaults.dryRun applies; local sync must be allowed.
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{
+		Name:      &app.Name,
+		Manifests: manifests,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.DryRun)
+
+	syncedApp.Operation = nil
+	syncedApp.Status.OperationState = nil
+	_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(syncedApp.Namespace).Update(ctx, syncedApp, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	explicitFalse := false
+	_, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{
+		Name:      &app.Name,
+		Manifests: manifests,
+		DryRun:    &explicitFalse,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot use local sync when Automatic Sync Policy is enabled unless for dry run")
+}
+
+func TestEffectiveSyncRequestDryRun(t *testing.T) {
+	t.Parallel()
+
+	appWithDryRun := &v1alpha1.Application{
+		Spec: v1alpha1.ApplicationSpec{
+			SyncPolicy: &v1alpha1.SyncPolicy{
+				ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)},
+			},
+		},
+	}
+
+	t.Run("request value wins when set", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{DryRun: new(false)}))
+		assert.True(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{DryRun: new(true)}))
+	})
+
+	t.Run("falls back to manualDefaults when request omits dryRun", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{}))
+	})
+
+	t.Run("legacy false without manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, effectiveSyncRequestDryRun(&v1alpha1.Application{}, &application.ApplicationSyncRequest{}))
+		assert.False(t, effectiveSyncRequestDryRun(nil, nil))
+	})
 }
 
 func TestSync_SyncWithoutSyncPermissionShouldFail(t *testing.T) {
@@ -3628,10 +4025,12 @@ func TestInferResourcesStatusHealth(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	resources := appServer.resourcesWithInferredHealth(testApp)
 
-	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
-	assert.Nil(t, testApp.Status.Resources[1].Health)
+	// The application it was given is left alone, so it is safe to call with the informer's object.
+	assert.Nil(t, testApp.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, resources[0].Health.Status)
+	assert.Nil(t, resources[1].Health)
 }
 
 func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
@@ -3667,7 +4066,7 @@ func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	testApp.Status.Resources = appServer.resourcesWithInferredHealth(testApp)
 
 	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
 	assert.Nil(t, testApp.Status.Resources[1].Health)
@@ -5308,6 +5707,179 @@ func TestTerminateOperationWithConflicts(t *testing.T) {
 	// Should succeed after retrying with the fresh app
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, updateCallCount, 2, "Update should be called at least twice (once with conflict, once with success)")
+}
+
+// conflictReactors replaces the fake Application clientset's reactors so that Update fails with a conflict for the
+// first `conflicts` calls (or always, if conflicts < 0), and then fails with updateErr (if set) or succeeds.
+type conflictReactors struct {
+	getCalls int
+	// updatedVersions records the resourceVersion of each object passed to Update.
+	updatedVersions []string
+}
+
+func installConflictReactors(t *testing.T, appServer *Server, testApp *v1alpha1.Application, conflicts int, updateErr error) *conflictReactors {
+	t.Helper()
+	r := &conflictReactors{}
+	fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+	fakeAppCs.ReactionChain = nil
+	fakeAppCs.AddReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		r.getCalls++
+		fresh := testApp.DeepCopy()
+		// Every Get returns a newer version than the one before.
+		fresh.ResourceVersion = strconv.Itoa(r.getCalls + 1)
+		return true, fresh, nil
+	})
+	fakeAppCs.AddReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
+		r.updatedVersions = append(r.updatedVersions, obj.ResourceVersion)
+		if conflicts < 0 || len(r.updatedVersions) <= conflicts {
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, obj.Name, errors.New("the object has been modified"))
+		}
+		if updateErr != nil {
+			return true, nil, updateErr
+		}
+		res := obj.DeepCopy()
+		// An unparsable resourceVersion makes waitSync return quickly instead of waiting for the informer.
+		res.ResourceVersion = ""
+		return true, res, nil
+	})
+	return r
+}
+
+func TestUpdateAppRetryOnConflict(t *testing.T) {
+	newTestAppWithVersion := func() *v1alpha1.Application {
+		a := newTestApp()
+		a.ResourceVersion = "1"
+		a.Labels = map[string]string{"existing": "label"}
+		return a
+	}
+	newDesiredApp := func(base *v1alpha1.Application) *v1alpha1.Application {
+		desired := base.DeepCopy()
+		desired.Spec.Destination.Namespace = "updated-namespace"
+		desired.Labels = map[string]string{"new": "label"}
+		return desired
+	}
+
+	t.Run("no conflict does not refetch", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 0, nil)
+
+		res, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.NoError(t, err)
+		assert.Equal(t, 0, r.getCalls, "the first attempt should use the application passed in by the caller")
+		assert.Equal(t, []string{"1"}, r.updatedVersions)
+		assert.Equal(t, "updated-namespace", res.Spec.Destination.Namespace)
+		assert.Equal(t, map[string]string{"existing": "label", "new": "label"}, res.Labels)
+	})
+
+	t.Run("conflict retries with fresh application", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 2, nil)
+
+		res, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), false)
+		require.NoError(t, err)
+		assert.Equal(t, 2, r.getCalls)
+		assert.Equal(t, []string{"1", "2", "3"}, r.updatedVersions, "each retry should update the most recently fetched version")
+		assert.Equal(t, "updated-namespace", res.Spec.Destination.Namespace)
+		assert.Equal(t, map[string]string{"new": "label"}, res.Labels)
+	})
+
+	t.Run("too many conflicts", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, -1, nil)
+
+		_, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.Error(t, err)
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.Equal(t, "Failed to update application. Too many conflicts", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, appUpdateBackoff.Steps)
+	})
+
+	t.Run("non-conflict error is not retried", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		forbidden := apierrors.NewForbidden(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, testApp.Name, errors.New("nope"))
+		r := installConflictReactors(t, appServer, testApp, 0, forbidden)
+
+		_, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.Error(t, err)
+		assert.True(t, apierrors.IsForbidden(err), "the Kubernetes error should remain detectable after wrapping: %v", err)
+		assert.Contains(t, err.Error(), "error updating application")
+		assert.Len(t, r.updatedVersions, 1)
+		assert.Equal(t, 0, r.getCalls)
+	})
+}
+
+func TestTerminateOperationRetryOnConflict(t *testing.T) {
+	newRunningApp := func() *v1alpha1.Application {
+		a := newTestApp()
+		a.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}
+		a.Status.OperationState = &v1alpha1.OperationState{Operation: *a.Operation, Phase: synccommon.OperationRunning}
+		return a
+	}
+
+	t.Run("conflict retries with fresh application", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 1, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.NoError(t, err)
+		// The first Get is the initial lookup (resourceVersion 2); the second is the refetch after the conflict.
+		assert.Equal(t, 2, r.getCalls)
+		assert.Equal(t, []string{"2", "3"}, r.updatedVersions)
+	})
+
+	t.Run("too many conflicts", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, -1, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.Equal(t, "Failed to terminate app. Too many conflicts", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, appUpdateBackoff.Steps)
+	})
+
+	t.Run("no operation in progress", func(t *testing.T) {
+		testApp := newTestApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 0, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "Unable to terminate operation. No operation is in progress", status.Convert(err).Message())
+		assert.Empty(t, r.updatedVersions)
+	})
+
+	t.Run("operation finishes while retrying", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 1, nil)
+		// After the initial lookup, the controller has completed the operation.
+		fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+		fakeAppCs.PrependReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+			if r.getCalls == 0 {
+				return false, nil, nil // fall through to the default reactor for the initial lookup
+			}
+			r.getCalls++
+			done := testApp.DeepCopy()
+			done.ResourceVersion = "99"
+			done.Operation = nil
+			return true, done, nil
+		})
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "Unable to terminate operation. No operation is in progress", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, 1)
+	})
 }
 
 func TestGetApplicationClusterConfig(t *testing.T) {

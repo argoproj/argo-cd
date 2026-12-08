@@ -379,6 +379,7 @@ func TestHydrator_getTemplatedCommitMessage(t *testing.T) {
 	type args struct {
 		repoURL           string
 		revision          string
+		targetBranch      string
 		dryCommitMetadata *v1alpha1.RevisionMetadata
 		template          string
 	}
@@ -429,10 +430,23 @@ Co-authored-by: test test@test.com
 			},
 			want: "",
 		},
+		{
+			name: "test template with target branch",
+			args: args{
+				repoURL:      "https://github.com/test/argocd-example-apps",
+				revision:     "3ff41cc5247197a6caf50216c4c76cc29d78a97d",
+				targetBranch: "environment/dev-next",
+				dryCommitMetadata: &v1alpha1.RevisionMetadata{
+					Message: "test subject",
+				},
+				template: "{{ .metadata.drySha | trunc 7 }}: {{ .metadata.subject }}\n\nTarget-branch: {{ .metadata.targetBranch }}",
+			},
+			want: "3ff41cc: test subject\n\nTarget-branch: environment/dev-next",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := getTemplatedCommitMessage(tt.args.repoURL, tt.args.revision, tt.args.template, tt.args.dryCommitMetadata)
+			got, err := getTemplatedCommitMessage(tt.args.repoURL, tt.args.revision, tt.args.targetBranch, tt.args.template, tt.args.dryCommitMetadata)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Hydrator.getHydratorCommitMessage() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -1028,6 +1042,29 @@ func TestValidateApplications_DuplicateDestination(t *testing.T) {
 	require.ErrorContains(t, errs[app2.QualifiedName()], "app default/app1 hydrator uses the same destination")
 }
 
+func TestValidateApplications_DuplicateDestination_EquivalentPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"app/", "./app", "other/../app", "app//"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			d := mocks.NewDependencies(t)
+			app1 := newTestApp("app1")
+			app2 := newTestApp("app2")
+			app2.Spec.SourceHydrator.SyncSource.Path = path // same directory as app1's "app"
+			proj := newTestProject()
+			d.EXPECT().GetProcessableAppProj(app1).Return(proj, nil).Once()
+			d.EXPECT().GetProcessableAppProj(app2).Return(proj, nil).Once()
+			h := &Hydrator{dependencies: d}
+
+			projects, errs := h.validateApplications([]*v1alpha1.Application{app1, app2})
+			require.Nil(t, projects)
+			require.Len(t, errs, 2)
+			require.ErrorContains(t, errs[app1.QualifiedName()], "app default/app2 hydrator uses the same destination")
+			require.ErrorContains(t, errs[app2.QualifiedName()], "app default/app1 hydrator uses the same destination")
+		})
+	}
+}
+
 func TestValidateApplications_DifferentDestinationRepo_Success(t *testing.T) {
 	t.Parallel()
 	d := mocks.NewDependencies(t)
@@ -1123,11 +1160,14 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 	app1 := newTestApp("app1")
 	app2 := newTestApp("app2")
 	app2.Spec.SourceHydrator.SyncSource.Path = "other-path"
+	// Hydrate to a different repository than the dry source, so the test tells the two apart.
+	app1.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
+	app2.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
 	apps := []*v1alpha1.Application{app1, app2}
 	proj := newTestProject()
 	projects := map[string]*v1alpha1.AppProject{app1.Spec.Project: proj}
 	readRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
-	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
+	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/hydrated-repo"}
 
 	d.EXPECT().GetRepoObjs(mock.Anything, app1, app1.Spec.SourceHydrator.GetDrySource(), "main", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
 	d.EXPECT().GetRepoObjs(mock.Anything, app2, app2.Spec.SourceHydrator.GetDrySource(), "sha123", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
@@ -1136,7 +1176,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, readRepo, in.Repo)
 		assert.Equal(t, "sha123", in.Revision)
 	})
-	d.EXPECT().GetWriteCredentials(mock.Anything, readRepo.Repo, proj.Name).Return(writeRepo, nil)
+	d.EXPECT().GetWriteCredentials(mock.Anything, writeRepo.Repo, proj.Name).Return(writeRepo, nil)
 	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil)
 	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil)
 	d.EXPECT().GetCommitAuthorName().Return("", nil)
@@ -1148,6 +1188,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, "hydrated-next", in.TargetBranch)
 		assert.Equal(t, "sha123", in.DrySha)
 		assert.Equal(t, writeRepo, in.Repo)
+		assert.Equal(t, readRepo.Repo, in.DrySourceRepoURL)
 		assert.Len(t, in.Paths, 2)
 		assert.Equal(t, app1.Spec.SourceHydrator.SyncSource.Path, in.Paths[0].Path)
 		assert.Equal(t, app2.Spec.SourceHydrator.SyncSource.Path, in.Paths[1].Path)
@@ -1543,10 +1584,14 @@ func TestHydrator_hydrate_DeDupe_Success(t *testing.T) {
 	app1 := newTestApp("app1")
 	app2 := newTestApp("app2")
 	lastSuccessfulOperation := &v1alpha1.SuccessfulHydrateOperation{
-		DrySHA:      "sha123",
-		HydratedSHA: "hydrated123",
+		DrySHA:         "sha123",
+		HydratedSHA:    "hydrated123",
+		SourceHydrator: *app1.Spec.SourceHydrator,
 	}
 	app1.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: lastSuccessfulOperation,
+	}
+	app2.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
 		LastSuccessfulOperation: lastSuccessfulOperation,
 	}
 
@@ -1565,6 +1610,116 @@ func TestHydrator_hydrate_DeDupe_Success(t *testing.T) {
 	assert.Equal(t, "sha123", sha)
 	assert.Equal(t, "hydrated123", hydratedSha)
 	assert.Empty(t, errs)
+}
+
+// TestHydrator_hydrate_DeDupe_ConfigChanged ensures that a change in the source hydrator
+// configuration triggers a re-hydration even if the dry SHA remains the same.
+func TestHydrator_hydrate_DeDupe_ConfigChanged(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	r := mocks.NewRepoGetter(t)
+	rc := reposervermocks.NewRepoServerServiceClient(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+
+	app := newTestApp("app1")
+	lastConfig := *app.Spec.SourceHydrator
+	lastConfig.DrySource.Helm = &v1alpha1.ApplicationSourceHelm{ReleaseName: "old-release"}
+	app.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: &v1alpha1.SuccessfulHydrateOperation{
+			DrySHA:         "abc123", // matches the revision expectSuccessfulHydratePipeline's GetRepoObjs stub returns
+			HydratedSHA:    "stale-hydrated-sha",
+			SourceHydrator: lastConfig,
+		},
+	}
+
+	apps := []*v1alpha1.Application{app}
+	proj := newTestProject()
+	projects := map[string]*v1alpha1.AppProject{app.Spec.Project: proj}
+
+	h := &Hydrator{dependencies: d, repoGetter: r, commitClientset: &commitservermocks.Clientset{CommitServiceClient: cc}, repoClientset: &reposervermocks.Clientset{RepoServerServiceClient: rc}}
+
+	d.EXPECT().GetRepoObjs(mock.Anything, app, app.Spec.SourceHydrator.GetDrySource(), "main", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	r.EXPECT().GetRepository(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	rc.EXPECT().GetRevisionMetadata(mock.Anything, mock.Anything).Return(nil, nil).Once()
+	d.EXPECT().GetWriteCredentials(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil).Once()
+	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil).Once()
+	d.EXPECT().GetCommitAuthorName().Return("", nil).Once()
+	d.EXPECT().GetCommitAuthorEmail().Return("", nil).Once()
+	cc.EXPECT().CommitHydratedManifests(mock.Anything, mock.Anything).
+		Return(&commitclient.CommitHydratedManifestsResponse{HydratedSha: "def456"}, nil).Once()
+
+	logCtx := log.NewEntry(log.StandardLogger())
+	sha, hydratedSha, errs, err := h.hydrate(t.Context(), logCtx, apps, projects)
+
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", sha)
+	assert.Equal(t, "def456", hydratedSha, "must re-hydrate instead of reusing the stale hydratedSHA when the hydrator config changed")
+	assert.Empty(t, errs)
+}
+
+// TestHydrator_hydrate_DeDupe_NewAppAddedToGroup ensures that when a new app is added to an existing hydration group,
+// the entire group is re-hydrated, even if the existing apps have unchanged dry SHA and hydrator config.
+func TestHydrator_hydrate_DeDupe_NewAppAddedToGroup(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	r := mocks.NewRepoGetter(t)
+	rc := reposervermocks.NewRepoServerServiceClient(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+
+	app1 := newTestApp("app1")
+	app1.Spec.SourceHydrator.SyncSource.Path = "app1"
+	app1.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: &v1alpha1.SuccessfulHydrateOperation{
+			DrySHA:         "abc123",
+			HydratedSHA:    "stale-hydrated-sha",
+			SourceHydrator: *app1.Spec.SourceHydrator,
+		},
+	}
+	// app2 is brand new: no prior hydration status at all.
+	app2 := newTestApp("app2")
+	app2.Spec.SourceHydrator.SyncSource.Path = "app2"
+
+	apps := []*v1alpha1.Application{app1, app2}
+	proj := newTestProject()
+	projects := map[string]*v1alpha1.AppProject{app1.Spec.Project: proj}
+
+	h := &Hydrator{dependencies: d, repoGetter: r, commitClientset: &commitservermocks.Clientset{CommitServiceClient: cc}, repoClientset: &reposervermocks.Clientset{RepoServerServiceClient: rc}}
+
+	// apps[0] resolves the dry SHA using its own target revision ("main"); apps[1:] are then re-fetched
+	// pinned to that already-resolved SHA so every app in the batch hydrates from the same revision.
+	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "main", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "abc123", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	r.EXPECT().GetRepository(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	rc.EXPECT().GetRevisionMetadata(mock.Anything, mock.Anything).Return(nil, nil).Once()
+	d.EXPECT().GetWriteCredentials(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil).Once()
+	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil).Once()
+	d.EXPECT().GetCommitAuthorName().Return("", nil).Once()
+	d.EXPECT().GetCommitAuthorEmail().Return("", nil).Once()
+
+	var committedPaths []string
+	cc.EXPECT().CommitHydratedManifests(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, in *commitclient.CommitHydratedManifestsRequest, _ ...grpc.CallOption) {
+			for _, p := range in.Paths {
+				committedPaths = append(committedPaths, p.Path)
+			}
+		}).
+		Return(&commitclient.CommitHydratedManifestsResponse{HydratedSha: "def456"}, nil).Once()
+
+	logCtx := log.NewEntry(log.StandardLogger())
+	sha, hydratedSha, errs, err := h.hydrate(t.Context(), logCtx, apps, projects)
+
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", sha)
+	assert.Equal(t, "def456", hydratedSha, "must re-hydrate the whole group instead of reusing app1's stale hydratedSHA")
+	assert.Empty(t, errs)
+	assert.ElementsMatch(t, []string{"app1", "app2"}, committedPaths, "the new app's path must be included in the same commit")
 }
 
 func Test_newRevisionHasChanges(t *testing.T) {

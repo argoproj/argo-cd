@@ -61,10 +61,11 @@ When the ApplicationSet changes, the changes will be applied to each group of Ap
 - The `NotIn` operator has priority in the event that both a `NotIn` and `In` operator produce a match.
 - All Applications in each group must become Healthy before the ApplicationSet controller will proceed to update the next group of Applications.
 - The number of simultaneous Application updates in a group will not exceed its `maxUpdate` parameter (default is 100%, unbounded).
+- A step with an invalid `maxUpdate`, including a negative integer such as `-1` or a negative percentage such as `-10%`, updates one Application at a time, and the ApplicationSet reports an `InvalidRolloutConfig` condition that names the step.
 - RollingSync will capture external changes outside the ApplicationSet resource, since it relies on watching the OutOfSync status of the managed Applications.
 - RollingSync will force all generated Applications to have autosync disabled. Warnings are printed in the applicationset-controller logs for any Application specs with an automated syncPolicy enabled.
 - Sync operations are triggered the same way as if they were triggered by the UI or CLI (by directly setting the `operation` status field on the Application resource). This means that a RollingSync will respect sync windows just as if a user had clicked the "Sync" button in the Argo UI.
-- When a sync is triggered, the sync is performed with the same syncPolicy configured for the Application. For example, this preserves the Application's retry settings.
+- When a sync is triggered, the sync is performed with the same syncPolicy configured for the Application. For example, this preserves the Application's retry settings and applies `syncPolicy.manualDefaults` (`prune`, `applyOnly`, `force`) to the triggered operation. `manualDefaults.dryRun` is ignored so the rollout can still reach Synced/Healthy. For prune, `automated.prune` is used when automated sync is still enabled on the generated Application; otherwise RollingSync falls back to `manualDefaults.prune`.
 - If an Application is not selected in any step, it will be excluded from the rolling sync and needs to be manually synced through the CLI or UI.
 
 ```yaml

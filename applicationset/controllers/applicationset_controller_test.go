@@ -2438,7 +2438,8 @@ func TestValidateGeneratedApplications(t *testing.T) {
 			}
 
 			appSetInfo := v1alpha1.ApplicationSet{}
-			validationErrors, _ := r.validateGeneratedApplications(t.Context(), cc.apps, appSetInfo)
+			validationErrors, err := r.validateGeneratedApplications(t.Context(), cc.apps, appSetInfo)
+			require.NoError(t, err)
 			assert.Equal(t, cc.validationErrors, validationErrors)
 		})
 	}
@@ -2532,6 +2533,28 @@ func TestReconcilerValidationProjectErrorBehaviour(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestGetParametersGeneratedCondition(t *testing.T) {
+	t.Run("parameters generated", func(t *testing.T) {
+		condition := getParametersGeneratedCondition(true, "")
+		assert.Equal(t, v1alpha1.ApplicationSetCondition{
+			Type:    v1alpha1.ApplicationSetConditionParametersGenerated,
+			Message: "All parameters have been generated successfully",
+			Reason:  v1alpha1.ApplicationSetReasonParametersGenerated,
+			Status:  v1alpha1.ApplicationSetConditionStatusTrue,
+		}, condition)
+	})
+
+	t.Run("parameters not generated", func(t *testing.T) {
+		condition := getParametersGeneratedCondition(false, "failed to generate parameters")
+		assert.Equal(t, v1alpha1.ApplicationSetCondition{
+			Type:    v1alpha1.ApplicationSetConditionParametersGenerated,
+			Message: "failed to generate parameters",
+			Reason:  v1alpha1.ApplicationSetReasonErrorOccurred,
+			Status:  v1alpha1.ApplicationSetConditionStatusFalse,
+		}, condition)
+	})
+}
+
 func TestSetApplicationSetStatusCondition(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := v1alpha1.AddToScheme(scheme)
@@ -2539,6 +2562,7 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 	kubeclientset := kubefake.NewClientset([]runtime.Object{}...)
 	someTime := &metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
 	existingParameterGeneratedCondition := getParametersGeneratedCondition(true, "")
+	existingParameterGeneratedCondition.ObservedGeneration = 1
 	existingParameterGeneratedCondition.LastTransitionTime = someTime
 
 	for _, c := range []struct {
@@ -2754,8 +2778,9 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 			name: "updating an unchanged condition does not mutate existing conditions",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "name",
-					Namespace: "argocd",
+					Name:       "name",
+					Namespace:  "argocd",
+					Generation: 1,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{
@@ -2776,6 +2801,7 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 						{
 							Type:               v1alpha1.ApplicationSetConditionErrorOccurred,
 							Message:            "existing",
+							ObservedGeneration: 1,
 							LastTransitionTime: someTime,
 						},
 						existingParameterGeneratedCondition,
@@ -2783,11 +2809,13 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 							Type:               v1alpha1.ApplicationSetConditionResourcesUpToDate,
 							Message:            "existing",
 							Status:             v1alpha1.ApplicationSetConditionStatusFalse,
+							ObservedGeneration: 1,
 							LastTransitionTime: someTime,
 						},
 						{
 							Type:               v1alpha1.ApplicationSetConditionRolloutProgressing,
 							Message:            "existing",
+							ObservedGeneration: 1,
 							LastTransitionTime: someTime,
 						},
 					},
@@ -2810,6 +2838,7 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 
 				assert.Equal(t, v1alpha1.ApplicationSetConditionParametersGenerated, conditions[1].Type)
 				assert.Equal(t, someTime, conditions[1].LastTransitionTime)
+				assert.Equal(t, int64(1), conditions[1].ObservedGeneration)
 
 				assert.Equal(t, v1alpha1.ApplicationSetConditionResourcesUpToDate, conditions[2].Type)
 				assert.Equal(t, someTime, conditions[2].LastTransitionTime)
@@ -2819,11 +2848,50 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 			},
 		},
 		{
+			// A bumped generation must refresh the condition even when message, reason and status are identical
+			name: "bumping the generation refreshes an otherwise unchanged condition",
+			appset: v1alpha1.ApplicationSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "name",
+					Namespace:  "argocd",
+					Generation: 2,
+				},
+				Spec: v1alpha1.ApplicationSetSpec{
+					Generators: []v1alpha1.ApplicationSetGenerator{
+						{List: &v1alpha1.ListGenerator{
+							Elements: []apiextensionsv1.JSON{{
+								Raw: []byte(`{"cluster": "my-cluster","url": "https://kubernetes.default.svc"}`),
+							}},
+						}},
+					},
+					Template: v1alpha1.ApplicationSetTemplate{},
+				},
+				Status: v1alpha1.ApplicationSetStatus{
+					Conditions: []v1alpha1.ApplicationSetCondition{existingParameterGeneratedCondition},
+				},
+			},
+			condition:           []v1alpha1.ApplicationSetCondition{},
+			parametersGenerated: true,
+			testfunc: func(t *testing.T, conditions []v1alpha1.ApplicationSetCondition) {
+				t.Helper()
+				require.Len(t, conditions, 1)
+
+				assert.Equal(t, v1alpha1.ApplicationSetConditionParametersGenerated, conditions[0].Type)
+				assert.Equal(t, "All parameters have been generated successfully", conditions[0].Message)
+				assert.Equal(t, v1alpha1.ApplicationSetReasonParametersGenerated, conditions[0].Reason)
+				assert.Equal(t, v1alpha1.ApplicationSetConditionStatusTrue, conditions[0].Status)
+
+				assert.Equal(t, int64(2), conditions[0].ObservedGeneration)
+				assert.NotEqual(t, someTime, conditions[0].LastTransitionTime)
+			},
+		},
+		{
 			name: "progressing conditions is removed when AppSet is not configured",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "name",
-					Namespace: "argocd",
+					Name:       "name",
+					Namespace:  "argocd",
+					Generation: 1,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{
@@ -2882,8 +2950,9 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 			name: "progressing conditions is ignored when AppSet is not configured",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "name",
-					Namespace: "argocd",
+					Name:       "name",
+					Namespace:  "argocd",
+					Generation: 1,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{
@@ -2937,8 +3006,9 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 			name: "progressing conditions is updated correctly when configured",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "name",
-					Namespace: "argocd",
+					Name:       "name",
+					Namespace:  "argocd",
+					Generation: 1,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{
@@ -3012,12 +3082,101 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 				Metrics:       metrics,
 			}
 
-			err = r.setApplicationSetStatusCondition(t.Context(), &c.appset, c.condition, c.parametersGenerated)
+			err = r.setApplicationSetStatusCondition(t.Context(), &c.appset, c.condition, c.parametersGenerated, c.appset.Generation)
 			require.NoError(t, err)
 
 			c.testfunc(t, c.appset.Status.Conditions)
 		})
 	}
+}
+
+func findAppSetCondition(conditions []v1alpha1.ApplicationSetCondition, condType v1alpha1.ApplicationSetConditionType) *v1alpha1.ApplicationSetCondition {
+	for i := range conditions {
+		if conditions[i].Type == condType {
+			return &conditions[i]
+		}
+	}
+	return nil
+}
+
+func TestSetApplicationSetStatusConditionObservedGeneration(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	kubeclientset := kubefake.NewClientset([]runtime.Object{}...)
+
+	newReconciler := func(client crtclient.Client) ApplicationSetReconciler {
+		return ApplicationSetReconciler{
+			Client:   client,
+			Scheme:   scheme,
+			Renderer: &utils.Render{},
+			Recorder: record.NewFakeRecorder(10),
+			Generators: map[string]generators.Generator{
+				"List": generators.NewListGenerator(),
+			},
+			ArgoDB:        db.NewDB("argocd", settings.NewSettingsManager(t.Context(), kubeclientset, "argocd"), kubeclientset),
+			KubeClientset: kubeclientset,
+			Metrics:       appsetmetrics.NewFakeAppsetMetrics(),
+		}
+	}
+
+	baseSpec := v1alpha1.ApplicationSetSpec{
+		Generators: []v1alpha1.ApplicationSetGenerator{
+			{List: &v1alpha1.ListGenerator{
+				Elements: []apiextensionsv1.JSON{{
+					Raw: []byte(`{"cluster": "my-cluster","url": "https://kubernetes.default.svc"}`),
+				}},
+			}},
+		},
+		Template: v1alpha1.ApplicationSetTemplate{},
+	}
+
+	t.Run("keeps the observed generation of conditions that are not evaluated", func(t *testing.T) {
+		rollingSyncSpec := *baseSpec.DeepCopy()
+		rollingSyncSpec.Strategy = &v1alpha1.ApplicationSetStrategy{
+			Type:        "RollingSync",
+			RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{},
+		}
+
+		appset := v1alpha1.ApplicationSet{
+			Name:       "name",
+			Namespace:  "argocd",
+			Generation: 7,
+			Spec:       rollingSyncSpec,
+			Status: v1alpha1.ApplicationSetStatus{
+				Conditions: []v1alpha1.ApplicationSetCondition{
+					{
+						Type:               v1alpha1.ApplicationSetConditionRolloutProgressing,
+						Message:            "ApplicationSet is performing rollout of step 1",
+						Reason:             v1alpha1.ApplicationSetReasonApplicationSetModified,
+						Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+						ObservedGeneration: 6,
+						LastTransitionTime: &metav1.Time{Time: time.Now().Add(-5 * time.Minute)},
+					},
+				},
+			},
+		}
+
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appset).WithStatusSubresource(&appset).Build()
+		r := newReconciler(client)
+
+		err := r.setApplicationSetStatusCondition(t.Context(), &appset, []v1alpha1.ApplicationSetCondition{
+			{
+				Type:    v1alpha1.ApplicationSetConditionErrorOccurred,
+				Message: "unable to generate applications",
+				Reason:  v1alpha1.ApplicationSetReasonApplicationValidationError,
+				Status:  v1alpha1.ApplicationSetConditionStatusTrue,
+			},
+		}, true, appset.Generation)
+		require.NoError(t, err)
+
+		errorOccurred := findAppSetCondition(appset.Status.Conditions, v1alpha1.ApplicationSetConditionErrorOccurred)
+		require.NotNil(t, errorOccurred)
+		assert.Equal(t, int64(7), errorOccurred.ObservedGeneration, "a condition evaluated in this pass reports the generation being reconciled")
+
+		rolloutProgressing := findAppSetCondition(appset.Status.Conditions, v1alpha1.ApplicationSetConditionRolloutProgressing)
+		require.NotNil(t, rolloutProgressing)
+		assert.Equal(t, int64(6), rolloutProgressing.ObservedGeneration, "a condition that was not evaluated keeps the generation it was last computed for")
+	})
 }
 
 func applicationsUpdateSyncPolicyTest(t *testing.T, applicationsSyncPolicy v1alpha1.ApplicationsSyncPolicy, recordBuffer int, allowPolicyOverride bool) v1alpha1.Application {
@@ -3286,6 +3445,116 @@ func TestReconcilePopulatesResourcesStatusOnFirstRun(t *testing.T) {
 	assert.Len(t, retrievedAppSet.Status.Resources, 1, "status.resources should have 1 item after first reconcile")
 	assert.Equal(t, int64(1), retrievedAppSet.Status.ResourcesCount, "status.resourcesCount should be 1 after first reconcile")
 	assert.Equal(t, "good-cluster", retrievedAppSet.Status.Resources[0].Name)
+}
+
+// Clearing the refresh annotation must not rewrite the spec: a full write drops explicit zero values
+// on omitempty fields and adds empty generator templates, which tools managing the ApplicationSet
+// report as drift.
+func TestReconcileClearsRefreshAnnotationWithoutWritingSpec(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	defaultProject := v1alpha1.AppProject{
+		Name: "default", Namespace: "argocd",
+		Spec: v1alpha1.AppProjectSpec{SourceRepos: []string{"*"}, Destinations: []v1alpha1.ApplicationDestination{{Namespace: "*", Server: "https://good-cluster"}}},
+	}
+	appSet := v1alpha1.ApplicationSet{
+		Name:      "name",
+		Namespace: "argocd",
+		Annotations: map[string]string{
+			argocommon.AnnotationApplicationSetRefresh: "true",
+			"unrelated": "kept",
+		},
+		Spec: v1alpha1.ApplicationSetSpec{
+			Generators: []v1alpha1.ApplicationSetGenerator{{
+				List: &v1alpha1.ListGenerator{
+					Elements: []apiextensionsv1.JSON{{Raw: []byte(`{"cluster": "good-cluster","url": "https://good-cluster"}`)}},
+				},
+			}},
+			Template: v1alpha1.ApplicationSetTemplate{
+				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "{{cluster}}", Namespace: "argocd"},
+				Spec: v1alpha1.ApplicationSpec{
+					Source:      &v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "guestbook"},
+					Project:     "default",
+					Destination: v1alpha1.ApplicationDestination{Server: "{{url}}"},
+				},
+			},
+		},
+	}
+
+	secret := &corev1.Secret{
+		Name:      "my-cluster",
+		Namespace: "argocd",
+		Labels:    map[string]string{argocommon.LabelKeySecretType: argocommon.LabelValueSecretTypeCluster},
+		Data: map[string][]byte{
+			"name":   []byte("good-cluster"),
+			"server": []byte("https://good-cluster"),
+			"config": []byte("{\"username\":\"foo\",\"password\":\"foo\"}"),
+		},
+	}
+
+	appSetUpdates := 0
+	var appSetPatches []map[string]any
+	kubeclientset := getDefaultTestClientSet(secret)
+	client := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(&appSet, &defaultProject, secret).
+		WithStatusSubresource(&appSet).
+		WithIndex(&v1alpha1.Application{}, ".metadata.controller", appControllerIndexer).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c crtclient.WithWatch, obj crtclient.Object, opts ...crtclient.UpdateOption) error {
+				if _, ok := obj.(*v1alpha1.ApplicationSet); ok {
+					appSetUpdates++
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c crtclient.WithWatch, obj crtclient.Object, patch crtclient.Patch, opts ...crtclient.PatchOption) error {
+				if _, ok := obj.(*v1alpha1.ApplicationSet); ok {
+					data, err := patch.Data(obj)
+					require.NoError(t, err)
+					var body map[string]any
+					require.NoError(t, json.Unmarshal(data, &body))
+					appSetPatches = append(appSetPatches, body)
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+
+	argodb := db.NewDB("argocd", settings.NewSettingsManager(t.Context(), kubeclientset, "argocd"), kubeclientset)
+	clusterInformer, err := settings.NewClusterInformer(kubeclientset, "argocd")
+	require.NoError(t, err)
+	defer startAndSyncInformer(t, clusterInformer)()
+
+	r := ApplicationSetReconciler{
+		Client:          client,
+		Scheme:          scheme,
+		Renderer:        &utils.Render{},
+		Recorder:        record.NewFakeRecorder(1),
+		Generators:      map[string]generators.Generator{"List": generators.NewListGenerator()},
+		ArgoDB:          argodb,
+		ArgoCDNamespace: "argocd",
+		KubeClientset:   kubeclientset,
+		Policy:          v1alpha1.ApplicationsSyncPolicySync,
+		Metrics:         appsetmetrics.NewFakeAppsetMetrics(),
+		ClusterInformer: clusterInformer,
+	}
+
+	_, err = r.Reconcile(t.Context(), ctrl.Request{Namespace: "argocd", Name: "name"})
+	require.NoError(t, err)
+
+	assert.Zero(t, appSetUpdates, "the ApplicationSet must not be written with a full Update")
+	require.Len(t, appSetPatches, 1)
+	assert.NotContains(t, appSetPatches[0], "spec")
+	metadata, ok := appSetPatches[0]["metadata"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{argocommon.AnnotationApplicationSetRefresh: nil}, metadata["annotations"])
+	assert.NotEmpty(t, metadata["resourceVersion"], "the patch must keep the optimistic lock")
+
+	var retrievedAppSet v1alpha1.ApplicationSet
+	require.NoError(t, r.Get(t.Context(), crtclient.ObjectKey{Namespace: "argocd", Name: "name"}, &retrievedAppSet))
+	assert.Equal(t, map[string]string{"unrelated": "kept"}, retrievedAppSet.Annotations)
 }
 
 func TestUpdatePerformedWithSyncPolicyCreateOnlyAndAllowPolicyOverrideFalse(t *testing.T) {
@@ -5075,11 +5344,31 @@ func TestReconcileAddsFinalizer_WhenDeletionOrderReverse(t *testing.T) {
 		},
 	} {
 		t.Run(cc.name, func(t *testing.T) {
+			appSetUpdates := 0
+			var appSetPatches []map[string]any
 			client := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(&cc.appSet).
 				WithStatusSubresource(&cc.appSet).
 				WithIndex(&v1alpha1.Application{}, ".metadata.controller", appControllerIndexer).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Update: func(ctx context.Context, c crtclient.WithWatch, obj crtclient.Object, opts ...crtclient.UpdateOption) error {
+						if _, ok := obj.(*v1alpha1.ApplicationSet); ok {
+							appSetUpdates++
+						}
+						return c.Update(ctx, obj, opts...)
+					},
+					Patch: func(ctx context.Context, c crtclient.WithWatch, obj crtclient.Object, patch crtclient.Patch, opts ...crtclient.PatchOption) error {
+						if _, ok := obj.(*v1alpha1.ApplicationSet); ok {
+							data, err := patch.Data(obj)
+							require.NoError(t, err)
+							var body map[string]any
+							require.NoError(t, json.Unmarshal(data, &body))
+							appSetPatches = append(appSetPatches, body)
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					},
+				}).
 				Build()
 			metrics := appsetmetrics.NewFakeAppsetMetrics()
 			argodb := db.NewDB("argocd", settings.NewSettingsManager(t.Context(), kubeclientset, "argocd"), kubeclientset)
@@ -5117,6 +5406,12 @@ func TestReconcileAddsFinalizer_WhenDeletionOrderReverse(t *testing.T) {
 			// Verify the finalizers
 			assert.Equal(t, cc.expectedFinalizers, updatedAppSet.Finalizers,
 				"finalizers should match expected value")
+
+			// Adding the finalizer must not rewrite the spec.
+			assert.Zero(t, appSetUpdates, "the ApplicationSet must not be written with a full Update")
+			for _, p := range appSetPatches {
+				assert.NotContains(t, p, "spec")
+			}
 		})
 	}
 }
@@ -5213,13 +5508,15 @@ func TestPerformProgressiveSyncsWithReconciliationCheck(t *testing.T) {
 		applications        []v1alpha1.Application
 		desiredApplications []v1alpha1.Application
 		expectedSyncMap     map[string]bool
+		expectedConditions  []v1alpha1.ApplicationSetCondition
 	}{
 		{
 			name: "blocks sync when applications not reconciled",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-appset",
-					Namespace: "argocd",
+					Name:       "test-appset",
+					Namespace:  "argocd",
+					Generation: 1,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Strategy: &v1alpha1.ApplicationSetStrategy{
@@ -5276,13 +5573,17 @@ func TestPerformProgressiveSyncsWithReconciliationCheck(t *testing.T) {
 				},
 			},
 			expectedSyncMap: map[string]bool{},
+			// Reconciliation is still pending, so PerformProgressiveSyncs returns before it
+			// evaluates any rollout condition.
+			expectedConditions: nil,
 		},
 		{
 			name: "allows sync when all applications reconciled",
 			appset: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-appset",
-					Namespace: "argocd",
+					Name:       "test-appset",
+					Namespace:  "argocd",
+					Generation: 2,
 				},
 				Spec: v1alpha1.ApplicationSetSpec{
 					Strategy: &v1alpha1.ApplicationSetStrategy{
@@ -5340,6 +5641,155 @@ func TestPerformProgressiveSyncsWithReconciliationCheck(t *testing.T) {
 				},
 			},
 			expectedSyncMap: map[string]bool{"app1": true},
+			expectedConditions: []v1alpha1.ApplicationSetCondition{
+				{
+					Type:               v1alpha1.ApplicationSetConditionInvalidRolloutConfig,
+					Status:             v1alpha1.ApplicationSetConditionStatusFalse,
+					Message:            "Rolling Sync Configured correctly",
+					Reason:             v1alpha1.ApplicationSetReasonValidRolloutConfig,
+					ObservedGeneration: 2,
+				},
+				{
+					Type:               v1alpha1.ApplicationSetConditionParametersGenerated,
+					Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+					Message:            "All parameters have been generated successfully",
+					Reason:             v1alpha1.ApplicationSetReasonParametersGenerated,
+					ObservedGeneration: 2,
+				},
+				{
+					Type:               v1alpha1.ApplicationSetConditionRolloutProgressing,
+					Status:             v1alpha1.ApplicationSetConditionStatusFalse,
+					Message:            "ApplicationSet Rollout has completed",
+					Reason:             v1alpha1.ApplicationSetReasonApplicationSetRolloutComplete,
+					ObservedGeneration: 2,
+				},
+			},
+		},
+		{
+			name: "reports rollout progressing on the first incomplete step",
+			appset: v1alpha1.ApplicationSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-appset",
+					Namespace:  "argocd",
+					Generation: 3,
+				},
+				Spec: v1alpha1.ApplicationSetSpec{
+					Strategy: &v1alpha1.ApplicationSetStrategy{
+						Type: "RollingSync",
+						RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+							Steps: []v1alpha1.ApplicationSetRolloutStep{
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{
+										{
+											Key:      "env",
+											Operator: "In",
+											Values:   []string{"dev"},
+										},
+									},
+								},
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{
+										{
+											Key:      "env",
+											Operator: "In",
+											Values:   []string{"prod"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationSetStatus{
+					ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{},
+				},
+			},
+			applications: []v1alpha1.Application{
+				{
+					Name:      "app1",
+					Namespace: "argocd",
+					Labels: map[string]string{
+						"env": "dev",
+					},
+					Status: v1alpha1.ApplicationStatus{
+						ReconciledAt: &after,
+						Health: v1alpha1.AppHealthStatus{
+							Status: health.HealthStatusHealthy,
+						},
+						Sync: v1alpha1.SyncStatus{
+							Status:   v1alpha1.SyncStatusCodeSynced,
+							Revision: "revision1",
+						},
+					},
+				},
+				{
+					Name:      "app2",
+					Namespace: "argocd",
+					Labels: map[string]string{
+						"env": "prod",
+					},
+					Status: v1alpha1.ApplicationStatus{
+						ReconciledAt: &after,
+						Health: v1alpha1.AppHealthStatus{
+							Status: health.HealthStatusHealthy,
+						},
+						Sync: v1alpha1.SyncStatus{
+							Status:   v1alpha1.SyncStatusCodeOutOfSync,
+							Revision: "revision1",
+						},
+					},
+				},
+			},
+			desiredApplications: []v1alpha1.Application{
+				{
+					Name:      "app1",
+					Namespace: "argocd",
+					Labels: map[string]string{
+						"env": "dev",
+					},
+					Status: v1alpha1.ApplicationStatus{
+						Sync: v1alpha1.SyncStatus{
+							Revision: "revision1",
+						},
+					},
+				},
+				{
+					Name:      "app2",
+					Namespace: "argocd",
+					Labels: map[string]string{
+						"env": "prod",
+					},
+					Status: v1alpha1.ApplicationStatus{
+						Sync: v1alpha1.SyncStatus{
+							Revision: "revision1",
+						},
+					},
+				},
+			},
+			expectedSyncMap: map[string]bool{"app1": true, "app2": true},
+			expectedConditions: []v1alpha1.ApplicationSetCondition{
+				{
+					Type:               v1alpha1.ApplicationSetConditionInvalidRolloutConfig,
+					Status:             v1alpha1.ApplicationSetConditionStatusFalse,
+					Message:            "Rolling Sync Configured correctly",
+					Reason:             v1alpha1.ApplicationSetReasonValidRolloutConfig,
+					ObservedGeneration: 3,
+				},
+				{
+					Type:               v1alpha1.ApplicationSetConditionParametersGenerated,
+					Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+					Message:            "All parameters have been generated successfully",
+					Reason:             v1alpha1.ApplicationSetReasonParametersGenerated,
+					ObservedGeneration: 3,
+				},
+				{
+					Type:               v1alpha1.ApplicationSetConditionRolloutProgressing,
+					Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+					Message:            "ApplicationSet is performing rollout of step 2",
+					Reason:             v1alpha1.ApplicationSetReasonApplicationSetModified,
+					ObservedGeneration: 3,
+				},
+			},
 		},
 	}
 
@@ -5372,10 +5822,21 @@ func TestPerformProgressiveSyncsWithReconciliationCheck(t *testing.T) {
 				tt.applications,
 				tt.desiredApplications,
 				0,
+				tt.appset.Generation,
 			)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedSyncMap, syncMap)
+
+			var persisted v1alpha1.ApplicationSet
+			require.NoError(t, client.Get(t.Context(), crtclient.ObjectKeyFromObject(&tt.appset), &persisted))
+
+			var actualConditions []v1alpha1.ApplicationSetCondition
+			for _, condition := range persisted.Status.Conditions {
+				condition.LastTransitionTime = nil
+				actualConditions = append(actualConditions, condition)
+			}
+			assert.Equal(t, tt.expectedConditions, actualConditions)
 		})
 	}
 }
@@ -5449,4 +5910,111 @@ func TestResolveRateLimiterConfig(t *testing.T) {
 		result := resolveRateLimiterConfig(cfg)
 		assert.Same(t, cfg, result)
 	})
+}
+
+func TestStatusWritersHandleGetErrors(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	newReconciler := func(funcs interceptor.Funcs) *ApplicationSetReconciler {
+		c := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&v1alpha1.ApplicationSet{}).
+			WithInterceptorFuncs(funcs).
+			Build()
+		return &ApplicationSetReconciler{
+			Client:  c,
+			Scheme:  scheme,
+			Metrics: appsetmetrics.NewFakeAppsetMetrics(),
+		}
+	}
+
+	errGet := errors.New("get failed")
+	failGet := interceptor.Funcs{
+		Get: func(_ context.Context, _ crtclient.WithWatch, _ crtclient.ObjectKey, _ crtclient.Object, _ ...crtclient.GetOption) error {
+			return errGet
+		},
+	}
+
+	newAppSet := func() *v1alpha1.ApplicationSet {
+		return &v1alpha1.ApplicationSet{
+			Name:      "test-appset",
+			Namespace: "argocd",
+		}
+	}
+
+	logCtx := log.NewEntry(log.StandardLogger())
+
+	writers := []struct {
+		name string
+		call func(r *ApplicationSetReconciler) error
+	}{
+		{
+			name: "setApplicationSetStatusCondition",
+			call: func(r *ApplicationSetReconciler) error {
+				return r.setApplicationSetStatusCondition(
+					t.Context(),
+					newAppSet(),
+					[]v1alpha1.ApplicationSetCondition{{
+						Type:    v1alpha1.ApplicationSetConditionErrorOccurred,
+						Status:  v1alpha1.ApplicationSetConditionStatusTrue,
+						Reason:  "TestReason",
+						Message: "test message",
+					}},
+					false,
+					1,
+				)
+			},
+		},
+		{
+			name: "migrateStatus",
+			call: func(r *ApplicationSetReconciler) error {
+				appset := newAppSet()
+				appset.Status.ApplicationStatus = []v1alpha1.ApplicationSetApplicationStatus{{
+					Application:     "app1",
+					TargetRevisions: nil,
+				}}
+				return r.migrateStatus(t.Context(), appset)
+			},
+		},
+		{
+			name: "updateResourcesStatus",
+			call: func(r *ApplicationSetReconciler) error {
+				return r.updateResourcesStatus(t.Context(), logCtx, newAppSet(), nil)
+			},
+		},
+		{
+			name: "setAppSetApplicationStatus",
+			call: func(r *ApplicationSetReconciler) error {
+				return r.setAppSetApplicationStatus(
+					t.Context(),
+					logCtx,
+					newAppSet(),
+					[]v1alpha1.ApplicationSetApplicationStatus{{
+						Application: "app1",
+						Status:      v1alpha1.ProgressiveSyncWaiting,
+					}},
+				)
+			},
+		},
+	}
+
+	for _, w := range writers {
+		t.Run(w.name+" ignores NotFound", func(t *testing.T) {
+			gets := 0
+			r := newReconciler(interceptor.Funcs{
+				Get: func(ctx context.Context, c crtclient.WithWatch, key crtclient.ObjectKey, obj crtclient.Object, opts ...crtclient.GetOption) error {
+					gets++
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			require.NoError(t, w.call(r))
+			require.Equal(t, 1, gets)
+		})
+
+		t.Run(w.name+" returns non-NotFound error", func(t *testing.T) {
+			r := newReconciler(failGet)
+			require.ErrorIs(t, w.call(r), errGet)
+		})
+	}
 }
