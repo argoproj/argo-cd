@@ -2634,7 +2634,7 @@ func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 
 		app1 := newApp("app1", "old", health.HealthStatusHealthy, v1alpha1.SyncStatusCodeSynced)
 		app2 := newApp("app2", "old", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
-		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap, &applicationsetWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, v1alpha1.ProgressiveSyncHealthy, statusOf(t, statuses, "app1"), "app1 must move from Progressing to Healthy")
 		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must be admitted in the same pass once app1 releases its slot")
@@ -2653,7 +2653,7 @@ func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 
 		app1 := newApp("app1", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
 		app2 := newApp("app2", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
-		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap, &applicationsetWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, v1alpha1.ProgressiveSyncWaiting, statusOf(t, statuses, "app1"), "app1 must wait while the step is over its limit")
 		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must keep the one slot app1 gave back")
@@ -2669,7 +2669,7 @@ func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 
 		app1 := newApp("app1", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
 		app2 := newApp("app2", "old", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
-		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap, &applicationsetWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app1"), "app1 must stay Progressing under the slot it already holds")
 		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must get the step's second slot")
