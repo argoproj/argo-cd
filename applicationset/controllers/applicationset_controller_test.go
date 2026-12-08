@@ -3144,6 +3144,7 @@ func TestSetApplicationSetStatusConditionObservedGeneration(t *testing.T) {
 			Type:        "RollingSync",
 			RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{},
 		}
+
 		appset := v1alpha1.ApplicationSet{
 			Name:       "name",
 			Namespace:  "argocd",

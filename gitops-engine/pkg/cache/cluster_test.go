@@ -780,6 +780,10 @@ func TestGetManagedLiveObjs_ConcurrentOwnerRefUpdates(t *testing.T) {
 func TestGetManagedLiveObjs_PanickingIsManagedReleasesLock(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, testPod1(), testRS(), testDeploy())
+	// isManaged is only asked about top-level resources that have a manifest
+	cluster.Invalidate(SetPopulateResourceInfoHandler(func(_ *unstructured.Unstructured, _ bool) (any, bool) {
+		return nil, true
+	}))
 	require.NoError(t, cluster.EnsureSynced())
 
 	assert.Panics(t, func() {
