@@ -76,10 +76,9 @@ type Manager struct {
 	// event that was never delivered. Required: with no uncached reader the cache cannot be verified,
 	// so past the threshold reverse deletion errors rather than trusting it. Production supplies
 	// mgr.GetAPIReader().
-	APIReader        client.Reader
-	AppClientset     appclientset.Interface
-	dependencies     Dependencies
-	validationIssues *ValidationIssues // collected during progressive sync execution
+	APIReader    client.Reader
+	AppClientset appclientset.Interface
+	dependencies Dependencies
 }
 
 // NewManager creates a new manager with dependencies
@@ -115,21 +114,13 @@ func (m *Manager) applicationGoneFromAPIServer(ctx context.Context, namespace, n
 }
 
 func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry, appset argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application, refreshGracePeriodSeconds int, observedGeneration int64) (map[string]bool, error) {
-	// Initialize validation tracking
-	m.validationIssues = &ValidationIssues{}
-
-	appDependencyList, appStepMap, buildIssues := buildAppDependencyList(logCtx, appset, desiredApplications)
-
-	// Merge validation issues from build phase
-	if buildIssues.HasIssues() {
-		m.validationIssues = buildIssues
-	}
+	appDependencyList, appStepMap, issues := buildAppDependencyList(logCtx, appset, desiredApplications)
 
 	// Capture the previous transition time BEFORE updating status to avoid checking against
 	// the transition time that will be set in the current reconcile loop
 	previousWaitingTime := GetLatestWaitingTransitionTimeOfAppset(&appset)
 
-	_, err := m.UpdateApplicationSetApplicationStatus(ctx, logCtx, &appset, applications, desiredApplications, appStepMap)
+	_, err := m.updateApplicationSetApplicationStatus(ctx, logCtx, &appset, applications, desiredApplications, appStepMap, issues)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset app status: %w", err)
 	}
@@ -154,13 +145,13 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 	appsToSync := getAppsToSync(appset, appDependencyList, applications)
 	logCtx.Infof("Application allowed to sync before maxUpdate?: %+v", appsToSync)
 
-	_, err = m.UpdateApplicationSetApplicationStatusProgress(ctx, logCtx, &appset, appsToSync, appStepMap, applications)
+	_, err = m.updateApplicationSetApplicationStatusProgress(ctx, logCtx, &appset, appsToSync, appStepMap, applications, issues)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset application status progress: %w", err)
 	}
 
 	progressingCondition := m.getProgressingCondition(&appset)
-	invalidConfigCondition := m.getInvalidRolloutConfig(&appset)
+	invalidConfigCondition := getInvalidRolloutConfig(&appset, issues)
 	conditions := []*argov1alpha1.ApplicationSetCondition{invalidConfigCondition, progressingCondition}
 	_ = m.updateApplicationSetApplicationStatusConditions(ctx, &appset, conditions, observedGeneration)
 
@@ -423,7 +414,7 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 // An invalid value is reported once per step (log warning + validation issue)
 // and then treated the same way UpdateApplicationSetApplicationStatusProgress
 // treats it, so both admission sites enforce the same limit.
-func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
+func resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int, issues *ValidationIssues) (int, bool) {
 	if !RollingSyncStrategyEnabled(applicationSet) {
 		return 0, false
 	}
@@ -436,16 +427,16 @@ func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argo
 		statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
 
 		// Collect validation issue (only add once per step)
-		if m.validationIssues != nil {
+		if issues != nil {
 			alreadyRecorded := false
-			for _, issue := range m.validationIssues.InvalidMaxUpdates {
+			for _, issue := range issues.InvalidMaxUpdates {
 				if issue.StepIndex == step {
 					alreadyRecorded = true
 					break
 				}
 			}
 			if !alreadyRecorded {
-				m.validationIssues.InvalidMaxUpdates = append(m.validationIssues.InvalidMaxUpdates, InvalidMaxUpdate{
+				issues.InvalidMaxUpdates = append(issues.InvalidMaxUpdates, InvalidMaxUpdate{
 					StepIndex: step,
 					MaxUpdate: maxUpdate,
 					Error:     err.Error(),
@@ -476,6 +467,10 @@ func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argo
 // check the status of each Application's status and promote Applications to the next status if needed
 // update AppSet status in-memory, controller will persist it
 func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application, appStepMap map[string]int) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
+	return m.updateApplicationSetApplicationStatus(ctx, logCtx, applicationSet, applications, desiredApplications, appStepMap, nil)
+}
+
+func (m *Manager) updateApplicationSetApplicationStatus(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application, appStepMap map[string]int, issues *ValidationIssues) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
 	now := metav1.Now()
 	appStatuses := make([]argov1alpha1.ApplicationSetApplicationStatus, 0, len(applications))
 
@@ -633,7 +628,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 					// against it: it keeps updating under the same slot.
 					admitted := true
 					if inStep && updateCountMap != nil {
-						if maxUpdateVal, ok := m.resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step]); ok {
+						if maxUpdateVal, ok := resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step], issues); ok {
 							effectiveCount := updateCountMap[step]
 							if wasCounted {
 								effectiveCount--
@@ -955,6 +950,10 @@ func (m *Manager) ensureApplicationsReconciled(logCtx *log.Entry, appset *argov1
 
 // check Applications that are in Waiting status and promote them to Pending if needed
 func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, appsToSync map[string]bool, appStepMap map[string]int, applications []argov1alpha1.Application) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
+	return m.updateApplicationSetApplicationStatusProgress(ctx, logCtx, applicationSet, appsToSync, appStepMap, applications, nil)
+}
+
+func (m *Manager) updateApplicationSetApplicationStatusProgress(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, appsToSync map[string]bool, appStepMap map[string]int, applications []argov1alpha1.Application, issues *ValidationIssues) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
 	now := metav1.Now()
 
 	appStatuses := make([]argov1alpha1.ApplicationSetApplicationStatus, 0, len(applicationSet.Status.ApplicationStatus))
@@ -1007,7 +1006,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 			step, inStep := appStepMap[appStatus.Application]
 			maxUpdateAllowed := true
 			if inStep {
-				if maxUpdateVal, ok := m.resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step]); ok {
+				if maxUpdateVal, ok := resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step], issues); ok {
 					if updateCountMap[step] >= maxUpdateVal {
 						maxUpdateAllowed = false
 						statusLogCtx.Infof("Application is not allowed to update yet, %v/%v Applications already updating in step %v", updateCountMap[step], maxUpdateVal, getAppStep(appStatus.Application, appStepMap))
@@ -1090,16 +1089,16 @@ func (m *Manager) getProgressingCondition(applicationSet *argov1alpha1.Applicati
 	}
 }
 
-func (m *Manager) getInvalidRolloutConfig(applicationSet *argov1alpha1.ApplicationSet) *argov1alpha1.ApplicationSetCondition {
+func getInvalidRolloutConfig(applicationSet *argov1alpha1.ApplicationSet, issues *ValidationIssues) *argov1alpha1.ApplicationSetCondition {
 	if !IsRollingSyncStrategy(applicationSet) {
 		return nil
 	}
-	if m.validationIssues.HasIssues() {
+	if issues.HasIssues() {
 		return &argov1alpha1.ApplicationSetCondition{
 			Type:    argov1alpha1.ApplicationSetConditionInvalidRolloutConfig,
 			Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 			Reason:  argov1alpha1.ApplicationSetReasonInvalidRolloutConfig,
-			Message: m.validationIssues.getConditionMessage(),
+			Message: issues.getConditionMessage(),
 		}
 	}
 

@@ -2618,8 +2618,7 @@ func TestResolveMaxUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := &Manager{}
-			gotVal, gotOK := m.resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount)
+			gotVal, gotOK := resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount, nil)
 			assert.Equal(t, tc.wantOK, gotOK)
 			assert.Equal(t, tc.wantVal, gotVal)
 		})
