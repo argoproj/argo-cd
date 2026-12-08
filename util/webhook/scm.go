@@ -119,6 +119,10 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 	}
 
 	// OCI Registries parsers
+	// ACR goes before Harbor: Harbor claims any request whose Authorization matches its secret.
+	if opts.ACR {
+		parsers = append(parsers, newACRParser(set.GetWebhookACRSecret()))
+	}
 	if opts.Harbor {
 		parsers = append(parsers, newHarborParser(set.GetWebhookHarborSecret()))
 	}
@@ -127,9 +131,6 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 	}
 	if opts.DockerHub {
 		parsers = append(parsers, newDockerHubParser(set.GetWebhookDockerHubSecret()))
-	}
-	if opts.ACR {
-		parsers = append(parsers, newACRParser(set.GetWebhookACRSecret()))
 	}
 
 	if len(rejected) > 0 {

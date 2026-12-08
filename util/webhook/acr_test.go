@@ -13,6 +13,8 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/argoproj/argo-cd/v3/util/settings"
 )
 
 const testACRSecret = "Bearer my-acr-secret"
@@ -138,6 +140,22 @@ func TestACRPushEvent_DisabledWithoutSecret(t *testing.T) {
 	h.Handler(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// Harbor claims any request whose Authorization matches its secret, so ACR must be checked first.
+func TestACRPushEvent_SameSecretAsHarbor(t *testing.T) {
+	set := &settings.ArgoCDSettings{WebhookACRSecret: testACRSecret, WebhookHarborSecret: testACRSecret}
+
+	payload, err := os.ReadFile("testdata/acr-push-event.json")
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook?type=acr", bytes.NewReader(payload))
+	req.Header.Set("Authorization", testACRSecret)
+
+	event, handled, err := Dispatch(NewParsers(set, ArgoCDParserOptions()), req)
+	require.NoError(t, err)
+	assert.True(t, handled)
+	assert.Equal(t, &RegistryEvent{RegistryURL: "myregistry.azurecr.io", Repository: "charts/mychart", Tag: "0.2.0"}, event)
 }
 
 func TestACRPushEvent_Unauthorized(t *testing.T) {
