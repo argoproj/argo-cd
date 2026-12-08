@@ -3571,7 +3571,7 @@ func TestRelistDrift(t *testing.T) {
 	assert.Equal(t, 1, missing)
 	assert.Equal(t, 1, stale)
 	assert.Equal(t, 1, newerMissing)
-	assert.Equal(t, 1, newerStale, "applied-later matches the cache")
+	assert.Equal(t, 1, newerStale, "updated-later only: applied-later matches the cache (defensive, appliedRV normally covers it)")
 
 	_, _, _, _, ok = e.relistDrift(podGK, listed, "")
 	assert.False(t, ok, "unknown applied version")

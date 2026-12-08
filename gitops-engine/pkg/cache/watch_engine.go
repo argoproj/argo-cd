@@ -346,6 +346,7 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 				return nil
 			}
 			// extra is only logged: a missed delete looks the same as one made after the watch stopped.
+			// Newer objects alone don't log: most relists have a few, so the metric reports them.
 			if missing+stale > 0 {
 				c.log.Info("Relist differs from cache", "groupKind", api.GroupKind.String(), "namespace", ns, "missing", missing, "stale", stale, "newerMissing", newerMissing, "newerStale", newerStale, "extra", extra)
 			}
