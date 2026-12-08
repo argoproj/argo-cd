@@ -8,11 +8,12 @@ This is usually done via detecting hosts / URLs from your `Ingress` resources or
 
 | Resource      | Generated links                                                                                           |
 |---------------|-----------------------------------------------------------------------------------------------------------|
-| `Gateway`     | One per listener, using the listener hostname or, if it has none, the addresses in the Gateway status.     |
-| `ListenerSet` | One per listener that has a hostname.                                                                      |
+| `Gateway`     | One per listener, using the listener hostname. If the listener has no hostname or a wildcard hostname, the addresses in the Gateway status are used instead. |
+| `ListenerSet` | One per listener that has a concrete hostname. Listeners without a hostname or with a wildcard hostname get no link, because a `ListenerSet` has no addresses of its own. |
 
-For `Gateway` and `ListenerSet` the scheme and port come from the listener. Wildcard hostnames such as
-`*.example.com` never produce a link.
+For `Gateway` and `ListenerSet` the scheme and port come from the listener. A wildcard hostname such as
+`*.example.com` is never used in a link. For example, an `HTTPS` listener on a `Gateway` with the hostname
+`*.example.com` and the status address `lb.example.com` gets the link `https://lb.example.com`.
 
 ## Add external URL
 
