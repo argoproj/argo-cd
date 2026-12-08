@@ -277,10 +277,11 @@ stringData:
   manifests when manifest compression is enabled. Valid values: `gzip-bestspeed` (default), `gzip-default`, `s2-encode`,
   `s2-encodebetter`, `zlib`, `none`.
 
-* `ARGOCD_APPLICATION_TREE_REFRESH_DELAY` - environment variable (`controller.app.tree.refresh.delay` in
-  `argocd-cmd-params-cm`) controlling how long the controller batches resource tree refreshes caused by changes to an
-  app's unmanaged resources, such as Pods. Without it, an app whose Pods churn refreshes on almost every cluster event
-  batch. Managed resource changes are not delayed. The default value is `1s`; `0` refreshes on every change.
+* `ARGOCD_APPLICATION_TREE_REFRESH_DELAY_DURATION` - environment variable
+  (`controller.app.tree.refresh.delay.duration` in `argocd-cmd-params-cm`) controlling how long the controller batches
+  resource tree refreshes caused by changes to an app's unmanaged resources, such as Pods. Without it, an app whose Pods
+  churn refreshes on almost every cluster event batch. Managed resource changes are not delayed. The default value is
+  `1s`; `0` refreshes on every change.
 
 * `ARGOCD_APPLICATION_TREE_SHARD_SIZE` - environment variable controlling the max number of resources stored in one
   Redis

@@ -95,7 +95,7 @@ const (
 // treeRefreshDelay batches resource-tree-only refreshes per app: churn in an
 // app's unmanaged children (e.g. pods) otherwise refreshes it on nearly every
 // cluster event batch. Managed resource changes are not delayed. 0 disables it.
-var treeRefreshDelay = env.ParseDurationFromEnv("ARGOCD_APPLICATION_TREE_REFRESH_DELAY", time.Second, 0, time.Minute)
+var treeRefreshDelay = env.ParseDurationFromEnv("ARGOCD_APPLICATION_TREE_REFRESH_DELAY_DURATION", time.Second, 0, time.Minute)
 
 type CompareWith int
 
