@@ -632,11 +632,12 @@ stringData:
 
 In environments where IAM Roles for Service Accounts (IRSA) or AWS profile-based authentication is not available, Argo CD can use AWS credentials provided via environment variables instead of the `profile` field.
 
-Argo CD components (such as `argocd-application-controller` and `argocd-server`) read credentials from:
+Argo CD components (such as `argocd-application-controller` and `argocd-server`) read credentials and region configuration from:
 
 - `AWS_ACCESS_KEY_ID`
 - `AWS_SECRET_ACCESS_KEY`
-- `AWS_SESSION_TOKEN` (optional)
+- `AWS_SESSION_TOKEN` (optional for long-lived access keys; required when using temporary credentials)
+- `AWS_REGION` (required so the AWS SDK can presign STS requests)
 
 These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`.
 
@@ -652,11 +653,15 @@ type: Opaque
 stringData:
   AWS_ACCESS_KEY_ID: <your-access-key>
   AWS_SECRET_ACCESS_KEY: <your-secret-key>
+  AWS_REGION: <your-aws-region>
+  # Required when using temporary credentials:
+  # AWS_SESSION_TOKEN: <your-session-token>
 ```
 
-Patch Argo CD components:
+Patch the `argocd-application-controller` StatefulSet and `argocd-server` Deployment so both components can invoke `argocd-k8s-auth aws`:
 
-```yaml
+```bash
+kubectl -n argocd patch statefulset argocd-application-controller --type strategic --patch '
 spec:
   template:
     spec:
@@ -665,13 +670,23 @@ spec:
         envFrom:
         - secretRef:
             name: argocd-aws-credentials
-```
+'
 
-Apply similar configuration to other components as needed.
+kubectl -n argocd patch deployment argocd-server --type strategic --patch '
+spec:
+  template:
+    spec:
+      containers:
+      - name: argocd-server
+        envFrom:
+        - secretRef:
+            name: argocd-aws-credentials
+'
+```
 
 #### ⚠️ Limitations
 
-- Credentials are shared globally across all clusters
+- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, configure `execProviderConfig.env` instead)
 - No automatic credential rotation (requires restarting components)
 - Increased risk of credential exposure via environment variables
 
