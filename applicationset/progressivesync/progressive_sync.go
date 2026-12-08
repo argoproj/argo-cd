@@ -843,8 +843,12 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 			// by default allow all applications to update if maxUpdate is unset
 			if maxUpdate != nil {
 				maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCountMap[appStepMap[appStatus.Application]], false)
+				if err == nil && maxUpdateVal < 0 {
+					err = fmt.Errorf("negative value %q", maxUpdate.String())
+				}
 				if err != nil {
-					statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
+					statusLogCtx.Warnf("AppSet has an invalid maxUpdate value '%+v', allowing one Application to update at a time in this step: %v", maxUpdate, err)
+					maxUpdateVal = 1
 
 					// Collect validation issue (only add once per step)
 					if m.validationIssues != nil {
