@@ -993,7 +993,8 @@ If that applies, then you can disable OIDC provider certificate verification by 
 
 > [!NOTE]
 > `oidc.tls.insecure.skip.verify` does not apply to the bundled Dex instance. The API server connects to
-> `argocd-dex-server` directly, and that connection uses the Dex server TLS settings instead. See
+> `argocd-dex-server` directly and, unless strict TLS is turned on for that connection, does not verify its
+> certificate, so a self-signed certificate needs no extra setting. See
 > [Configuring TLS to argocd-dex-server](../tls.md#configuring-tls-to-argocd-dex-server).
 
 ## Dex Storage Backend
