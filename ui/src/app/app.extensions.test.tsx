@@ -6,11 +6,11 @@ import {LayoutProps} from './shared/components/layout/layout';
 import {SystemLevelExtension} from './shared/services/extensions-service';
 
 jest.mock('./shared/services', () => {
-    const {of} = jest.requireActual('rxjs');
+    const {ViewPreferencesService} = jest.requireActual('./shared/services/view-preferences-service');
     const {ExtensionsService} = jest.requireActual('./shared/services/extensions-service');
     return {
         services: {
-            viewPreferences: {init: jest.fn(), getPreferences: () => of({theme: 'light', hideSidebar: false})},
+            viewPreferences: new ViewPreferencesService(),
             version: {version: () => Promise.resolve({Version: 'v0.0.0'})},
             extensions: new ExtensionsService(),
             authService: {settings: () => Promise.resolve({resourceViewEnabled: true})},

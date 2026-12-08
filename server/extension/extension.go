@@ -333,7 +333,7 @@ type DefaultApplicationGetter struct {
 // NewDefaultApplicationGetter returns the default application getter.
 func NewDefaultApplicationGetter(al applisters.ApplicationLister) *DefaultApplicationGetter {
 	return &DefaultApplicationGetter{
-		appLister: al,
+		appLister: argo.NewDeepCopyApplicationLister(al),
 	}
 }
 

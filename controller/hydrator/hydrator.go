@@ -456,17 +456,37 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	}
 	paths := []*commitclient.PathDetails{pathDetails}
 	logCtx = logCtx.WithFields(log.Fields{"drySha": targetRevision})
-	// De-dupe, if the drySha was already hydrated log a debug and return using the data from the last successful hydration run.
-	// We only inspect one app. If apps have been added/removed, that will be handled on the next DRY commit.
 
-	gitShaEqual := false
-	formatEqual := false
-	if apps[0].Status.SourceHydrator.LastSuccessfulOperation != nil {
-		gitShaEqual = apps[0].Status.SourceHydrator.LastSuccessfulOperation.DrySHA == targetRevision
-		formatEqual = apps[0].Status.SourceHydrator.LastSuccessfulOperation.HydrationFormat == h.hydrationFormat
+	// De-dupe check: Skip hydration only if all apps have already been hydrated with this drySha under
+	// their current hydrator config. We must check every app individually and if any app needs hydration,
+	// we must proceed.
+	allAppsAlreadyHydrated := true
+
+	for _, app := range apps {
+		if app.Status.SourceHydrator.LastSuccessfulOperation == nil {
+			allAppsAlreadyHydrated = false
+			break
+		}
+
+		lastDrySHA := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
+		lastConfig := app.Status.SourceHydrator.LastSuccessfulOperation.SourceHydrator
+		lastHydrationFormat := app.Status.SourceHydrator.LastSuccessfulOperation.HydrationFormat
+		gitShaEqual := false
+		formatEqual := false
+
+		if apps[0].Status.SourceHydrator.LastSuccessfulOperation != nil {
+			gitShaEqual = lastDrySHA == targetRevision
+			formatEqual = lastHydrationFormat == h.hydrationFormat
+		}
+
+		if !gitShaEqual || !formatEqual || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
+			allAppsAlreadyHydrated = false
+			break
+		}
 	}
-	if gitShaEqual && formatEqual {
-		logCtx.Debug("Skipping hydration since the DRY commit was already hydrated")
+
+	if allAppsAlreadyHydrated {
+		// All apps already hydrated - return the hydratedSHA from the first app (all should have the same value)
 		return targetRevision, apps[0].Status.SourceHydrator.LastSuccessfulOperation.HydratedSHA, nil, nil
 	}
 

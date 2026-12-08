@@ -1,5 +1,5 @@
 import {Checkbox, DropDown, Duration, NotificationType, Ticker, HelpIcon, Tooltip} from 'argo-ui';
-import * as moment from 'moment';
+import moment from 'moment';
 import * as React from 'react';
 
 import {ErrorNotification, Revision, Timestamp} from '../../../shared/components';
