@@ -8,12 +8,13 @@ This is usually done via detecting hosts / URLs from your `Ingress` resources or
 
 | Resource      | Generated links                                                                                           |
 |---------------|-----------------------------------------------------------------------------------------------------------|
-| `Gateway`     | One per listener, using the listener hostname. If the listener has no hostname or a wildcard hostname, the addresses in the Gateway status are used instead. |
-| `ListenerSet` | One per listener that has a concrete hostname. Listeners without a hostname or with a wildcard hostname get no link, because a `ListenerSet` has no addresses of its own. |
+| `Gateway`     | A link to the hostname of each listener. A listener with no hostname or a wildcard hostname gets a link to each address in the Gateway status instead. |
+| `ListenerSet` | A link to the hostname of each listener that has a concrete hostname. Listeners without a hostname or with a wildcard hostname get no link, because a `ListenerSet` has no addresses of its own. |
 
-For `Gateway` and `ListenerSet` the scheme and port come from the listener. A wildcard hostname such as
-`*.example.com` is never used in a link. For example, an `HTTPS` listener on a `Gateway` with the hostname
-`*.example.com` and the status address `lb.example.com` gets the link `https://lb.example.com`.
+For `Gateway` and `ListenerSet` the scheme and port come from the listener, and the port is only added when it is not
+the default for the scheme. Identical links are listed once. A wildcard hostname such as `*.example.com` is never
+used in a link. For example, an `HTTPS` listener on port `443` of a `Gateway`, with the hostname `*.example.com` and
+the status address `lb.example.com`, gets the link `https://lb.example.com`.
 
 ## Add external URL
 
