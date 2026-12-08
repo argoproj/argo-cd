@@ -639,6 +639,11 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 					statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
 				}
 
+				if err == nil && maxUpdateVal < 0 {
+					statusLogCtx.Warnf("AppSet has an invalid maxUpdate value '%+v', allowing one Application to update at a time in this step", maxUpdate)
+					maxUpdateVal = 1
+				}
+
 				// ensure that percentage values greater than 0% always result in at least 1 Application being selected
 				if maxUpdate.Type == intstr.String && maxUpdate.StrVal != "0%" && maxUpdateVal < 1 {
 					maxUpdateVal = 1
