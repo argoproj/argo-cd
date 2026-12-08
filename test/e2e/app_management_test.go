@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -196,6 +198,45 @@ func TestAppCreation(t *testing.T) {
 			assert.Equal(t, "label", app.Labels["test"])
 			assert.Equal(t, "annotation", app.Annotations["test"])
 			assert.Equal(t, "master", app.Spec.GetSource().TargetRevision)
+		})
+}
+
+// The HTTP API passes its "fields" selection on to the server, which then builds only the selected
+// fields. HTTP responses are the same with and without that, except in one case, which is what
+// shows that the selection reached the server: a watch that selects spec.sources used to get an
+// empty spec.source too, added by the gateway's filter when the server sent whole applications.
+func TestAppListAndWatchWithFields(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Then().
+		And(func(app *Application) {
+			var list struct {
+				Items []map[string]any `json:"items"`
+			}
+			err := fixture.DoHttpJsonRequest(http.MethodGet, "/api/v1/applications?name="+app.Name+"&fields=items.metadata.name", &list)
+			require.NoError(t, err)
+			require.Len(t, list.Items, 1)
+			assert.Equal(t, map[string]any{"metadata": map[string]any{"name": app.Name}}, list.Items[0])
+
+			require.NotNil(t, app.Spec.Source, "the test needs an application with spec.source set")
+			resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/stream/applications?name="+app.Name+"&fields=result.type,result.application.spec.sources", "")
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			firstEvent := make(chan string, 1)
+			go func() {
+				line, _ := bufio.NewReader(resp.Body).ReadString('\n')
+				firstEvent <- line
+			}()
+			select {
+			case event := <-firstEvent:
+				assert.Contains(t, event, `"type":"ADDED"`)
+				assert.NotContains(t, event, `"source"`)
+			case <-time.After(30 * time.Second):
+				require.Fail(t, "the watch sent no event")
+			}
 		})
 }
 
