@@ -394,6 +394,29 @@ func mockGenerators() map[string]generators.Generator {
 	}
 }
 
+func TestShouldRefreshMatrixGeneratorDoesNotCheckRawSecondChildAfterParams(t *testing.T) {
+	t.Parallel()
+
+	appSet := &v1alpha1.ApplicationSet{Spec: v1alpha1.ApplicationSetSpec{
+		GoTemplate:        true,
+		GoTemplateOptions: []string{"missingkey=error"},
+		Generators: []v1alpha1.ApplicationSetGenerator{{Matrix: &v1alpha1.MatrixGenerator{
+			Generators: []v1alpha1.ApplicationSetNestedGenerator{
+				{List: &v1alpha1.ListGenerator{Elements: []apiextensionsv1.JSON{{Raw: []byte(`{"repo":"other/repo"}`)}}}},
+				{Git: &v1alpha1.GitGenerator{RepoURL: "https://github.com/{{ .repo }}", Revision: "main"}},
+			},
+		}}},
+	}}
+
+	repoRegexp, err := webhook.GetWebURLRegex("https://github.com/example/repo")
+	require.NoError(t, err)
+	h := &WebhookHandler{generators: mockGenerators()}
+	assert.False(t, h.shouldRefreshMatrixGenerator(appSet.Spec.Generators[0].Matrix, appSet, &gitGeneratorInfo{
+		RepoRegexp: repoRegexp,
+		Revision:   "main",
+	}, nil, nil))
+}
+
 // TestWebhookHandlerRejectsRequests covers the responses the ApplicationSet webhook
 // shares with the API server webhook for requests it cannot accept.
 func TestWebhookHandlerRejectsRequests(t *testing.T) {
