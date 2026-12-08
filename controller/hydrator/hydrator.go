@@ -474,10 +474,29 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	}
 	paths := []*commitclient.PathDetails{pathDetails}
 	logCtx = logCtx.WithFields(log.Fields{"drySha": targetRevision})
-	// De-dupe, if the drySha was already hydrated log a debug and return using the data from the last successful hydration run.
-	// We only inspect one app. If apps have been added/removed, that will be handled on the next DRY commit.
-	if apps[0].Status.SourceHydrator.LastSuccessfulOperation != nil && targetRevision == apps[0].Status.SourceHydrator.LastSuccessfulOperation.DrySHA {
-		logCtx.Debug("Skipping hydration since the DRY commit was already hydrated")
+
+	// De-dupe check: Skip hydration only if all apps have already been hydrated with this drySha under
+	// their current hydrator config. We must check every app individually and if any app needs hydration,
+	// we must proceed.
+	allAppsAlreadyHydrated := true
+
+	for _, app := range apps {
+		if app.Status.SourceHydrator.LastSuccessfulOperation == nil {
+			allAppsAlreadyHydrated = false
+			break
+		}
+
+		lastDrySHA := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
+		lastConfig := app.Status.SourceHydrator.LastSuccessfulOperation.SourceHydrator
+
+		if targetRevision != lastDrySHA || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
+			allAppsAlreadyHydrated = false
+			break
+		}
+	}
+
+	if allAppsAlreadyHydrated {
+		// All apps already hydrated - return the hydratedSHA from the first app (all should have the same value)
 		return targetRevision, apps[0].Status.SourceHydrator.LastSuccessfulOperation.HydratedSHA, nil, nil
 	}
 
@@ -540,7 +559,7 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	if err != nil {
 		return targetRevision, "", errors, fmt.Errorf("failed to get hydrated commit message template: %w", err)
 	}
-	commitMessage, errMsg := getTemplatedCommitMessage(drySourceRepoURL, targetRevision, commitMessageTemplate, revisionMetadata)
+	commitMessage, errMsg := getTemplatedCommitMessage(drySourceRepoURL, targetRevision, targetBranch, commitMessageTemplate, revisionMetadata)
 	if errMsg != nil {
 		return targetRevision, "", errors, fmt.Errorf("failed to get hydrator commit templated message: %w", errMsg)
 	}
@@ -873,8 +892,8 @@ func (h *Hydrator) appNeedsHydration(ctx context.Context, app *appv1.Application
 // getTemplatedCommitMessage gets the multi-line commit message based on the template defined in the configmap. It is a two step process:
 // 1. Get the metadata template engine would use to render the template
 // 2. Pass the output of Step 1 and Step 2 to template Render
-func getTemplatedCommitMessage(repoURL, revision, commitMessageTemplate string, dryCommitMetadata *appv1.RevisionMetadata) (string, error) {
-	hydratorCommitMetadata, err := hydrator.GetCommitMetadata(repoURL, revision, dryCommitMetadata)
+func getTemplatedCommitMessage(repoURL, revision, targetBranch, commitMessageTemplate string, dryCommitMetadata *appv1.RevisionMetadata) (string, error) {
+	hydratorCommitMetadata, err := hydrator.GetCommitMetadata(repoURL, revision, targetBranch, dryCommitMetadata)
 	if err != nil {
 		return "", fmt.Errorf("failed to get hydrated commit message: %w", err)
 	}

@@ -11,6 +11,16 @@
       "enabled": true
     },
     {
+      "description": "Enable updates of the pnpm version pinned in the packageManager field of ui/package.json",
+      "matchDepTypes": [
+        "packageManager"
+      ],
+      "matchPackageNames": [
+        "pnpm"
+      ],
+      "enabled": true
+    },
+    {
       "description": "Enable updates from specified go modules",
       "matchDatasources": [
         "go"
@@ -102,12 +112,13 @@
       "enabled": false
     },
     {
-      "description": "Allow digest updates for tagless busybox pin",
+      "description": "Allow digest updates for the tagless busybox pin, and for ubuntu, whose LTS tag (e.g. 26.04) stays fixed while Canonical republishes it with security fixes",
       "matchDatasources": [
         "docker"
       ],
       "matchPackageNames": [
-        "docker.io/library/busybox"
+        "docker.io/library/busybox",
+        "docker.io/library/ubuntu"
       ],
       "matchUpdateTypes": [
         "digest"
