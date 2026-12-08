@@ -338,8 +338,17 @@ export interface Automated {
     enabled: boolean;
 }
 
+export interface ManualDefaults {
+    // Defaults for manual sync requests when the sync request omits the value.
+    prune?: boolean; // default: true
+    dryRun?: boolean; // default: false
+    applyOnly?: boolean; // default: false
+    force?: boolean; // default: false
+}
+
 export interface SyncPolicy {
     automated?: Automated;
+    manualDefaults?: ManualDefaults;
     syncOptions?: string[];
     retry?: RetryStrategy;
 }
@@ -443,6 +452,14 @@ export interface ResourceStatus {
     requiresDeletionConfirmation?: boolean;
     syncWave?: number;
     orphaned?: boolean;
+}
+
+export interface Resource extends ResourceStatus {
+    appProject?: string;
+    appName?: string;
+    appNamespace?: string;
+    clusterName?: string;
+    clusterServer?: string;
 }
 
 export interface ResourceRef {
@@ -604,9 +621,11 @@ export interface AuthSettings {
     };
     dexConfig: {
         connectors: {
+            id?: string;
             name: string;
             type: string;
         }[];
+        dexAuthConnectorID?: string;
     };
     oidcConfig: {
         name: string;
@@ -628,6 +647,8 @@ export interface AuthSettings {
     appsInAnyNamespaceEnabled: boolean;
     hydratorEnabled: boolean;
     syncWithReplaceAllowed: boolean;
+    resourceViewEnabled: boolean;
+    ssoAutoLogin: boolean;
     appLabelKey: string;
     trackingMethod: string;
     additionalUrls: string[];
@@ -844,6 +865,7 @@ export interface Event {
     action: string;
     related: ObjectReference;
     reportingController: string;
+    reportingComponent: string;
     reportingInstance: string;
 }
 
@@ -877,6 +899,28 @@ export interface ProjectSignatureKey {
     keyID: string;
 }
 
+export interface ProjectSourceIntegrity {
+    git?: SourceIntegrityGit;
+}
+
+export interface SourceIntegrityGit {
+    policies: SourceIntegrityGitPolicy[];
+}
+
+export interface SourceIntegrityGitPolicy {
+    repos: SourceIntegrityGitPolicyRepo[];
+    gpg?: SourceIntegrityGitPolicyGPG;
+}
+
+export interface SourceIntegrityGitPolicyRepo {
+    url: string;
+}
+
+export interface SourceIntegrityGitPolicyGPG {
+    mode: 'none' | 'head' | 'strict';
+    keys: string[];
+}
+
 export interface ProjectSpec {
     sourceRepos: string[];
     sourceNamespaces: string[];
@@ -889,6 +933,7 @@ export interface ProjectSpec {
     namespaceResourceBlacklist: GroupKind[];
     namespaceResourceWhitelist: GroupKind[];
     signatureKeys: ProjectSignatureKey[];
+    sourceIntegrity?: ProjectSourceIntegrity;
     orphanedResources?: {warn?: boolean; ignore: OrphanedResource[]};
     syncWindows?: SyncWindows;
 }

@@ -27,12 +27,24 @@ func (r *ApplicationSetReconciler) SetAppSetApplicationStatus(
 	return r.setAppSetApplicationStatus(ctx, logCtx, applicationSet, applicationStatuses)
 }
 
+func (r *ApplicationSetReconciler) RecordProgressiveSyncTriggered(
+	applicationSet *argov1alpha1.ApplicationSet,
+	step string,
+) {
+	r.Metrics.SetProgressiveSyncAppSync(applicationSet, step)
+}
+
 func (r *ApplicationSetReconciler) SetApplicationSetStatusCondition(
 	ctx context.Context,
 	applicationSet *argov1alpha1.ApplicationSet,
 	conditions []argov1alpha1.ApplicationSetCondition,
 	parametersGenerated bool,
+	observedGeneration int64,
 ) error {
 	// Delegate to existing controller method
-	return r.setApplicationSetStatusCondition(ctx, applicationSet, conditions, parametersGenerated)
+	return r.setApplicationSetStatusCondition(ctx, applicationSet, conditions, parametersGenerated, observedGeneration)
+}
+
+func (r *ApplicationSetReconciler) IncRefreshTriggeredCount(appset *argov1alpha1.ApplicationSet) {
+	r.Metrics.IncRefreshTriggeredCount(appset)
 }

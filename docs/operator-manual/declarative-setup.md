@@ -18,6 +18,7 @@ All resources, including `Application` and `AppProject` specs, have to be instal
 | [`argocd-rbac-cm.yaml`](argocd-rbac-cm-yaml.md)                       | argocd-rbac-cm                                                                     | ConfigMap | RBAC Configuration                                                                   |
 | [`argocd-tls-certs-cm.yaml`](argocd-tls-certs-cm-yaml.md)             | argocd-tls-certs-cm                                                                | ConfigMap | Custom TLS certificates for connecting Git repositories via HTTPS (v1.2 and later)   |
 | [`argocd-ssh-known-hosts-cm.yaml`](argocd-ssh-known-hosts-cm-yaml.md) | argocd-ssh-known-hosts-cm                                                          | ConfigMap | SSH known hosts data for connecting Git repositories via SSH (v1.2 and later)        |
+| [`argocd-default-cluster-ca-cm.yaml`](argocd-default-cluster-ca-cm-yaml.md)         | argocd-default-cluster-ca-cm                                                               | ConfigMap | Default CA bundle for connecting to the Kubernetes API server of clusters (v3.7 and later) |
 
 For each specific kind of ConfigMap and Secret resource, there is only a single supported resource name (as listed in the above table) - if you need to merge things you need to do it before creating them.
 
@@ -331,6 +332,41 @@ stringData:
   azureServicePrincipalClientSecret: XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 ```
 
+Example for an OCI repository holding plain manifests, Kustomize directories or Helm charts as OCI artifacts (see [OCI](../user-guide/oci.md)), with `type: oci` and an `oci://` URL:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: private-oci-repo
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  url: oci://my.registry.com/namespace/service
+  type: oci
+  username: my-username
+  password: my-password
+```
+
+A registry served over plain HTTP, such as a local registry in a test cluster, must be marked with `insecureOCIForceHttp: "true"` (the CLI flag is `--insecure-oci-force-http`); otherwise Argo CD connects with TLS and the connection fails. The field applies to `type: oci` repositories and to Helm repositories with `enableOCI: "true"`. Since Argo CD 3.5, a plain-HTTP registry that a chart's OCI dependencies come from needs its own repository secret with this field as well.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: local-oci-repo
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  url: oci://registry.kube-system.svc:5000/releases
+  type: oci
+  insecureOCIForceHttp: "true"
+```
+
+`insecureOCIForceHttp` disables TLS entirely; `insecure` keeps TLS but skips certificate verification. For a `type: oci` repository Argo CD's own OCI client honours both settings independently. For Helm, see the note under [Helm](#helm) before combining them.
+
 ### Repository Credentials
 
 If you want to use the same credentials for multiple repositories, you can configure credential templates. Credential templates can carry the same credentials information as repositories.
@@ -401,6 +437,16 @@ The following keys are valid to refer to credential secrets:
 * `githubAppEnterpriseBaseUrl` refers to the base api URL for GitHub Enterprise (e.g. `https://ghe.example.com/api/v3`)
 * `tlsClientCertData` and `tlsClientCertKey` refer to secrets where a TLS client certificate (`tlsClientCertData`) and the corresponding private key `tlsClientCertKey` are stored for accessing GitHub Enterprise if custom certificates are used.
 
+#### Azure Service Principal repositories
+
+* `azureServicePrincipalClientID` or `azureServicePrincipalClientId` refers to the client ID.
+* `azureServicePrincipalTenantID` or `azureServicePrincipalTenantId` refers to the tenant ID.
+* `azureServicePrincipalClientSecret` refers to the client secret.
+* `azureActiveDirectoryEndpoint` optionally specifies the Microsoft Entra authority endpoint.
+
+> [!NOTE]
+> If both forms of a client or tenant ID key have values, the uppercase-`ID` form takes precedence.
+
 #### Helm Chart repositories
 
 See the [Helm](#helm) section for the properties that apply to Helm repositories and charts sourced from OCI registries.
@@ -410,6 +456,9 @@ See the [Helm](#helm) section for the properties that apply to Helm repositories
 You can manage the TLS certificates used to verify the authenticity of your repository servers in a ConfigMap object named `argocd-tls-certs-cm`. The data section should contain a map, with the repository server's hostname part (not the complete URL) as key, and the certificate(s) in PEM format as data. So, if you connect to a repository with the URL `https://server.example.com/repos/my-repo`, you should use `server.example.com` as key. The certificate data should be either the server's certificate (in case of self-signed certificate) or the certificate of the CA that was used to sign the server's certificate. You can configure multiple certificates for each server, e.g. if you are having a certificate roll-over planned.
 
 If there are no dedicated certificates configured for a repository server, the system's default trust store is used for validating the server's repository. This should be good enough for most (if not all) public Git repository services such as GitLab, GitHub and Bitbucket as well as most privately hosted sites which use certificates from well-known CAs, including Let's Encrypt certificates.
+
+`argocd-tls-certs-cm` only applies to repository connections. To trust a custom CA for the Kubernetes API server of
+managed clusters, see [Default CA bundle for cluster connections](#default-ca-bundle-for-cluster-connections).
 
 An example ConfigMap object:
 
@@ -472,8 +521,9 @@ You can manage the SSH known hosts data in the `argocd-ssh-known-hosts-cm` Confi
 
 Here is an example of running `ssh-keyscan`:
 ```bash
-$ for host in bitbucket.org github.com gitlab.com ssh.dev.azure.com vs-ssh.visualstudio.com ; do ssh-keyscan $host 2> /dev/null ; done
+$ for host in bitbucket.org ssh.bitbucket.org github.com gitlab.com ssh.dev.azure.com vs-ssh.visualstudio.com ; do ssh-keyscan $host 2> /dev/null ; done
 bitbucket.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQeJzhupRu0u0cdegZIa8e86EG2qOCsIsD1Xw0xSeiPDlCr7kq97NLmMbpKTX6Esc30NuoqEEHCuc7yWtwp8dI76EEEB1VqY9QJq6vk+aySyboD5QF61I/1WeTwu+deCbgKMGbUijeXhtfbxSxm6JwGrXrhBdofTsbKRUsrN1WoNgUa8uqN1Vx6WAJw1JHPhglEGGHea6QICwJOAr/6mrui/oB7pkaWKHj3z7d1IC4KWLtY47elvjbaTlkN04Kc/5LFEirorGYVbt15kAUlqGM65pk6ZBxtaO3+30LVlORZkxOh+LKL/BvbZ/iRNhItLqNyieoQj/uh/7Iv4uyH/cV/0b4WDSd3DptigWq84lJubb9t/DnZlrJazxyDCulTmKdOR7vs9gMTo+uoIrPSb8ScTtvw65+odKAlBj59dhnVp9zd7QUojOpXlL62Aw56U4oO+FALuevvMjiWeavKhJqlR7i5n9srYcrNV7ttmDw7kf/97P5zauIhxcjX+xHv4M=
+ssh.bitbucket.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQeJzhupRu0u0cdegZIa8e86EG2qOCsIsD1Xw0xSeiPDlCr7kq97NLmMbpKTX6Esc30NuoqEEHCuc7yWtwp8dI76EEEB1VqY9QJq6vk+aySyboD5QF61I/1WeTwu+deCbgKMGbUijeXhtfbxSxm6JwGrXrhBdofTsbKRUsrN1WoNgUa8uqN1Vx6WAJw1JHPhglEGGHea6QICwJOAr/6mrui/oB7pkaWKHj3z7d1IC4KWLtY47elvjbaTlkN04Kc/5LFEirorGYVbt15kAUlqGM65pk6ZBxtaO3+30LVlORZkxOh+LKL/BvbZ/iRNhItLqNyieoQj/uh/7Iv4uyH/cV/0b4WDSd3DptigWq84lJubb9t/DnZlrJazxyDCulTmKdOR7vs9gMTo+uoIrPSb8ScTtvw65+odKAlBj59dhnVp9zd7QUojOpXlL62Aw56U4oO+FALuevvMjiWeavKhJqlR7i5n9srYcrNV7ttmDw7kf/97P5zauIhxcjX+xHv4M=
 github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
 github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
 github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
@@ -497,6 +547,9 @@ metadata:
 data:
   ssh_known_hosts: |
     # This file was automatically generated by hack/update-ssh-known-hosts.sh. DO NOT EDIT
+    [altssh.bitbucket.org]:443 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPIQmuzMBuKdWeF4+a2sjSSpBK0iqitSQ+5BM9KhpexuGt20JpTVM7u5BDZngncgrqDMbWdxMWWOGtZ9UgbqgZE=
+    [altssh.bitbucket.org]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+    [altssh.bitbucket.org]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQeJzhupRu0u0cdegZIa8e86EG2qOCsIsD1Xw0xSeiPDlCr7kq97NLmMbpKTX6Esc30NuoqEEHCuc7yWtwp8dI76EEEB1VqY9QJq6vk+aySyboD5QF61I/1WeTwu+deCbgKMGbUijeXhtfbxSxm6JwGrXrhBdofTsbKRUsrN1WoNgUa8uqN1Vx6WAJw1JHPhglEGGHea6QICwJOAr/6mrui/oB7pkaWKHj3z7d1IC4KWLtY47elvjbaTlkN04Kc/5LFEirorGYVbt15kAUlqGM65pk6ZBxtaO3+30LVlORZkxOh+LKL/BvbZ/iRNhItLqNyieoQj/uh/7Iv4uyH/cV/0b4WDSd3DptigWq84lJubb9t/DnZlrJazxyDCulTmKdOR7vs9gMTo+uoIrPSb8ScTtvw65+odKAlBj59dhnVp9zd7QUojOpXlL62Aw56U4oO+FALuevvMjiWeavKhJqlR7i5n9srYcrNV7ttmDw7kf/97P5zauIhxcjX+xHv4M=
     [ssh.github.com]:443 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
     [ssh.github.com]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
     [ssh.github.com]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
@@ -509,12 +562,37 @@ data:
     gitlab.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFSMqzJeV9rUzU4kWitGjeR4PWSa29SPqJ1fVkhtj3Hw9xjLVXVYrU9QlYWrOLXBpQ6KWjbjTDTdDkoohFzgbEY=
     gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf
     gitlab.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCsj2bNKTBSpIYDEGk9KxsGh3mySTRgMtXL583qmBpzeQ+jqCMRgBqB98u3z++J1sKlXHWfM9dyhSevkMwSbhoR8XIq/U0tCNyokEi/ueaBMCvbcTHhO7FcwzY92WK4Yt0aGROY5qX2UKSeOvuP4D6TPqKF1onrSzH9bx9XUf2lEdWT/ia1NEKjunUqu1xOB/StKDHMoX4/OKyIzuS0q/T1zOATthvasJFoPrAjkohTyaDUz2LN5JoH839hViyEG82yB+MjcFV5MU3N1l1QL3cVUCh93xSaua1N85qivl+siMkPGbO5xR/En4iEY6K2XPASUEMaieWVNTRCtJ4S8H+9
+    ssh.bitbucket.org ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPIQmuzMBuKdWeF4+a2sjSSpBK0iqitSQ+5BM9KhpexuGt20JpTVM7u5BDZngncgrqDMbWdxMWWOGtZ9UgbqgZE=
+    ssh.bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+    ssh.bitbucket.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQeJzhupRu0u0cdegZIa8e86EG2qOCsIsD1Xw0xSeiPDlCr7kq97NLmMbpKTX6Esc30NuoqEEHCuc7yWtwp8dI76EEEB1VqY9QJq6vk+aySyboD5QF61I/1WeTwu+deCbgKMGbUijeXhtfbxSxm6JwGrXrhBdofTsbKRUsrN1WoNgUa8uqN1Vx6WAJw1JHPhglEGGHea6QICwJOAr/6mrui/oB7pkaWKHj3z7d1IC4KWLtY47elvjbaTlkN04Kc/5LFEirorGYVbt15kAUlqGM65pk6ZBxtaO3+30LVlORZkxOh+LKL/BvbZ/iRNhItLqNyieoQj/uh/7Iv4uyH/cV/0b4WDSd3DptigWq84lJubb9t/DnZlrJazxyDCulTmKdOR7vs9gMTo+uoIrPSb8ScTtvw65+odKAlBj59dhnVp9zd7QUojOpXlL62Aw56U4oO+FALuevvMjiWeavKhJqlR7i5n9srYcrNV7ttmDw7kf/97P5zauIhxcjX+xHv4M=
     ssh.dev.azure.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7Hr1oTWqNqOlzGJOfGJ4NakVyIzf1rXYd4d7wo6jBlkLvCA4odBlL0mDUyZ0/QUfTTqeu+tm22gOsv+VrVTMk6vwRU75gY/y9ut5Mb3bR5BV58dKXyq9A9UeB5Cakehn5Zgm6x1mKoVyf+FFn26iYqXJRgzIZZcZ5V6hrE0Qg39kZm4az48o0AUbf6Sp4SLdvnuMa2sVNwHBboS7EJkm57XQPVU3/QpyNLHbWDdzwtrlS+ez30S3AdYhLKEOxAG8weOnyrtLJAUen9mTkol8oII1edf7mWWbWVf0nBmly21+nZcmCTISQBtdcyPaEno7fFQMDD26/s0lfKob4Kw8H
     vs-ssh.visualstudio.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7Hr1oTWqNqOlzGJOfGJ4NakVyIzf1rXYd4d7wo6jBlkLvCA4odBlL0mDUyZ0/QUfTTqeu+tm22gOsv+VrVTMk6vwRU75gY/y9ut5Mb3bR5BV58dKXyq9A9UeB5Cakehn5Zgm6x1mKoVyf+FFn26iYqXJRgzIZZcZ5V6hrE0Qg39kZm4az48o0AUbf6Sp4SLdvnuMa2sVNwHBboS7EJkm57XQPVU3/QpyNLHbWDdzwtrlS+ez30S3AdYhLKEOxAG8weOnyrtLJAUen9mTkol8oII1edf7mWWbWVf0nBmly21+nZcmCTISQBtdcyPaEno7fFQMDD26/s0lfKob4Kw8H
 ```
 
 > [!NOTE]
 > The `argocd-ssh-known-hosts-cm` ConfigMap will be mounted as a volume at the mount path `/app/config/ssh` in the pods of `argocd-server` and `argocd-repo-server`. It will create a file `ssh_known_hosts` in that directory, which contains the SSH known hosts data used by Argo CD for connecting to Git repositories via SSH. It might take a while for changes in the ConfigMap to be reflected in your pods, depending on your Kubernetes configuration.
+
+> [!NOTE]
+> Bitbucket Cloud is moving SSH access from `bitbucket.org` to `ssh.bitbucket.org`. Both hostnames use the same host keys,
+> and the default `argocd-ssh-known-hosts-cm` ConfigMap contains entries for both. To move your repository URLs from
+> `git@bitbucket.org:<workspace>/<repo>.git` to `git@ssh.bitbucket.org:<workspace>/<repo>.git` without losing access,
+> migrate in this order:
+>
+> 1. If you manage the `argocd-ssh-known-hosts-cm` ConfigMap yourself, add the `ssh.bitbucket.org` entries to it.
+> 2. Add repository Secrets or repository credential template Secrets for the `ssh.bitbucket.org` URLs, and add those
+>    URLs to the `sourceRepos` of your AppProjects. Keep the existing `bitbucket.org` entries for now: credential
+>    templates are matched by URL prefix, so Applications that still use the old URL stop matching a template whose
+>    URL you have already changed.
+> 3. Change the `repoURL` of your Applications and ApplicationSets.
+> 4. Remove the `bitbucket.org` Secrets and `sourceRepos` entries once no Application uses them.
+>
+> An Application that reads its own definition from a Bitbucket repository cannot sync the commit that changes its
+> `repoURL` once it can no longer fetch from `bitbucket.org`. After completing step 2 and committing the new `repoURL`
+> to Git, update the live Application directly, for example with
+> `argocd app set <app> --repo git@ssh.bitbucket.org:<workspace>/<repo>.git`.
+>
+> If your network blocks port 22, use `ssh://git@altssh.bitbucket.org:443/<workspace>/<repo>.git` instead.
+> The default ConfigMap also trusts `[altssh.bitbucket.org]:443`.
 
 ### Configure repositories with proxy
 
@@ -584,6 +662,9 @@ proxyUrl: string
 tlsClientConfig:
     # Base64 encoded PEM-encoded bytes (typically read from a client certificate file).
     caData: string
+    # Which CAs are trusted when caData is empty and insecure is not set: bundle, system or bundle-and-system.
+    # See "Default CA bundle for cluster connections" below.
+    caTrust: string
     # Base64 encoded PEM-encoded bytes (typically read from a client certificate file).
     certData: string
     # Server should be accessed without verifying the TLS certificate
@@ -596,6 +677,10 @@ tlsClientConfig:
     serverName: string
 # Disable automatic compression for requests to the cluster 
 disableCompression: boolean
+# Optional QPS limit for K8s API client requests to this cluster. If unset or <= 0, defaults to the controller's global ARGOCD_K8S_CLIENT_QPS.
+qps: float
+# Optional Burst limit for K8s API client requests to this cluster. If unset or <= 0, defaults to 2 * qps (if qps is set) or the controller's global ARGOCD_K8S_CLIENT_BURST.
+burst: integer
 ```
 
 > [!IMPORTANT]
@@ -629,6 +714,125 @@ stringData:
       }
     }
 ```
+
+### Default CA bundle for cluster connections
+
+Organizations whose clusters all present API server certificates signed by the same internal CA would otherwise have
+to copy the same CA chain into the `tlsClientConfig.caData` of every cluster secret. Instead, a default CA bundle for
+cluster API server connections can be provided once in a ConfigMap named `argocd-default-cluster-ca-cm`, under the
+`ca.crt` key, as one or more PEM encoded certificates:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-default-cluster-ca-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: argocd
+data:
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    <root CA certificate>
+    -----END CERTIFICATE-----
+    -----BEGIN CERTIFICATE-----
+    <intermediate CA certificate>
+    -----END CERTIFICATE-----
+```
+
+Replace the placeholders with your own certificates. If `ca.crt` is not blank but does not contain any valid PEM
+encoded certificate, Argo CD logs a warning and ignores the bundle.
+
+Which CAs a cluster trusts is decided in this order:
+
+- The [in-cluster](#clusters) endpoint is never affected. It always uses the service account CA of the cluster Argo CD
+  runs in.
+- A cluster secret with `tlsClientConfig.insecure: true` skips TLS verification and ignores the default bundle, even
+  when it has no `caData`.
+- A cluster secret that defines its own `tlsClientConfig.caData` trusts only that CA. The default bundle is ignored, so
+  clusters that manage their own trust chain are fully isolated from the default bundle. Note that `argocd cluster add`
+  copies the CA of the kubeconfig context into `caData`, so clusters registered that way keep using their own CA. To
+  rely on the default bundle instead, omit `caData` when creating the cluster secret declaratively, or remove it from
+  an existing secret.
+- Every other cluster uses the optional `tlsClientConfig.caTrust` field of its secret, described below.
+
+The `tlsClientConfig.caTrust` field accepts these values:
+
+| Value               | CAs the cluster trusts                                                                                                         |
+|---------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| unset (default)     | Only the default bundle, if `argocd-default-cluster-ca-cm` has one. If it has none, the system roots, which is the behavior of previous versions. |
+| `bundle`            | Only the default bundle. If `argocd-default-cluster-ca-cm` has no bundle, connecting to the cluster fails with an error instead of falling back to the system roots. |
+| `system`            | Only the system roots. The default bundle is ignored, so changes to `argocd-default-cluster-ca-cm` do not affect the cluster.        |
+| `bundle-and-system` | Both the system roots and the default bundle. With an empty bundle, the system roots.                                          |
+
+Any other value is rejected by the API server with an invalid argument error when the cluster is created or updated.
+For a cluster secret applied declaratively, connecting to the cluster fails with an error naming the invalid value.
+The `argocd` CLI has no flag for `caTrust`, so set it in the cluster secret.
+
+For example, a cluster whose API server certificate is issued by a publicly trusted CA can keep trusting the system
+roots after a default bundle is configured:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mycluster-secret
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+type: Opaque
+stringData:
+  name: mycluster.example.com
+  server: https://mycluster.example.com
+  config: |
+    {
+      "bearerToken": "<authentication token>",
+      "tlsClientConfig": {
+        "caTrust": "system"
+      }
+    }
+```
+
+> [!WARNING]
+> With `caTrust` unset, a cluster without `caData` stops trusting the system roots as soon as
+> `argocd-default-cluster-ca-cm` has a bundle. Clusters whose API server certificate is issued by a publicly trusted
+> CA (for example managed cloud clusters) lose their connection unless they set `caTrust: system` or
+> `caTrust: bundle-and-system` before the ConfigMap is filled in.
+
+A cluster with `caTrust: bundle-and-system` and a non-empty bundle trusts the bundle together with the system roots,
+which are read once per process the same way Go reads them on Linux. That is the file named by the `SSL_CERT_FILE`
+environment variable or, if it is not set, the CA bundle of the operating system of the Argo CD image
+(`/etc/ssl/certs/ca-certificates.crt` in the official image), plus the certificates in the directories named by
+`SSL_CERT_DIR` or, if it is not set, in `/etc/ssl/certs` and `/etc/pki/tls/certs`. The kubeconfig that
+`argocd admin cluster kubeconfig` writes for a cluster relying on the bundle contains the CAs that cluster trusts.
+
+`caTrust: bundle-and-system` cannot be combined with an `execProviderConfig` that sets `provideClusterInfo: true`
+while the bundle is not empty. With `provideClusterInfo`, the CAs the cluster trusts are passed to the exec plugin in
+an environment variable, and the system roots alone exceed the size Linux allows for one. For such a cluster, syncs,
+server-side diff, the web terminal and `argocd admin cluster kubeconfig` fail with an error naming this combination.
+Use `caTrust: bundle`, or set `caData` on the cluster.
+
+The bundle only applies to connections to the Kubernetes API server of managed clusters. It does not affect
+repository connections (Git, Helm, OCI), which are configured through
+[`argocd-tls-certs-cm`](#repositories-using-self-signed-tls-certificates-or-are-signed-by-custom-ca), and it does not
+affect the [in-cluster](#clusters) endpoint, which always uses the service account CA of the cluster Argo CD runs in.
+
+Changes to the ConfigMap are picked up at runtime: the application controller and API server reload the bundle and
+rebuild the connections of the clusters that rely on it, so the CA can be rotated by updating the single ConfigMap.
+If `ca.crt` is missing or blank, there is no bundle. If it is not blank but does not contain a valid PEM certificate,
+the bundle is treated as absent and a warning is logged. This also applies during a rotation: updating the ConfigMap
+with a malformed value removes the bundle for the clusters relying on it until the value is corrected, so check the
+application controller logs after rotating. Removing `ca.crt`, leaving it blank or deleting the ConfigMap also
+removes the bundle, but without a warning.
+
+This check only confirms that `ca.crt` contains at least one certificate that can be parsed. It does not check expiry
+dates, or whether the bundle contains the CA that issued the API server certificate of a cluster. Other blocks in the
+value that fail to parse are skipped without a warning, as long as one certificate is valid. A bundle that passes the
+check can still fail to verify a cluster, and those failures show up as `x509` errors in the application conditions
+and in the connection state of the cluster once Argo CD connects to it.
+
+> [!NOTE]
+> The ConfigMap must carry the `app.kubernetes.io/part-of: argocd` label, like the other Argo CD ConfigMaps, to be
+> picked up. An empty `argocd-default-cluster-ca-cm` is created by the default installation manifests.
 
 ### Skipping Cluster Reconciliation
 
@@ -1187,7 +1391,7 @@ In addition to the environment variables above, argocd-k8s-auth accepts two extr
 |AAD_ENVIRONMENT_NAME|The azure environment to use, default of AzurePublicCloud|
 |AAD_SERVER_APPLICATION_ID|The optional AAD server application ID, defaults to 6dae42f8-4368-4678-94ff-3960e28e3630|
 
-This is an example of using the [federated workload login flow](https://github.com/Azure/kubelogin#azure-workload-federated-identity-non-interactive).  The federated token file needs to be mounted as a secret into argoCD, so it can be used in the flow.  The location of the token file needs to be set in the environment variable AZURE_FEDERATED_TOKEN_FILE.
+This is an example of using the [federated workload login flow](https://github.com/Azure/kubelogin#azure-workload-federated-identity-non-interactive).  The federated token file needs to be mounted as a secret into Argo CD, so it can be used in the flow.  The location of the token file needs to be set in the environment variable AZURE_FEDERATED_TOKEN_FILE.
 
 If your AKS cluster utilizes the [Mutating Admission Webhook](https://azure.github.io/azure-workload-identity/docs/installation/mutating-admission-webhook.html) from the Azure Workload Identity project, follow these steps to enable the `argocd-application-controller` and `argocd-server` pods to use the federated identity:
 
@@ -1197,7 +1401,7 @@ If your AKS cluster utilizes the [Mutating Admission Webhook](https://azure.gith
 
 3. **Add Annotations to Service Account** Add `"azure.workload.identity/client-id": "$CLIENT_ID"` and `"azure.workload.identity/tenant-id": "$TENANT_ID"` annotations to the `argocd-application-controller` and `argocd-server` service accounts using the details from the federated credential.
 
-4. **Set the AZURE_CLIENT_ID**: Update the `AZURE_CLIENT_ID` in the cluster secret to match the client id of the newly created federated identity credential.
+4. **Set the AZURE_CLIENT_ID**: Update the `AZURE_CLIENT_ID` in the cluster secret to match the client ID of the newly created federated identity credential.
 
 
 ```yaml
@@ -1265,6 +1469,50 @@ stringData:
         "caData": "<base64 encoded certificate>"
       }
     }
+```
+
+### Generic OIDC
+
+For a cluster whose API server is configured to trust an external OIDC issuer (`--oidc-issuer-url`), the `oidc` command emits a pre-issued token as the credential. A common source is a projected ServiceAccount token whose audience matches the API server's configured client ID; the token file is re-read on each invocation, so rotation is handled automatically and no long-lived credential is stored.
+
+The token file path is set with `--token-file` or the `ARGOCD_OIDC_TOKEN_FILE` environment variable.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mycluster-secret
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+type: Opaque
+stringData:
+  name: mycluster.example.com
+  server: https://mycluster.example.com
+  config: |
+    {
+      "execProviderConfig": {
+        "command": "argocd-k8s-auth",
+        "args": ["oidc", "--token-file", "/var/run/secrets/oidc/token"],
+        "apiVersion": "client.authentication.k8s.io/v1beta1"
+      },
+      "tlsClientConfig": {
+        "insecure": false,
+        "caData": "<base64 encoded certificate>"
+      }
+    }
+```
+
+To project a ServiceAccount token with the required audience, mount it on the `argocd-application-controller` and `argocd-server` pods, for example:
+
+```yaml
+volumes:
+  - name: oidc-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            path: token
+            audience: <api server oidc client id>
+            expirationSeconds: 3600
 ```
 
 ## Helm
@@ -1349,12 +1597,17 @@ stringData:
   enableOCI: "true"
 ```
 
+For an OCI registry served over plain HTTP, set `insecureOCIForceHttp: "true"` as well; see [Repositories](#repositories).
+
+> [!NOTE]
+> With Helm v4, do not set `insecure` and `insecureOCIForceHttp` together: `insecure` (`--insecure-skip-tls-verify`) takes precedence and the plain-HTTP setting (`--plain-http`) is silently dropped. This applies to a Helm repository that sets both, and across a dependency chain: a chart repository with `insecure` whose OCI dependencies come from a registry with `insecureOCIForceHttp` fails at `helm dependency build`. Use `insecure` for HTTPS registries with self-signed certificates and `insecureOCIForceHttp` for plain-HTTP registries, and do not mix the two within one chart and its dependencies. This limitation is Helm's; `type: oci` repositories that hold plain manifests or Kustomize are not affected.
+
 ## Resource Exclusion/Inclusion
 
 Resources can be excluded from discovery and sync so that Argo CD is unaware of them. For example, the apiGroup/kind `events.k8s.io/*`, `metrics.k8s.io/*` and `coordination.k8s.io/Lease` are always excluded. Use cases:
 
 * You have temporal issues and you want to exclude problematic resources.
-* There are many of a kind of resources that impacts Argo CD's performance.
+* A cluster has a large number of resources of one kind, which impacts Argo CD's performance.
 * Restrict Argo CD's access to certain kinds of resources, e.g. secrets. See [security.md#cluster-rbac](security.md#cluster-rbac).
 
 To configure this, edit the `argocd-cm` config map:
@@ -1405,12 +1658,45 @@ kind: ConfigMap
 The `resource.inclusions` and `resource.exclusions` might be used together. The final list of resources includes group/kinds specified in `resource.inclusions` minus group/kinds
 specified in `resource.exclusions` setting.
 
+## Filtering resources with a label selector
+
+While `resource.inclusions` and `resource.exclusions` work at the group/kind level, the `resource.selectors` setting
+narrows down which *objects* of a group/kind Argo CD watches. The selector is sent to the Kubernetes API server as part
+of the list/watch call, so the filtered out objects never reach Argo CD:
+
+```yaml
+apiVersion: v1
+data:
+  resource.selectors: |
+    - apiGroups:
+      - ""
+      kinds:
+      - Pod
+      clusters:
+      - https://192.168.0.20
+      selector: "!argocd.argoproj.io/instance"
+kind: ConfigMap
+```
+
+The `resource.selectors` node is a list of objects. Each object can have:
+
+* `apiGroups` A list of globs to match the API group.
+* `kinds` A list of kinds to match. Can be `"*"` to match all.
+* `clusters` A list of globs to match the cluster URL.
+* `selector` A [label selector](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#label-selectors)
+  in its string form, e.g. `tier=backend`, `tier in (backend,frontend)` or `!tier`.
+
+If `apiGroups`, `kinds` and `clusters` all match, the selector is applied when listing and watching that resource. The
+example above makes Argo CD watch, in cluster `https://192.168.0.20`, only the Pods that do not have the
+`argocd.argoproj.io/instance` label. Omitting `apiGroups`, `kinds` or `clusters` matches all of them, so a rule with only
+a `selector` applies the selector to every watched resource.
+
 Notes:
 
-* Quote globs in your YAML to avoid parsing errors.
-* Invalid globs result in the whole rule being ignored.
-* If you add a rule that matches existing resources, these will appear in the interface as `OutOfSync`.
-* Some excluded objects may already be in the controller cache. A restart of the controller will be necessary to remove them from the Application View.
+* Selectors of all the matching rules are ANDed together.
+* An invalid selector is rejected when the config map is loaded.
+* A resource in an Application's target state that does not match the selector is excluded, as with
+  `resource.exclusions`: Argo CD does not apply it and adds an `ExcludedResourceWarning` condition to the Application.
 
 ## Mask sensitive Annotations on Secrets
 
@@ -1423,11 +1709,12 @@ An optional comma-separated list of `metadata.annotations` keys can be configure
 ## Auto respect RBAC for controller
 
 Argo CD controller can be restricted from discovering/syncing specific resources using just controller RBAC, without having to manually configure resource exclusions.
-This feature can be enabled by setting `resource.respectRBAC` key in argocd cm, once it is set the controller will automatically stop watching for resources 
+This feature can be enabled by setting `resource.respectRBAC` key in `argocd-cm` ConfigMap, once it is set the controller will automatically stop watching for resources 
 that it does not have the permission to list/access. Possible values for `resource.respectRBAC` are:
-    - `strict` : This setting checks whether the list call made by controller is forbidden/unauthorized and if it is, it will cross-check the permission by making a `SelfSubjectAccessReview` call for the resource.
-    - `normal` : This will only check whether the list call response is forbidden/unauthorized and skip `SelfSubjectAccessReview` call, to minimize any extra api-server calls.
-    - unset/empty (default) : This will disable the feature and controller will continue to monitor all resources.
+
+- `strict`: This setting checks whether the list call made by controller is forbidden/unauthorized and if it is, it will cross-check the permission by making a `SelfSubjectAccessReview` call for the resource.
+- `normal`: This will only check whether the list call response is forbidden/unauthorized and skip `SelfSubjectAccessReview` call, to minimize any extra api-server calls.
+- unset/empty (default): This will disable the feature and controller will continue to monitor all resources.
 
 Users who are comfortable with an increase in kube api-server calls can opt for `strict` option while users who are concerned with higher api calls and are willing to compromise on the accuracy can opt for the `normal` option.
 
@@ -1436,7 +1723,7 @@ Notes:
 * When set to use `strict` mode controller must have RBAC permission to `create` a `SelfSubjectAccessReview` resource 
 * The `SelfSubjectAccessReview` request will be only made for the `list` verb, it is assumed that if `list` is allowed for a resource then all other permissions are also available to the controller.
 
-Example argocd cm with `resource.respectRBAC` set to `strict`:
+Example `argocd-cm` ConfigMap with `resource.respectRBAC` set to `strict`:
 
 ```yaml
 apiVersion: v1
@@ -1495,7 +1782,8 @@ The live example of self managed Argo CD config is available at [https://cd.apps
 stored at [argoproj/argoproj-deployments](https://github.com/argoproj/argoproj-deployments/tree/master/argocd).
 
 > [!NOTE]
-> You will need to sign-in using your GitHub account to get access to [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io)
+> Anyone can browse [https://cd.apps.argoproj.io](https://cd.apps.argoproj.io) read-only without logging in.
+> Argo project approvers can log in with GitHub.
 
 ### Server-Side Apply Requirement
 

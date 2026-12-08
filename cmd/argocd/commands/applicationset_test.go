@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -100,15 +101,11 @@ func TestIsApplicationSetResourcesUpToDate(t *testing.T) {
 func TestPrintApplicationSetNames(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		appSet := &v1alpha1.ApplicationSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "test",
-			},
+			Name: "test",
 		}
 		appSet2 := &v1alpha1.ApplicationSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "team-one",
-				Name:      "test",
-			},
+			Namespace: "team-one",
+			Name:      "test",
 		}
 		printApplicationSetNames([]v1alpha1.ApplicationSet{*appSet, *appSet2})
 		return nil
@@ -120,9 +117,7 @@ func TestPrintApplicationSetNames(t *testing.T) {
 func TestPrintApplicationSetTable(t *testing.T) {
 	output, err := captureOutput(func() error {
 		app := &v1alpha1.ApplicationSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "app-name",
-			},
+			Name: "app-name",
 			Spec: v1alpha1.ApplicationSetSpec{
 				Generators: []v1alpha1.ApplicationSetGenerator{
 					{
@@ -154,10 +149,8 @@ func TestPrintApplicationSetTable(t *testing.T) {
 		}
 
 		app2 := &v1alpha1.ApplicationSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "app-name",
-				Namespace: "team-two",
-			},
+			Name:      "app-name",
+			Namespace: "team-two",
 			Spec: v1alpha1.ApplicationSetSpec{
 				Generators: []v1alpha1.ApplicationSetGenerator{
 					{
@@ -181,8 +174,9 @@ func TestPrintApplicationSetTable(t *testing.T) {
 			Status: v1alpha1.ApplicationSetStatus{
 				Conditions: []v1alpha1.ApplicationSetCondition{
 					{
-						Status: v1alpha1.ApplicationSetConditionStatusTrue,
-						Type:   v1alpha1.ApplicationSetConditionResourcesUpToDate,
+						Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+						Type:               v1alpha1.ApplicationSetConditionResourcesUpToDate,
+						ObservedGeneration: 2,
 					},
 				},
 			},
@@ -192,15 +186,72 @@ func TestPrintApplicationSetTable(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	expectation := "NAME               PROJECT  SYNCPOLICY  HEALTH  CONDITIONS\napp-name           default  nil                 [{ResourcesUpToDate  <nil> True }]\nteam-two/app-name  default  nil                 [{ResourcesUpToDate  <nil> True }]\n"
+	expectation := "NAME               PROJECT  SYNCPOLICY  HEALTH  CONDITIONS\napp-name           default  nil                 [{ResourcesUpToDate  <nil> True  0}]\nteam-two/app-name  default  nil                 [{ResourcesUpToDate  <nil> True  2}]\n"
 	assert.Equal(t, expectation, output)
+}
+
+func TestFormatConditions(t *testing.T) {
+	transitionTime := metav1.NewTime(time.Date(2024, time.March, 1, 10, 30, 0, 0, time.UTC))
+
+	for _, tt := range []struct {
+		name       string
+		conditions []v1alpha1.ApplicationSetCondition
+		expected   string
+	}{
+		{
+			name:       "no conditions",
+			conditions: nil,
+			expected:   "[]",
+		},
+		{
+			name: "filters false conditions",
+			conditions: []v1alpha1.ApplicationSetCondition{
+				{
+					Type:   v1alpha1.ApplicationSetConditionErrorOccurred,
+					Status: v1alpha1.ApplicationSetConditionStatusFalse,
+				},
+				{
+					Type:   v1alpha1.ApplicationSetConditionResourcesUpToDate,
+					Status: v1alpha1.ApplicationSetConditionStatusTrue,
+				},
+			},
+			expected: "[{ResourcesUpToDate  <nil> True  0}]",
+		},
+		{
+			name: "condition with only a type set",
+			conditions: []v1alpha1.ApplicationSetCondition{
+				{
+					Status: v1alpha1.ApplicationSetConditionStatusTrue,
+					Type:   v1alpha1.ApplicationSetConditionResourcesUpToDate,
+				},
+			},
+			expected: "[{ResourcesUpToDate  <nil> True  0}]",
+		},
+		{
+			name: "condition with all fields set",
+			conditions: []v1alpha1.ApplicationSetCondition{
+				{
+					Type:               v1alpha1.ApplicationSetConditionErrorOccurred,
+					Message:            "some error",
+					LastTransitionTime: &transitionTime,
+					Status:             v1alpha1.ApplicationSetConditionStatusTrue,
+					Reason:             v1alpha1.ApplicationSetReasonApplicationValidationError,
+					ObservedGeneration: 3,
+				},
+			},
+			expected: "[{ErrorOccurred some error 2024-03-01T10:30:00Z True ApplicationValidationError 3}]",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out := FormatConditions(tt.conditions)
+			assert.Equal(t, tt.expected, out)
+		})
+	}
 }
 
 func TestPrintAppSetSummaryTable(t *testing.T) {
 	baseAppSet := &v1alpha1.ApplicationSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "app-name",
-		},
+		Name: "app-name",
 		Spec: v1alpha1.ApplicationSetSpec{
 			Generators: []v1alpha1.ApplicationSetGenerator{
 				{

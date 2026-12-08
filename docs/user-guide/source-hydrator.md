@@ -403,6 +403,7 @@ The commit metadata will appear in the hydrated commit's root `hydrator.metadata
   "body": "Signed-off-by: CI <ci@example.com>\n",
   "drySha": "6cb951525937865dced818bbdd78c89b2d2b3045",
   "repoURL": "https://git.example.com/owner/manifests-repo",
+  "targetBranch": "environment/dev-next",
   "references": [
     {
       "commit": {
@@ -430,11 +431,22 @@ specified more than once, the last one will be used.
 
 All trailers are optional. If a trailer is not specified, the corresponding field in the metadata will be omitted.
 
+The `targetBranch` field is the branch the hydrated manifests were pushed to: `spec.sourceHydrator.hydrateTo.targetBranch`
+if it is set, otherwise `spec.sourceHydrator.syncSource.targetBranch`. It is also written to the `hydrator.metadata`
+file in each application path.
+
+The `hydrator.metadata` file in an application path describes the hydration that last changed that path's manifests,
+so a path whose manifests did not change keeps its earlier `drySha` and `targetBranch`. When `hydrateTo` is set,
+`targetBranch` is the `hydrateTo` branch, and it keeps that value after the content is merged into the sync branch.
+
 ## Commit Message Template
 
 The commit message is generated using a [Go text/template](https://pkg.go.dev/text/template), optionally configured by the user via the argocd-cm ConfigMap. The template is rendered using the values from `hydrator.metadata`. The template can be multi-line, allowing users to define a subject line, body and optional trailers. To define the commit message template, you need to set the `sourceHydrator.commitMessageTemplate` field in argocd-cm ConfigMap.
 
 The template can invoke functions from the [Sprig function library](https://github.com/Masterminds/sprig).
+
+Fields are accessed by their JSON names under `.metadata`, for example `{{ .metadata.drySha }}` or
+`{{ .metadata.targetBranch }}`.
 
 ```yaml
 apiVersion: v1
@@ -466,6 +478,9 @@ The hydration README is generated using a [Go text/template](https://pkg.go.dev/
 To define the README template, set the `sourceHydrator.readmeMessageTemplate` field in the `argocd-cm` ConfigMap.
 
 The template may also use functions from the [Sprig function library](https://github.com/Masterminds/sprig).
+
+Unlike the commit message template, the README template accesses fields by their Go names at the top level:
+`{{ .RepoURL }}`, `{{ .DrySHA }}`, `{{ .Commands }}`, and `{{ .TargetBranch }}`.
 
 ```yaml
 apiVersion: v1
@@ -562,8 +577,8 @@ When hydration fails, the application remains in the `Failed` phase and the erro
 
 > [!NOTE]
 > After a failed hydration, the controller waits about **2 minutes** before automatically retrying
-> unattended hydration. That interval matches `ARGOCD_RECONCILIATION_TIMEOUT` (the application
-> controller `--app-resync` period, default **120s**).
+> unattended hydration. That interval matches the application reconciliation timeout
+> (`timeout.reconciliation` in the `argocd-cm` ConfigMap, default **120s**).
 >
 > You do not need to wait for that cooldown when:
 >
@@ -642,6 +657,16 @@ The annotation's path filtering applies to the dry source. The sync source is al
 
 ## Limitations
 
+### Repository support
+
+The source hydrator currently supports only Git repositories. `drySource.repoURL` must reference a Git
+repository. The effective sync repository must also be Git: `syncSource.repoURL` may reference a different
+Git repository or be omitted to inherit `drySource.repoURL`. 
+
+OCI repositories (`oci://...`) are supported as [regular Application sources](oci.md), but cannot currently
+be used as a `drySource` or hydration destination. An OCI dry source may be accepted and resolved to a digest,
+but hydration will fail when Argo CD attempts to retrieve Git revision metadata.
+
 ### Git note attestation and manifest-generate-paths
 
 The hydrator records which dry SHAs it has processed in a git note (`refs/notes/hydrator.metadata`) on the
@@ -671,8 +696,122 @@ not verified), hydration is rejected. Verification is opted into per project by 
 the `AppProject`. See [Source Integrity Verification](source-integrity.md) for how to set it up (for example, using
 [Git GnuPG verification](source-integrity-git-gpg.md)).
 
-The hydrator **does not** sign the commits it pushes to git, so if signature verification is enabled for the
-hydrated branch, those commits will fail verification when Argo CD attempts to sync the hydrated manifests.
+By default the hydrator **does not** sign the commits it pushes to git, so if signature verification is enabled
+for the hydrated branch those commits will fail verification when Argo CD attempts to sync the hydrated manifests.
+See [Signing Hydrated Commits](#signing-hydrated-commits) below for how to opt in.
+
+### Signing Hydrated Commits
+
+*Current Status: Alpha (Since v3.6)*
+
+The commit server can optionally GPG-sign every hydrated commit before pushing it. Signing is enabled simply by
+configuring a signing key path — there is no separate on/off toggle. When a key is configured, the commit server
+fails fast at startup if the signing key is missing or invalid, and refuses to push any commit it cannot locally
+verify against the configured key — there is no unsigned fallback.
+
+To enable signing:
+
+1. Create a Kubernetes Secret in the Argo CD namespace named `argocd-commit-server-gpg-signing-key` containing
+   the ASCII-armored private key, and (optionally) the passphrase:
+
+    ```yaml
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: argocd-commit-server-gpg-signing-key
+      namespace: argocd
+    type: Opaque
+    stringData:
+      signingKey: |
+        -----BEGIN PGP PRIVATE KEY BLOCK-----
+        ...
+        -----END PGP PRIVATE KEY BLOCK-----
+      # Optional. Omit entirely if the key has no passphrase.
+      passphrase: "s3cret"
+    ```
+
+2. Set the relevant params in `argocd-cmd-params-cm`. Setting the key path is what turns signing on:
+
+    ```yaml
+    # Empty by default (signing off). Point this at the mounted Secret entry to enable signing.
+    commitserver.signing.key.path: "/app/config/gpg/signing/signingKey"
+    # Empty by default. Set this ONLY for a passphrase-protected key, pointing at the
+    # mounted `passphrase` Secret entry. Leave unset for an unprotected key.
+    commitserver.signing.key.passphrase.file: "/app/config/gpg/signing/passphrase"
+    ```
+
+3. Add the corresponding **public** key to Argo CD's trusted GPG keys (via the UI, CLI, or the
+   `argocd-gpg-keys-cm` ConfigMap) and configure your project's `SourceIntegrity` policy so the hydrated branch is
+   verified at sync time. Without this step Argo CD will accept the signed commit but won't actually enforce that
+   it was signed.
+
+    Declaratively, add the public key to `argocd-gpg-keys-cm`, keyed by the signing key's ID with the
+    ASCII-armored public key as the value:
+
+    ```yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-gpg-keys-cm
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: argocd-gpg-keys-cm
+        app.kubernetes.io/part-of: argocd
+    data:
+      # The signing key's ID, with its ASCII-armored public key as the value.
+      D56C4FCA57A46444: |
+        -----BEGIN PGP PUBLIC KEY BLOCK-----
+        ...
+        -----END PGP PUBLIC KEY BLOCK-----
+    ```
+
+    Then reference that key ID in the project's `SourceIntegrity` policy so the hydrated (`hydrateTo`) branch is
+    verified at sync time:
+
+    ```yaml
+    apiVersion: argoproj.io/v1alpha1
+    kind: AppProject
+    metadata:
+      name: my-project
+      namespace: argocd
+    spec:
+      sourceIntegrity:
+        git:
+          policies:
+            - repos:
+                - url: "https://github.com/my-org/my-hydrated-repo.git"
+              gpg:
+                # "strict" verifies the entire branch history; because the commit server signs every hydrated
+                # commit, this holds for a branch signed from the start. Use "head" to verify only the tip commit
+                # instead — useful when the branch already had unsigned commits before signing was enabled.
+                mode: "strict"
+                keys:
+                  - "D56C4FCA57A46444"
+    ```
+
+    See [Git GnuPG verification](./source-integrity-git-gpg.md) for the full policy reference.
+
+> [!NOTE]
+> The configured key is the commit server's single, cluster-wide **default** signing key. Finer-grained signing
+> keys (for example per-AppProject or per-repository) are not supported yet, but are a planned additive extension —
+> the existing `commitserver.signing.key.*` params will remain the default and won't be renamed.
+
+> [!NOTE]
+> If your signing key has a dedicated **signing subkey** (common when the primary key is kept certify-only, e.g. a
+> key extended with `gpg --quick-add-key <fpr> - sign`), git signs commits with that subkey rather than the primary
+> key. You only need to list the **primary** key fingerprint in your `SourceIntegrity` policy — verification
+> resolves the signing subkey back to its primary key, so a subkey signature is accepted as long as the primary is
+> trusted. The public key you import via `argocd-gpg-keys-cm` already carries its subkeys, so no extra configuration
+> is required.
+
+> [!WARNING]
+> If you use a tool that auto-merges the hydrated `hydrateTo` branch into the `syncSource` branch — for example
+> [GitOps Promoter](https://github.com/argoproj-labs/gitops-promoter) or a GitHub "merge pull request" automation —
+> the live branch HEAD becomes a **merge commit signed by the merger**, not the commit server's signed commit.
+> Argo CD verifies that merge commit when it picks up the change on the live branch, so verification will fail
+> unless the merger's public key is also trusted. Add the merger's public key (e.g. GitHub's web-flow key from
+> `https://github.com/web-flow.gpg`) to `argocd-gpg-keys-cm` and your project's `SourceIntegrity` policy alongside
+> the commit server's signing key.
 
 ### Project-Scoped Push Secrets
 

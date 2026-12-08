@@ -44,15 +44,15 @@ func assertNotFired(t *testing.T, ch <-chan struct{}) {
 }
 
 func argoCDConfigMap() *corev1.ConfigMap {
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: common.ArgoCDConfigMapName, Namespace: "argocd"}}
+	return &corev1.ConfigMap{Name: common.ArgoCDConfigMapName, Namespace: "argocd"}
 }
 
 func repositorySecret() *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	return &corev1.Secret{
 		Name:      "repo-secret",
 		Namespace: "argocd",
 		Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
-	}}
+	}
 }
 
 func TestArgoCDConfigMapEventHandler(t *testing.T) {
@@ -74,7 +74,7 @@ func TestArgoCDConfigMapEventHandler(t *testing.T) {
 		mgr, fired := newChangeTrackingManager(t)
 		h := mgr.argoCDConfigMapEventHandler()
 
-		other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "argocd-rbac-cm", Namespace: "argocd"}}
+		other := &corev1.ConfigMap{Name: "argocd-rbac-cm", Namespace: "argocd"}
 		h.OnAdd(other, false)
 		h.OnUpdate(other, other)
 		h.OnDelete(other)
@@ -121,7 +121,7 @@ func TestRepositorySecretEventHandler(t *testing.T) {
 		mgr, fired := newChangeTrackingManager(t)
 		h := mgr.repositorySecretEventHandler()
 
-		plain := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: "argocd"}}
+		plain := &corev1.Secret{Name: "plain", Namespace: "argocd"}
 		h.OnAdd(plain, false)
 		h.OnUpdate(plain, plain)
 		h.OnDelete(plain)
@@ -156,11 +156,11 @@ func TestClusterSecretEventHandler(t *testing.T) {
 		mgr, fired := newChangeTrackingManager(t)
 		h := mgr.clusterSecretEventHandler()
 
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		secret := &corev1.Secret{
 			Name:      "cluster-secret",
 			Namespace: "argocd",
 			Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeCluster},
-		}}
+		}
 
 		h.OnAdd(secret, false)
 		waitFired(t, fired)
@@ -186,13 +186,13 @@ func TestClusterSecretEventHandler(t *testing.T) {
 func TestSettingsNotificationEventHandler(t *testing.T) {
 	const partOfLabel = "app.kubernetes.io/part-of"
 	settingsObject := func(creation time.Time, resourceVersion string) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		return &corev1.Secret{
 			Name:              "argocd-secret",
 			Namespace:         "argocd",
 			Labels:            map[string]string{partOfLabel: "argocd"},
 			CreationTimestamp: metav1.NewTime(creation),
 			ResourceVersion:   resourceVersion,
-		}}
+		}
 	}
 
 	t.Run("add of a settings object created after the cutoff notifies", func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		count := 0
 		h := settingsNotificationEventHandler(now, func() { count++ })
 
-		nonSettings := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "plain", CreationTimestamp: metav1.NewTime(now.Add(time.Hour))}}
+		nonSettings := &corev1.Secret{Name: "plain", CreationTimestamp: metav1.NewTime(now.Add(time.Hour))}
 		assert.NotPanics(t, func() {
 			h.OnAdd(nonSettings, false)
 			h.OnAdd("not-an-object", false)
@@ -243,12 +243,56 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		count := 0
 		h := settingsNotificationEventHandler(now, func() { count++ })
 
-		nonSettings := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "plain", ResourceVersion: "2"}}
+		nonSettings := &corev1.Secret{Name: "plain", ResourceVersion: "2"}
 		assert.NotPanics(t, func() {
 			// new object is not a settings object
 			h.OnUpdate(settingsObject(now, "1"), nonSettings)
 			// old object is not a typed metadata object
 			h.OnUpdate("not-an-object", settingsObject(now, "2"))
+		})
+		assert.Zero(t, count)
+	})
+
+	clusterCAConfigMap := func(labels map[string]string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			Name:      common.ArgoCDClusterCAConfigMapName,
+			Namespace: "argocd",
+			Labels:    labels,
+		}
+	}
+
+	t.Run("delete of the cluster CA configmap notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnDelete(clusterCAConfigMap(map[string]string{partOfLabel: "argocd"}))
+		h.OnDelete(clusterCAConfigMap(nil))
+		assert.Equal(t, 2, count, "deleting the cluster CA configmap, or removing its part-of label, must notify")
+	})
+
+	t.Run("delete tombstone of the cluster CA configmap notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/" + common.ArgoCDClusterCAConfigMapName, Obj: clusterCAConfigMap(nil)})
+		assert.Equal(t, 1, count)
+	})
+
+	t.Run("delete of any other object does not notify", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		sameNameSecret := &corev1.Secret{Name: common.ArgoCDClusterCAConfigMapName, Labels: map[string]string{partOfLabel: "argocd"}}
+		assert.NotPanics(t, func() {
+			h.OnDelete(settingsObject(now.Add(-time.Hour), "1"))
+			h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/argocd-secret", Obj: settingsObject(now, "1")})
+			h.OnDelete(&corev1.ConfigMap{Name: common.ArgoCDConfigMapName, Labels: map[string]string{partOfLabel: "argocd"}})
+			h.OnDelete(sameNameSecret)
+			h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/plain", Obj: &corev1.Secret{Name: "plain"}})
+			h.OnDelete("not-an-object")
 		})
 		assert.Zero(t, count)
 	})

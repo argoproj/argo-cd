@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	appclientset "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned"
+	argoutil "github.com/argoproj/argo-cd/v3/util/argo"
+
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	log "github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,13 +53,19 @@ type Dependencies interface {
 		applicationStatuses []argov1alpha1.ApplicationSetApplicationStatus,
 	) error
 
-	// SetApplicationSetStatusCondition persists ApplicationSet conditions
 	SetApplicationSetStatusCondition(
 		ctx context.Context,
 		applicationSet *argov1alpha1.ApplicationSet,
 		conditions []argov1alpha1.ApplicationSetCondition,
 		parametersGenerated bool,
+		observedGeneration int64,
 	) error
+
+	// RecordProgressiveSyncTriggered increments the sync counter for the given appset and step
+	RecordProgressiveSyncTriggered(applicationSet *argov1alpha1.ApplicationSet, step string)
+
+	// IncRefreshTriggeredCount increments the metric counter when a refresh is triggered for an application
+	IncRefreshTriggeredCount(appset *argov1alpha1.ApplicationSet)
 }
 
 type Manager struct {
@@ -64,17 +73,21 @@ type Manager struct {
 	// APIReader reads directly from the API server, bypassing the informer cache. Reverse deletion
 	// uses it to double-check an Application the cache has reported as terminating for an
 	// implausibly long time, since the cache alone cannot distinguish a slow teardown from a DELETED
-	// event that was never delivered. May be nil, in which case the check degrades to waiting.
+	// event that was never delivered. Required: with no uncached reader the cache cannot be verified,
+	// so past the threshold reverse deletion errors rather than trusting it. Production supplies
+	// mgr.GetAPIReader().
 	APIReader        client.Reader
+	AppClientset     appclientset.Interface
 	dependencies     Dependencies
 	validationIssues *ValidationIssues // collected during progressive sync execution
 }
 
 // NewManager creates a new manager with dependencies
-func NewManager(client client.Client, apiReader client.Reader, dependencies Dependencies) *Manager {
+func NewManager(client client.Client, apiReader client.Reader, appClientset appclientset.Interface, dependencies Dependencies) *Manager {
 	return &Manager{
 		Client:       client,
 		APIReader:    apiReader,
+		AppClientset: appClientset,
 		dependencies: dependencies,
 	}
 }
@@ -101,7 +114,7 @@ func (m *Manager) applicationGoneFromAPIServer(ctx context.Context, namespace, n
 	}
 }
 
-func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry, appset argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application) (map[string]bool, error) {
+func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry, appset argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application, refreshGracePeriodSeconds int, observedGeneration int64) (map[string]bool, error) {
 	// Initialize validation tracking
 	m.validationIssues = &ValidationIssues{}
 
@@ -112,9 +125,25 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 		m.validationIssues = buildIssues
 	}
 
+	// Capture the previous transition time BEFORE updating status to avoid checking against
+	// the transition time that will be set in the current reconcile loop
+	previousWaitingTime := GetLatestWaitingTransitionTimeOfAppset(&appset)
+
 	_, err := m.UpdateApplicationSetApplicationStatus(ctx, logCtx, &appset, applications, desiredApplications, appStepMap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset app status: %w", err)
+	}
+
+	// Ensure all applications are reconciled before proceeding with progressive sync
+	// Use the previous transition time to check, not the one we just set
+	allReconciled, err := m.ensureApplicationsReconciled(logCtx, &appset, applications, previousWaitingTime, refreshGracePeriodSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("failed to ensure applications reconciled: %w", err)
+	}
+	if !allReconciled {
+		// Not all applications are reconciled yet, return empty sync map to prevent progression
+		logCtx.Debug("Progressive sync blocked until all applications are reconciled")
+		return map[string]bool{}, nil
 	}
 
 	logCtx.Infof("ApplicationSet %v step list:", appset.Name)
@@ -125,7 +154,7 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 	appsToSync := getAppsToSync(appset, appDependencyList, applications)
 	logCtx.Infof("Application allowed to sync before maxUpdate?: %+v", appsToSync)
 
-	_, err = m.UpdateApplicationSetApplicationStatusProgress(ctx, logCtx, &appset, appsToSync, appStepMap)
+	_, err = m.UpdateApplicationSetApplicationStatusProgress(ctx, logCtx, &appset, appsToSync, appStepMap, applications)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset application status progress: %w", err)
 	}
@@ -133,7 +162,7 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 	progressingCondition := m.getProgressingCondition(&appset)
 	invalidConfigCondition := m.getInvalidRolloutConfig(&appset)
 	conditions := []*argov1alpha1.ApplicationSetCondition{invalidConfigCondition, progressingCondition}
-	_ = m.updateApplicationSetApplicationStatusConditions(ctx, &appset, conditions)
+	_ = m.updateApplicationSetApplicationStatusConditions(ctx, &appset, conditions, observedGeneration)
 
 	return appsToSync, nil
 }
@@ -198,7 +227,7 @@ func (m *Manager) PerformReverseDeletion(ctx context.Context, logCtx *log.Entry,
 				case err != nil:
 					return 0, fmt.Errorf("application %s has not been deleted in over %s and could not be verified against the API server: %w", step.AppName, staleCacheThreshold, err)
 				case gone:
-					logCtx.Infof("application %s is absent from the API server but still present in the informer cache; treating it as deleted and continuing", step.AppName)
+					logCtx.Infof("application %s is absent from the API server but still present in the informer cache; evicting the stale entry", step.AppName)
 					// Skipping the entry is not enough: it stays in the informer store, and children
 					// are indexed by owner *name*, so an ApplicationSet later recreated under the
 					// same name counts the stale entry as an existing child. Under a create-only
@@ -210,9 +239,8 @@ func (m *Manager) PerformReverseDeletion(ctx context.Context, logCtx *log.Entry,
 					//
 					// The UID precondition matters. Between the live read above and this call another
 					// Application could be created at the same name, and an unconditional delete by
-					// name would remove it. Gating on the stale entry's UID means the API server
-					// rejects the delete with a conflict in that case, leaving the new object alone;
-					// the informer's own ADDED event then corrects the cache.
+					// name would remove it. Gating on the stale entry's UID makes the API server
+					// reject the delete with a conflict instead, leaving that object untouched.
 					// An object read from the API server always carries a UID; guard anyway so an
 					// empty one cannot turn into a precondition that never matches.
 					deleteOpts := []client.DeleteOption{}
@@ -224,11 +252,42 @@ func (m *Manager) PerformReverseDeletion(ctx context.Context, logCtx *log.Entry,
 						case apierrors.IsNotFound(err):
 							// Expected: the object is gone. The eviction has already been triggered.
 						case apierrors.IsConflict(err):
-							logCtx.Infof("application %s was recreated while being confirmed as deleted; leaving the new object alone", step.AppName)
+							// The precondition failed, so an Application exists at this name that is
+							// not the one just confirmed absent. That invalidates the verdict this
+							// step rests on, and nothing here can tell whether the replacement is a
+							// child of this ApplicationSet still owed an ordered deletion. Treating
+							// the step as complete could release the finalizer with a live child, so
+							// stop and let the next pass classify it: the informer's ADDED event
+							// refreshes the entry and getCurrentApplications rebuilds the step list,
+							// after which the replacement is either deleted in its proper order or is
+							// not part of this ApplicationSet at all.
+							return 0, fmt.Errorf("application %s was recreated while being confirmed as deleted", step.AppName)
 						default:
-							logCtx.WithError(err).Warnf("could not evict stale cache entry for application %s", step.AppName)
+							// Any other failure means the cache-syncing client returned before
+							// evicting, so the stale entry is still in the store. Continuing would
+							// release the ApplicationSet's finalizer while the phantom remains, which
+							// is exactly the recreation failure this eviction exists to prevent.
+							// Surface it: unlike the stale-cache condition, a write that failed once
+							// can succeed on a later attempt, so the backoff has somewhere to go.
+							return 0, fmt.Errorf("application %s is absent from the API server but its stale cache entry could not be evicted: %w", step.AppName, err)
 						}
 					}
+					// A nil error above does not prove the entry was evicted: cacheSyncingClient logs
+					// store lookup and store deletion failures and returns the original error, which
+					// for a NotFound delete is nil. Confirm the postcondition against the cache
+					// itself, because releasing the finalizer with the phantom still in the store is
+					// the recreation failure this eviction exists to prevent.
+					var evicted argov1alpha1.Application
+					switch err := m.Client.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, &evicted); {
+					case apierrors.IsNotFound(err):
+						// Gone from the cache, which is what this step needed.
+					case err != nil:
+						return 0, fmt.Errorf("could not confirm the stale cache entry for application %s was evicted: %w", step.AppName, err)
+					default:
+						return 0, fmt.Errorf("stale cache entry for application %s is still present after eviction", step.AppName)
+					}
+
+					logCtx.Infof("application %s confirmed absent and its stale cache entry evicted; treating it as deleted and continuing", step.AppName)
 					continue
 				default:
 					// The Application really is still there, so it is genuinely stuck rather than a
@@ -359,6 +418,61 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 	return step
 }
 
+// resolveMaxUpdate returns the effective maxUpdate for a step and whether
+// maxUpdate admission applies to it. An unset maxUpdate allows all updates.
+// An invalid value is reported once per step (log warning + validation issue)
+// and then treated the same way UpdateApplicationSetApplicationStatusProgress
+// treats it, so both admission sites enforce the same limit.
+func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
+	if !RollingSyncStrategyEnabled(applicationSet) {
+		return 0, false
+	}
+	maxUpdate := applicationSet.Spec.Strategy.RollingSync.Steps[step].MaxUpdate
+	if maxUpdate == nil {
+		return 0, false
+	}
+	maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCount, false)
+	if err != nil {
+		statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
+
+		// Collect validation issue (only add once per step)
+		if m.validationIssues != nil {
+			alreadyRecorded := false
+			for _, issue := range m.validationIssues.InvalidMaxUpdates {
+				if issue.StepIndex == step {
+					alreadyRecorded = true
+					break
+				}
+			}
+			if !alreadyRecorded {
+				m.validationIssues.InvalidMaxUpdates = append(m.validationIssues.InvalidMaxUpdates, InvalidMaxUpdate{
+					StepIndex: step,
+					MaxUpdate: maxUpdate,
+					Error:     err.Error(),
+				})
+			}
+		}
+
+		// A value that failed to parse (for example "0.5%" or a quoted
+		// "2") still admits one application at a time: resolving it to
+		// zero would leave every application in the step that needs a
+		// sync stuck forever, and the docs promise values above 0% are
+		// floored at one application. The misconfiguration stays
+		// visible through the validation issue recorded above.
+		return 1, true
+	}
+
+	// ensure that percentage values greater than 0% always result in at least 1 Application being selected.
+	// Compare the parsed percentage, not its spelling: "00%" parses to zero
+	// just like "0%" and must not gain the one-slot minimum.
+	if maxUpdate.Type == intstr.String && maxUpdateVal < 1 {
+		if percent, err := strconv.ParseFloat(strings.TrimSuffix(maxUpdate.StrVal, "%"), 64); err == nil && percent > 0 {
+			maxUpdateVal = 1
+		}
+	}
+	return maxUpdateVal, true
+}
+
 // check the status of each Application's status and promote Applications to the next status if needed
 // update AppSet status in-memory, controller will persist it
 func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, desiredApplications []argov1alpha1.Application, appStepMap map[string]int) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
@@ -376,6 +490,45 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 	diffConfig, err := utils.BuildIgnoreDiffConfig(applicationSet.Spec.IgnoreApplicationDifferences, normalizers.IgnoreNormalizerOpts{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ignore diff config: %w", err)
+	}
+
+	// Per-step counts used to enforce maxUpdate admission on the Synced
+	// shortcut below. updateCountMap counts applications already Pending or
+	// Progressing (from the persisted statuses, plus promotions made in this
+	// call); totalCountMap counts the applications in each step. Both mirror
+	// the admission accounting in UpdateApplicationSetApplicationStatusProgress.
+	// Applications no step selects are excluded from both counts: they have
+	// no step whose limit they could consume.
+	var updateCountMap, totalCountMap []int
+	if RollingSyncStrategyEnabled(applicationSet) {
+		stepCount := len(applicationSet.Spec.Strategy.RollingSync.Steps)
+		updateCountMap = make([]int, stepCount)
+		totalCountMap = make([]int, stepCount)
+		for _, app := range applications {
+			if step, ok := appStepMap[app.Name]; ok {
+				totalCountMap[step]++
+			}
+		}
+		// Only statuses of applications that still exist consume a slot:
+		// appStepMap is built from desired applications, so a deleted
+		// application keeps its step mapping, but no sync can be in flight
+		// for it. Its persisted Pending/Progressing status must not block a
+		// live waiter; the application re-acquires a slot if it is
+		// recreated and admitted again.
+		liveApps := make(map[string]struct{}, len(applications))
+		for _, app := range applications {
+			liveApps[app.Name] = struct{}{}
+		}
+		for _, appStatus := range applicationSet.Status.ApplicationStatus {
+			if appStatus.Status == argov1alpha1.ProgressiveSyncPending || appStatus.Status == argov1alpha1.ProgressiveSyncProgressing {
+				if _, live := liveApps[appStatus.Application]; !live {
+					continue
+				}
+				if step, ok := appStepMap[appStatus.Application]; ok {
+					updateCountMap[step]++
+				}
+			}
+		}
 	}
 
 	for _, app := range applications {
@@ -454,23 +607,72 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			// App has changed to waiting because the TargetRevisions changed or it is a new selected app
 			// This does not mean we should always sync the app. The app may not be OutOfSync
 			// and may not require a sync if it does not have differences.
+			step, inStep := appStepMap[app.Name]
+			// An application whose recorded status is Pending or
+			// Progressing already holds one of its step's maxUpdate
+			// slots: updateCountMap was built from those recorded
+			// statuses above. Leaving a counted status releases the
+			// slot; staying in a counted status keeps it, so a reset
+			// must not reserve a second one.
+			wasCounted := inStep && updateCountMap != nil &&
+				(currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending || currentAppStatus.Status == argov1alpha1.ProgressiveSyncProgressing)
 			if appSyncStatus == argov1alpha1.SyncStatusCodeSynced {
 				if app.Status.Health.Status == health.HealthStatusHealthy {
 					newAppStatus.LastTransitionTime = &now
 					newAppStatus.Status = argov1alpha1.ProgressiveSyncHealthy
 					newAppStatus.Message = "Application resource has synced, updating status to Healthy"
+					if wasCounted {
+						updateCountMap[step]--
+					}
 				} else {
-					newAppStatus.LastTransitionTime = &now
-					newAppStatus.Status = argov1alpha1.ProgressiveSyncProgressing
-					newAppStatus.Message = "Application resource has synced, updating status to Progressing"
+					// A Synced but unhealthy application skips the sync queue, so
+					// promote it to Progressing only if the step still has a free
+					// maxUpdate slot. Otherwise it stays Waiting and the normal
+					// Waiting -> Pending admission re-checks it once a slot frees up.
+					// A slot the application already holds does not count
+					// against it: it keeps updating under the same slot.
+					admitted := true
+					if inStep && updateCountMap != nil {
+						if maxUpdateVal, ok := m.resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step]); ok {
+							effectiveCount := updateCountMap[step]
+							if wasCounted {
+								effectiveCount--
+							}
+							if effectiveCount >= maxUpdateVal {
+								admitted = false
+								statusLogCtx.Infof("Application is not allowed to progress yet, %v/%v Applications already updating in step %v", updateCountMap[step], maxUpdateVal, getAppStep(app.Name, appStepMap))
+								newAppStatus.Message = "Application resource has synced but is waiting for an available update slot in this step"
+							}
+						}
+					}
+					if admitted {
+						newAppStatus.LastTransitionTime = &now
+						newAppStatus.Status = argov1alpha1.ProgressiveSyncProgressing
+						newAppStatus.Message = "Application resource has synced, updating status to Progressing"
+						if updateCountMap != nil && inStep && !wasCounted {
+							updateCountMap[step]++
+						}
+					} else if wasCounted {
+						// The application leaves its counted status for
+						// Waiting without being admitted, so it stops
+						// consuming a slot for the rest of this call.
+						updateCountMap[step]--
+					}
 				}
+			} else if wasCounted {
+				// An OutOfSync application reset to Waiting leaves its
+				// counted status just like a Synced one: release its slot
+				// now so a waiter later in this pass can use it. It
+				// re-acquires a slot when it later moves from Waiting to
+				// Pending.
+				updateCountMap[step]--
 			}
 		} else {
 			// The target revision is the same, so we need to evaluate the current revision progress
 			if currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending {
 				// No need to evaluate status health further if the application did not change since our last transition
 				if app.Status.ReconciledAt == nil || (newAppStatus.LastTransitionTime != nil && app.Status.ReconciledAt.After(newAppStatus.LastTransitionTime.Time)) {
-					// Validate that at least one sync was trigerred after the pending transition time
+					// Validate that at least one sync was triggered after the pending transition time
 					if app.Status.OperationState != nil && app.Status.OperationState.StartedAt.After(currentAppStatus.LastTransitionTime.Time) {
 						statusLogCtx = statusLogCtx.WithField("app.operation", app.Status.OperationState.Phase)
 						newAppStatus.LastTransitionTime = &now
@@ -502,6 +704,13 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 					newAppStatus.LastTransitionTime = &now
 					newAppStatus.Status = argov1alpha1.ProgressiveSyncHealthy
 					newAppStatus.Message = "Application resource became Healthy, updating status from Progressing to Healthy"
+					// The application stops consuming a maxUpdate slot here, so
+					// release it for applications evaluated later in this call.
+					// Otherwise a Synced application admitted later in the same
+					// call still sees the slot as full.
+					if step, inStep := appStepMap[app.Name]; inStep && updateCountMap != nil {
+						updateCountMap[step]--
+					}
 				}
 			}
 		}
@@ -603,11 +812,166 @@ func isApplicationWithError(app argov1alpha1.Application) bool {
 	return false
 }
 
+// GetLatestWaitingTransitionTimeOfAppset extracts the latest (most recent) LastTransitionTime from
+// ApplicationSet status for Applications in Waiting state that have pending changes (not new apps).
+// New apps are excluded because they have no prior revision; their LastTransitionTime doesn't represent a change requiring reconcile window
+// Returns nil if first reconcile of Appset, since ApplicationStatus would be empty.
+// Returns nil if no such Waiting applications are found.
+// Using the latest time anchors the reconcile window so all apps must reconcile after the last
+// detected change, not after the first (which can let apps through that reconciled before they
+// were marked Waiting).
+func GetLatestWaitingTransitionTimeOfAppset(appset *argov1alpha1.ApplicationSet) *metav1.Time {
+	var latest *metav1.Time
+	for _, appStatus := range appset.Status.ApplicationStatus {
+		// Only consider apps in Waiting state that have a transition time
+		// The message "Application has pending changes" indicates a revision change (not a new app)
+		if appStatus.Status != argov1alpha1.ProgressiveSyncWaiting ||
+			appStatus.LastTransitionTime == nil ||
+			!hasPendingChanges(appStatus) {
+			continue
+		}
+
+		if latest == nil || appStatus.LastTransitionTime.After(latest.Time) {
+			latest = appStatus.LastTransitionTime
+		}
+	}
+	return latest
+}
+
+func hasPendingChanges(appStatus argov1alpha1.ApplicationSetApplicationStatus) bool {
+	return appStatus.Message == revisionChangedMsg || appStatus.Message == revisionAndSpecChangedMsg || appStatus.Message == specChangedMsg
+}
+
+// addRefreshAnnotationToApplications adds the refresh annotation to all Applications owned by the ApplicationSet
+func (m *Manager) addRefreshAnnotationToApplications(logCtx *log.Entry, applications []argov1alpha1.Application, appset *argov1alpha1.ApplicationSet) error {
+	for _, app := range applications {
+		// Check if annotation already exists
+		if app.Annotations != nil && app.Annotations[argov1alpha1.AnnotationKeyRefresh] != "" {
+			logCtx.WithField("app", app.Name).Debug("Refresh annotation already present, skipping")
+			continue
+		}
+
+		// Patch the application with the refresh annotation
+		appClient := m.AppClientset.ArgoprojV1alpha1().Applications(app.Namespace)
+		_, err := argoutil.RefreshApp(appClient, app.Name, argov1alpha1.RefreshTypeNormal, nil)
+		if err != nil {
+			return fmt.Errorf("error adding refresh annotation to app %s: %w", app.Name, err)
+		}
+
+		m.dependencies.IncRefreshTriggeredCount(appset)
+
+		logCtx.WithField("app", app.Name).Debug("Added refresh annotation to Application")
+	}
+	return nil
+}
+
+// checkAllApplicationsReconciled verifies that all Applications have been reconciled since the given time,
+// if all applications not reconciled, returns list of applications that need to be reconciled by adding refresh annotation
+func checkAllApplicationsReconciled(applications []argov1alpha1.Application, logCtx *log.Entry, sinceTime *metav1.Time) (bool, []argov1alpha1.Application) {
+	if sinceTime == nil {
+		return true, nil
+	}
+	var addAnnotations []argov1alpha1.Application
+	allReconciled := true
+	for _, app := range applications {
+		if needsReconcile(logCtx, app, sinceTime) {
+			allReconciled = false
+			if _, requested := app.IsRefreshRequested(); !requested {
+				addAnnotations = append(addAnnotations, app)
+				logCtx.WithField("application", app.Name).Debug("Application needs refresh annotation")
+			}
+		}
+	}
+	return allReconciled, addAnnotations
+}
+
+func needsReconcile(logCtx *log.Entry, app argov1alpha1.Application, sinceTime *metav1.Time) bool {
+	if app.Status.ReconciledAt == nil {
+		logCtx.Debug("Application ReconciledAt is nil, not yet reconciled")
+		return true
+	}
+	if app.Status.ReconciledAt.Before(sinceTime) {
+		logCtx.WithFields(log.Fields{
+			"app":                app.Name,
+			"reconciledAt":       app.Status.ReconciledAt.Time,
+			"sinceTime":          sinceTime.Time,
+			"reconciledIsBefore": app.Status.ReconciledAt.Before(sinceTime),
+		}).Debug("Application reconciled before transition time")
+		return true
+	}
+
+	return false
+}
+
+// ensureApplicationsReconciled ensures all Applications are reconciled before proceeding with progressive sync
+// It adds refresh annotations if needed and checks if all apps have been reconciled
+// previousWaitingTime is the transition time captured before updateApplicationSetApplicationStatus ran,
+// to avoid checking against the transition time that was just set in the current reconcile loop
+func (m *Manager) ensureApplicationsReconciled(logCtx *log.Entry, appset *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application, previousWaitingTime *metav1.Time, refreshGracePeriodSeconds int) (bool, error) {
+	// Use the provided previous transition time to check reconciliation status
+	// This prevents the endless loop where apps can never catch up to a transition time
+	// that was just set in the current reconcile loop
+	var latestWaitingTime *metav1.Time
+	if previousWaitingTime != nil {
+		latestWaitingTime = previousWaitingTime
+	} else {
+		// apps didn't have pending changes before this reconcile, but check if the status update before this call changed anything
+		latestWaitingTime = GetLatestWaitingTransitionTimeOfAppset(appset)
+	}
+
+	if latestWaitingTime == nil {
+		logCtx.Debug("No applications with pending revision changes, skipping reconciliation check") // Or a new app
+		return true, nil
+	}
+
+	logCtx.WithField("latest_waiting_time", latestWaitingTime.Time).Info("Applications have pending revision changes, checking if reconciliation needed")
+	// Check if grace period is defined, wait till its elapsed before forcing refresh
+	if refreshGracePeriodSeconds > 0 {
+		elapsed := time.Since(latestWaitingTime.Time)
+		gracePeriod := time.Second * time.Duration(refreshGracePeriodSeconds)
+		if elapsed < gracePeriod {
+			logCtx.Info("Within grace period, waiting for reconciliation")
+			return false, nil
+		}
+	}
+	// Check if all applications have been reconciled since the latestWaitingTime
+	allReconciled, appsNeedReconcile := checkAllApplicationsReconciled(applications, logCtx, latestWaitingTime)
+	if allReconciled {
+		logCtx.Info("All Applications have been reconciled, proceeding with progressive sync")
+		return true, nil
+	}
+
+	// add refresh annotations to trigger reconciliation
+	err := m.addRefreshAnnotationToApplications(logCtx, appsNeedReconcile, appset)
+	if err != nil {
+		return false, fmt.Errorf("failed to add refresh annotations: %w", err)
+	}
+
+	if len(appsNeedReconcile) > 0 {
+		logCtx.Info(fmt.Sprintf("Finished adding refresh annotations to %v, waiting for application controller to reconcile them", appsNeedReconcile))
+	}
+	return false, nil
+}
+
 // check Applications that are in Waiting status and promote them to Pending if needed
-func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, appsToSync map[string]bool, appStepMap map[string]int) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
+func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, appsToSync map[string]bool, appStepMap map[string]int, applications []argov1alpha1.Application) ([]argov1alpha1.ApplicationSetApplicationStatus, error) {
 	now := metav1.Now()
 
 	appStatuses := make([]argov1alpha1.ApplicationSetApplicationStatus, 0, len(applicationSet.Status.ApplicationStatus))
+
+	// Live sync status per application. A Waiting application that is already
+	// Synced never goes to Pending: Pending triggers a sync, and the Synced
+	// shortcut in UpdateApplicationSetApplicationStatus already owns admission
+	// for those applications (it promotes them straight to Progressing once a
+	// maxUpdate slot frees up). Only applications that are not Synced need the
+	// Pending step. Applications missing from this list keep the previous
+	// behaviour, so direct callers without live data are unaffected.
+	syncedApps := make(map[string]bool, len(applications))
+	for _, app := range applications {
+		if app.Status.Sync.Status == argov1alpha1.SyncStatusCodeSynced {
+			syncedApps[app.Name] = true
+		}
+	}
 
 	// if we have no RollingUpdate steps, clear out the existing ApplicationStatus entries
 	if RollingSyncStrategyEnabled(applicationSet) {
@@ -616,12 +980,16 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 		updateCountMap := make([]int, length)
 		totalCountMap := make([]int, length)
 
-		// populate updateCountMap with counts of existing Pending and Progressing Applications
+		// populate updateCountMap with counts of existing Pending and Progressing Applications.
+		// Applications no step selects are excluded from both counts: they have
+		// no step whose limit they could consume.
 		for _, appStatus := range applicationSet.Status.ApplicationStatus {
-			totalCountMap[appStepMap[appStatus.Application]]++
+			if step, ok := appStepMap[appStatus.Application]; ok {
+				totalCountMap[step]++
 
-			if appStatus.Status == argov1alpha1.ProgressiveSyncPending || appStatus.Status == argov1alpha1.ProgressiveSyncProgressing {
-				updateCountMap[appStepMap[appStatus.Application]]++
+				if appStatus.Status == argov1alpha1.ProgressiveSyncPending || appStatus.Status == argov1alpha1.ProgressiveSyncProgressing {
+					updateCountMap[step]++
+				}
 			}
 		}
 
@@ -634,50 +1002,20 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 				"status.targetRevisions": strings.Join(appStatus.TargetRevisions, ","),
 			})
 
+			// by default allow all applications to update if maxUpdate is unset.
+			// Applications no step selects have no step limit to enforce.
+			step, inStep := appStepMap[appStatus.Application]
 			maxUpdateAllowed := true
-			maxUpdate := &intstr.IntOrString{}
-			if RollingSyncStrategyEnabled(applicationSet) {
-				maxUpdate = applicationSet.Spec.Strategy.RollingSync.Steps[appStepMap[appStatus.Application]].MaxUpdate
-			}
-
-			// by default allow all applications to update if maxUpdate is unset
-			if maxUpdate != nil {
-				maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCountMap[appStepMap[appStatus.Application]], false)
-				if err != nil {
-					statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
-
-					// Collect validation issue (only add once per step)
-					if m.validationIssues != nil {
-						stepIdx := appStepMap[appStatus.Application]
-						alreadyRecorded := false
-						for _, issue := range m.validationIssues.InvalidMaxUpdates {
-							if issue.StepIndex == stepIdx {
-								alreadyRecorded = true
-								break
-							}
-						}
-						if !alreadyRecorded {
-							m.validationIssues.InvalidMaxUpdates = append(m.validationIssues.InvalidMaxUpdates, InvalidMaxUpdate{
-								StepIndex: stepIdx,
-								MaxUpdate: maxUpdate,
-								Error:     err.Error(),
-							})
-						}
+			if inStep {
+				if maxUpdateVal, ok := m.resolveMaxUpdate(statusLogCtx, applicationSet, step, totalCountMap[step]); ok {
+					if updateCountMap[step] >= maxUpdateVal {
+						maxUpdateAllowed = false
+						statusLogCtx.Infof("Application is not allowed to update yet, %v/%v Applications already updating in step %v", updateCountMap[step], maxUpdateVal, getAppStep(appStatus.Application, appStepMap))
 					}
 				}
-
-				// ensure that percentage values greater than 0% always result in at least 1 Application being selected
-				if maxUpdate.Type == intstr.String && maxUpdate.StrVal != "0%" && maxUpdateVal < 1 {
-					maxUpdateVal = 1
-				}
-
-				if updateCountMap[appStepMap[appStatus.Application]] >= maxUpdateVal {
-					maxUpdateAllowed = false
-					statusLogCtx.Infof("Application is not allowed to update yet, %v/%v Applications already updating in step %v", updateCountMap[appStepMap[appStatus.Application]], maxUpdateVal, getAppStep(appStatus.Application, appStepMap))
-				}
 			}
 
-			if appStatus.Status == argov1alpha1.ProgressiveSyncWaiting && appsToSync[appStatus.Application] && maxUpdateAllowed {
+			if appStatus.Status == argov1alpha1.ProgressiveSyncWaiting && appsToSync[appStatus.Application] && maxUpdateAllowed && !syncedApps[appStatus.Application] {
 				appStatus.LastTransitionTime = &now
 				appStatus.Status = argov1alpha1.ProgressiveSyncPending
 				appStatus.Message = "Application moved to Pending status, watching for the Application resource to start Progressing"
@@ -689,7 +1027,9 @@ func (m *Manager) UpdateApplicationSetApplicationStatusProgress(ctx context.Cont
 					"new_status.targetRevisions": strings.Join(appStatus.TargetRevisions, ","),
 				}).Info("Progressive sync application changed status")
 
-				updateCountMap[appStepMap[appStatus.Application]]++
+				if inStep {
+					updateCountMap[step]++
+				}
 			}
 
 			appStatuses = append(appStatuses, appStatus)
@@ -771,7 +1111,7 @@ func (m *Manager) getInvalidRolloutConfig(applicationSet *argov1alpha1.Applicati
 	}
 }
 
-func (m *Manager) updateApplicationSetApplicationStatusConditions(ctx context.Context, applicationSet *argov1alpha1.ApplicationSet, conditions []*argov1alpha1.ApplicationSetCondition) []argov1alpha1.ApplicationSetCondition {
+func (m *Manager) updateApplicationSetApplicationStatusConditions(ctx context.Context, applicationSet *argov1alpha1.ApplicationSet, conditions []*argov1alpha1.ApplicationSetCondition, observedGeneration int64) []argov1alpha1.ApplicationSetCondition {
 	// filter out nil conditions
 	var filteredConditions []argov1alpha1.ApplicationSetCondition
 	for _, condition := range conditions {
@@ -784,6 +1124,7 @@ func (m *Manager) updateApplicationSetApplicationStatusConditions(ctx context.Co
 			applicationSet,
 			filteredConditions,
 			true,
+			observedGeneration,
 		)
 	}
 
@@ -801,28 +1142,61 @@ func disableAutomatedSync(app *argov1alpha1.Application) {
 	app.Spec.SyncPolicy.Automated.Enabled = new(false)
 }
 
+// progressiveSyncOptions holds the sync flags RollingSync applies when it triggers an Application sync.
+type progressiveSyncOptions struct {
+	prune    bool
+	strategy *argov1alpha1.SyncStrategy
+}
+
+// resolveProgressiveSyncOptions derives controller-triggered sync flags from the Application syncPolicy.
+// Prune prefers automated.prune when automated sync is enabled (legacy RollingSync), otherwise
+// manualDefaults.prune. applyOnly/force come from manualDefaults when that object is set.
+// dryRun is intentionally ignored: a dry-run sync never leaves the Application Synced/Healthy,
+// so the RollingSync step would stall and later steps would never start.
+func resolveProgressiveSyncOptions(sp *argov1alpha1.SyncPolicy) progressiveSyncOptions {
+	opts := progressiveSyncOptions{}
+	if sp == nil {
+		return opts
+	}
+	if sp.IsAutomatedSyncEnabled() {
+		opts.prune = sp.Automated.GetPrune()
+	} else if sp.ManualDefaults != nil {
+		opts.prune = sp.GetPrune()
+	}
+	if sp.ManualDefaults != nil {
+		opts.strategy = sp.GetSyncStrategy()
+	}
+	return opts
+}
+
 func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, appsToSync map[string]bool, desiredApplications []argov1alpha1.Application) []argov1alpha1.Application {
 	rolloutApps := []argov1alpha1.Application{}
 	for i := range desiredApplications {
-		pruneEnabled := false
+		syncOpts := resolveProgressiveSyncOptions(desiredApplications[i].Spec.SyncPolicy)
 
 		// ensure that Applications generated with RollingSync do not have an automated sync policy, since the AppSet controller will handle triggering the sync operation instead
-		if desiredApplications[i].Spec.SyncPolicy != nil && desiredApplications[i].Spec.SyncPolicy.IsAutomatedSyncEnabled() {
-			pruneEnabled = desiredApplications[i].Spec.SyncPolicy.Automated.GetPrune()
-		}
 		disableAutomatedSync(&desiredApplications[i])
 
 		appSetStatusPending := false
+		var pinnedRevisions []string
 		idx := utils.FindApplicationStatusIndex(applicationSet.Status.ApplicationStatus, desiredApplications[i].Name)
 		if idx > -1 && applicationSet.Status.ApplicationStatus[idx].Status == argov1alpha1.ProgressiveSyncPending {
 			// only trigger a sync for Applications that are in Pending status, since this is governed by maxUpdate
 			appSetStatusPending = true
+			// Pin the sync to the revision recorded when this step was unblocked, so a commit that
+			// lands mid-rollout cannot hijack a step that is already in flight. See needsReconcile /
+			// UpdateApplicationSetApplicationStatus for how TargetRevisions is kept in sync with
+			// app.Status.Sync.Revision(s) independent of RollingSync gating.
+			pinnedRevisions = applicationSet.Status.ApplicationStatus[idx].TargetRevisions
 		}
 
 		// check appsToSync to determine which Applications are ready to be updated and which should be skipped
 		if appsToSync[desiredApplications[i].Name] && appSetStatusPending {
-			logCtx.Infof("triggering sync for application: %v, prune enabled: %v", desiredApplications[i].Name, pruneEnabled)
-			desiredApplications[i] = syncApplication(desiredApplications[i], pruneEnabled)
+			logCtx.Infof("triggering sync for application: %v, prune=%v force=%v",
+				desiredApplications[i].Name, syncOpts.prune, syncOpts.strategy != nil && syncOpts.strategy.Force())
+
+			desiredApplications[i] = syncApplication(desiredApplications[i], syncOpts, pinnedRevisions)
+			m.dependencies.RecordProgressiveSyncTriggered(applicationSet, applicationSet.Status.ApplicationStatus[idx].Step)
 		}
 
 		rolloutApps = append(rolloutApps, desiredApplications[i])
@@ -831,7 +1205,10 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 }
 
 // used by the RollingSync Progressive Sync strategy to trigger a sync of a particular Application resource
-func syncApplication(application argov1alpha1.Application, prune bool) argov1alpha1.Application {
+// revisions pins the sync to the revision(s) recorded on the appset's ApplicationStatus at the time this
+// step was unblocked, so a commit landing while this step is queued or in flight cannot cause it to sync
+// against a newer, unvalidated revision than the one the rollout is progressing.
+func syncApplication(application argov1alpha1.Application, opts progressiveSyncOptions, revisions []string) argov1alpha1.Application {
 	operation := argov1alpha1.Operation{
 		InitiatedBy: argov1alpha1.OperationInitiator{
 			Username:  "applicationset-controller",
@@ -843,11 +1220,20 @@ func syncApplication(application argov1alpha1.Application, prune bool) argov1alp
 				Value: "ApplicationSet RollingSync triggered a sync of this Application resource",
 			},
 		},
-		Sync: &argov1alpha1.SyncOperation{},
+		Sync: &argov1alpha1.SyncOperation{
+			Prune:        opts.prune,
+			SyncStrategy: opts.strategy,
+		},
 		// Set a retry limit of 5, aligning with the default in Argo CD's appcontroller auto-sync behavior.
 		// This provides consistency for retry behavior across controllers.
 		// See: https://github.com/argoproj/argo-cd/blob/af9ebac0bb35dc16eb034c1cefaf7c92d1029927/controller/appcontroller.go#L2126
 		Retry: argov1alpha1.RetryStrategy{Limit: 5},
+	}
+
+	if application.Spec.HasMultipleSources() {
+		operation.Sync.Revisions = revisions
+	} else if len(revisions) > 0 {
+		operation.Sync.Revision = revisions[0]
 	}
 
 	if application.Spec.SyncPolicy != nil {
@@ -857,7 +1243,6 @@ func syncApplication(application argov1alpha1.Application, prune bool) argov1alp
 		if application.Spec.SyncPolicy.SyncOptions != nil {
 			operation.Sync.SyncOptions = application.Spec.SyncPolicy.SyncOptions
 		}
-		operation.Sync.Prune = prune
 	}
 	application.Operation = &operation
 

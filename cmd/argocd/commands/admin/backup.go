@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -36,6 +38,7 @@ func NewExportCommand() *cobra.Command {
 		out                      string
 		applicationNamespaces    []string
 		applicationsetNamespaces []string
+		stripStatus              bool
 	)
 	command := cobra.Command{
 		Use:   "export",
@@ -86,29 +89,34 @@ func NewExportCommand() *cobra.Command {
 
 			acdConfigMap, err := acdClients.configMaps.Get(ctx, common.ArgoCDConfigMapName, metav1.GetOptions{})
 			errors.CheckError(err)
-			export(writer, *acdConfigMap, namespace)
+			export(writer, *acdConfigMap, namespace, stripStatus)
 			acdRBACConfigMap, err := acdClients.configMaps.Get(ctx, common.ArgoCDRBACConfigMapName, metav1.GetOptions{})
 			errors.CheckError(err)
-			export(writer, *acdRBACConfigMap, namespace)
+			export(writer, *acdRBACConfigMap, namespace, stripStatus)
 			acdKnownHostsConfigMap, err := acdClients.configMaps.Get(ctx, common.ArgoCDKnownHostsConfigMapName, metav1.GetOptions{})
 			errors.CheckError(err)
-			export(writer, *acdKnownHostsConfigMap, namespace)
+			export(writer, *acdKnownHostsConfigMap, namespace, stripStatus)
 			acdTLSCertsConfigMap, err := acdClients.configMaps.Get(ctx, common.ArgoCDTLSCertsConfigMapName, metav1.GetOptions{})
 			errors.CheckError(err)
-			export(writer, *acdTLSCertsConfigMap, namespace)
+			export(writer, *acdTLSCertsConfigMap, namespace, stripStatus)
+			acdClusterCAConfigMap, err := getClusterCAConfigMap(ctx, acdClients.configMaps)
+			errors.CheckError(err)
+			if acdClusterCAConfigMap != nil {
+				export(writer, *acdClusterCAConfigMap, namespace, stripStatus)
+			}
 
 			secrets, err := acdClients.secrets.List(ctx, metav1.ListOptions{})
 			errors.CheckError(err)
 			for _, secret := range secrets.Items {
 				if isArgoCDSecret(secret) {
-					export(writer, secret, namespace)
+					export(writer, secret, namespace, stripStatus)
 				}
 			}
 
 			projects, err := acdClients.projects.List(ctx, metav1.ListOptions{})
 			errors.CheckError(err)
 			for _, proj := range projects.Items {
-				export(writer, proj, namespace)
+				export(writer, proj, namespace, stripStatus)
 			}
 
 			applications, err := acdClients.applications.List(ctx, metav1.ListOptions{})
@@ -116,7 +124,7 @@ func NewExportCommand() *cobra.Command {
 			for _, app := range applications.Items {
 				// Export application only if it is in one of the enabled namespaces
 				if secutil.IsNamespaceEnabled(app.GetNamespace(), namespace, applicationNamespaces) {
-					export(writer, app, namespace)
+					export(writer, app, namespace, stripStatus)
 				}
 			}
 			applicationSets, err := acdClients.applicationSets.List(ctx, metav1.ListOptions{})
@@ -130,7 +138,7 @@ func NewExportCommand() *cobra.Command {
 			if applicationSets != nil {
 				for _, appSet := range applicationSets.Items {
 					if secutil.IsNamespaceEnabled(appSet.GetNamespace(), namespace, applicationsetNamespaces) {
-						export(writer, appSet, namespace)
+						export(writer, appSet, namespace, stripStatus)
 					}
 				}
 			}
@@ -151,6 +159,7 @@ func NewExportCommand() *cobra.Command {
 		"If not specified, the value from '%s' in %s is used (if defined in the ConfigMap). "+
 		"If the ConfigMap value is not set, only ApplicationSets from the control plane namespace are exported.",
 		applicationsetNamespacesCmdParamsKey, common.ArgoCDCmdParamsConfigMapName))
+	command.Flags().BoolVar(&stripStatus, "strip-status", false, "Strip status field from exported resources for a clean, re-creatable manifest set")
 	return &command
 }
 
@@ -375,28 +384,20 @@ func NewImportCommand() *cobra.Command {
 				}
 
 				if prune {
-					var dynClient dynamic.ResourceInterface
-					switch key.Kind {
-					case "Secret":
-						dynClient = client.Resource(secretResource).Namespace(liveObj.GetNamespace())
-					case application.AppProjectKind:
-						dynClient = client.Resource(appprojectsResource).Namespace(liveObj.GetNamespace())
-					case application.ApplicationKind:
-						dynClient = client.Resource(applicationsResource).Namespace(liveObj.GetNamespace())
-						if !dryRun {
-							if finalizers := liveObj.GetFinalizers(); len(finalizers) > 0 {
-								newLive := liveObj.DeepCopy()
-								newLive.SetFinalizers(nil)
-								_, err = dynClient.Update(ctx, newLive, metav1.UpdateOptions{})
-								if err != nil && !apierrors.IsNotFound(err) {
-									errors.CheckError(err)
-								}
+					resource, ok := pruneResource(key)
+					if !ok {
+						log.Fatalf("Unexpected kind '%s' in prune list", key.Kind)
+					}
+					dynClient := client.Resource(resource).Namespace(liveObj.GetNamespace())
+					if key.Kind == application.ApplicationKind && !dryRun {
+						if finalizers := liveObj.GetFinalizers(); len(finalizers) > 0 {
+							newLive := liveObj.DeepCopy()
+							newLive.SetFinalizers(nil)
+							_, err = dynClient.Update(ctx, newLive, metav1.UpdateOptions{})
+							if err != nil && !apierrors.IsNotFound(err) {
+								errors.CheckError(err)
 							}
 						}
-					case application.ApplicationSetKind:
-						dynClient = client.Resource(appplicationSetResource).Namespace(liveObj.GetNamespace())
-					default:
-						log.Fatalf("Unexpected kind '%s' in prune list", key.Kind)
 					}
 					isForbidden := false
 
@@ -440,6 +441,22 @@ func NewImportCommand() *cobra.Command {
 	return &command
 }
 
+func pruneResource(key kube.ResourceKey) (schema.GroupVersionResource, bool) {
+	switch key.Kind {
+	case "Secret":
+		return secretResource, true
+	case "ConfigMap":
+		return configMapResource, key.Name == common.ArgoCDClusterCAConfigMapName
+	case application.AppProjectKind:
+		return appprojectsResource, true
+	case application.ApplicationKind:
+		return applicationsResource, true
+	case application.ApplicationSetKind:
+		return appplicationSetResource, true
+	}
+	return schema.GroupVersionResource{}, false
+}
+
 // check app has no need to stop operation.
 func checkAppHasNoNeedToStopOperation(liveObj unstructured.Unstructured, stopOperation bool) bool {
 	if !stopOperation {
@@ -451,8 +468,21 @@ func checkAppHasNoNeedToStopOperation(liveObj unstructured.Unstructured, stopOpe
 	return true
 }
 
+// getClusterCAConfigMap returns the optional argocd-default-cluster-ca-cm ConfigMap, or nil without an error if it does
+// not exist.
+func getClusterCAConfigMap(ctx context.Context, configMaps dynamic.ResourceInterface) (*unstructured.Unstructured, error) {
+	un, err := configMaps.Get(ctx, common.ArgoCDClusterCAConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get ConfigMap %s: %w", common.ArgoCDClusterCAConfigMapName, err)
+	}
+	return un, nil
+}
+
 // export writes the unstructured object and removes extraneous cruft from output before writing
-func export(w io.Writer, un unstructured.Unstructured, argocdNamespace string) {
+func export(w io.Writer, un unstructured.Unstructured, argocdNamespace string, stripStatus bool) {
 	name := un.GetName()
 	finalizers := un.GetFinalizers()
 	apiVersion := un.GetAPIVersion()
@@ -461,6 +491,9 @@ func export(w io.Writer, un unstructured.Unstructured, argocdNamespace string) {
 	annotations := un.GetAnnotations()
 	namespace := un.GetNamespace()
 	unstructured.RemoveNestedField(un.Object, "metadata")
+	if stripStatus {
+		unstructured.RemoveNestedField(un.Object, "status")
+	}
 	un.SetName(name)
 	un.SetFinalizers(finalizers)
 	un.SetAPIVersion(apiVersion)
@@ -489,7 +522,7 @@ func updateLive(bak, live *unstructured.Unstructured, stopOperation bool) *unstr
 	switch live.GetKind() {
 	case "Secret", "ConfigMap":
 		newLive.Object["data"] = bak.Object["data"]
-	case application.AppProjectKind:
+	case application.AppProjectKind, "ApplicationSet":
 		newLive.Object["spec"] = bak.Object["spec"]
 	case application.ApplicationKind:
 		newLive.Object["spec"] = bak.Object["spec"]
@@ -499,9 +532,6 @@ func updateLive(bak, live *unstructured.Unstructured, stopOperation bool) *unstr
 		if stopOperation {
 			newLive.Object["operation"] = nil
 		}
-
-	case "ApplicationSet":
-		newLive.Object["spec"] = bak.Object["spec"]
 	}
 	return newLive
 }

@@ -150,12 +150,10 @@ func NewIgnoreNormalizer(ignore []v1alpha1.ResourceIgnoreDifferences, overrides 
 				return nil, err
 			}
 			patches = append(patches, &jsonPatchNormalizerPatch{
-				baseNormalizerPatch: baseNormalizerPatch{
-					groupKind: schema.GroupKind{Group: ignore[i].Group, Kind: ignore[i].Kind},
-					name:      ignore[i].Name,
-					namespace: ignore[i].Namespace,
-				},
-				patch: &patch,
+				groupKind: schema.GroupKind{Group: ignore[i].Group, Kind: ignore[i].Kind},
+				name:      ignore[i].Name,
+				namespace: ignore[i].Namespace,
+				patch:     &patch,
 			})
 		}
 		for _, pathExpression := range ignore[i].JQPathExpressions {
@@ -168,11 +166,9 @@ func NewIgnoreNormalizer(ignore []v1alpha1.ResourceIgnoreDifferences, overrides 
 				return nil, err
 			}
 			patches = append(patches, &jqNormalizerPatch{
-				baseNormalizerPatch: baseNormalizerPatch{
-					groupKind: schema.GroupKind{Group: ignore[i].Group, Kind: ignore[i].Kind},
-					name:      ignore[i].Name,
-					namespace: ignore[i].Namespace,
-				},
+				groupKind:          schema.GroupKind{Group: ignore[i].Group, Kind: ignore[i].Kind},
+				name:               ignore[i].Name,
+				namespace:          ignore[i].Namespace,
 				code:               jqDeletionCode,
 				jqExecutionTimeout: opts.getJQExecutionTimeout(),
 			})
@@ -187,9 +183,8 @@ func (n *ignoreNormalizer) Normalize(un *unstructured.Unstructured) error {
 		return errors.New("invalid argument: unstructured is nil")
 	}
 	matched := make([]normalizerPatch, 0)
+	groupKind := un.GroupVersionKind().GroupKind()
 	for _, patch := range n.patches {
-		groupKind := un.GroupVersionKind().GroupKind()
-
 		if glob.Match(patch.GetGroupKind().Group, groupKind.Group) &&
 			glob.Match(patch.GetGroupKind().Kind, groupKind.Kind) &&
 			(patch.GetName() == "" || patch.GetName() == un.GetName()) &&

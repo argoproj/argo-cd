@@ -99,7 +99,7 @@ It is also possible to provide an internal-only ingress path and an external-onl
 
 This provides the opportunity to deploy the Argo CD UI privately but still allow for SSO callbacks to succeed.
 
-### Private Argo CD UI with  Multiple Ingress Objects and BYO Certificate
+### Private Argo CD UI with Multiple Ingress Objects and BYO Certificate
 Since Contour Ingress supports only a single protocol per Ingress object, define three Ingress objects. One for private HTTP/HTTPS, one for private gRPC, and one for public HTTPS SSO callbacks.
 
 Internal HTTP/HTTPS Ingress:
@@ -176,11 +176,21 @@ spec:
             name: argocd-server
             port:
               name: http
+      - path: /api/dex/auth
+        pathType: Prefix
+        backend:
+          service:
+            name: argocd-server
+            port:
+              name: http
   tls:
   - hosts:
     - external.path.to.argocd.io
     secretName: your-certificate-name
 ```
+
+> [!NOTE]
+> The public ingress must allow both `/api/dex/callback` and `/api/dex/auth` for Dex SSO flows that use the auth continuation endpoint.
 
 The argocd-server Service needs to be annotated with `projectcontour.io/upstream-protocol.h2c: "https,443"` to wire up the gRPC protocol proxying.
 
@@ -864,6 +874,12 @@ spec:
         - /argo-cd
 ```
 NOTE: The flag `--rootpath` changes both API Server and UI base URL.
+
+> [!NOTE]
+> For SSO, include the root path in `url` and every `additionalUrls` entry in `argocd-cm`.
+> For example, with `--rootpath=/argo-cd`, use `https://anotherhost.org/argo-cd`,
+> not `https://anotherhost.org`. The root path is not automatically appended to SSO callback URLs.
+
 Example nginx.conf:
 
 ```
@@ -987,7 +1003,7 @@ To automate certificate management, `cert-manager` supports [gateway annotations
 If your security requirements allow it, the Argo CD API server can be run with TLS disabled: pass the `--insecure` flag to the `argocd-server` command,
 or set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md).
 
-It is also possible to keep TLS enabled, encrypting traffic between the gateway and the Argo CD API server, by using a [BackendTLSPolicy](https://gateway-api.sigs.k8s.io/api-types/backendtlspolicy/).
+It is also possible to keep TLS enabled, encrypting traffic between the gateway and the Argo CD API server, by using a [BackendTLSPolicy](https://gateway-api.sigs.k8s.io/reference/api-types/policy/backendtlspolicy/).
 Consult the [Upstream TLS](https://gateway-api.sigs.k8s.io/guides/tls/#upstream-tls) documentation for more details.
 
 ```yaml
@@ -1053,7 +1069,7 @@ spec:
       namespace: gateway
       sectionName: https
   hostnames:
-    - "grpc.argocd.local.example.com"
+    - "grpc.local.example.com"
   rules:
     - backendRefs:
         - name: argocd-server
@@ -1070,9 +1086,20 @@ server:
 
 ##### Routing gRPC and HTTP through the same domain
 
-Although officially [discouraged](https://gateway-api.sigs.k8s.io/api-types/grpcroute/#cross-serving),
-attaching the `HTTPRoute` and `GRPCRoute` to the same domain may be supported by some implementations.
-Matching requests headers become necessary to disambiguate the destination, as shown below:
+> [!WARNING]
+> The Gateway API [discourages](https://gateway-api.sigs.k8s.io/reference/api-types/grpcroute/#cross-serving)
+> attaching an `HTTPRoute` and a `GRPCRoute` to the same hostname. Implementations that follow the
+> cross-serving rules may reject one of the routes. Traefik v3.7.14 and later report
+> `Accepted: False` with `reason: HostnameConflict`; other implementations may report a
+> different reason, so check the condition message. Prefer separate hostnames for HTTP and gRPC.
+> If you need both protocols on one hostname, use a single `HTTPRoute` and the CLI's `--grpc-web`
+> flag. Remove the conflicting `GRPCRoute` before relying on that `HTTPRoute`. Traefik users who want
+> both protocols on one hostname can instead use the `IngressRoute` from the
+> [Traefik (v3.0)](#traefik-v30) section; when switching to it, remove both Gateway API routes
+> (`HTTPRoute` and `GRPCRoute`) first.
+
+The following example shows the routes sharing a hostname and using a request header match to
+separate gRPC traffic. Check that your Gateway implementation supports cross-serving before using it.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -1085,7 +1112,7 @@ spec:
     - name: cluster-gateway
       namespace: gateway
   hostnames:
-    - "grpc.argocd.local.example.com"
+    - "argocd.local.example.com"
   rules:
     - backendRefs:
         - name: argocd-server
@@ -1102,7 +1129,7 @@ spec:
 TLS can also be configured to terminate at the Argo CD API server.
 
 This requires attaching a `TLSRoute` to the gateway,
-which is part of the [Experimental](https://gateway-api.sigs.k8s.io/reference/1.4/specx/) Gateway API CRDs.
+which is part of the [Experimental](https://gateway-api.sigs.k8s.io/reference/api-spec/1.4/specx/) Gateway API CRDs.
 
 ```yaml
 kind: Gateway

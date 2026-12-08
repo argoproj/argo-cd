@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -30,22 +33,18 @@ import (
 
 func fixtures(ctx context.Context, data map[string]string, opts ...func(secret *corev1.Secret)) (*fake.Clientset, *SettingsManager) {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDConfigMapName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      common.ArgoCDConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: data,
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDSecretName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      common.ArgoCDSecretName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: map[string][]byte{},
 	}
@@ -84,6 +83,166 @@ func TestGetConfigMapByName(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, cm2.Data, "test")
 	})
+}
+
+func TestGetClusterCABundle(t *testing.T) {
+	validCABundle := testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt")
+	clusterCAConfigMap := func(caBundle string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			Name:      common.ArgoCDClusterCAConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+			Data: map[string]string{
+				common.ArgoCDClusterCAConfigMapKey: caBundle,
+			},
+		}
+	}
+
+	t.Run("returns nil when the ConfigMap does not exist", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), nil)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns nil when ca.crt is blank", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("   \n"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns nil without error when ca.crt does not contain a valid PEM certificate", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("not a certificate"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err, "a malformed bundle must be treated as absent, not as an error that could stop callers such as the controller")
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns the trimmed PEM bundle when ca.crt is valid", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("\n"+validCABundle+"\n"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Equal(t, []byte(strings.TrimSpace(validCABundle)), caBundle)
+	})
+}
+
+func TestGetClusterCABundle_EvaluatesEachValueOnce(t *testing.T) {
+	validCABundle := strings.TrimSpace(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt"))
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	malformedWarnings := func() int {
+		count := 0
+		for _, entry := range hook.AllEntries() {
+			if entry.Level == log.WarnLevel && strings.Contains(entry.Message, common.ArgoCDClusterCAConfigMapName) {
+				count++
+			}
+		}
+		return count
+	}
+	kubeClient, settingsManager := fixtures(t.Context(), nil)
+	cm := &corev1.ConfigMap{
+		Name:      common.ArgoCDClusterCAConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+		},
+		Data: map[string]string{
+			common.ArgoCDClusterCAConfigMapKey: "not a certificate",
+		},
+	}
+	_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), cm, metav1.CreateOptions{})
+	require.NoError(t, err)
+	caBundleIs := func(expected []byte) func() bool {
+		return func() bool {
+			caBundle, err := settingsManager.GetClusterCABundle()
+			return err == nil && bytes.Equal(expected, caBundle)
+		}
+	}
+	updateCABundle := func(value string) {
+		t.Helper()
+		cm.Data[common.ArgoCDClusterCAConfigMapKey] = value
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Update(t.Context(), cm, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+
+	for range 5 {
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	}
+	assert.Equal(t, 1, malformedWarnings(), "a malformed value must be logged once, not on every lookup")
+
+	updateCABundle(validCABundle)
+	require.Eventually(t, caBundleIs([]byte(validCABundle)), 10*time.Second, 50*time.Millisecond, "a changed value must be evaluated again")
+
+	returned, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	returned[0] = 'X'
+	assert.True(t, caBundleIs([]byte(validCABundle))(), "callers must receive a copy of the bundle")
+
+	updateCABundle("still not a certificate")
+	require.Eventually(t, caBundleIs(nil), 10*time.Second, 50*time.Millisecond)
+	for range 3 {
+		_, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 2, malformedWarnings(), "a new malformed value must be logged once more")
+}
+
+func TestSettingsManager_NotifiesWhenClusterCAConfigMapIsDeleted(t *testing.T) {
+	caBundle := testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt")
+	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
+		secret.Data["server.secretkey"] = []byte("test-secret-key")
+	})
+	_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), &corev1.ConfigMap{
+		Name:      common.ArgoCDClusterCAConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+		},
+		Data: map[string]string{
+			common.ArgoCDClusterCAConfigMapKey: caBundle,
+		},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	before, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	require.NotNil(t, before)
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+	select {
+	case <-updates:
+		t.Fatal("unexpected settings notification before the ConfigMap was deleted")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	err = kubeClient.CoreV1().ConfigMaps("default").Delete(t.Context(), common.ArgoCDClusterCAConfigMapName, metav1.DeleteOptions{})
+	require.NoError(t, err)
+
+	select {
+	case <-updates:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deleting argocd-default-cluster-ca-cm did not notify settings subscribers")
+	}
+	after, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	assert.Nil(t, after)
 }
 
 func TestGetSecretByName(t *testing.T) {
@@ -153,6 +312,7 @@ func TestGetResourceFilter(t *testing.T) {
 	data := map[string]string{
 		"resource.exclusions": "\n  - apiGroups: [\"group1\"]\n    kinds: [\"kind1\"]\n    clusters: [\"cluster1\"]\n",
 		"resource.inclusions": "\n  - apiGroups: [\"group2\"]\n    kinds: [\"kind2\"]\n    clusters: [\"cluster2\"]\n",
+		"resource.selectors":  "\n  - apiGroups: [\"group3\"]\n    kinds: [\"kind3\"]\n    clusters: [\"cluster3\"]\n    selector: \"foo=bar,!baz\"\n",
 	}
 	_, settingsManager := fixtures(t.Context(), data)
 	filter, err := settingsManager.GetResourcesFilter()
@@ -160,7 +320,28 @@ func TestGetResourceFilter(t *testing.T) {
 	assert.Equal(t, &ResourcesFilter{
 		ResourceExclusions: []FilteredResource{{APIGroups: []string{"group1"}, Kinds: []string{"kind1"}, Clusters: []string{"cluster1"}}},
 		ResourceInclusions: []FilteredResource{{APIGroups: []string{"group2"}, Kinds: []string{"kind2"}, Clusters: []string{"cluster2"}}},
+		ResourceSelectors:  []FilteredResource{{APIGroups: []string{"group3"}, Kinds: []string{"kind3"}, Clusters: []string{"cluster3"}, Selector: "foo=bar,!baz"}},
 	}, filter)
+}
+
+// the e2e fixture marshals an empty ResourceSelectors list into the config map, make sure it parses
+func TestGetResourceFilterNullSelectors(t *testing.T) {
+	data := map[string]string{
+		"resource.selectors": "null\n",
+	}
+	_, settingsManager := fixtures(t.Context(), data)
+	filter, err := settingsManager.GetResourcesFilter()
+	require.NoError(t, err)
+	assert.Empty(t, filter.ResourceSelectors)
+}
+
+func TestGetResourceFilterInvalidSelector(t *testing.T) {
+	data := map[string]string{
+		"resource.selectors": "\n  - kinds: [\"Pod\"]\n    selector: \"foo=~bar\"\n",
+	}
+	_, settingsManager := fixtures(t.Context(), data)
+	_, err := settingsManager.GetResourcesFilter()
+	require.ErrorContains(t, err, "error parsing resource selector")
 }
 
 func TestInClusterServerAddressEnabled(t *testing.T) {
@@ -189,22 +370,18 @@ func TestInClusterServerAddressEnabledByDefault(t *testing.T) {
 func TestGetSettings_InClusterIsEnabledWithMissingServerSecretKey(t *testing.T) {
 	kubeClient := fake.NewClientset(
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string]string{},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDSecretName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDSecretName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string][]byte{
 				"admin.password": nil,
@@ -277,6 +454,33 @@ func TestApplicationFineGrainedRBACInheritanceDisabled(t *testing.T) {
 	flag, err := settingsManager.ApplicationFineGrainedRBACInheritanceDisabled()
 	require.NoError(t, err)
 	assert.False(t, flag)
+}
+
+func TestGetServerRBACRollbackEnforceEnable(t *testing.T) {
+	t.Run("defaults to false when key absent", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), nil)
+		enabled, err := settingsManager.GetServerRBACRollbackEnforceEnable()
+		require.NoError(t, err)
+		assert.False(t, enabled)
+	})
+
+	t.Run("returns true when set to true", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"server.rbac.rollback.enforce.enable": "true",
+		})
+		enabled, err := settingsManager.GetServerRBACRollbackEnforceEnable()
+		require.NoError(t, err)
+		assert.True(t, enabled)
+	})
+
+	t.Run("returns false when explicitly set to false", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"server.rbac.rollback.enforce.enable": "false",
+		})
+		enabled, err := settingsManager.GetServerRBACRollbackEnforceEnable()
+		require.NoError(t, err)
+		assert.False(t, enabled)
+	})
 }
 
 func TestGetIsIgnoreResourceUpdatesEnabled(t *testing.T) {
@@ -933,22 +1137,18 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 	t.Run("UserSessionDurationNotProvided", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: nil,
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
@@ -963,24 +1163,20 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 	t.Run("UserSessionDurationInvalidFormat", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"users.session.duration": "10hh",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
@@ -995,24 +1191,20 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 	t.Run("UserSessionDurationProvided", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"users.session.duration": "10h",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
@@ -1024,6 +1216,21 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, time.Hour*10, s.UserSessionDuration)
 	})
+}
+
+func TestSettingsManager_GetManifestCodecSettings(t *testing.T) {
+	_, settingsManager := fixtures(t.Context(), map[string]string{
+		"resource.manifest.storage":     "msgpack",
+		"resource.manifest.compression": "s2-encode",
+	})
+
+	storage, err := settingsManager.GetManifestStorage()
+	require.NoError(t, err)
+	assert.Equal(t, "msgpack", storage)
+
+	compression, err := settingsManager.GetManifestCompression()
+	require.NoError(t, err)
+	assert.Equal(t, "s2-encode", compression)
 }
 
 func TestGetOIDCConfig(t *testing.T) {
@@ -1130,22 +1337,18 @@ userInfoBaseURL: "://users.example.com"
 		t.Run(tc.name, func(t *testing.T) {
 			kubeClient := fake.NewClientset(
 				&corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      common.ArgoCDConfigMapName,
-						Namespace: "default",
-						Labels: map[string]string{
-							"app.kubernetes.io/part-of": "argocd",
-						},
+					Name:      common.ArgoCDConfigMapName,
+					Namespace: "default",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
 					},
 					Data: tc.configMapData,
 				},
 				&corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      common.ArgoCDSecretName,
-						Namespace: "default",
-						Labels: map[string]string{
-							"app.kubernetes.io/part-of": "argocd",
-						},
+					Name:      common.ArgoCDSecretName,
+					Namespace: "default",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
 					},
 					Data: map[string][]byte{
 						"admin.password":   nil,
@@ -1202,24 +1405,20 @@ func Test_validateExternalURL(t *testing.T) {
 func TestGetOIDCSecretTrim(t *testing.T) {
 	kubeClient := fake.NewClientset(
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string]string{
 				"oidc.config": "\n  name: Okta\n  clientSecret: test-secret\r\n \n  clientID: aaaabbbbccccddddeee\n",
 			},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDSecretName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDSecretName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string][]byte{
 				"admin.password":   nil,
@@ -1248,24 +1447,20 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("Valid external TLS secret with success", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"oidc.config": "\n  name: Okta\n  clientSecret: test-secret\r\n \n  clientID: aaaabbbbccccddddeee\n",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"admin.password":   nil,
@@ -1273,10 +1468,8 @@ func Test_GetTLSConfiguration(t *testing.T) {
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      externalServerTLSSecretName,
-					Namespace: "default",
-				},
+				Name:      externalServerTLSSecretName,
+				Namespace: "default",
 				Data: map[string][]byte{
 					"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 					"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1294,24 +1487,20 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("Valid external TLS secret overrides argocd-secret", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"oidc.config": "\n  name: Okta\n  clientSecret: test-secret\r\n \n  clientID: aaaabbbbccccddddeee\n",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"admin.password":   nil,
@@ -1321,10 +1510,8 @@ func Test_GetTLSConfiguration(t *testing.T) {
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      externalServerTLSSecretName,
-					Namespace: "default",
-				},
+				Name:      externalServerTLSSecretName,
+				Namespace: "default",
 				Data: map[string][]byte{
 					"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 					"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1341,24 +1528,20 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("Invalid external TLS secret", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"oidc.config": "\n  name: Okta\n  clientSecret: test-secret\r\n \n  clientID: aaaabbbbccccddddeee\n",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"admin.password":   nil,
@@ -1366,10 +1549,8 @@ func Test_GetTLSConfiguration(t *testing.T) {
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      externalServerTLSSecretName,
-					Namespace: "default",
-				},
+				Name:      externalServerTLSSecretName,
+				Namespace: "default",
 				Data: map[string][]byte{
 					"tls.crt": []byte(""),
 					"tls.key": []byte(""),
@@ -1383,33 +1564,27 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	})
 	t.Run("Does not parse TLS cert key pair on cache hit", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 		}
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            common.ArgoCDSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:            common.ArgoCDSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string][]byte{
 				"server.secretkey": nil,
 			},
 		}
 		tlsSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            externalServerTLSSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-			},
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
 			Data: map[string][]byte{
 				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1441,33 +1616,27 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	})
 	t.Run("Parses TLS cert key pair when TLS secret update causes cache miss", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 		}
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            common.ArgoCDSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
+			Name:            common.ArgoCDSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
 			},
 			Data: map[string][]byte{
 				"server.secretkey": nil,
 			},
 		}
 		tlsSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            externalServerTLSSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-			},
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
 			Data: map[string][]byte{
 				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1511,22 +1680,18 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("Overrides cached internal TLS cert when external TLS secret added", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            common.ArgoCDSecretName,
-					Namespace:       "default",
-					ResourceVersion: "1",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:            common.ArgoCDSecretName,
+				Namespace:       "default",
+				ResourceVersion: "1",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
@@ -1544,11 +1709,9 @@ func Test_GetTLSConfiguration(t *testing.T) {
 		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
 
 		externalTLSSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            externalServerTLSSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-			},
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
 			Data: map[string][]byte{
 				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1570,22 +1733,18 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("Falls back to internal TLS cert when external TLS secret deleted", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            common.ArgoCDSecretName,
-					Namespace:       "default",
-					ResourceVersion: "1",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:            common.ArgoCDSecretName,
+				Namespace:       "default",
+				ResourceVersion: "1",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
@@ -1594,11 +1753,9 @@ func Test_GetTLSConfiguration(t *testing.T) {
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            externalServerTLSSecretName,
-					Namespace:       "default",
-					ResourceVersion: "1",
-				},
+				Name:            externalServerTLSSecretName,
+				Namespace:       "default",
+				ResourceVersion: "1",
 				Data: map[string][]byte{
 					"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 					"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
@@ -1629,24 +1786,20 @@ func Test_GetTLSConfiguration(t *testing.T) {
 	t.Run("No external TLS secret", func(t *testing.T) {
 		kubeClient := fake.NewClientset(
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string]string{
 					"oidc.config": "\n  name: Okta\n  clientSecret: test-secret\r\n \n  clientID: aaaabbbbccccddddeee\n",
 				},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"admin.password":   nil,
@@ -1700,20 +1853,16 @@ requestedScopes: ["openid", "profile", "email"]
 requestedIDTokenClaims: {"groups": {"essential": true}}`,
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDConfigMapName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      common.ArgoCDConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: data,
 	}
 	argocdSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDSecretName,
-			Namespace: "default",
-		},
+		Name:      common.ArgoCDSecretName,
+		Namespace: "default",
 		Data: map[string][]byte{
 			"admin.password":        nil,
 			"server.secretkey":      nil,
@@ -1721,12 +1870,10 @@ requestedIDTokenClaims: {"groups": {"essential": true}}`,
 		},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ext",
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      "ext",
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: map[string][]byte{
 			"issuerSecret":          []byte("https://dev-123456.oktapreview.com"),
@@ -1744,6 +1891,46 @@ requestedIDTokenClaims: {"groups": {"essential": true}}`,
 	oidcConfig := settings.OIDCConfig()
 	assert.Equal(t, "https://dev-123456.oktapreview.com", oidcConfig.Issuer)
 	assert.Equal(t, "deadbeef", oidcConfig.ClientSecret)
+}
+
+func TestValidateOIDCConfigWithSecrets(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  string
+		secrets map[string]string
+		wantErr bool
+	}{
+		{
+			name: "valid secret issuer",
+			config: `name: Test
+issuer: $oidc-secret:issuer
+clientID: test
+clientSecret: test`,
+			secrets: map[string]string{
+				"oidc-secret:issuer": "https://example.com",
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid literal issuer",
+			config: `name: Test
+issuer: ://invalid.example.com
+clientID: test
+clientSecret: test`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateOIDCConfigWithSecrets(tc.config, tc.secrets)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestGetEnableManifestGeneration(t *testing.T) {
@@ -1772,20 +1959,16 @@ func TestGetEnableManifestGeneration(t *testing.T) {
 		tc := testCases[i]
 		t.Run(tc.name, func(t *testing.T) {
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: tc.data,
 			}
 			argocdSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-				},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
 				Data: map[string][]byte{
 					"admin.password":   nil,
 					"server.secretkey": nil,
@@ -1830,32 +2013,26 @@ func TestGetHelmSettings(t *testing.T) {
 		tc := testCases[i]
 		t.Run(tc.name, func(t *testing.T) {
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDConfigMapName,
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: tc.data,
 			}
 			argocdSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      common.ArgoCDSecretName,
-					Namespace: "default",
-				},
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
 				Data: map[string][]byte{
 					"admin.password":   nil,
 					"server.secretkey": nil,
 				},
 			}
 			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "acme",
-					Namespace: "default",
-					Labels: map[string]string{
-						"app.kubernetes.io/part-of": "argocd",
-					},
+				Name:      "acme",
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
 				},
 				Data: map[string][]byte{
 					"clientSecret": []byte("deadbeef"),
@@ -2023,8 +2200,10 @@ func TestRedirectURLForRequest(t *testing.T) {
 		Name        string
 		Settings    *ArgoCDSettings
 		RequestURL  string
+		RequestURI  string
 		ExpectedURL string
 		ExpectError bool
+		ErrorText   string
 	}{
 		{
 			Name: "Single URL",
@@ -2063,16 +2242,115 @@ func TestRedirectURLForRequest(t *testing.T) {
 			ExpectedURL: "https://anotherhost.org/auth/callback",
 			ExpectError: false,
 		},
+		{
+			Name: "Additional URL after root path stripping",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org/argocd",
+				AdditionalURLs: []string{"https://anotherhost.org/argocd"},
+			},
+			RequestURL:  "https://anotherhost.org/auth/login",
+			RequestURI:  "/argocd/auth/login?return_url=%2Fargocd%2Fapplications",
+			ExpectedURL: "https://anotherhost.org/argocd/auth/callback",
+		},
+		{
+			Name: "Absolute request URI after root path stripping",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org/argocd",
+				AdditionalURLs: []string{"https://anotherhost.org/argocd"},
+			},
+			RequestURL:  "https://anotherhost.org/auth/login",
+			RequestURI:  "https://anotherhost.org/argocd/auth/login",
+			ExpectedURL: "https://anotherhost.org/argocd/auth/callback",
+		},
+		{
+			Name: "Additional URL with a different path does not match",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org/argocd",
+				AdditionalURLs: []string{"https://anotherhost.org/other"},
+			},
+			RequestURL:  "https://anotherhost.org/auth/login",
+			RequestURI:  "/argocd/auth/login",
+			ExpectedURL: "https://example.org/argocd/auth/callback",
+		},
+		{
+			Name: "Additional URL with a shared path prefix does not match",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo"},
+			},
+			RequestURL:  "https://anotherhost.org/argocd/login",
+			ExpectedURL: "https://example.org/auth/callback",
+		},
+		{
+			Name: "Shared path prefix after root path stripping does not match",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo"},
+			},
+			RequestURL:  "https://anotherhost.org/auth/login",
+			RequestURI:  "/argocd/auth/login",
+			ExpectedURL: "https://example.org/auth/callback",
+		},
+		{
+			Name: "Exact additional URL path with query matches",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo"},
+			},
+			RequestURL:  "https://anotherhost.org/argo?return_url=%2Fapplications",
+			ExpectedURL: "https://anotherhost.org/argo/auth/callback",
+		},
+		{
+			Name: "Additional URL with trailing slash matches child path",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo/"},
+			},
+			RequestURL:  "https://anotherhost.org/argo/login",
+			ExpectedURL: "https://anotherhost.org/argo/auth/callback",
+		},
+		{
+			Name: "Additional URL with trailing slash matches exact path",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo/"},
+			},
+			RequestURL:  "https://anotherhost.org/argo",
+			ExpectedURL: "https://anotherhost.org/argo/auth/callback",
+		},
+		{
+			Name: "Encoded separator does not create a path boundary",
+			Settings: &ArgoCDSettings{
+				URL:            "https://example.org",
+				AdditionalURLs: []string{"https://anotherhost.org/argo"},
+			},
+			RequestURL:  "https://anotherhost.org/argo%2Flogin",
+			ExpectedURL: "https://example.org/auth/callback",
+		},
+		{
+			Name: "Invalid request URI",
+			Settings: &ArgoCDSettings{
+				URL: "https://example.org",
+			},
+			RequestURL:  "https://example.org/auth/login",
+			RequestURI:  "/%invalid",
+			ExpectError: true,
+			ErrorText:   "error parsing request URI:",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.Name, func(t *testing.T) {
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tc.RequestURL, http.NoBody)
 			require.NoError(t, err)
+			request.RequestURI = tc.RequestURI
 			result, err := tc.Settings.RedirectURLForRequest(request)
 			assert.Equal(t, tc.ExpectedURL, result)
 			if tc.ExpectError {
-				assert.Error(t, err)
+				require.Error(t, err)
+				if tc.ErrorText != "" {
+					require.ErrorContains(t, err, tc.ErrorText)
+				}
 			} else {
 				assert.NoError(t, err)
 			}
@@ -2630,43 +2908,35 @@ func TestGetHydratorReadmeTemplate(t *testing.T) {
 
 func TestSecretsInformerExcludesClusterSecrets(t *testing.T) {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDConfigMapName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      common.ArgoCDConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 	}
 	argoSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDSecretName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      common.ArgoCDSecretName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 		Data: map[string][]byte{},
 	}
 	repoSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "repo-secret",
-			Namespace: "default",
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
-			},
+		Name:      "repo-secret",
+		Namespace: "default",
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
 		},
 		Data: map[string][]byte{
 			"url": []byte("https://github.com/example/repo"),
 		},
 	}
 	clusterSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-secret",
-			Namespace: "default",
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
-			},
+		Name:      "cluster-secret",
+		Namespace: "default",
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
 		},
 		Data: map[string][]byte{
 			"server": []byte("https://cluster.example.com"),
@@ -2722,9 +2992,9 @@ func TestIsRepositorySecret(t *testing.T) {
 	}{
 		{
 			name: "repository secret matches",
-			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.Secret{
 				Labels: map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
-			}},
+			},
 			expected: true,
 		},
 		{
@@ -2734,9 +3004,9 @@ func TestIsRepositorySecret(t *testing.T) {
 		},
 		{
 			name: "cluster secret does not match",
-			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.Secret{
 				Labels: map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeCluster},
-			}},
+			},
 			expected: false,
 		},
 		{
@@ -2760,9 +3030,9 @@ func TestIsSettingsObject(t *testing.T) {
 	}{
 		{
 			name: "secret with part-of=argocd matches",
-			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.Secret{
 				Labels: map[string]string{"app.kubernetes.io/part-of": "argocd"},
-			}},
+			},
 			expected: true,
 		},
 		{
@@ -2772,16 +3042,16 @@ func TestIsSettingsObject(t *testing.T) {
 		},
 		{
 			name: "secret with different part-of value does not match",
-			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.Secret{
 				Labels: map[string]string{"app.kubernetes.io/part-of": "other-app"},
-			}},
+			},
 			expected: false,
 		},
 		{
 			name: "configmap with part-of=argocd matches",
-			obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.ConfigMap{
 				Labels: map[string]string{"app.kubernetes.io/part-of": "argocd"},
-			}},
+			},
 			expected: true,
 		},
 
@@ -2806,16 +3076,16 @@ func TestIsArgoCDConfigMap(t *testing.T) {
 	}{
 		{
 			name: "argocd-cm matches",
-			obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.ConfigMap{
 				Name: common.ArgoCDConfigMapName,
-			}},
+			},
 			expected: true,
 		},
 		{
 			name: "other configmap does not match",
-			obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			obj: &corev1.ConfigMap{
 				Name: common.ArgoCDRBACConfigMapName,
-			}},
+			},
 			expected: false,
 		},
 		{
@@ -2836,34 +3106,28 @@ func TestIsArgoCDConfigMap(t *testing.T) {
 // Run with: go test -race -run TestGettersRaceWithResyncInformers ./util/settings/...
 func TestGettersRaceWithResyncInformers(t *testing.T) {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDConfigMapName,
-			Namespace: "default",
-			Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
-		},
-		Data: map[string]string{},
+		Name:      common.ArgoCDConfigMapName,
+		Namespace: "default",
+		Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+		Data:      map[string]string{},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ArgoCDSecretName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-				common.LabelKeySecretType:   common.LabelValueSecretTypeRepository,
-			},
+		Name:      common.ArgoCDSecretName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+			common.LabelKeySecretType:   common.LabelValueSecretTypeRepository,
 		},
 		Data: map[string][]byte{
 			"server.secretkey": []byte("test-secret-key"),
 		},
 	}
 	clusterSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-secret",
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-				common.LabelKeySecretType:   common.LabelValueSecretTypeCluster,
-			},
+		Name:      "cluster-secret",
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+			common.LabelKeySecretType:   common.LabelValueSecretTypeCluster,
 		},
 		Data: map[string][]byte{
 			"server": []byte("https://kubernetes.default.svc"),
@@ -2964,6 +3228,124 @@ func TestSettingsManager_GetWebhookRefreshJitter(t *testing.T) {
 			_, settingsManager := fixtures(t.Context(), configMap)
 			jitter := settingsManager.GetWebhookRefreshJitter()
 			assert.Equal(t, tt.output, jitter)
+		})
+	}
+}
+
+func Test_getDexAuthConnectorID(t *testing.T) {
+	tests := []struct {
+		name              string
+		cmData            map[string]string
+		expectedConnector string
+	}{
+		{
+			name:              "dexConfig missing",
+			cmData:            map[string]string{},
+			expectedConnector: "",
+		},
+		{
+			name: "dexConfig invalid YAML",
+			cmData: map[string]string{
+				settingDexConfigKey:          "invalid: [",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnector: "",
+		},
+		{
+			name: "connectors not a slice",
+			cmData: map[string]string{
+				settingDexConfigKey:          "connectors: foo",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnector: "",
+		},
+		{
+			name: "connector not a map",
+			cmData: map[string]string{
+				settingDexConfigKey:          "connectors: [github]",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnector: "",
+		},
+		{
+			name: "connector id matches",
+			cmData: map[string]string{
+				settingDexConfigKey:          "connectors: [{id: github}]",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnector: "github",
+		},
+		{
+			name: "connector id does not match",
+			cmData: map[string]string{
+				settingDexConfigKey:          "connectors: [{id: github}]",
+				settingDexAuthConnectorIDKey: "gitlab",
+			},
+			expectedConnector: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := getDexAuthConnectorID(tc.cmData)
+			assert.Equal(t, tc.expectedConnector, got)
+		})
+	}
+}
+
+func Test_updateSettingsFromConfigMap_DexAuthConnectorID(t *testing.T) {
+	tests := []struct {
+		name                string
+		cmData              map[string]string
+		expectedConnectorID string
+	}{
+		{
+			name: "bundled Dex active, connector forced",
+			cmData: map[string]string{
+				settingDexConfigKey:          "connectors: [{id: github}]",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnectorID: "github",
+		},
+		{
+			name: "external OIDC configured takes precedence over Dex, connector not forced",
+			cmData: map[string]string{
+				settingsOIDCConfigKey:        "name: Okta\nissuer: https://example.com\nclientID: aaa\nclientSecret: bbb\n",
+				settingDexConfigKey:          "connectors: [{id: github}]",
+				settingDexAuthConnectorIDKey: "github",
+			},
+			expectedConnectorID: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := &ArgoCDSettings{}
+			updateSettingsFromConfigMap(settings, &corev1.ConfigMap{Data: tc.cmData})
+			assert.Equal(t, tc.expectedConnectorID, settings.DexAuthConnectorID)
+		})
+	}
+}
+
+func TestGetSettings_SSOAutoLogin(t *testing.T) {
+	tests := []struct {
+		name     string
+		data     map[string]string
+		expected bool
+	}{
+		{name: "unset", data: map[string]string{}, expected: false},
+		{name: "true", data: map[string]string{"sso.autoLogin": "true"}, expected: true},
+		{name: "false", data: map[string]string{"sso.autoLogin": "false"}, expected: false},
+		{name: "not a boolean", data: map[string]string{"sso.autoLogin": "yes"}, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, settingsManager := fixtures(t.Context(), tt.data, func(secret *corev1.Secret) {
+				secret.Data["server.secretkey"] = []byte("test")
+			})
+			s, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, s.SSOAutoLogin)
 		})
 	}
 }

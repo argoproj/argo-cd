@@ -16,6 +16,15 @@ import (
 	utilTest "github.com/argoproj/argo-cd/v3/util/test"
 )
 
+// stubPrimaryKeyLookup replaces the keyring-backed primary key resolution with the
+// given function for the duration of the test, keeping unit tests from shelling out to gpg.
+func stubPrimaryKeyLookup(t *testing.T, fn func(signingKeyID string) (string, error)) {
+	t.Helper()
+	prev := lookupPrimaryKeyID
+	lookupPrimaryKeyID = fn
+	t.Cleanup(func() { lookupPrimaryKeyID = prev })
+}
+
 func Test_IsGPGEnabled(t *testing.T) {
 	t.Run("true", func(t *testing.T) {
 		t.Setenv("ARGOCD_GPG_ENABLED", "true")
@@ -120,6 +129,14 @@ func TestNullOrEmptyDoesNothing(t *testing.T) {
 }
 
 func TestPolicyMatching(t *testing.T) {
+	onlyExcluded := &v1alpha1.SourceIntegrityGitPolicy{
+		Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{
+			{URL: "!https://test.example.com/group/*"},
+		},
+		GPG: &v1alpha1.SourceIntegrityGitPolicyGPG{
+			Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeHead,
+		},
+	}
 	group := &v1alpha1.SourceIntegrityGitPolicy{
 		Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{
 			{URL: "https://github.com/group/*"},
@@ -156,7 +173,7 @@ func TestPolicyMatching(t *testing.T) {
 		},
 	}
 	sig := &v1alpha1.SourceIntegrityGit{
-		Policies: []*v1alpha1.SourceIntegrityGitPolicy{group, legacy, critical, duplicated},
+		Policies: []*v1alpha1.SourceIntegrityGitPolicy{group, legacy, critical, duplicated, onlyExcluded},
 	}
 
 	p := func(ps ...*v1alpha1.SourceIntegrityGitPolicy) []*v1alpha1.SourceIntegrityGitPolicy { return ps }
@@ -191,6 +208,13 @@ func TestPolicyMatching(t *testing.T) {
 			repo:             "https://gitlab.com/foo/bar.git",
 			expectedPolicies: p(),
 			expectedLogs:     []string{"No git source integrity policies found for repo URL: https://gitlab.com/foo/bar.git"},
+			expectedNoFunc:   true,
+		},
+		{
+			// policy with only excluded url patterns should not match anything
+			repo:             "https://anything.example.com/group/head.git",
+			expectedPolicies: p(),
+			expectedLogs:     []string{"No git source integrity policies found for repo URL: https://anything.example.com/group/head.git"},
 			expectedNoFunc:   true,
 		},
 	}
@@ -302,6 +326,79 @@ gpg: Good signature from "test user <testuser@example.com>" [ultimate]`, keyId)
 			assert.Equal(t, "Good signature from ignored key 4cfe068f80b1681b", legacy)
 		})
 	}
+}
+
+// TestGPGSubkeySignature verifies that a commit signed with a signing subkey passes when its
+// primary key is the one listed in the policy, and still fails when the primary is not allowed.
+func TestGPGSubkeySignature(t *testing.T) {
+	const primaryKeyID = "92bfcec2e8161558"
+	const subkeyID = "9c698b961c1088db"
+	const unrelatedKeyID = "f4b9db205449e1d9"
+
+	// The keyring resolves the signing subkey to its primary key.
+	stubPrimaryKeyLookup(t, func(signingKeyID string) (string, error) {
+		if signingKeyID == subkeyID {
+			return primaryKeyID, nil
+		}
+		return "", fmt.Errorf("no such key %s", signingKeyID)
+	})
+
+	subkeySignature := func() *gitmocks.Client {
+		gitClient := &gitmocks.Client{}
+		gitClient.EXPECT().LsSignatures(mock.Anything, mock.Anything, mock.Anything).Return(
+			[]git.RevisionSignatureInfo{{
+				Revision: "1.0", VerificationResult: git.GPGVerificationResultGood, SignatureKeyID: subkeyID, Date: "ignored", AuthorIdentity: "ignored",
+			}},
+			`gpg: Good signature from "test user <testuser@example.com>" [ultimate]`,
+			nil,
+		)
+		return gitClient
+	}
+
+	t.Run("subkey accepted when its primary is allowed", func(t *testing.T) {
+		gpg := &v1alpha1.SourceIntegrityGitPolicyGPG{Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeHead, Keys: []string{primaryKeyID}}
+		result, _, err := verify(t.Context(), gpg, subkeySignature(), "1.0")
+		require.NoError(t, err)
+		assert.True(t, result.IsValid())
+		require.NoError(t, result.AsError())
+	})
+
+	t.Run("subkey rejected when its primary is not allowed", func(t *testing.T) {
+		gpg := &v1alpha1.SourceIntegrityGitPolicyGPG{Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeHead, Keys: []string{unrelatedKeyID}}
+		result, _, err := verify(t.Context(), gpg, subkeySignature(), "1.0")
+		require.NoError(t, err)
+		assert.False(t, result.IsValid())
+		require.ErrorContains(t, result.AsError(), "signed with unallowed key (key_id="+subkeyID+")")
+	})
+}
+
+// TestVerifyGnuPGSignatureSubkey covers the deprecated legacy verification path: a commit signed
+// with a signing subkey is accepted when its primary key is configured, and rejected otherwise.
+func TestVerifyGnuPGSignatureSubkey(t *testing.T) {
+	const primaryKeyID = "92BFCEC2E8161558"
+	const subkeyID = "9C698B961C1088DB"
+	const unrelatedKeyID = "F4B9DB205449E1D9"
+
+	stubPrimaryKeyLookup(t, func(signingKeyID string) (string, error) {
+		if signingKeyID == subkeyID {
+			return primaryKeyID, nil
+		}
+		return "", fmt.Errorf("no such key %s", signingKeyID)
+	})
+
+	verifyResult := `gpg: Signature made Wed Feb 26 23:22:34 2020 CET
+gpg:                using RSA key ` + subkeyID + `
+gpg: Good signature from "test user <testuser@example.com>" [ultimate]`
+
+	t.Run("subkey accepted when its primary is allowed", func(t *testing.T) {
+		assert.Nil(t, VerifyGnuPGSignature("rev", []string{primaryKeyID}, verifyResult))
+	})
+
+	t.Run("subkey rejected when its primary is not allowed", func(t *testing.T) {
+		cond := VerifyGnuPGSignature("rev", []string{unrelatedKeyID}, verifyResult)
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "not allowed in AppProject")
+	})
 }
 
 func TestDescribeProblems(t *testing.T) {
@@ -533,6 +630,11 @@ GIT/GPG: Failed verifying revision %s by 'ignored': signed with unallowed key (k
 
 	for _, test := range tests {
 		t.Run("verify "+test.revision, func(t *testing.T) {
+			// The fabricated keys are not in any keyring, so deterministically fail subkey resolution.
+			stubPrimaryKeyLookup(t, func(signingKeyID string) (string, error) {
+				return "", fmt.Errorf("no such key %s", signingKeyID)
+			})
+
 			// Given repo with a tagged commit
 			gitClient := &gitmocks.Client{}
 			gitClient.EXPECT().LsSignatures(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(

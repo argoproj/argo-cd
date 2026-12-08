@@ -36,14 +36,12 @@ func TestRenderTemplateParams(t *testing.T) {
 	fieldMap["Project"] = func(app *argoappsv1.Application) *string { return &app.Spec.Project }
 
 	emptyApplication := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -201,14 +199,12 @@ func TestRenderHelmValuesObjectJson(t *testing.T) {
 	}
 
 	application := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -254,14 +250,12 @@ func TestRenderHelmValuesObjectYaml(t *testing.T) {
 	}
 
 	application := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -313,14 +307,12 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 	fieldMap["Project"] = func(app *argoappsv1.Application) *string { return &app.Spec.Project }
 
 	emptyApplication := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -604,6 +596,49 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 				"value": "non\n compliant\n yaml",
 			},
 		},
+		{
+			name:        "tpl",
+			fieldVal:    "{{ tpl \"{{.value}}\" . }}",
+			expectedVal: "hello world",
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:            "tpl non-existent value with missingkey=error",
+			fieldVal:        "{{ tpl \"{{.DoesNotExist}}\" . }}",
+			errorMessage:    "failed to execute go template {{ tpl \"{{.DoesNotExist}}\" . }}: template: base:1:3: executing \"base\" at <tpl \"{{.DoesNotExist}}\" .>: error calling tpl: error during tpl function execution for \"{{.DoesNotExist}}\": template: base:1:2: executing \"base\" at <.DoesNotExist>: map has no entry for key \"DoesNotExist\"",
+			templateOptions: []string{"missingkey=error"},
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:            "tpl non-existent value with missingkey=default",
+			fieldVal:        "{{ tpl \"{{.DoesNotExist}}\" . }}",
+			expectedVal:     "",
+			templateOptions: []string{"missingkey=default"},
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:         "tpl disallow infinite recursion",
+			fieldVal:     "{{ tpl .self . }}",
+			errorMessage: "failed to execute go template {{ tpl .self . }}: template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: maximum recursion depth 3 exceeded in tpl function",
+			params: map[string]any{
+				"self": "{{ tpl .self . }}",
+			},
+		},
+		{
+			name:        "tpl allow multiple uses",
+			fieldVal:    "{{ tpl \"{{ .foo }}\" . }}-{{ tpl \"{{ .bar }}\" . }}",
+			expectedVal: "foo-bar",
+			params: map[string]any{
+				"foo": "foo",
+				"bar": "bar",
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -673,10 +708,8 @@ func TestRenderGeneratorParams_does_not_panic(t *testing.T) {
 func TestRenderTemplateKeys(t *testing.T) {
 	t.Run("fasttemplate", func(t *testing.T) {
 		application := &argoappsv1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Annotations: map[string]string{
-					"annotation-{{key}}": "annotation-{{value}}",
-				},
+			Annotations: map[string]string{
+				"annotation-{{key}}": "annotation-{{value}}",
 			},
 		}
 
@@ -693,10 +726,8 @@ func TestRenderTemplateKeys(t *testing.T) {
 	})
 	t.Run("gotemplate", func(t *testing.T) {
 		application := &argoappsv1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Annotations: map[string]string{
-					"annotation-{{ .key }}": "annotation-{{ .value }}",
-				},
+			Annotations: map[string]string{
+				"annotation-{{ .key }}": "annotation-{{ .value }}",
 			},
 		}
 
@@ -1576,4 +1607,28 @@ func TestRenderGeneratorParams_ValuesInterpolation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Go template without an action is returned as it is, whatever the options. The cases with
+// an action show that the same strings still go through the template engine when they have one.
+func TestReplaceGoTemplateLiteral(t *testing.T) {
+	render := Render{}
+	params := map[string]any{"name": "cluster-1"}
+	options := []string{"missingkey=error"}
+
+	for _, literal := range []string{"", "team-07", "https://git.example.com/org/repo.git", "a } b }} c { d", "ServerSideApply=true"} {
+		rendered, err := render.Replace(literal, params, true, options)
+		require.NoError(t, err)
+		assert.Equal(t, literal, rendered)
+	}
+
+	rendered, err := render.Replace("a }} {{.name}}", params, true, options)
+	require.NoError(t, err)
+	assert.Equal(t, "a }} cluster-1", rendered)
+
+	_, err = render.Replace("{{.missing}}", params, true, options)
+	require.Error(t, err)
+
+	_, err = render.Replace("{{", params, true, options)
+	require.Error(t, err)
 }

@@ -1,6 +1,6 @@
 # Troubleshooting Tools
 
-The document describes how to use `argocd admin` subcommands to simplify Argo CD settings customizations and troubleshot
+The document describes how to use `argocd admin` subcommands to simplify Argo CD settings customizations and troubleshoot
 connectivity issues.
 
 ## Settings
@@ -51,6 +51,15 @@ The following `argocd admin` command lists actions available for a given resourc
 ```bash
 argocd admin settings resource-overrides list-actions /tmp/deploy.yaml --argocd-cm-path /private/tmp/argocd-cm.yaml
 ```
+
+Actions that require parameters can be tested with the `--param` flag in `key=value` format. The flag may be repeated to pass multiple parameters:
+
+```bash
+argocd admin settings resource-overrides run-action /tmp/deploy.yaml scale --argocd-cm-path /private/tmp/argocd-cm.yaml --param replicas=3
+```
+
+> [!NOTE]
+> If the same parameter is specified more than once, the last provided value for that parameter will be used.
 
 ## Cluster credentials
 
