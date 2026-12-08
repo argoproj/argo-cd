@@ -789,16 +789,17 @@ func TestRelistDriftMetric(t *testing.T) {
 	resetRelistCounters()
 	t.Cleanup(resetRelistCounters)
 
-	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2)
-	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0)
-	metricsServ.AddRelistDrift("https://localhost:6443", "", "Pod", 0, 0)
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 2, 3)
+	metricsServ.AddRelistDrift("https://localhost:6443", "apps", "Deployment", 1, 0, 0)
+	metricsServ.AddRelistDrift("https://localhost:6443", "", "Pod", 0, 0, 0)
 
 	// Exact comparison: assertMetricsPrinted's substring match would accept 20 for 2, and it
 	// couldn't show that the zero Pod counts created no drift series.
 	require.NoError(t, testutil.GatherAndCompare(metricsServ.registry, strings.NewReader(`
-# HELP argocd_cluster_cache_relist_drift_total Number of resources a watch relist found differing from the cluster cache, by type: missing or stale. Series appear once drift is seen.
+# HELP argocd_cluster_cache_relist_drift_total Number of resources a watch relist found differing from the cluster cache, by type: missing, stale, or newer (changed after the watch's last event, so unchecked). Series appear once drift is seen.
 # TYPE argocd_cluster_cache_relist_drift_total counter
 argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="https://localhost:6443",type="missing"} 2
+argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="https://localhost:6443",type="newer"} 3
 argocd_cluster_cache_relist_drift_total{group="apps",kind="Deployment",server="https://localhost:6443",type="stale"} 2
 # HELP argocd_cluster_cache_relists_total Number of watch relists checked for drift against the cluster cache.
 # TYPE argocd_cluster_cache_relists_total counter

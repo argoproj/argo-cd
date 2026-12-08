@@ -3565,18 +3565,19 @@ func TestRelistDrift(t *testing.T) {
 	defer cluster.lock.Unlock()
 	e := watchEngineOf(cluster)
 
-	missing, stale, ok := e.relistDrift(podGK, listed, "150")
+	missing, stale, newer, ok := e.relistDrift(podGK, listed, "150")
 	assert.True(t, ok)
 	assert.Equal(t, 1, missing)
 	assert.Equal(t, 1, stale)
+	assert.Equal(t, 2, newer)
 
-	_, _, ok = e.relistDrift(podGK, listed, "")
+	_, _, _, ok = e.relistDrift(podGK, listed, "")
 	assert.False(t, ok, "unknown applied version")
-	_, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
+	_, _, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
 	assert.False(t, ok, "Endpoints")
-	_, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
+	_, _, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
 	assert.False(t, ok, "non-numeric version")
-	_, _, ok = e.relistDrift(podGK, nil, "abc")
+	_, _, _, ok = e.relistDrift(podGK, nil, "abc")
 	assert.False(t, ok, "non-numeric applied version with an empty relist")
 }
 
@@ -3604,7 +3605,7 @@ func TestCancelledRelistLeavesCacheAlone(t *testing.T) {
 	cluster := newCluster(t, driftPod("cached", "100"))
 	require.NoError(t, cluster.EnsureSynced())
 	var calls int
-	cluster.OnRelistDrift(func(schema.GroupKind, int, int) { calls++ })
+	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int) { calls++ })
 
 	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("deleted-since", "110"))
 	api := kube.APIResourceInfo{
@@ -3636,12 +3637,12 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))
 	require.NoError(t, cluster.EnsureSynced())
-	var got [][2]int
-	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale int) {
-		got = append(got, [2]int{missing, stale})
+	var got [][3]int
+	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, newer int) {
+		got = append(got, [3]int{missing, stale, newer})
 	})
 
-	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"))
+	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"), driftPod("during-stall", "200"))
 	client.PrependReactor("list", "*", func(action testcore.Action) (bool, runtime.Object, error) {
 		_, ret, err := client.ReactionChain[1].React(action)
 		ret.(metav1.ListInterface).SetResourceVersion("300")
@@ -3658,5 +3659,5 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "300", rv)
 	assert.Equal(t, "300", appliedRV)
-	assert.Equal(t, [][2]int{{1, 0}}, got, "missing, stale")
+	assert.Equal(t, [][3]int{{1, 0, 1}}, got, "missing, stale, newer")
 }
