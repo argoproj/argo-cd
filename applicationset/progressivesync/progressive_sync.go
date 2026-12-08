@@ -420,9 +420,9 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 
 // resolveMaxUpdate returns the effective maxUpdate for a step and whether
 // maxUpdate admission applies to it. An unset maxUpdate allows all updates.
-// An invalid value is reported once per step (log warning + validation issue)
-// and then treated the same way UpdateApplicationSetApplicationStatusProgress
-// treats it, so both admission sites enforce the same limit.
+// An invalid value, one that fails to parse or a negative percentage, is
+// reported once per step (log warning + validation issue) and admits one
+// application at a time, so both admission sites enforce the same limit.
 func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
 	if !RollingSyncStrategyEnabled(applicationSet) {
 		return 0, false
@@ -432,33 +432,18 @@ func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argo
 		return 0, false
 	}
 	maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCount, false)
+	if err == nil && maxUpdate.Type == intstr.String && maxUpdateVal < 0 {
+		err = fmt.Errorf("negative percentage %q", maxUpdate.StrVal)
+	}
 	if err != nil {
-		statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
-
-		// Collect validation issue (only add once per step)
-		if m.validationIssues != nil {
-			alreadyRecorded := false
-			for _, issue := range m.validationIssues.InvalidMaxUpdates {
-				if issue.StepIndex == step {
-					alreadyRecorded = true
-					break
-				}
-			}
-			if !alreadyRecorded {
-				m.validationIssues.InvalidMaxUpdates = append(m.validationIssues.InvalidMaxUpdates, InvalidMaxUpdate{
-					StepIndex: step,
-					MaxUpdate: maxUpdate,
-					Error:     err.Error(),
-				})
-			}
-		}
-
-		// A value that failed to parse (for example "0.5%" or a quoted
-		// "2") still admits one application at a time: resolving it to
-		// zero would leave every application in the step that needs a
-		// sync stuck forever, and the docs promise values above 0% are
-		// floored at one application. The misconfiguration stays
-		// visible through the validation issue recorded above.
+		// A value that is invalid (for example "0.5%", a quoted "2" or
+		// "-10%") still admits one application at a time: resolving it to
+		// zero or below would leave every application in the step that
+		// needs a sync stuck forever, and the docs promise values above 0%
+		// are floored at one application. The misconfiguration stays
+		// visible through the validation issue.
+		statusLogCtx.Warnf("AppSet has an invalid maxUpdate value '%+v', allowing one Application to update at a time in this step: %v", maxUpdate, err)
+		m.recordInvalidMaxUpdate(step, maxUpdate, err)
 		return 1, true
 	}
 
@@ -471,6 +456,22 @@ func (m *Manager) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argo
 		}
 	}
 	return maxUpdateVal, true
+}
+
+func (m *Manager) recordInvalidMaxUpdate(step int, maxUpdate *intstr.IntOrString, err error) {
+	if m.validationIssues == nil {
+		return
+	}
+	for _, issue := range m.validationIssues.InvalidMaxUpdates {
+		if issue.StepIndex == step {
+			return
+		}
+	}
+	m.validationIssues.InvalidMaxUpdates = append(m.validationIssues.InvalidMaxUpdates, InvalidMaxUpdate{
+		StepIndex: step,
+		MaxUpdate: maxUpdate,
+		Error:     err.Error(),
+	})
 }
 
 // check the status of each Application's status and promote Applications to the next status if needed
@@ -627,8 +628,9 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 				} else {
 					// A Synced but unhealthy application skips the sync queue, so
 					// promote it to Progressing only if the step still has a free
-					// maxUpdate slot. Otherwise it stays Waiting and the normal
-					// Waiting -> Pending admission re-checks it once a slot frees up.
+					// maxUpdate slot. Otherwise it stays Waiting and this same
+					// check admits it on a later reconcile once a slot frees up.
+					// The Waiting -> Pending admission skips Synced applications.
 					// A slot the application already holds does not count
 					// against it: it keeps updating under the same slot.
 					admitted := true
