@@ -1421,7 +1421,7 @@ spec:
 
 ###### ⚠️ Limitations
 
-- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, replace `awsAuthConfig` with a complete `execProviderConfig`—including `execProviderConfig.env` and `--role-arn` if needed—because `awsAuthConfig` takes precedence over `execProviderConfig`)
+- Credentials are shared across all clusters that use the component's default credential chain (to isolate credentials per cluster, replace `awsAuthConfig` with a complete `execProviderConfig`—including `execProviderConfig.env` and `--role-arn` if needed—because `awsAuthConfig` takes precedence over `execProviderConfig`; if the component uses temporary credentials and the cluster supplies long-lived keys without a token, explicitly set `"AWS_SESSION_TOKEN": ""` in `execProviderConfig.env` so the component's `AWS_SESSION_TOKEN` is not inherited)
 - No automatic credential rotation (requires restarting components)
 - Increased risk of credential exposure via environment variables
 
