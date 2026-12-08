@@ -862,11 +862,10 @@ func (m *nativeGitClient) DisableSparseCheckout() error {
 	return nil
 }
 
-// FetchSparseBlobs pre-fetches blobs needed for the given sparse checkout paths in a single
-// batch request. Call this after a --filter=blob:none fetch and before checkout.
-// This uses "git rev-list --objects --no-object-names --missing=print" to list all object SHAs
-// under the sparse paths and identify missing blobs in a single pass, then uses "git fetch origin"
-// to fetch them in one batch from the promisor remote.
+// FetchSparseBlobs pre-fetches the blobs under the given sparse checkout paths at revision.
+// Call this after a --filter=blob:none fetch and before checkout. It lists the tree with
+// "git ls-tree", finds missing blobs with "git cat-file --batch-check", and fetches them
+// from the promisor remote in batches.
 func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) error {
 	if len(paths) == 0 || revision == "" {
 		return nil

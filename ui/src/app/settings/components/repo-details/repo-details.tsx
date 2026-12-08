@@ -105,10 +105,10 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
             });
         }
 
-        if (repository.type === 'git') {
+        if (repoType === 'git' && !template) {
             items.push({
                 title: 'Sparse paths (comma-separated)',
-                view: repository.sparsePaths ? repository.sparsePaths.join(',') : '',
+                view: repository?.sparsePaths ? repository.sparsePaths.join(',') : '',
                 edit: (formApi: FormApi) => <FormField formApi={formApi} field='sparsePaths' component={Text} />
             });
         }

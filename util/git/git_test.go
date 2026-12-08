@@ -1082,11 +1082,16 @@ func TestNormalizeSparsePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"apps/foo", "charts"}, got)
 
+	// The secret reader trims entries, so normalization must too or a re-create fails DeepEqual.
+	got, err = NormalizeSparsePaths([]string{"a", " b "})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b"}, got)
+
 	got, err = NormalizeSparsePaths(nil)
 	require.NoError(t, err)
 	assert.Nil(t, got)
 
-	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", "/", "."} {
+	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", "/", "."} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := NormalizeSparsePaths([]string{"ok", bad})
 			if bad == "/" || bad == "." {

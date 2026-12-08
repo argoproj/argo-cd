@@ -7,6 +7,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // ComputePathHash generates a deterministic hash from a list of sparse-checkout
@@ -36,12 +37,15 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 	for _, p := range paths {
 		cleaned := path.Clean(strings.TrimSpace(p))
 		switch {
-		case strings.HasPrefix(p, "-"):
+		case strings.HasPrefix(cleaned, "-"):
 			return nil, fmt.Errorf("invalid sparse path %q: must not start with '-'", p)
 		case cleaned == ".." || strings.HasPrefix(cleaned, "../"):
 			return nil, fmt.Errorf("invalid sparse path %q: must not reference a parent directory", p)
 		case strings.ContainsAny(p, "*?[\\"):
 			return nil, fmt.Errorf("invalid sparse path %q: must be a directory, not a pattern", p)
+		// The Repository secret stores the list comma-joined, so these would not round-trip.
+		case strings.ContainsRune(p, ',') || strings.ContainsFunc(p, unicode.IsControl):
+			return nil, fmt.Errorf("invalid sparse path %q: must not contain ',' or control characters", p)
 		}
 	}
 	normalized := normalizeSparsePaths(paths)
@@ -52,6 +56,7 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 }
 
 // normalizeSparsePaths returns a canonical, hash-stable form of the input:
+//   - trims surrounding whitespace, matching how the Repository secret is read back
 //   - lexically cleans each entry (path.Clean), so "./charts", "charts/./sub",
 //     and "charts//sub" hash identically to git's canonical "charts" /
 //     "charts/sub" as printed by `git sparse-checkout list`
@@ -68,7 +73,7 @@ func normalizeSparsePaths(paths []string) []string {
 	seen := make(map[string]struct{}, len(paths))
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		p = strings.Trim(path.Clean(p), "/")
+		p = strings.Trim(path.Clean(strings.TrimSpace(p)), "/")
 		if p == "" || p == "." {
 			continue
 		}
