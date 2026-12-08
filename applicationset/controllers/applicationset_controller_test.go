@@ -23,6 +23,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -4364,7 +4365,7 @@ func TestUpdateResourceStatus(t *testing.T) {
 			err := r.updateResourcesStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps)
 
 			require.NoError(t, err, "expected no errors, but errors occurred")
-			assert.Equal(t, cc.expectedResources, cc.appSet.Status.Resources, "expected resources did not match actual")
+			assert.Empty(t, cmp.Diff(cc.expectedResources, cc.appSet.Status.Resources, cmpopts.EquateEmpty()), "expected resources did not match actual")
 		})
 	}
 }
@@ -6057,7 +6058,8 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 		{
 			name: "updateResourcesStatus",
 			call: func(r *ApplicationSetReconciler) error {
-				return r.updateResourcesStatus(t.Context(), logCtx, newAppSet(), nil)
+				// Pass an application so the computed resources differ from the empty status and a write is attempted.
+				return r.updateResourcesStatus(t.Context(), logCtx, newAppSet(), []v1alpha1.Application{{Name: "app1"}})
 			},
 		},
 		{
