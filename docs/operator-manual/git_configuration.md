@@ -71,8 +71,10 @@ Kustomize bases they reference elsewhere in the repository.
 > makes any Application whose path reaches outside the configured paths render
 > a partial set of manifests. With automated sync and pruning enabled, Argo CD
 > then deletes the live resources that are missing from those manifests.
-> Check every Application using the repository before adding or narrowing
-> sparse paths.
+> The same applies to ApplicationSet Git generators: files and directories
+> outside the configured paths are not matched, so the Applications generated
+> from them are deleted. Check every Application and ApplicationSet using the
+> repository before adding or narrowing sparse paths.
 
 ### Enabling
 
@@ -111,9 +113,9 @@ stringData:
 Paths must be directories relative to the repository root (e.g. `charts` or
 `apps/foo`). Cone mode (`git sparse-checkout init --cone --sparse-index`) is
 used, so each entry must be a directory rather than a glob. Leading and
-trailing slashes are stripped. Globs, paths that start with `-`, and paths
-that reference a parent directory (`..`) are rejected when the repository is
-created or updated. If Git still refuses the configuration (for example
+trailing slashes are stripped. Globs, paths that start with `-`, paths that
+reference a parent directory (`..`), and paths containing `,`, `"` or control
+characters are rejected when the repository is created or updated. If Git still refuses the configuration (for example
 because an entry names a file), manifest generation fails with an error
 rather than falling back to a full checkout.
 

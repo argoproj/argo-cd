@@ -88,6 +88,8 @@ func (s *Server) getWriteRepo(ctx context.Context, url, project string) (*v1alph
 // fails here instead of on every manifest generation.
 func normalizeSparsePaths(repo *v1alpha1.Repository) error {
 	if len(repo.SparsePaths) == 0 {
+		// Stored repos read back nil, so [] must become nil to pass CreateRepository's DeepEqual.
+		repo.SparsePaths = nil
 		return nil
 	}
 	if repo.EnableLFS {
@@ -454,11 +456,11 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 	if q.Repo == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "missing payload in request")
 	}
-	if err := normalizeSparsePaths(q.Repo); err != nil {
-		return nil, err
-	}
 
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 
@@ -522,11 +524,11 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if q.Repo == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "missing payload in request")
 	}
-	if err := normalizeSparsePaths(q.Repo); err != nil {
-		return nil, err
-	}
 
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 
@@ -575,9 +577,6 @@ func (s *Server) UpdateRepository(ctx context.Context, q *repositorypkg.RepoUpda
 	if q.Repo == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "missing payload in request")
 	}
-	if err := normalizeSparsePaths(q.Repo); err != nil {
-		return nil, err
-	}
 
 	repo, err := s.getRepo(ctx, q.Repo.Repo, q.Repo.Project)
 	if err != nil {
@@ -590,6 +589,9 @@ func (s *Server) UpdateRepository(ctx context.Context, q *repositorypkg.RepoUpda
 	}
 	// verify that user can do update inside project where repository will be located
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 	_, err = s.db.UpdateRepository(ctx, q.Repo)
@@ -605,9 +607,6 @@ func (s *Server) UpdateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if q.Repo == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "missing payload in request")
 	}
-	if err := normalizeSparsePaths(q.Repo); err != nil {
-		return nil, err
-	}
 
 	repo, err := s.getWriteRepo(ctx, q.Repo.Repo, q.Repo.Project)
 	if err != nil {
@@ -620,6 +619,9 @@ func (s *Server) UpdateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	}
 	// verify that user can do update inside project where repository will be located
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 	_, err = s.db.UpdateWriteRepository(ctx, q.Repo)

@@ -4054,7 +4054,20 @@ func TestCheckoutRevisionConfigureSparseFailureFails(t *testing.T) {
 
 	err := checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true)
 	require.ErrorContains(t, err, "boom")
+	assert.Equal(t, codes.Internal, status.Code(err))
+}
+
+func TestCheckoutRevisionInvalidSparsePathsIsInvalidArgument(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, []string{"../x"}, true)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	gitClient.AssertNotCalled(t, "ConfigureSparseCheckout", mock.Anything)
 }
 
 // TestCheckoutRevisionSparseExplicitFetchFallsBackToDefaultRefspec verifies
@@ -4079,6 +4092,26 @@ func TestCheckoutRevisionSparseExplicitFetchFallsBackToDefaultRefspec(t *testing
 
 	err := checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true)
 	require.NoError(t, err)
+}
+
+// The fallback fetch after a failed checkout must pre-fetch blobs again, or the retry
+// lazily fetches every in-cone blob one request at a time.
+func TestCheckoutRevisionSparseFallbackPrefetchesBlobs(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil)
+	gitClient.EXPECT().Fetch(ctx, revision, int64(0), true).Return(nil).Twice()
+	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Twice()
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", errors.New("reference is not a tree")).Once()
+	gitClient.EXPECT().Checkout(ctx, "FETCH_HEAD", mock.Anything, mock.Anything).Return("", nil).Once()
+
+	require.NoError(t, checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true))
+	gitClient.AssertExpectations(t)
 }
 
 // TestCheckoutRevisionSparseFallbackPreservesDepth is a regression test for the

@@ -215,19 +215,19 @@ func TestCache_GetAppDetails(t *testing.T) {
 	// cache miss
 	value := &apiclient.RepoAppDetailsResponse{}
 	emptyRefSources := map[string]*v1alpha1.RefTarget{}
-	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	res := &apiclient.RepoAppDetailsResponse{Type: "my-type"}
-	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil)
+	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil, nil)
 	require.NoError(t, err)
 	// cache miss
-	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache miss
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache hit
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, &apiclient.RepoAppDetailsResponse{Type: "my-type"}, value)
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 4})
@@ -966,12 +966,33 @@ func TestAppDetailsCacheKey_IncludesResolvedRefRevisions(t *testing.T) {
 		"$values": {Repo: v1alpha1.Repository{Repo: repoURL}, TargetRevision: "1.0.0"},
 	}
 
-	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"})
-	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"})
-	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil)
+	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"}, nil)
+	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"}, nil)
+	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil, nil)
 
 	assert.NotEqual(t, keyA, keyB, "different resolved ref digests must produce different app-details cache keys")
 	assert.NotEqual(t, keyA, keyNil)
+}
+
+func TestAppSourceKey_IncludesRefSourceSparsePaths(t *testing.T) {
+	appSrc := &v1alpha1.ApplicationSource{Path: "."}
+	refs := func(paths []string) v1alpha1.RefTargetRevisionMapping {
+		return v1alpha1.RefTargetRevisionMapping{"$values": {Repo: v1alpha1.Repository{Repo: "https://example.com/values", SparsePaths: paths}}}
+	}
+
+	assert.NotContains(t, appSourceKeyJSON(appSrc, refs(nil), nil), "sparsePathsHash", "non-sparse ref sources keep the legacy key")
+	assert.NotEqual(t, appSourceKey(appSrc, refs([]string{"values"}), nil), appSourceKey(appSrc, refs([]string{"values/dev"}), nil))
+}
+
+func TestAppDetailsCacheKey_IncludesSparsePaths(t *testing.T) {
+	appSrc := &v1alpha1.ApplicationSource{Path: "."}
+	keyNone := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil)
+	keyA := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps"})
+	keyB := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps", "charts"})
+
+	assert.NotContains(t, keyNone, "sparse:", "non-sparse repos keep the legacy key shape")
+	assert.NotEqual(t, keyNone, keyA)
+	assert.NotEqual(t, keyA, keyB)
 }
 
 func TestGetRefTargetRevisionMappingForCacheKey_DoesNotMutateInput(t *testing.T) {

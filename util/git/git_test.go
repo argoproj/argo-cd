@@ -1050,6 +1050,7 @@ func TestComputePathHashNormalization(t *testing.T) {
 		{"interior dot segment", []string{"app-a/."}},
 		{"doubled slash", []string{"app-a//"}},
 		{"dot entry alongside", []string{"app-a", "."}},
+		{"entry under another entry", []string{"app-a", "app-a/sub"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1091,7 +1092,7 @@ func TestNormalizeSparsePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got)
 
-	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", "/", "."} {
+	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", `a"b`, "/", "."} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := NormalizeSparsePaths([]string{"ok", bad})
 			if bad == "/" || bad == "." {
@@ -1123,7 +1124,7 @@ func TestComputePathHashRoundTripsThroughGit(t *testing.T) {
 	// reposerver: run `git sparse-checkout list` and split nonempty lines.
 	readSparseCheckoutList := func(t *testing.T, ctx context.Context, repoDir string) []string {
 		t.Helper()
-		out, err := runCmdOutput(ctx, repoDir, "git", "sparse-checkout", "list")
+		out, err := runCmdOutput(ctx, repoDir, "git", "-c", "core.quotePath=false", "sparse-checkout", "list")
 		require.NoError(t, err)
 		var paths []string
 		for line := range strings.SplitSeq(string(out), "\n") {
@@ -1143,6 +1144,8 @@ func TestComputePathHashRoundTripsThroughGit(t *testing.T) {
 		{"duplicate entries collapsed", []string{"app-a", "app-a", "manifests"}},
 		{"trailing-slash duplicates of same path", []string{"app-a", "app-a/"}},
 		{"single trailing-slash path", []string{"app-a/"}},
+		{"entry under another entry dropped by git", []string{"app-a", "app-a/sub", "manifests"}},
+		{"non-ASCII path", []string{"café"}},
 	}
 
 	for _, tt := range cases {
@@ -1154,7 +1157,7 @@ func TestComputePathHashRoundTripsThroughGit(t *testing.T) {
 			require.NoError(t, runCmd(ctx, tmpDir, "git", "init"))
 			require.NoError(t, runCmd(ctx, tmpDir, "git", "config", "user.email", "test@test.com"))
 			require.NoError(t, runCmd(ctx, tmpDir, "git", "config", "user.name", "Test"))
-			for _, d := range []string{"app-a", "manifests"} {
+			for _, d := range []string{"app-a", "app-a/sub", "manifests", "café"} {
 				require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, d), 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, d, "f.yaml"), []byte("x"), 0o644))
 			}

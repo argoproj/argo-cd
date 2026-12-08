@@ -237,9 +237,8 @@ func getRemoteURLFromRepo(ctx context.Context, repoPath string) (string, error) 
 
 // getSparseCheckoutPathsFromRepo reads the sparse checkout configuration from a git repository
 func getSparseCheckoutPathsFromRepo(ctx context.Context, repoPath string) ([]string, error) {
-	// Use git sparse-checkout list command to get the configured paths
-	// This is more robust than parsing the file directly as it handles all git's internal logic
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "sparse-checkout", "list")
+	// core.quotePath=false: git otherwise C-quotes non-ASCII paths, which would not hash like the configured ones.
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "-c", "core.quotePath=false", "sparse-checkout", "list")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
@@ -2332,7 +2331,7 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 		}
 		// Key the entry by the resolved ref revisions (as the manifest cache does) so that moving a
 		// referenced tag or changing a ref revision cannot return stale parameters from the cache.
-		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
 		return nil
 	}
 
@@ -2361,7 +2360,7 @@ func toUserInputStatusError(err error) error {
 
 func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsResponse, q *apiclient.RepoServerAppDetailsQuery) func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
 	return func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
-		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
 		if err == nil {
 			log.Infof("app details cache hit: %s/%s", revision, q.Source.Path)
 			return true, nil
@@ -2967,8 +2966,12 @@ func checkoutRevision(ctx context.Context, gitClient git.Client, revision string
 	if useSparse {
 		// Fail rather than fall back to a full fetch of what is presumably a large
 		// mono-repo, which is what the user configured sparse paths to avoid.
-		if err := gitClient.ConfigureSparseCheckout(sparsePaths); err != nil {
+		// Only invalid paths are the user's error; git failures (e.g. index.lock) are internal.
+		if _, err := git.NormalizeSparsePaths(sparsePaths); err != nil {
 			return status.Errorf(codes.InvalidArgument, "Failed to configure sparse checkout: %v", err)
+		}
+		if err := gitClient.ConfigureSparseCheckout(sparsePaths); err != nil {
+			return status.Errorf(codes.Internal, "Failed to configure sparse checkout: %v", err)
 		}
 	} else if err := gitClient.DisableSparseCheckout(); err != nil {
 		// Failing open here would silently generate manifests from a truncated tree,
@@ -3033,6 +3036,11 @@ func checkoutRevision(ctx context.Context, gitClient git.Client, revision string
 		}
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to checkout revision %s: %v", revision, err)
+		}
+		if useSparse {
+			if prefetchErr := gitClient.FetchSparseBlobs(revision, sparsePaths); prefetchErr != nil {
+				log.Warnf("Sparse blob pre-fetch failed (checkout will still work via lazy fetch): %v", prefetchErr)
+			}
 		}
 
 		_, err = gitClient.Checkout(ctx, "FETCH_HEAD", submoduleEnabled, cleanState)

@@ -861,6 +861,8 @@ func (m *nativeGitClient) DisableSparseCheckout() error {
 // "git ls-tree", finds missing blobs with "git cat-file --batch-check", and fetches them
 // from the promisor remote in batches.
 func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) error {
+	// Repository secrets skip API normalization; ls-tree rejects forms like "/charts".
+	paths = normalizeSparsePaths(paths)
 	if len(paths) == 0 || revision == "" {
 		return nil
 	}
@@ -1911,8 +1913,12 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 	// ref in before either check. Failure is non-fatal: for branch/SHA revisions
 	// there is no such tag and the checks below behave as before.
 	if m.isPartialClone() && !m.resolvesLocally(unresolvedRevision) {
-		if err := m.ensureLocalTagRef(context.Background(), unresolvedRevision); err != nil {
-			log.Debugf("failed to fault-in tag ref %q before signature verification: %v", unresolvedRevision, err)
+		// Sparse fetches are SHA-only, so branch names have no local ref either: only fault in names the
+		// cached ls-remote lists as tags (or when it fails), not branches.
+		if refs, err := m.LsRefs(); err != nil || slices.Contains(refs.Tags, unresolvedRevision) {
+			if err := m.ensureLocalTagRef(ctx, unresolvedRevision); err != nil {
+				log.Debugf("failed to fault-in tag ref %q before signature verification: %v", unresolvedRevision, err)
+			}
 		}
 	}
 

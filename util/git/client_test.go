@@ -3694,6 +3694,22 @@ func Test_nativeGitClient_Checkout_PartialClone_UsesCredentials(t *testing.T) {
 	assert.Positive(t, creds.environCalls, "partial-clone Checkout must call creds.Environ() so lazy blob fetches can authenticate")
 }
 
+// Sparse fetches are SHA-only, so a branch name has no local ref on a partial clone; LsSignatures
+// must not attempt a credentialed refs/tags/<branch> fetch for it.
+func Test_nativeGitClient_LsSignatures_PartialCloneBranchSkipsTagFetch(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+
+	refs, err := client.LsRefs()
+	require.NoError(t, err)
+	require.NotEmpty(t, refs.Branches)
+	branch := refs.Branches[0]
+
+	creds.environCalls = 0
+	_, _, _ = client.LsSignatures(t.Context(), branch, false)
+	assert.Zero(t, creds.environCalls, "branch revision must not trigger a credentialed tag fetch")
+}
+
 func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
 	ctx := t.Context()
 
@@ -3746,8 +3762,8 @@ func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
 	}
 	require.Equal(t, 2, missingCount, "should have 2 missing blobs (file1.txt and file2.txt)")
 
-	// FetchSparseBlobs should detect and fetch the missing blobs
-	err = client.FetchSparseBlobs(revision, []string{"subdir"})
+	// FetchSparseBlobs should detect and fetch the missing blobs; the leading slash must be normalized.
+	err = client.FetchSparseBlobs(revision, []string{"/subdir"})
 	require.NoError(t, err)
 
 	// Verify blobs are now present

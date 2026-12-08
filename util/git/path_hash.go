@@ -43,9 +43,9 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 			return nil, fmt.Errorf("invalid sparse path %q: must not reference a parent directory", p)
 		case strings.ContainsAny(p, "*?[\\"):
 			return nil, fmt.Errorf("invalid sparse path %q: must be a directory, not a pattern", p)
-		// The Repository secret stores the list comma-joined, so these would not round-trip.
-		case strings.ContainsRune(p, ',') || strings.ContainsFunc(p, unicode.IsControl):
-			return nil, fmt.Errorf("invalid sparse path %q: must not contain ',' or control characters", p)
+		// The secret stores the list comma-joined, and `sparse-checkout list` C-quotes '"', so neither would round-trip.
+		case strings.ContainsAny(p, `,"`) || strings.ContainsFunc(p, unicode.IsControl):
+			return nil, fmt.Errorf(`invalid sparse path %q: must not contain ',', '"' or control characters`, p)
 		}
 	}
 	normalized := normalizeSparsePaths(paths)
@@ -64,24 +64,32 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 //     and rejects leading slashes; stripping both lets a user's "/charts" or
 //     "charts/" hash identically to git's stored "charts")
 //   - drops empty and "." entries (post-clean)
-//   - removes exact duplicates
+//   - removes exact duplicates and entries under another entry ("apps/foo"
+//     alongside "apps"), which git's cone mode drops from `sparse-checkout list`
 //   - sorts alphabetically
 func normalizeSparsePaths(paths []string) []string {
 	if len(paths) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(paths))
-	out := make([]string, 0, len(paths))
 	for _, p := range paths {
 		p = strings.Trim(path.Clean(strings.TrimSpace(p)), "/")
-		if p == "" || p == "." {
-			continue
+		if p != "" && p != "." {
+			seen[p] = struct{}{}
 		}
-		if _, ok := seen[p]; ok {
-			continue
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		covered := false
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			if _, ok := seen[d]; ok {
+				covered = true
+				break
+			}
 		}
-		seen[p] = struct{}{}
-		out = append(out, p)
+		if !covered {
+			out = append(out, p)
+		}
 	}
 	sort.Strings(out)
 	return out
