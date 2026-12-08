@@ -235,8 +235,11 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                     .*
                 </button>
             </Tooltip>
-            <Tooltip content='Toggle Health Status Bar'>
+            <Tooltip content='Toggle Health Status Bar' interactive={false}>
                 <button
+                    type='button'
+                    aria-label='Toggle Health Status Bar'
+                    aria-expanded={!!healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {
@@ -251,7 +254,7 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                             }
                         });
                     }}>
-                    <i className='fas fa-ruler-horizontal' />
+                    <i className='fas fa-ruler-horizontal' aria-hidden='true' />
                 </button>
             </Tooltip>
         </div>

@@ -181,3 +181,22 @@ test('the "/" search shortcut is off while the New App panel is open', async () 
     pressSlash();
     expect(input).not.toHaveFocus();
 });
+
+test('applications-list accordion button exposes an accessible name, aria-expanded state, and hides decorative icon', async () => {
+    renderAt('/applications?view=list');
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle Health Status Bar'});
+
+    expect(accordionButton).toHaveClass('applications-list__accordion');
+    expect(accordionButton).toHaveAttribute('type', 'button');
+    expect(accordionButton).toHaveAttribute('aria-expanded', 'false');
+    expect(accordionButton.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
+
+    fireEvent.click(accordionButton);
+    expect(services.viewPreferences.updatePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+            appList: expect.objectContaining({
+                statusBarView: expect.objectContaining({showHealthStatusBar: true})
+            })
+        })
+    );
+});

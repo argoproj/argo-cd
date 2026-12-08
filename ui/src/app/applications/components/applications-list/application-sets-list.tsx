@@ -178,8 +178,11 @@ const ApplicationSetsToolbar = (props: {
                     .*
                 </button>
             </Tooltip>
-            <Tooltip content='Toggle Health Status Bar'>
+            <Tooltip content='Toggle Health Status Bar' interactive={false}>
                 <button
+                    type='button'
+                    aria-label='Toggle Health Status Bar'
+                    aria-expanded={!!props.healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${props.healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {
@@ -190,7 +193,7 @@ const ApplicationSetsToolbar = (props: {
                             }
                         });
                     }}>
-                    <i className='fas fa-ruler-horizontal' />
+                    <i className='fas fa-ruler-horizontal' aria-hidden='true' />
                 </button>
             </Tooltip>
         </div>

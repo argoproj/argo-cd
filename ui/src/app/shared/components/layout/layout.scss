@@ -41,3 +41,95 @@
         width: 100%;
     }
 }
+
+// WCAG 2 AA (>= 4.5:1) color contrast overrides for shared argo-ui tokens across light and dark themes.
+a:where(:not(.argo-button):not(.sidebar__nav-item)),
+a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
+    color: $argo-color-teal-7;
+}
+
+:where(.theme-dark) a:where(:not(.argo-button):not(.sidebar__nav-item)),
+:where(.theme-dark) a:where(:not(.argo-button):not(.sidebar__nav-item)):hover {
+    color: $argo-color-teal-5;
+}
+
+.top-bar__breadcrumbs a {
+    color: $argo-color-teal-7;
+
+    .theme-dark & {
+        color: $argo-color-teal-5;
+
+        &:hover {
+            background-color: $argo-color-gray-7;
+            color: $argo-color-teal-4;
+        }
+    }
+}
+
+.top-bar__filter-item a {
+    color: $argo-color-gray-7;
+
+    .theme-dark & {
+        color: $argo-color-gray-2;
+    }
+}
+
+.argo-button {
+    color: $argo-color-teal-7;
+
+    .theme-dark & {
+        color: $argo-color-teal-5;
+    }
+
+    &--base {
+        color: $argo-color-gray-1;
+        background-color: $argo-color-gray-7;
+
+        &:not(.disabled):not([disabled]) {
+            &:hover {
+                color: $argo-color-gray-1;
+                background-color: $argo-color-gray-8;
+            }
+
+            &:focus {
+                color: $argo-color-gray-1;
+                background-color: $argo-color-gray-8;
+                border: 1px solid $argo-color-teal-5 !important;
+            }
+        }
+    }
+
+    &--link {
+        color: $argo-color-teal-7;
+
+        .theme-dark & {
+            color: $argo-color-teal-5;
+        }
+    }
+
+    &--base-o {
+        color: $argo-color-teal-7;
+        box-shadow: inset 0 0 0 1px $argo-color-teal-7;
+
+        .theme-dark & {
+            color: $argo-color-teal-5;
+            box-shadow: inset 0 0 0 1px $argo-color-teal-5;
+        }
+
+        &:not(.disabled):not([disabled]) {
+            &:hover,
+            &:focus {
+                color: $argo-color-gray-1;
+                background-color: $argo-color-teal-7;
+            }
+        }
+    }
+}
+
+.white-box {
+    color: $argo-color-gray-7;
+
+    @include themify($themes) {
+        color: themed('text-1');
+    }
+}

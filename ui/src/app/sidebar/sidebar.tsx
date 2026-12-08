@@ -81,7 +81,7 @@ export const Sidebar = (props: SidebarProps) => {
                             const active = locationPath === item.path || locationPath.startsWith(`${item.path}/`);
                             return (
                                 <li key={item.path} className='sidebar__nav-li'>
-                                    <Tooltip content={<div className='sidebar__tooltip'>{item?.tooltip || item.title}</div>} {...tooltipProps}>
+                                    <Tooltip content={<div className='sidebar__tooltip'>{item?.tooltip || item.title}</div>} interactive={false} {...tooltipProps}>
                                         <a
                                             href={href}
                                             // The title text is hidden when collapsed, so name the link explicitly for screen readers.
@@ -96,7 +96,7 @@ export const Sidebar = (props: SidebarProps) => {
                                                 e.preventDefault();
                                                 context.history.push(item.path);
                                             }}>
-                                            <i className={item?.iconClassName || ''} />
+                                            <i className={item?.iconClassName || ''} aria-hidden='true' />
                                             {!props.pref.hideSidebar && item.title}
                                         </a>
                                     </Tooltip>
@@ -106,14 +106,14 @@ export const Sidebar = (props: SidebarProps) => {
 
                         {props.pref.hideSidebar && (
                             <li className='sidebar__nav-li'>
-                                <Tooltip content='Show Filters' {...tooltipProps}>
+                                <Tooltip content='Show Filters' interactive={false} {...tooltipProps}>
                                     <button
                                         type='button'
                                         aria-label='Show Filters'
                                         onClick={() => services.viewPreferences.updatePreferences({...props.pref, hideSidebar: !props.pref.hideSidebar})}
                                         className='sidebar__nav-item sidebar__filter-button'>
                                         <div>
-                                            <i className={`fas fa-filter`} />
+                                            <i className={`fas fa-filter`} aria-hidden='true' />
                                         </div>
                                     </button>
                                 </Tooltip>
