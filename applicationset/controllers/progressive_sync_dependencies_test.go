@@ -974,6 +974,62 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 			},
 		},
 		{
+			name:   "admits one synced but unhealthy application when maxUpdate is a negative percentage",
+			appSet: newAppSetWithMaxUpdate(intstr.FromString("-10%"), []v1alpha1.ApplicationSetApplicationStatus{}),
+			apps: []v1alpha1.Application{
+				newApp("app1", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced, "current", newOperationState(common.OperationSucceeded)),
+				newApp("app2", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced, "current", newOperationState(common.OperationSucceeded)),
+			},
+			appStepMap: map[string]int{
+				"app1": 0,
+				"app2": 0,
+			},
+			expectedAppStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:     "app1",
+					Message:         "Application resource has synced, updating status to Progressing",
+					Status:          v1alpha1.ProgressiveSyncProgressing,
+					Step:            "1",
+					TargetRevisions: []string{"current"},
+				},
+				{
+					Application:     "app2",
+					Message:         "Application resource has synced but is waiting for an available update slot in this step",
+					Status:          v1alpha1.ProgressiveSyncWaiting,
+					Step:            "1",
+					TargetRevisions: []string{"current"},
+				},
+			},
+		},
+		{
+			name:   "admits one synced but unhealthy application when maxUpdate is a negative integer",
+			appSet: newAppSetWithMaxUpdate(intstr.FromInt(-1), []v1alpha1.ApplicationSetApplicationStatus{}),
+			apps: []v1alpha1.Application{
+				newApp("app1", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced, "current", newOperationState(common.OperationSucceeded)),
+				newApp("app2", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced, "current", newOperationState(common.OperationSucceeded)),
+			},
+			appStepMap: map[string]int{
+				"app1": 0,
+				"app2": 0,
+			},
+			expectedAppStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:     "app1",
+					Message:         "Application resource has synced, updating status to Progressing",
+					Status:          v1alpha1.ProgressiveSyncProgressing,
+					Step:            "1",
+					TargetRevisions: []string{"current"},
+				},
+				{
+					Application:     "app2",
+					Message:         "Application resource has synced but is waiting for an available update slot in this step",
+					Status:          v1alpha1.ProgressiveSyncWaiting,
+					Step:            "1",
+					TargetRevisions: []string{"current"},
+				},
+			},
+		},
+		{
 			name:   "promotes both synced but unhealthy applications when maxUpdate is 2",
 			appSet: newAppSetWithMaxUpdate(intstr.FromInt(2), []v1alpha1.ApplicationSetApplicationStatus{}),
 			apps: []v1alpha1.Application{
@@ -1855,6 +1911,172 @@ func TestUpdateApplicationSetApplicationStatusProgress(t *testing.T) {
 			},
 		},
 		{
+			name: "updates one application at a time with a negative percentage maxUpdate",
+			appSet: v1alpha1.ApplicationSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "name",
+					Namespace: "argocd",
+				},
+				Spec: v1alpha1.ApplicationSetSpec{
+					Strategy: &v1alpha1.ApplicationSetStrategy{
+						Type: "RollingSync",
+						RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+							Steps: []v1alpha1.ApplicationSetRolloutStep{
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{},
+									MaxUpdate: &intstr.IntOrString{
+										Type:   intstr.String,
+										StrVal: "-10%",
+									},
+								},
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{},
+								},
+							},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationSetStatus{
+					ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+						{
+							Application: "app1",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+						{
+							Application: "app2",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+						{
+							Application: "app3",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+					},
+				},
+			},
+			appSyncMap: map[string]bool{
+				"app1": true,
+				"app2": true,
+				"app3": true,
+			},
+			appStepMap: map[string]int{
+				"app1": 0,
+				"app2": 0,
+				"app3": 0,
+			},
+			expectedAppStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:        "app1",
+					LastTransitionTime: nil,
+					Message:            "Application moved to Pending status, watching for the Application resource to start Progressing",
+					Status:             v1alpha1.ProgressiveSyncPending,
+					Step:               "1",
+				},
+				{
+					Application:        "app2",
+					LastTransitionTime: nil,
+					Message:            "Application is out of date with the current AppSet generation, setting status to Waiting",
+					Status:             v1alpha1.ProgressiveSyncWaiting,
+					Step:               "1",
+				},
+				{
+					Application:        "app3",
+					LastTransitionTime: nil,
+					Message:            "Application is out of date with the current AppSet generation, setting status to Waiting",
+					Status:             v1alpha1.ProgressiveSyncWaiting,
+					Step:               "1",
+				},
+			},
+		},
+		{
+			name: "updates one application at a time with a negative integer maxUpdate",
+			appSet: v1alpha1.ApplicationSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "name",
+					Namespace: "argocd",
+				},
+				Spec: v1alpha1.ApplicationSetSpec{
+					Strategy: &v1alpha1.ApplicationSetStrategy{
+						Type: "RollingSync",
+						RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+							Steps: []v1alpha1.ApplicationSetRolloutStep{
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{},
+									MaxUpdate: &intstr.IntOrString{
+										Type:   intstr.Int,
+										IntVal: -1,
+									},
+								},
+								{
+									MatchExpressions: []v1alpha1.ApplicationMatchExpression{},
+								},
+							},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationSetStatus{
+					ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{
+						{
+							Application: "app1",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+						{
+							Application: "app2",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+						{
+							Application: "app3",
+							Message:     "Application is out of date with the current AppSet generation, setting status to Waiting",
+							Status:      v1alpha1.ProgressiveSyncWaiting,
+							Step:        "1",
+						},
+					},
+				},
+			},
+			appSyncMap: map[string]bool{
+				"app1": true,
+				"app2": true,
+				"app3": true,
+			},
+			appStepMap: map[string]int{
+				"app1": 0,
+				"app2": 0,
+				"app3": 0,
+			},
+			expectedAppStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:        "app1",
+					LastTransitionTime: nil,
+					Message:            "Application moved to Pending status, watching for the Application resource to start Progressing",
+					Status:             v1alpha1.ProgressiveSyncPending,
+					Step:               "1",
+				},
+				{
+					Application:        "app2",
+					LastTransitionTime: nil,
+					Message:            "Application is out of date with the current AppSet generation, setting status to Waiting",
+					Status:             v1alpha1.ProgressiveSyncWaiting,
+					Step:               "1",
+				},
+				{
+					Application:        "app3",
+					LastTransitionTime: nil,
+					Message:            "Application is out of date with the current AppSet generation, setting status to Waiting",
+					Status:             v1alpha1.ProgressiveSyncWaiting,
+					Step:               "1",
+				},
+			},
+		},
+		{
 			name: "does not count unselected applications in a percentage maxUpdate total",
 			appSet: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
@@ -2228,7 +2450,11 @@ func TestSyncedAppWaitingForSlotSkipsPendingAndSync(t *testing.T) {
 //   - a persisted Progressing status for an application that no longer
 //     exists does not consume a slot, so a live waiter is admitted.
 //
-// All cases fail on the previous commit and pass with the fix.
+// It also pins the slot accounting around those cases: a Progressing
+// application that becomes Healthy for the same revision releases its slot
+// for a later waiter, a counted application that is denied gives its slot
+// back, and a counted application that is admitted again does not reserve a
+// second slot.
 func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 	t.Parallel()
 	nowMinus5 := metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
@@ -2378,5 +2604,74 @@ func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app2}, []v1alpha1.Application{app2}, appStepMap)
 		require.NoError(t, err)
 		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must be admitted when the only counted status belongs to a deleted application")
+	})
+
+	newAppSetWithStatuses := func(maxUpdate int, statuses ...v1alpha1.ApplicationSetApplicationStatus) v1alpha1.ApplicationSet {
+		appSet := newAppSet()
+		mu := intstr.FromInt(maxUpdate)
+		appSet.Spec.Strategy.RollingSync.Steps[0].MaxUpdate = &mu
+		appSet.Status.ApplicationStatus = statuses
+		return appSet
+	}
+
+	recorded := func(app string, status v1alpha1.ProgressiveSyncStatusCode) v1alpha1.ApplicationSetApplicationStatus {
+		return v1alpha1.ApplicationSetApplicationStatus{
+			Application:        app,
+			Status:             status,
+			Step:               "0",
+			TargetRevisions:    []string{"old"},
+			LastTransitionTime: &nowMinus5,
+		}
+	}
+
+	t.Run("progressing application that becomes healthy releases the slot for a waiter in the same pass", func(t *testing.T) {
+		t.Parallel()
+		appSet := newAppSetWithStatuses(1,
+			recorded("app1", v1alpha1.ProgressiveSyncProgressing),
+			recorded("app2", v1alpha1.ProgressiveSyncWaiting),
+		)
+		r := newManager(t, appSet)
+
+		app1 := newApp("app1", "old", health.HealthStatusHealthy, v1alpha1.SyncStatusCodeSynced)
+		app2 := newApp("app2", "old", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		require.NoError(t, err)
+		assert.Equal(t, v1alpha1.ProgressiveSyncHealthy, statusOf(t, statuses, "app1"), "app1 must move from Progressing to Healthy")
+		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must be admitted in the same pass once app1 releases its slot")
+	})
+
+	t.Run("counted application that is not admitted releases its slot", func(t *testing.T) {
+		t.Parallel()
+		// Both applications hold a slot although the step allows one, for
+		// example after maxUpdate was lowered. app1 is evaluated first and
+		// is denied, so it must give its slot back for app2.
+		appSet := newAppSetWithStatuses(1,
+			recorded("app1", v1alpha1.ProgressiveSyncProgressing),
+			recorded("app2", v1alpha1.ProgressiveSyncProgressing),
+		)
+		r := newManager(t, appSet)
+
+		app1 := newApp("app1", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
+		app2 := newApp("app2", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		require.NoError(t, err)
+		assert.Equal(t, v1alpha1.ProgressiveSyncWaiting, statusOf(t, statuses, "app1"), "app1 must wait while the step is over its limit")
+		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must keep the one slot app1 gave back")
+	})
+
+	t.Run("readmitted counted application does not reserve a second slot", func(t *testing.T) {
+		t.Parallel()
+		appSet := newAppSetWithStatuses(2,
+			recorded("app1", v1alpha1.ProgressiveSyncProgressing),
+			recorded("app2", v1alpha1.ProgressiveSyncWaiting),
+		)
+		r := newManager(t, appSet)
+
+		app1 := newApp("app1", "new", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
+		app2 := newApp("app2", "old", health.HealthStatusDegraded, v1alpha1.SyncStatusCodeSynced)
+		statuses, err := r.ProgressiveSyncManager.UpdateApplicationSetApplicationStatus(t.Context(), logCtx, &appSet, []v1alpha1.Application{app1, app2}, []v1alpha1.Application{app1, app2}, appStepMap)
+		require.NoError(t, err)
+		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app1"), "app1 must stay Progressing under the slot it already holds")
+		assert.Equal(t, v1alpha1.ProgressiveSyncProgressing, statusOf(t, statuses, "app2"), "app2 must get the step's second slot")
 	})
 }
