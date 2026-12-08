@@ -150,7 +150,7 @@ func TestListProjectionMatchesGatewayOutput(t *testing.T) {
 	for name, query := range queries {
 		t.Run(name, func(t *testing.T) {
 			p := NewListProjection(query)
-			require.False(t, p.whole)
+			require.Equal(t, strings.HasPrefix(query, "-"), p.whole, "only exclude selections keep whole applications")
 			assert.Equal(t, encodeList(t, apps, query), encodeList(t, projectAll(p, apps), query))
 		})
 	}
@@ -254,6 +254,27 @@ func TestNewWatchProjectionNeedsWholeApplication(t *testing.T) {
 		assert.True(t, NewWatchProjection(query).whole, query)
 	}
 	assert.False(t, NewWatchProjection("result.type").whole)
+}
+
+// The gateway's exclude filter for lists is tracked as a bug (#31204), so the server returns whole
+// applications for exclude selections instead of matching it.
+func TestNewListProjectionKeepsWholeApplicationsForExclude(t *testing.T) {
+	assert.True(t, NewListProjection("-items.status.resources").whole)
+	assert.True(t, NewListProjection("-items.metadata.name,items.spec").whole)
+}
+
+// The list gateway writes only a presence marker for the sync operation, so the projection
+// doesn't copy the operation itself.
+func TestListProjectionCopiesSyncOperationMarker(t *testing.T) {
+	app := randomApps(t, 1)[0]
+	app.Status.OperationState = &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "abc", Prune: true}}}
+	projected := NewListProjection("items.status.operationState.operation.sync").Apply(&app)
+	require.NotNil(t, projected.Status.OperationState)
+	assert.Equal(t, &v1alpha1.SyncOperation{}, projected.Status.OperationState.Operation.Sync)
+
+	app.Status.OperationState.Operation.Sync = nil
+	projected = NewListProjection("items.status.operationState.operation.sync").Apply(&app)
+	assert.Nil(t, projected.Status.OperationState)
 }
 
 func TestNewListProjectionEmptyQuery(t *testing.T) {

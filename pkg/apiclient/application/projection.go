@@ -34,20 +34,36 @@ func (p *Projection) Apply(src *v1alpha1.Application) v1alpha1.Application {
 	return dst
 }
 
-// NewListProjection returns the projection for the "fields" value of a list request. Without a
-// selection it keeps whole applications. The HTTP gateway writes only the appFields entries a
-// selection resolves to, so the projection copies exactly those.
+// NewListProjection returns the projection for the "fields" value of a list request. The HTTP
+// gateway writes only the appFields entries a selection resolves to, so the projection copies
+// exactly those. Without a selection, and for an exclude selection, it keeps whole applications:
+// the gateway's exclude filter keeps only appFields entries (#31204), and the server shouldn't
+// bake that into its responses.
 func NewListProjection(fieldsQuery string) *Projection {
 	fields, exclude := parseFields(fieldsQuery)
-	if fields == nil {
+	if fields == nil || exclude {
 		return wholeApplication
 	}
-	specs := selectAppFields(fields, exclude)
+	specs := selectAppFields(fields, false)
 	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs))}
 	for _, spec := range specs {
-		p.copies = append(p.copies, spec.copy)
+		copyField := spec.copy
+		if spec.field == "status.operationState.operation.sync" {
+			// The list gateway writes only a presence marker for this field (see its get), so
+			// don't send the whole sync operation. The watch gateway keeps the real value.
+			copyField = copySyncOperationMarker
+		}
+		p.copies = append(p.copies, copyField)
 	}
 	return p
+}
+
+// copySyncOperationMarker copies the presence marker the list gateway writes for
+// status.operationState.operation.sync in place of the sync operation.
+func copySyncOperationMarker(dst, src *v1alpha1.Application) {
+	if src.Status.OperationState != nil && src.Status.OperationState.Operation.Sync != nil {
+		operationStateOf(dst).Operation.Sync = &v1alpha1.SyncOperation{}
+	}
 }
 
 // NewWatchProjection returns the projection for the "fields" value of a watch request.

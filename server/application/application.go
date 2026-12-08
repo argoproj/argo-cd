@@ -344,7 +344,8 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	// decode whole applications only to drop most of each one.
 	projection := application.NewListProjection(q.GetFields())
 
-	newItems := make([]v1alpha1.Application, 0, len(filteredApps))
+	// RBAC may hide most applications, so let append size the slice.
+	newItems := make([]v1alpha1.Application, 0)
 	for _, a := range filteredApps {
 		// Skip any application that is neither in the control plane's namespace
 		// nor in the list of enabled namespaces.
