@@ -1160,11 +1160,14 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 	app1 := newTestApp("app1")
 	app2 := newTestApp("app2")
 	app2.Spec.SourceHydrator.SyncSource.Path = "other-path"
+	// Hydrate to a different repository than the dry source, so the test tells the two apart.
+	app1.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
+	app2.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
 	apps := []*v1alpha1.Application{app1, app2}
 	proj := newTestProject()
 	projects := map[string]*v1alpha1.AppProject{app1.Spec.Project: proj}
 	readRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
-	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
+	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/hydrated-repo"}
 
 	d.EXPECT().GetRepoObjs(mock.Anything, app1, app1.Spec.SourceHydrator.GetDrySource(), "main", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
 	d.EXPECT().GetRepoObjs(mock.Anything, app2, app2.Spec.SourceHydrator.GetDrySource(), "sha123", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
@@ -1173,7 +1176,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, readRepo, in.Repo)
 		assert.Equal(t, "sha123", in.Revision)
 	})
-	d.EXPECT().GetWriteCredentials(mock.Anything, readRepo.Repo, proj.Name).Return(writeRepo, nil)
+	d.EXPECT().GetWriteCredentials(mock.Anything, writeRepo.Repo, proj.Name).Return(writeRepo, nil)
 	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil)
 	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil)
 	d.EXPECT().GetCommitAuthorName().Return("", nil)
@@ -1185,6 +1188,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, "hydrated-next", in.TargetBranch)
 		assert.Equal(t, "sha123", in.DrySha)
 		assert.Equal(t, writeRepo, in.Repo)
+		assert.Equal(t, readRepo.Repo, in.DrySourceRepoURL)
 		assert.Len(t, in.Paths, 2)
 		assert.Equal(t, app1.Spec.SourceHydrator.SyncSource.Path, in.Paths[0].Path)
 		assert.Equal(t, app2.Spec.SourceHydrator.SyncSource.Path, in.Paths[1].Path)

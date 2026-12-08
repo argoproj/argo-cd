@@ -22,6 +22,7 @@ import (
 	gitmocks "github.com/argoproj/argo-cd/v3/util/git/mocks"
 	"github.com/argoproj/argo-cd/v3/util/gpgsign"
 	"github.com/argoproj/argo-cd/v3/util/gpgsign/gpgsigntest"
+	"github.com/argoproj/argo-cd/v3/util/hydrator"
 )
 
 func Test_AdvanceHydratorNote(t *testing.T) {
@@ -784,6 +785,67 @@ func Test_CommitHydratedManifests_Signing_FullFlow(t *testing.T) {
 	require.True(t, found, "unexpected signature output: %q", out)
 	assert.Contains(t, []string{git.SignatureStatusGood, git.SignatureStatusGoodUnknownTrust}, status)
 	assert.True(t, signingCfg.MatchesSigningKey(key), "commit signed by unexpected key %q", key)
+}
+
+// The README and hydrator.metadata files name the repository the manifests were hydrated from, which is not the
+// repository they are written to when the two differ.
+func Test_CommitHydratedManifests_DrySourceRepoURL(t *testing.T) {
+	const dryRepoURL = "https://git.example.com/org/dry-repo"
+
+	tests := []struct {
+		name             string
+		drySourceRepoURL string
+		wantRepoURL      func(origin string) string
+	}{
+		{
+			name:             "hydrating to a different repository",
+			drySourceRepoURL: dryRepoURL,
+			wantRepoURL:      func(string) string { return dryRepoURL },
+		},
+		{
+			// A controller from before the field existed doesn't send it.
+			name:             "no dry source repository in the request",
+			drySourceRepoURL: "",
+			wantRepoURL:      func(origin string) string { return "file://" + origin },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origin := newOriginRepo(t)
+			service := NewService(git.NoopCredsStore{}, metrics.NewMetricsServer(), nil)
+
+			resp, err := service.CommitHydratedManifests(t.Context(), &apiclient.CommitHydratedManifestsRequest{
+				Repo:             &v1alpha1.Repository{Repo: "file://" + origin},
+				DrySourceRepoURL: tt.drySourceRepoURL,
+				TargetBranch:     "hydrated",
+				SyncBranch:       "env/test",
+				CommitMessage:    "hydrate manifests",
+				DrySha:           "0123456789abcdef0123456789abcdef01234567",
+				ReadmeMessage:    "git clone {{ .RepoURL }}",
+				Paths: []*apiclient.PathDetails{{
+					Path: "app",
+					Manifests: []*apiclient.HydratedManifestDetails{{
+						ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}`,
+					}},
+				}},
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, resp.HydratedSha)
+
+			show := func(path string) string {
+				out, err := exec.CommandContext(t.Context(), "git", "-C", origin, "show", "hydrated:"+path).CombinedOutput()
+				require.NoError(t, err, "git show %s: %s", path, out)
+				return string(out)
+			}
+			want := tt.wantRepoURL(origin)
+			assert.Equal(t, "git clone "+want, show("app/README.md"))
+			for _, path := range []string{"hydrator.metadata", "app/hydrator.metadata"} {
+				var metadata hydrator.HydratorCommitMetadata
+				require.NoError(t, json.Unmarshal([]byte(show(path)), &metadata), path)
+				assert.Equal(t, want, metadata.RepoURL, path)
+			}
+		})
+	}
 }
 
 // newOriginRepo creates a non-bare git repo seeded with an empty initial commit
