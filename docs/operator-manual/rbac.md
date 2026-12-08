@@ -275,7 +275,9 @@ The `generate` action sits between the `get` and `create` actions:
 * Unlike `get`, it allows rendering any source permitted by the project, with the repository credentials configured in Argo CD. Granting it through `get` would allow users to render applications they are not allowed to create.
 * Unlike `create`, it does not allow creating the `Application`, so it can be granted to a CI pipeline without giving it write access.
 
-The `Application` is validated as if it was created: its source repository and destination must be permitted by its project.
+The project still restricts the `Application`: its source repository, its destination and its namespace must be permitted by the project. Unlike `create`, the source is not validated before rendering, and rendering an `Application` that would move an existing one to another project does not require the `create` and `update` permissions that this move requires.
+
+Since the caller chooses the `Application` name, a policy on `<project>/<application>` grants the same as `<project>/*`: restrict `generate` by project rather than by application.
 
 #### The `override` action
 
