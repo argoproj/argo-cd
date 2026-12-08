@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,8 +17,46 @@ import (
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 	. "github.com/argoproj/argo-cd/v3/test/e2e/fixture/app"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture/repos"
+	"github.com/argoproj/argo-cd/v3/test/fixture/socks5"
 	"github.com/argoproj/argo-cd/v3/util/errors"
 )
+
+// TestGitSSHRepoThroughSOCKS5Proxy syncs an app from an SSH repository whose proxy is an
+// authenticating SOCKS5 server. The repository is registered under a host name that only the proxy
+// can resolve, so the sync can only succeed if both go-git (ls-remote) and the git CLI (fetch,
+// through the argocd-ssh-proxy ProxyCommand) reach the Git server through the proxy.
+func TestGitSSHRepoThroughSOCKS5Proxy(t *testing.T) {
+	if fixture.IsRemote() {
+		t.Skip("the proxy runs in the test process, which a remote repo server cannot reach")
+	}
+	const viaProxyHost = "argocd-e2e-git.invalid"
+
+	proxy := socks5.Start(t, "proxyuser", "proxypass")
+	proxy.MapHost(viaProxyHost, "localhost")
+	repoURL := fixture.RepoURL(fixture.RepoURLTypeSSH)
+	if !strings.Contains(repoURL, "@localhost:") {
+		t.Skipf("the test maps the proxy-only host name to an SSH Git server on localhost, but %s is %q", fixture.EnvRepoURLTypeSSH, repoURL)
+	}
+	t.Setenv(fixture.EnvRepoURLTypeSSH, strings.Replace(repoURL, "@localhost:", "@"+viaProxyHost+":", 1))
+
+	Given(t).
+		Path("deployment").
+		SSHInsecureRepoURLAdded(true, repos.WithProxy("socks5://proxyuser:proxypass@"+proxy.Addr)).
+		RepoURLType(fixture.RepoURLTypeSSH).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(_ *Application) {
+			requests := proxy.Requests()
+			require.NotEmpty(t, requests)
+			for _, r := range requests {
+				assert.True(t, r.DomainName, "the host name must be resolved by the proxy")
+				assert.Equal(t, viaProxyHost, r.Host)
+			}
+		})
+}
 
 func TestGitSemverResolutionNotUsingConstraint(t *testing.T) {
 	Given(t).
