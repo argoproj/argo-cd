@@ -110,34 +110,58 @@ as the upstream release.
 
 Argo CD security patch releases are published on **Tuesdays**.
 
-### Process
+For each GitHub Security Advisory (GHSA), a fix PR is created for **every
+supported version** of Argo CD (see [Supported Versions](#supported-versions)).
 
-1. **Fix preparation:** For each GitHub Security Advisory (GHSA), a fix PR
-   is created for **every supported version** of Argo CD (see
-   [Supported Versions](#supported-versions)).
-2. **Review deadline:** GHSA PRs must be reviewed and approved **one week
+The process a GHSA follows depends on its CVSS score:
+
+* **CVSS score of 8.0 or higher:** [extended process](#extended-process-cvss-80-or-higher),
+  with a one-week release branch freeze.
+* **CVSS score lower than 8.0:** [short process](#short-process-cvss-lower-than-80),
+  with no release branch freeze.
+
+If a security patch release includes at least one GHSA with a CVSS score of
+8.0 or higher, the whole release follows the extended process.
+
+### Extended process (CVSS 8.0 or higher)
+
+1. **Review deadline:** GHSA PRs must be reviewed and approved **one week
    before** the release Tuesday to be included in that security patch
    release. PRs approved after this deadline move to the next security
    patch release.
-3. **Release branch freeze:** From the review deadline until the security
+2. **Release branch freeze:** From the review deadline until the security
    patch release is cut, the release branches of all supported versions are
    frozen. No changes are merged into them during this period.
-4. **Vendor preparation:** During the freeze, vendors can cherry-pick the
+3. **Vendor preparation:** During the freeze, vendors can cherry-pick the
    approved GHSA PRs and prepare their internal releases.
-5. **Release and disclosure:** On the release Tuesday, the security patch
+4. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
-
-> [!IMPORTANT]
-> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
-> until the GHSAs are published.
-
-### Example timeline
 
 | Day                  | Action                                                                    |
 |----------------------|---------------------------------------------------------------------------|
 | Tuesday (week 1)     | Review deadline: GHSA PRs approved. Release branches frozen.              |
 | Tuesday to Monday    | Vendors cherry-pick GHSA PRs and prepare their internal releases.         |
 | Tuesday (week 2)     | Security patch releases cut. GHSAs published. Release branches unfrozen.  |
+
+### Short process (CVSS lower than 8.0)
+
+1. **Finalization:** GHSA PRs must be reviewed and approved, and the
+   security patch release announced to vendors, **the day before** the
+   release Tuesday. PRs approved after this point move to the next security
+   patch release.
+2. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
+   and prepare their internal releases. Release branches are not frozen.
+3. **Release and disclosure:** On the release Tuesday, the security patch
+   releases are cut and all related GHSAs are published.
+
+| Day                  | Action                                                                          |
+|----------------------|---------------------------------------------------------------------------------|
+| Monday               | GHSA PRs approved. Security patch release announced to vendors.                 |
+| Tuesday              | Security patch releases cut. GHSAs published.                                   |
+
+> [!IMPORTANT]
+> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
+> until the GHSAs are published.
 
 ## Securing your Argo CD Instance
 
