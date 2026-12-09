@@ -299,6 +299,9 @@ message ApplicationSyncWindow {
 	required string schedule = 2;
 	required string duration = 3;
 	required bool manualSync = 4;
+	optional string timeZone = 5;
+	optional bool syncOverrun = 6;
+	optional string description = 7;
 }
 
 message OperationTerminateResponse {

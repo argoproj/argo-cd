@@ -5334,6 +5334,9 @@
     "applicationApplicationSyncWindow": {
       "type": "object",
       "properties": {
+        "description": {
+          "type": "string"
+        },
         "duration": {
           "type": "string"
         },
@@ -5344,6 +5347,12 @@
           "type": "boolean"
         },
         "schedule": {
+          "type": "string"
+        },
+        "syncOverrun": {
+          "type": "boolean"
+        },
+        "timeZone": {
           "type": "string"
         }
       }
