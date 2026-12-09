@@ -403,6 +403,11 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 			want: "https://git.example.com/org/repo?ref=v?",
 		},
 		{
+			name: "path ? wildcard followed by = trims .git suffix",
+			in:   "https://git.example.com/org/repo-?=prod.git",
+			want: "https://git.example.com/org/repo-?=prod",
+		},
+		{
 			name: "host character class after ? wildcard is still rejected",
 			in:   "https://git-?[abc].example.com/**",
 			want: "",

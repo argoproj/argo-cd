@@ -177,7 +177,14 @@ func isQueryDelimiterAt(s string, idx, limit int) bool {
 	if sep := strings.IndexAny(segment, "/?"); sep != -1 {
 		segment = segment[:sep]
 	}
-	return strings.Contains(segment, "=")
+	eqIdx := strings.IndexByte(segment, '=')
+	if eqIdx == -1 {
+		return false
+	}
+	prefix := s[:idx]
+	// Only treat '?' as a query delimiter (rather than a '?' path wildcard before '=')
+	// when the path before '?' already ends in a git repo suffix or the query carries ':'.
+	return strings.HasSuffix(prefix, ".git") || strings.HasSuffix(prefix, "%2egit") || strings.Contains(segment[eqIdx:], ":")
 }
 
 func replaceWildcardQuestionMarks(lower, placeholder string) (string, int) {
