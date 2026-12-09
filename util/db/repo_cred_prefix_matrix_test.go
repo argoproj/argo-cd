@@ -274,6 +274,36 @@ func TestRepoCredPrefixMatrix(t *testing.T) {
 			repoURL:  "ssh://git@ssh.dev.azure.com:v3/other/project/repo",
 			expected: false,
 		},
+		{
+			intent:   "SSH credential without explicit port covers SSH repository with explicit port",
+			pattern:  "ssh://git@git.example.com",
+			repoURL:  "ssh://git@git.example.com:2222/org/repo.git",
+			expected: true,
+		},
+		{
+			intent:   "SCP SSH credential without port covers SSH repository with explicit port",
+			pattern:  "git@git.example.com",
+			repoURL:  "ssh://git@git.example.com:2222/org/repo.git",
+			expected: true,
+		},
+		{
+			intent:   "Explicit SSH port credential does not match SCP path segment with same number",
+			pattern:  "ssh://git@git.example.com:2222/org",
+			repoURL:  "git@git.example.com:2222/org/repo.git",
+			expected: false,
+		},
+		{
+			intent:   "SCP path segment credential does not match explicit SSH port with same number",
+			pattern:  "git@git.example.com:2222/org",
+			repoURL:  "ssh://git@git.example.com:2222/org/repo.git",
+			expected: false,
+		},
+		{
+			intent:   "Userless SCP credential matches userless SCP repository with .git suffix",
+			pattern:  "git.example.com:org",
+			repoURL:  "git.example.com:org/repo.git",
+			expected: true,
+		},
 
 		{
 			intent:   "Credential for repositories on IPv6 localhost under /repo",

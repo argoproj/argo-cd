@@ -67,11 +67,18 @@ func NormalizeGitURLAllowInvalid(repo string) string {
 	return normalized
 }
 
-// trimGitSuffixFromURL strips trailing ".git" suffixes from repoURL's path while keeping
+// trimGitSuffixFromURL strips trailing ".git" suffixes from repoURL's path or opaque
+// component (for SCP-style URLs without a user such as host:org/repo.git) while keeping
 // RawPath aligned at the same decoded byte boundary so percent-encoded separators (such as %2f)
 // and encoded ".git" suffixes (such as %2egit) are handled consistently without touching query
 // or fragment components.
 func trimGitSuffixFromURL(repoURL *url.URL) {
+	if repoURL.Opaque != "" && repoURL.Path == "" {
+		for strings.HasSuffix(repoURL.Opaque, ".git") {
+			repoURL.Opaque = strings.TrimSuffix(repoURL.Opaque, ".git")
+		}
+		return
+	}
 	trimmed := false
 	for strings.HasSuffix(repoURL.Path, ".git") {
 		repoURL.Path = strings.TrimSuffix(repoURL.Path, ".git")
@@ -145,6 +152,15 @@ func NormalizeGitURL(repo string) string {
 		return normalized
 	}
 	return strings.TrimPrefix(normalized, "ssh://")
+}
+
+// NormalizeGitURLForMatching normalizes a git URL using NormalizeGitURL and strips any
+// retained "ssh://" scheme prefix so glob and prefix matchers compare explicit-port, IPv6,
+// or credential-bearing SSH URLs uniformly with schemeless SSH patterns and prefixes
+// without conflating explicit ports (":port") with SCP path segments ("/path").
+// Do not persist or re-normalize its return value as a canonical URL.
+func NormalizeGitURLForMatching(repo string) string {
+	return strings.TrimPrefix(NormalizeGitURL(repo), "ssh://")
 }
 
 // IsSSHURL returns true if supplied URL is SSH URL

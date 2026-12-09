@@ -140,6 +140,7 @@ func TestSameURL(t *testing.T) {
 		"\thttps://github.com/argoproj/test\n":             "https://github.com/argoproj/test.git",
 		"https://1234.visualstudio.com/myproj/_git/myrepo": "https://1234.visualstudio.com/myproj/_git/myrepo",
 		"https://dev.azure.com/1234/myproj/_git/myrepo":    "https://dev.azure.com/1234/myproj/_git/myrepo",
+		"git.example.com:org/repo.git":                     "git.example.com:org/repo",
 	}
 	for k, v := range data {
 		assert.True(t, SameURL(k, v))
@@ -245,6 +246,21 @@ func TestNormalizeGitURL(t *testing.T) {
 			want: "https://github.com/org/caf%c3%a9",
 		},
 		{
+			name: "scp style without user trims .git suffix",
+			in:   "git.example.com:org/repo.git",
+			want: "git.example.com:org/repo",
+		},
+		{
+			name: "scp style without user trims repeated .git and preserves query and fragment",
+			in:   "git.example.com:org/repo.git.git?query=.git#frag.git",
+			want: "git.example.com:org/repo?query=.git#frag.git",
+		},
+		{
+			name: "scp style without user preserves trailing slash",
+			in:   "git.example.com:org/repo.git/",
+			want: "git.example.com:org/repo.git/",
+		},
+		{
 			name: "invalid URL returns empty string",
 			in:   "://invalid",
 			want: "",
@@ -261,6 +277,54 @@ func TestNormalizeGitURL(t *testing.T) {
 			if normalized != "" {
 				assert.True(t, SameURL(tt.in, normalized), "SameURL(%q, %q) should be true", tt.in, normalized)
 			}
+		})
+	}
+}
+
+func TestNormalizeGitURLForMatching(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "explicit SSH port strips scheme while preserving port separator",
+			in:   "ssh://git@git.example.com:2222/org/repo.git",
+			want: "git@git.example.com:2222/org/repo",
+		},
+		{
+			name: "wildcard SSH host pattern normalizes consistently with explicit port URL",
+			in:   "ssh://git@git.example.com*/**",
+			want: "git@git.example.com*/**",
+		},
+		{
+			name: "SCP numeric path keeps slash distinct from explicit port",
+			in:   "git@git.example.com:2222/org/repo.git",
+			want: "git@git.example.com/2222/org/repo",
+		},
+		{
+			name: "IPv6 SSH URL strips scheme",
+			in:   "ssh://git@[2001:db8::1]/org/repo.git",
+			want: "git@[2001:db8::1]/org/repo",
+		},
+		{
+			name: "SSH URL with userinfo password strips scheme",
+			in:   "ssh://user:pass@git.example.com/org/repo.git",
+			want: "user:pass@git.example.com/org/repo",
+		},
+		{
+			name: "HTTPS URL retains scheme",
+			in:   "https://github.com/org/repo.git",
+			want: "https://github.com/org/repo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NormalizeGitURLForMatching(tt.in))
 		})
 	}
 }
