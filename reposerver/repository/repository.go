@@ -3298,8 +3298,10 @@ func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCo
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to search commits of repo %s: %v", repo.Repo, err)
 	}
-	if err := s.cache.SetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value, commit); err != nil {
-		log.Warnf("Failed to store the commit trailer search of repo %s for %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+	if commit != "" {
+		if err := s.cache.SetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value, commit); err != nil {
+			log.Warnf("Failed to store the commit trailer search of repo %s for %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+		}
 	}
 	return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
 }

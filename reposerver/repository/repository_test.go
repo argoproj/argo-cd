@@ -6107,16 +6107,15 @@ func TestFindCommitWithTrailer(t *testing.T) {
 		assert.Equal(t, fixed, cached)
 	})
 
-	t.Run("returns nothing when no commit in the range carries the trailer", func(t *testing.T) {
+	t.Run("returns nothing and caches nothing when no commit in the range carries the trailer", func(t *testing.T) {
 		s, cacheMocks := newTestService(t)
 
 		res, err := s.FindCommitWithTrailer(t.Context(), request(rolledBack, unrelated, code))
 		require.NoError(t, err)
 		assert.Empty(t, res.Revision)
 
-		cached, err := cacheMocks.cache.GetCommitWithTrailer(repoURL, rolledBack, unrelated, key, code)
-		require.NoError(t, err)
-		assert.Empty(t, cached)
+		_, err = cacheMocks.cache.GetCommitWithTrailer(repoURL, rolledBack, unrelated, key, code)
+		require.ErrorIs(t, err, cache.ErrCacheMiss)
 	})
 
 	t.Run("ignores a trailer on the rolled back revision and before it", func(t *testing.T) {

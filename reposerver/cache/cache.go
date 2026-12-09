@@ -588,8 +588,7 @@ func commitWithTrailerKey(repoURL, sinceRevision, revision, key, value string) s
 	return fmt.Sprintf("commitWithTrailer|%s|%s|%s|%s|%s", repoURL, sinceRevision, revision, strings.ToLower(key), value)
 }
 
-// SetCommitWithTrailer caches the result of searching the commits between two revisions for a trailer. An empty
-// commit records that no commit in the range carries the trailer.
+// SetCommitWithTrailer caches the commit found by searching the commits between two revisions for a trailer
 func (c *Cache) SetCommitWithTrailer(repoURL, sinceRevision, revision, key, value, commit string) error {
 	return c.cache.SetItem(
 		commitWithTrailerKey(repoURL, sinceRevision, revision, key, value),
