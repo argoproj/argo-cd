@@ -4,7 +4,7 @@ ARG BASE_IMAGE=docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69e
 # Initial stage which pulls prepares build dependencies and CLI tooling we need for our final image
 # Also used as the image in CI jobs so needs all dependencies
 ####################################################################################################
-FROM docker.io/library/golang:1.26.12@sha256:d0a87d8e6fafb637b354626aa5472832b57d9566480419f95054f4d6616c6ed8 AS builder
+FROM docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8 AS builder
 
 WORKDIR /tmp
 
@@ -113,7 +113,7 @@ RUN NODE_ENV='production' NODE_ONLINE_ENV='online' NODE_OPTIONS=--max_old_space_
 ####################################################################################################
 # Argo CD Build stage which performs the actual build of Argo CD binaries
 ####################################################################################################
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.12@sha256:d0a87d8e6fafb637b354626aa5472832b57d9566480419f95054f4d6616c6ed8 AS argocd-build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8 AS argocd-build
 
 WORKDIR /go/src/github.com/argoproj/argo-cd
 
