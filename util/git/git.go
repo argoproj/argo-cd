@@ -67,6 +67,54 @@ func NormalizeGitURLAllowInvalid(repo string) string {
 	return normalized
 }
 
+// trimGitSuffixFromURL strips trailing ".git" suffixes from repoURL's path while keeping
+// RawPath aligned at the same decoded byte boundary so percent-encoded separators (such as %2f)
+// and encoded ".git" suffixes (such as %2egit) are handled consistently without touching query
+// or fragment components.
+func trimGitSuffixFromURL(repoURL *url.URL) {
+	trimmed := false
+	for strings.HasSuffix(repoURL.Path, ".git") {
+		repoURL.Path = strings.TrimSuffix(repoURL.Path, ".git")
+		trimmed = true
+	}
+	if !trimmed || repoURL.RawPath == "" {
+		return
+	}
+	// Walk RawPath forward counting decoded bytes until we reach len(repoURL.Path).
+	// Each valid %XX escape decodes to one byte; all other bytes map 1:1.
+	targetLen := len(repoURL.Path)
+	rawIdx := 0
+	for decLen := 0; rawIdx < len(repoURL.RawPath) && decLen < targetLen; decLen++ {
+		if repoURL.RawPath[rawIdx] == '%' && rawIdx+3 <= len(repoURL.RawPath) {
+			rawIdx += 3
+			continue
+		}
+		rawIdx++
+	}
+	repoURL.RawPath = repoURL.RawPath[:rawIdx]
+}
+
+// shouldKeepSSHScheme reports whether stripping "ssh://" from an already-parsed SSH URL
+// would cause a subsequent NormalizeGitURL call to parse the URL differently.
+func shouldKeepSSHScheme(repoURL *url.URL) bool {
+	if repoURL.Scheme != "ssh" {
+		return false
+	}
+	// Keep ssh:// when Host contains ':' (explicit port such as :22, empty port ':',
+	// or IPv6 literal) so the colon is not rewritten to '/' or rejected on re-entry.
+	if strings.Contains(repoURL.Host, ":") {
+		return true
+	}
+	// Keep ssh:// when userinfo carries a password (':'), otherwise stripping ssh://
+	// leaves a colon before '@' that IsSSHURL and url.Parse reject on re-entry.
+	if repoURL.User != nil {
+		if _, hasPassword := repoURL.User.Password(); hasPassword {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeGitURL normalizes a git URL for purposes of comparison, as well as preventing redundant
 // local clones (by normalizing various forms of a URL to a consistent location).
 // Prefer using SameURL() over this function when possible. This algorithm may change over time
@@ -75,18 +123,27 @@ func NormalizeGitURL(repo string) string {
 	repo = strings.ToLower(strings.TrimSpace(repo))
 	if yes, _ := IsSSHURL(repo); yes {
 		if !strings.HasPrefix(repo, "ssh://") {
-			// We need to replace the first colon in git@server... style SSH URLs with a slash, otherwise
-			// net/url.Parse will interpret it incorrectly as the port.
-			repo = strings.Replace(repo, ":", "/", 1)
+			// Replace the host:path colon in SCP-style SSH URLs (user@host:path) with a slash,
+			// otherwise net/url.Parse will interpret it incorrectly as the port. Only rewrite a
+			// colon preceding any path/query/fragment separator so a colon inside an
+			// already-normalized path or query is left untouched.
+			colonIdx := strings.IndexByte(repo, ':')
+			sepIdx := strings.IndexAny(repo, "/?#")
+			if colonIdx != -1 && (sepIdx == -1 || colonIdx < sepIdx) {
+				repo = repo[:colonIdx] + "/" + repo[colonIdx+1:]
+			}
 			repo = ensurePrefix(repo, "ssh://")
 		}
 	}
-	repo = strings.TrimSuffix(repo, ".git")
 	repoURL, err := url.Parse(repo)
 	if err != nil {
 		return ""
 	}
-	normalized := repoURL.String()
+	trimGitSuffixFromURL(repoURL)
+	normalized := strings.ToLower(repoURL.String())
+	if shouldKeepSSHScheme(repoURL) {
+		return normalized
+	}
 	return strings.TrimPrefix(normalized, "ssh://")
 }
 

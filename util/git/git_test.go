@@ -146,6 +146,125 @@ func TestSameURL(t *testing.T) {
 	}
 }
 
+func TestNormalizeGitURL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "ssh with port 22 and .git suffix",
+			in:   "ssh://git@github.com:22/org/repo.git",
+			want: "ssh://git@github.com:22/org/repo",
+		},
+		{
+			name: "ssh with custom port 2222",
+			in:   "ssh://git@github.com:2222/org/repo.git",
+			want: "ssh://git@github.com:2222/org/repo",
+		},
+		{
+			name: "ssh without port keeps normalized ssh-less form",
+			in:   "ssh://git@github.com/org/repo.git",
+			want: "git@github.com/org/repo",
+		},
+		{
+			name: "scp-style ssh normalizes to same form as ssh without port",
+			in:   "git@github.com:org/repo.git",
+			want: "git@github.com/org/repo",
+		},
+		{
+			name: "scp-style ssh with numeric path prefix",
+			in:   "git@github.com:22/org/repo.git",
+			want: "git@github.com/22/org/repo",
+		},
+		{
+			name: "ssh with IPv6 host and port",
+			in:   "ssh://git@[::1]:2222/org/repo.git",
+			want: "ssh://git@[::1]:2222/org/repo",
+		},
+		{
+			name: "ssh with IPv6 host without port",
+			in:   "ssh://git@[::1]/org/repo.git",
+			want: "ssh://git@[::1]/org/repo",
+		},
+		{
+			name: "ssh with password in userinfo",
+			in:   "ssh://user:pass@github.com/org/repo.git",
+			want: "ssh://user:pass@github.com/org/repo",
+		},
+		{
+			name: "ssh with colon in path",
+			in:   "ssh://git@github.com/org:sub/repo.git",
+			want: "git@github.com/org:sub/repo",
+		},
+		{
+			name: "ssh with colon in query",
+			in:   "git@github.com?x=a:b",
+			want: "git@github.com?x=a:b",
+		},
+		{
+			name: "repeated .git suffix",
+			in:   "https://github.com/org/repo.git.git",
+			want: "https://github.com/org/repo",
+		},
+		{
+			name: ".git in query is preserved while path suffix is trimmed",
+			in:   "https://github.com/org/repo.git?query=.git",
+			want: "https://github.com/org/repo?query=.git",
+		},
+		{
+			name: ".git in fragment is preserved while path suffix is trimmed",
+			in:   "https://github.com/org/repo.git#frag.git",
+			want: "https://github.com/org/repo#frag.git",
+		},
+		{
+			name: "trailing slash after .git is preserved",
+			in:   "https://github.com/org/repo.git/",
+			want: "https://github.com/org/repo.git/",
+		},
+		{
+			name: "encoded slash in path preserves %2f when trimming .git",
+			in:   "https://github.com/org/a%2Fb.git",
+			want: "https://github.com/org/a%2fb",
+		},
+		{
+			name: "percent-encoded .git suffix is trimmed",
+			in:   "https://github.com/org/repo%2egit",
+			want: "https://github.com/org/repo",
+		},
+		{
+			name: "mixed encoded path and repeated .git suffixes",
+			in:   "https://github.com/org/a%2Fb%2Egit.git",
+			want: "https://github.com/org/a%2fb",
+		},
+		{
+			name: "non-ASCII UTF-8 path",
+			in:   "https://github.com/org/café.git",
+			want: "https://github.com/org/caf%c3%a9",
+		},
+		{
+			name: "invalid URL returns empty string",
+			in:   "://invalid",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			normalized := NormalizeGitURL(tt.in)
+			assert.Equal(t, tt.want, normalized)
+			// Fixed-point idempotence: normalizing an already-normalized URL must not change it.
+			assert.Equal(t, normalized, NormalizeGitURL(normalized), "NormalizeGitURL is not idempotent for %q", tt.in)
+			if normalized != "" {
+				assert.True(t, SameURL(tt.in, normalized), "SameURL(%q, %q) should be true", tt.in, normalized)
+			}
+		})
+	}
+}
+
 func TestSanitizeRepoURL(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
