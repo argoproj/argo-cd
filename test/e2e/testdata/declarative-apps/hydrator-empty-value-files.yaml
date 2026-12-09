@@ -1,0 +1,21 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{.Name}}
+  namespace: {{.ArgoCDNamespace}}
+spec:
+  project: {{.Project}}
+  sourceHydrator:
+    drySource:
+      repoURL: {{.RepoURL}}
+      targetRevision: HEAD
+      path: {{.Path}}
+      helm:
+        # An empty list, as templating tools often emit. The API server stores it as written.
+        valueFiles: []
+    syncSource:
+      targetBranch: env/test
+      path: {{.Path}}-output
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{.DeploymentNamespace}}

@@ -33778,6 +33778,9 @@ spec:
                       type: string
                     message:
                       type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
                     reason:
                       type: string
                     status:
@@ -35064,6 +35067,14 @@ metadata:
     app.kubernetes.io/name: argocd-cmd-params-cm
     app.kubernetes.io/part-of: argocd
   name: argocd-cmd-params-cm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: argocd-default-cluster-ca-cm
+    app.kubernetes.io/part-of: argocd
+  name: argocd-default-cluster-ca-cm
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -38645,7 +38656,7 @@ spec:
             secretKeyRef:
               key: auth
               name: argocd-redis
-        image: public.ecr.aws/docker/library/redis:8.12.0-alpine
+        image: public.ecr.aws/docker/library/redis:8.12.2-alpine
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -38716,7 +38727,7 @@ spec:
             secretKeyRef:
               key: auth
               name: argocd-redis
-        image: public.ecr.aws/docker/library/redis:8.12.0-alpine
+        image: public.ecr.aws/docker/library/redis:8.12.2-alpine
         imagePullPolicy: IfNotPresent
         lifecycle:
           postStart:
@@ -38791,7 +38802,7 @@ spec:
             secretKeyRef:
               key: auth
               name: argocd-redis
-        image: public.ecr.aws/docker/library/redis:8.12.0-alpine
+        image: public.ecr.aws/docker/library/redis:8.12.2-alpine
         imagePullPolicy: IfNotPresent
         livenessProbe:
           exec:
@@ -38847,7 +38858,7 @@ spec:
             secretKeyRef:
               key: auth
               name: argocd-redis
-        image: public.ecr.aws/docker/library/redis:8.12.0-alpine
+        image: public.ecr.aws/docker/library/redis:8.12.2-alpine
         imagePullPolicy: IfNotPresent
         name: config-init
         securityContext:

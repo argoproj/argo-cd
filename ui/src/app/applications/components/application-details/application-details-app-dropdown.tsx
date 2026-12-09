@@ -4,7 +4,7 @@ import * as React from 'react';
 import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
-import {getAppUrl, getSiblingApplications} from '../utils';
+import {getAppListLink, getSiblingApplications} from '../utils';
 
 const MAX_RESULTS = 100; // cap results after filtering to avoid performance issues
 
@@ -73,18 +73,20 @@ export const ApplicationsDetailsAppDropdown = (props: {
                                             <li className='application-details-app-dropdown__section-header'>
                                                 {group.parent.kind === 'ApplicationSet' ? 'IN SET' : 'SAME PARENT'}: {group.parent.name}
                                             </li>
-                                            {filteredSiblings.map(sibling => (
-                                                <li
-                                                    className='application-details-app-dropdown__item'
-                                                    key={`sibling-${sibling.metadata.namespace}/${sibling.metadata.name}`}
-                                                    onClick={() => ctx.navigation.goto(`/${getAppUrl(sibling)}`)}>
-                                                    <i className='icon argo-icon-application resource-icon__font-icon application-details-app-dropdown__resource-icon' />
-                                                    <span>
-                                                        {sibling.metadata.name}
-                                                        {sibling.metadata.name === props.appName && ' (current)'}
-                                                    </span>
-                                                </li>
-                                            ))}
+                                            {filteredSiblings.map(sibling => {
+                                                const siblingLink = getAppListLink(ctx, sibling);
+                                                return (
+                                                    <li className='application-details-app-dropdown__item' key={`sibling-${sibling.metadata.namespace}/${sibling.metadata.name}`}>
+                                                        <a href={siblingLink.href} onClick={siblingLink.onClick} className='application-details-app-dropdown__link'>
+                                                            <i className='icon argo-icon-application resource-icon__font-icon application-details-app-dropdown__resource-icon' />
+                                                            <span>
+                                                                {sibling.metadata.name}
+                                                                {sibling.metadata.name === props.appName && ' (current)'}
+                                                            </span>
+                                                        </a>
+                                                    </li>
+                                                );
+                                            })}
                                             <li className='application-details-app-dropdown__divider' role='separator' />
                                         </>
                                     )}
@@ -92,20 +94,22 @@ export const ApplicationsDetailsAppDropdown = (props: {
                                         .filter(app => !siblingKeys.has(`${app.metadata.namespace}/${app.metadata.name}`))
                                         .filter(app => appFilter.length === 0 || app.metadata.name.toLowerCase().includes(appFilter.toLowerCase()))
                                         .slice(0, MAX_RESULTS)
-                                        .map(app => (
-                                            <li
-                                                className='application-details-app-dropdown__item'
-                                                key={app.metadata.name}
-                                                onClick={() => ctx.navigation.goto(`/${getAppUrl(app)}`)}>
-                                                <i
-                                                    className={`icon ${resourceIconClass(props.objectListKind)} resource-icon__font-icon application-details-app-dropdown__resource-icon`}
-                                                />
-                                                <span>
-                                                    {app.metadata.name}
-                                                    {app.metadata.name === props.appName && ' (current)'}
-                                                </span>
-                                            </li>
-                                        ))}
+                                        .map(app => {
+                                            const appLink = getAppListLink(ctx, app);
+                                            return (
+                                                <li className='application-details-app-dropdown__item' key={app.metadata.name}>
+                                                    <a className='application-details-app-dropdown__link' href={appLink.href} onClick={appLink.onClick}>
+                                                        <i
+                                                            className={`icon ${resourceIconClass(props.objectListKind)} resource-icon__font-icon application-details-app-dropdown__resource-icon`}
+                                                        />
+                                                        <span>
+                                                            {app.metadata.name}
+                                                            {app.metadata.name === props.appName && ' (current)'}
+                                                        </span>
+                                                    </a>
+                                                </li>
+                                            );
+                                        })}
                                 </>
                             );
                         }}

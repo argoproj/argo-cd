@@ -44,6 +44,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	k8scache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -51,11 +52,14 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	apps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
 	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
+	applisters "github.com/argoproj/argo-cd/v3/pkg/client/listers/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
+	"github.com/argoproj/argo-cd/v3/server/broadcast"
 	servercache "github.com/argoproj/argo-cd/v3/server/cache"
 	"github.com/argoproj/argo-cd/v3/server/rbacpolicy"
 	"github.com/argoproj/argo-cd/v3/test"
+	applog "github.com/argoproj/argo-cd/v3/util/app/log"
 	"github.com/argoproj/argo-cd/v3/util/argo"
 	"github.com/argoproj/argo-cd/v3/util/assets"
 	"github.com/argoproj/argo-cd/v3/util/cache"
@@ -1451,6 +1455,186 @@ func TestWatchAppsWithNamespacedNamesFilter(t *testing.T) {
 	}
 }
 
+// listThenPublishLister returns the informer snapshot and then publishes a newer
+// application. That is the update Watch must not miss between subscribing and listing.
+type listThenPublishLister struct {
+	applisters.ApplicationLister
+	publish func()
+}
+
+func (l *listThenPublishLister) List(selector labels.Selector) ([]*v1alpha1.Application, error) {
+	apps, err := l.ApplicationLister.List(selector)
+	if err != nil {
+		return nil, err
+	}
+	l.publish()
+	return apps, nil
+}
+
+// publishThenReturnLister publishes while Watch is inside List, then returns a
+// fixed snapshot. Events published here are already buffered when the snapshot
+// resource versions are recorded.
+type publishThenReturnLister struct {
+	applisters.ApplicationLister
+	publish func()
+	apps    []*v1alpha1.Application
+}
+
+func (l *publishThenReturnLister) List(labels.Selector) ([]*v1alpha1.Application, error) {
+	l.publish()
+	return l.apps, nil
+}
+
+type recordingWatchServer struct {
+	googlegrpc.ServerStream
+	ctx context.Context
+	got chan *v1alpha1.ApplicationWatchEvent
+}
+
+func (s *recordingWatchServer) Send(event *v1alpha1.ApplicationWatchEvent) error {
+	s.got <- event
+	return nil
+}
+
+func (s *recordingWatchServer) Context() context.Context {
+	return s.ctx
+}
+
+// TestWatchDeliversUpdatePublishedDuringInitialList reproduces the application
+// watch race that made `argocd app sync` time out after the controller had
+// already synced. The completion is published while Watch is listing the
+// informer. The watch must deliver that completion, because a later
+// reconciliation that does not change the application never sends another event.
+func TestWatchDeliversUpdatePublishedDuringInitialList(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "1"
+		app.Status.Sync.Status = v1alpha1.SyncStatusCodeOutOfSync
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+	appServer.appLister = &listThenPublishLister{
+		ApplicationLister: appServer.appLister,
+		publish: func() {
+			updated := app.DeepCopy()
+			updated.ResourceVersion = "2"
+			updated.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced
+			updated.Status.OperationState = &v1alpha1.OperationState{Phase: synccommon.OperationSucceeded}
+			broadcaster.OnUpdate(app, updated)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		name := app.Name
+		resourceVersion := "1"
+		watchDone <- appServer.Watch(&application.ApplicationQuery{
+			Name:            &name,
+			ResourceVersion: &resourceVersion,
+		}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	var seen []v1alpha1.SyncStatusCode
+	deadline := time.Now().Add(time.Second)
+	for {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.Status.Sync.Status)
+			if slices.Contains(seen, v1alpha1.SyncStatusCodeSynced) {
+				return
+			}
+		default:
+			if time.Now().After(deadline) {
+				t.Fatalf("watch missed the sync completion published while the initial application list was in progress; got %v", seen)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// TestWatchSuppressesEventsBufferedBeforeNewerSnapshot covers the resource-version
+// guard. List observes version 3 while versions 2 and 3 are already buffered, and
+// version 4 follows them. The watch must send the snapshot and version 4, and must
+// not move the client back to version 2 or repeat version 3.
+func TestWatchSuppressesEventsBufferedBeforeNewerSnapshot(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "1"
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+	snapshot := app.DeepCopy()
+	snapshot.ResourceVersion = "3"
+	appServer.appLister = &publishThenReturnLister{
+		ApplicationLister: appServer.appLister,
+		publish: func() {
+			for _, rv := range []string{"2", "3", "4"} {
+				updated := app.DeepCopy()
+				updated.ResourceVersion = rv
+				broadcaster.OnUpdate(app, updated)
+			}
+		},
+		apps: []*v1alpha1.Application{snapshot},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		name := app.Name
+		resourceVersion := "1"
+		watchDone <- appServer.Watch(&application.ApplicationQuery{
+			Name:            &name,
+			ResourceVersion: &resourceVersion,
+		}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	var seen []string
+	deadline := time.Now().Add(time.Second)
+	for len(seen) < 2 {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.ResourceVersion)
+		default:
+			if time.Now().After(deadline) {
+				t.Fatalf("watch did not deliver the snapshot and the newer event; got %v", seen)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.ResourceVersion)
+		default:
+			require.Equal(t, []string{"3", "4"}, seen)
+			return
+		}
+	}
+}
+
 func TestListApps(t *testing.T) {
 	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "bcd"
@@ -1467,6 +1651,202 @@ func TestListApps(t *testing.T) {
 		names = append(names, res.Items[i].Name)
 	}
 	assert.Equal(t, []string{"abc", "bcd", "def"}, names)
+}
+
+// List returns the informer's objects without copying them, because copying every application on
+// every list call dominated List's cost on large instances. If List copied applications again, its
+// allocations would grow with the size of each application's status.
+func TestListDoesNotCopyApplications(t *testing.T) {
+	listAllocs := func(statusSize int) float64 {
+		apps := make([]runtime.Object, 0, 50)
+		for i := range 50 {
+			apps = append(apps, newTestApp(func(app *v1alpha1.Application) {
+				app.Name = fmt.Sprintf("app-%02d", i)
+				app.Status.Resources = make([]v1alpha1.ResourceStatus, statusSize)
+				for j := range app.Status.Resources {
+					app.Status.Resources[j] = v1alpha1.ResourceStatus{Kind: "ConfigMap", Name: fmt.Sprintf("cm-%d", j), Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}}
+				}
+				app.Status.History = make(v1alpha1.RevisionHistories, statusSize/5)
+				for j := range app.Status.History {
+					app.Status.History[j] = v1alpha1.RevisionHistory{ID: int64(j), Revision: strconv.Itoa(j), Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/repo.git"}}}
+				}
+			}))
+		}
+		appServer := newTestAppServer(t, apps...)
+		return testing.AllocsPerRun(20, func() {
+			res, err := appServer.List(t.Context(), &application.ApplicationQuery{})
+			require.NoError(t, err)
+			require.Len(t, res.Items, 50)
+		})
+	}
+
+	small := listAllocs(1)
+	large := listAllocs(500)
+	// A deep copy of 50 applications with 500 resources and 100 history entries each allocates
+	// tens of thousands of objects, so the tolerance only absorbs background noise.
+	assert.InDelta(t, small, large, small*0.1+20,
+		"List allocations grew with the size of the applications' status (%.0f with 1 resource, %.0f with 500), so it is probably copying them", small, large)
+}
+
+// Without copies, List hands out the informer's own objects, so it must never modify them:
+// a modification would corrupt the cache for every other reader.
+func TestListDoesNotModifyInformerCache(t *testing.T) {
+	newApp := func(name, project, repo string, appLabels map[string]string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = appLabels
+			app.Annotations = map[string]string{"note": name}
+			app.Spec.Project = project
+			app.Spec.Source.RepoURL = repo
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	// Names out of order, so List has to sort.
+	appServer := newTestAppServer(t,
+		newApp("zeta", "default", "https://example.com/a.git", map[string]string{"team": "a"}),
+		newApp("alpha", "default", "https://example.com/b.git", map[string]string{"team": "b"}),
+		newApp("mid", "other", "https://example.com/a.git", map[string]string{"team": "a"}),
+	)
+
+	cached, err := appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	snapshot := make(map[string]*v1alpha1.Application, len(cached))
+	for _, app := range cached {
+		snapshot[app.Name] = app.DeepCopy()
+	}
+
+	queries := []*application.ApplicationQuery{
+		{},
+		{AppNamespace: ptr.To(testNamespace)},
+		{Selector: ptr.To("team=a")},
+		{Projects: []string{"default"}},
+		{Repo: ptr.To("https://example.com/a.git")},
+		{Name: ptr.To("alpha")},
+	}
+	for _, q := range queries {
+		res, err := appServer.List(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Items)
+	}
+
+	cached, err = appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	for _, app := range cached {
+		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
+	}
+}
+
+// chanWatchServer hands every sent event to the test, so the test can wait for a specific one.
+type chanWatchServer struct {
+	googlegrpc.ServerStream
+	ctx    context.Context
+	events chan *v1alpha1.ApplicationWatchEvent
+}
+
+func (c *chanWatchServer) Send(event *v1alpha1.ApplicationWatchEvent) error {
+	select {
+	case c.events <- event:
+	case <-c.ctx.Done():
+	}
+	return nil
+}
+
+func (c *chanWatchServer) Context() context.Context {
+	return c.ctx
+}
+
+// Watch events carry the informer's own objects, so the watch path must not modify them either:
+// List serializes the same objects without copying them. This uses the real broadcaster, so the
+// event that reaches Watch is the one the informer produced for a real update.
+func TestWatchDoesNotModifyInformerCache(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	_, err := appServer.appInformer.AddEventHandler(broadcaster)
+	require.NoError(t, err)
+	appServer.appBroadcaster = broadcaster
+
+	// The health of the resources comes from the cached tree, which is what makes Watch fill it in.
+	appStateCache := appstate.NewCache(cache.NewCache(cache.NewInMemoryCache(time.Hour)), time.Minute)
+	err = appStateCache.SetAppResourcesTree(testApp.InstanceName(appServer.appNamespaceOrDefault(testApp.Namespace)), &v1alpha1.ApplicationTree{
+		Nodes: []v1alpha1.ResourceNode{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default", Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded}}},
+	})
+	require.NoError(t, err)
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ws := &chanWatchServer{ctx: ctx, events: make(chan *v1alpha1.ApplicationWatchEvent)}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- appServer.Watch(&application.ApplicationQuery{}, ws)
+	}()
+
+	// Update the application through the API until Watch reports a change. Watch subscribes to the
+	// broadcaster only after it has sent the existing applications, so an early update can be missed.
+	var modified *v1alpha1.ApplicationWatchEvent
+	for attempt := 0; modified == nil; attempt++ {
+		require.Less(t, attempt, 100, "Watch never reported the update")
+		updated := testApp.DeepCopy()
+		updated.Annotations = map[string]string{"attempt": strconv.Itoa(attempt)}
+		_, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Update(ctx, updated, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		timeout := time.After(100 * time.Millisecond)
+	drain:
+		for {
+			select {
+			case event := <-ws.events:
+				if event.Type == watch.Modified {
+					modified = event
+					break drain
+				}
+			case <-timeout:
+				break drain
+			}
+		}
+	}
+	cancel()
+	require.NoError(t, <-watchDone)
+
+	// The event has the health from the tree...
+	require.Len(t, modified.Application.Status.Resources, 1)
+	require.NotNil(t, modified.Application.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, modified.Application.Status.Resources[0].Health.Status)
+
+	// ...and the informer's object is exactly what the API server has: nothing Watch did reached it.
+	stored, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Get(t.Context(), testApp.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, stored, cached, "Watch modified the informer's copy of the application")
+}
+
+// The terminal handler only reads one application per session, so it gets copies: nothing it does
+// with the application can reach the informer's cache.
+func TestTerminalHandlerGetsCopiesOfApplications(t *testing.T) {
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+
+	handler := NewHandler(appServer.sharedAppLister, testNamespace, nil, nil, nil, nil, nil, &TerminalOptions{})
+
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	got, err := handler.appLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, cached, got)
+	assert.NotSame(t, cached, got, "the terminal handler was given the informer's own object")
 }
 
 func TestCoupleAppsListApps(t *testing.T) {
@@ -3131,6 +3511,58 @@ func TestGetManifests_SourceHydrator(t *testing.T) {
 	mockRepoServiceClient.AssertExpectations(t)
 }
 
+func TestRevisionMetadata_SourceHydratorDrySource(t *testing.T) {
+	testApp := newTestApp()
+	testApp.Spec.Source = nil
+	testApp.Spec.SourceHydrator = &v1alpha1.SourceHydrator{
+		DrySource: v1alpha1.DrySource{
+			RepoURL:        "https://github.com/org/dry-repo",
+			Path:           "manifests/dry",
+			TargetRevision: "main",
+		},
+		SyncSource: v1alpha1.SyncSource{
+			RepoURL:      "https://github.com/org/sync-repo",
+			TargetBranch: "env/prod",
+			Path:         "manifests/sync",
+		},
+	}
+	testApp.Status.History = []v1alpha1.RevisionHistory{{
+		ID:       1,
+		Source:   testApp.Spec.SourceHydrator.GetSyncSource(),
+		Revision: "sync-sha",
+	}}
+
+	for _, versionId := range []*int32{nil, new(int32(1))} {
+		appServer := newTestAppServer(t, testApp)
+		mockRepoServiceClient := mocks.RepoServerServiceClient{}
+		mockRepoServiceClient.On("GetRevisionMetadata", mock.Anything, mock.MatchedBy(func(req *apiclient.RepoServerRevisionMetadataRequest) bool {
+			return req.Repo.Repo == "https://github.com/org/dry-repo" && req.Revision == "dry-sha"
+		})).Return(&v1alpha1.RevisionMetadata{}, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: &mockRepoServiceClient}
+
+		_, err := appServer.RevisionMetadata(t.Context(), &application.RevisionMetadataQuery{
+			Name:        &testApp.Name,
+			Revision:    new("dry-sha"),
+			SourceIndex: new(int32(-1)),
+			VersionId:   versionId,
+		})
+		require.NoError(t, err)
+		mockRepoServiceClient.AssertExpectations(t)
+	}
+}
+
+func TestRevisionMetadata_NegativeSourceIndexWithoutHydrator(t *testing.T) {
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+
+	_, err := appServer.RevisionMetadata(t.Context(), &application.RevisionMetadataQuery{
+		Name:        &testApp.Name,
+		Revision:    new("HEAD"),
+		SourceIndex: new(int32(-1)),
+	})
+	require.ErrorContains(t, err, "source index -1 is only valid for applications using the source hydrator")
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
@@ -3826,10 +4258,12 @@ func TestInferResourcesStatusHealth(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	resources := appServer.resourcesWithInferredHealth(testApp)
 
-	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
-	assert.Nil(t, testApp.Status.Resources[1].Health)
+	// The application it was given is left alone, so it is safe to call with the informer's object.
+	assert.Nil(t, testApp.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, resources[0].Health.Status)
+	assert.Nil(t, resources[1].Health)
 }
 
 func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
@@ -3865,7 +4299,7 @@ func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	testApp.Status.Resources = appServer.resourcesWithInferredHealth(testApp)
 
 	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
 	assert.Nil(t, testApp.Status.Resources[1].Health)

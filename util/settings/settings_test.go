@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,8 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -80,6 +84,166 @@ func TestGetConfigMapByName(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, cm2.Data, "test")
 	})
+}
+
+func TestGetClusterCABundle(t *testing.T) {
+	validCABundle := testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt")
+	clusterCAConfigMap := func(caBundle string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			Name:      common.ArgoCDClusterCAConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+			Data: map[string]string{
+				common.ArgoCDClusterCAConfigMapKey: caBundle,
+			},
+		}
+	}
+
+	t.Run("returns nil when the ConfigMap does not exist", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), nil)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns nil when ca.crt is blank", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("   \n"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns nil without error when ca.crt does not contain a valid PEM certificate", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("not a certificate"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err, "a malformed bundle must be treated as absent, not as an error that could stop callers such as the controller")
+		assert.Nil(t, caBundle)
+	})
+
+	t.Run("returns the trimmed PEM bundle when ca.crt is valid", func(t *testing.T) {
+		kubeClient, settingsManager := fixtures(t.Context(), nil)
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), clusterCAConfigMap("\n"+validCABundle+"\n"), metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Equal(t, []byte(strings.TrimSpace(validCABundle)), caBundle)
+	})
+}
+
+func TestGetClusterCABundle_EvaluatesEachValueOnce(t *testing.T) {
+	validCABundle := strings.TrimSpace(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt"))
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	malformedWarnings := func() int {
+		count := 0
+		for _, entry := range hook.AllEntries() {
+			if entry.Level == log.WarnLevel && strings.Contains(entry.Message, common.ArgoCDClusterCAConfigMapName) {
+				count++
+			}
+		}
+		return count
+	}
+	kubeClient, settingsManager := fixtures(t.Context(), nil)
+	cm := &corev1.ConfigMap{
+		Name:      common.ArgoCDClusterCAConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+		},
+		Data: map[string]string{
+			common.ArgoCDClusterCAConfigMapKey: "not a certificate",
+		},
+	}
+	_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), cm, metav1.CreateOptions{})
+	require.NoError(t, err)
+	caBundleIs := func(expected []byte) func() bool {
+		return func() bool {
+			caBundle, err := settingsManager.GetClusterCABundle()
+			return err == nil && bytes.Equal(expected, caBundle)
+		}
+	}
+	updateCABundle := func(value string) {
+		t.Helper()
+		cm.Data[common.ArgoCDClusterCAConfigMapKey] = value
+		_, err := kubeClient.CoreV1().ConfigMaps("default").Update(t.Context(), cm, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+
+	for range 5 {
+		caBundle, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+		assert.Nil(t, caBundle)
+	}
+	assert.Equal(t, 1, malformedWarnings(), "a malformed value must be logged once, not on every lookup")
+
+	updateCABundle(validCABundle)
+	require.Eventually(t, caBundleIs([]byte(validCABundle)), 10*time.Second, 50*time.Millisecond, "a changed value must be evaluated again")
+
+	returned, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	returned[0] = 'X'
+	assert.True(t, caBundleIs([]byte(validCABundle))(), "callers must receive a copy of the bundle")
+
+	updateCABundle("still not a certificate")
+	require.Eventually(t, caBundleIs(nil), 10*time.Second, 50*time.Millisecond)
+	for range 3 {
+		_, err := settingsManager.GetClusterCABundle()
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 2, malformedWarnings(), "a new malformed value must be logged once more")
+}
+
+func TestSettingsManager_NotifiesWhenClusterCAConfigMapIsDeleted(t *testing.T) {
+	caBundle := testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-ca.crt")
+	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
+		secret.Data["server.secretkey"] = []byte("test-secret-key")
+	})
+	_, err := kubeClient.CoreV1().ConfigMaps("default").Create(t.Context(), &corev1.ConfigMap{
+		Name:      common.ArgoCDClusterCAConfigMapName,
+		Namespace: "default",
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
+		},
+		Data: map[string]string{
+			common.ArgoCDClusterCAConfigMapKey: caBundle,
+		},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	before, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	require.NotNil(t, before)
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+	select {
+	case <-updates:
+		t.Fatal("unexpected settings notification before the ConfigMap was deleted")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	err = kubeClient.CoreV1().ConfigMaps("default").Delete(t.Context(), common.ArgoCDClusterCAConfigMapName, metav1.DeleteOptions{})
+	require.NoError(t, err)
+
+	select {
+	case <-updates:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deleting argocd-default-cluster-ca-cm did not notify settings subscribers")
+	}
+	after, err := settingsManager.GetClusterCABundle()
+	require.NoError(t, err)
+	assert.Nil(t, after)
 }
 
 func TestGetSecretByName(t *testing.T) {
@@ -1452,78 +1616,15 @@ func Test_GetTLSConfiguration(t *testing.T) {
 		assert.Equal(t, 1, callCount)
 	})
 	t.Run("Parses TLS cert key pair when TLS secret update causes cache miss", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			Name:      common.ArgoCDConfigMapName,
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
-		}
-		secret := &corev1.Secret{
-			Name:            common.ArgoCDSecretName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
-			Data: map[string][]byte{
-				"server.secretkey": nil,
-			},
-		}
-		tlsSecret := &corev1.Secret{
-			Name:            externalServerTLSSecretName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-			Data: map[string][]byte{
-				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
-				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
-			},
-		}
-
-		kubeClient := fake.NewClientset(cm, secret, tlsSecret)
-		callCount := 0
-		settingsManager := NewSettingsManager(t.Context(), kubeClient, "default", func(mgr *SettingsManager) {
-			mgr.tlsCertParser = func(certpem []byte, keypem []byte) (tls.Certificate, error) {
-				callCount++
-
-				return tls.X509KeyPair(certpem, keypem)
+		synctest.Test(t, func(t *testing.T) {
+			cm := &corev1.ConfigMap{
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
+				},
 			}
-		})
-
-		// should be called by first call to GetSettings
-		settings, err := settingsManager.GetSettings()
-		require.NoError(t, err)
-		assert.Equal(t, 1, callCount)
-		assert.NotNil(t, settings.Certificate)
-		assert.True(t, settings.CertificateIsExternal)
-		assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
-
-		// update secret
-		tlsSecret.SetResourceVersion("2")
-		_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), tlsSecret, metav1.UpdateOptions{})
-		require.NoError(t, err)
-
-		// allow time for the update to resolve to avoid timing issues below
-		time.Sleep(250 * time.Millisecond)
-
-		// should be called again after secret update resolves
-		settings, err = settingsManager.GetSettings()
-		require.NoError(t, err)
-		assert.Equal(t, 2, callCount)
-		assert.NotNil(t, settings.Certificate)
-		assert.True(t, settings.CertificateIsExternal)
-		assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
-	})
-	t.Run("Overrides cached internal TLS cert when external TLS secret added", func(t *testing.T) {
-		kubeClient := fake.NewClientset(
-			&corev1.ConfigMap{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
-			},
-			&corev1.Secret{
+			secret := &corev1.Secret{
 				Name:            common.ArgoCDSecretName,
 				Namespace:       "default",
 				ResourceVersion: "1",
@@ -1532,64 +1633,9 @@ func Test_GetTLSConfiguration(t *testing.T) {
 				},
 				Data: map[string][]byte{
 					"server.secretkey": nil,
-					"tls.crt":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
-					"tls.key":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
 				},
-			},
-		)
-		settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
-		settings, err := settingsManager.GetSettings()
-		require.NoError(t, err)
-		// should have internal cert at this point
-		assert.NotNil(t, settings.Certificate)
-		assert.False(t, settings.CertificateIsExternal)
-		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
-
-		externalTLSSecret := &corev1.Secret{
-			Name:            externalServerTLSSecretName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-			Data: map[string][]byte{
-				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
-				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
-			},
-		}
-		_, err = kubeClient.CoreV1().Secrets("default").Create(t.Context(), externalTLSSecret, metav1.CreateOptions{})
-		require.NoError(t, err)
-
-		// allow time for the create to resolve to avoid timing issues below
-		time.Sleep(250 * time.Millisecond)
-
-		settings, err = settingsManager.GetSettings()
-		require.NoError(t, err)
-		// should now have an external cert
-		assert.NotNil(t, settings.Certificate)
-		assert.True(t, settings.CertificateIsExternal)
-		assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
-	})
-	t.Run("Falls back to internal TLS cert when external TLS secret deleted", func(t *testing.T) {
-		kubeClient := fake.NewClientset(
-			&corev1.ConfigMap{
-				Name:      common.ArgoCDConfigMapName,
-				Namespace: "default",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
-			},
-			&corev1.Secret{
-				Name:            common.ArgoCDSecretName,
-				Namespace:       "default",
-				ResourceVersion: "1",
-				Labels: map[string]string{
-					"app.kubernetes.io/part-of": "argocd",
-				},
-				Data: map[string][]byte{
-					"server.secretkey": nil,
-					"tls.crt":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
-					"tls.key":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
-				},
-			},
-			&corev1.Secret{
+			}
+			tlsSecret := &corev1.Secret{
 				Name:            externalServerTLSSecretName,
 				Namespace:       "default",
 				ResourceVersion: "1",
@@ -1597,28 +1643,152 @@ func Test_GetTLSConfiguration(t *testing.T) {
 					"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
 					"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
 				},
-			},
-		)
-		settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
-		settings, err := settingsManager.GetSettings()
-		require.NoError(t, err)
-		// should have external cert at this point
-		assert.NotNil(t, settings.Certificate)
-		assert.True(t, settings.CertificateIsExternal)
-		assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
+			}
 
-		err = kubeClient.CoreV1().Secrets("default").Delete(t.Context(), externalServerTLSSecretName, metav1.DeleteOptions{})
-		require.NoError(t, err)
+			kubeClient := fake.NewClientset(cm, secret, tlsSecret)
+			callCount := 0
+			settingsManager := NewSettingsManager(t.Context(), kubeClient, "default", func(mgr *SettingsManager) {
+				mgr.tlsCertParser = func(certpem []byte, keypem []byte) (tls.Certificate, error) {
+					callCount++
 
-		// allow time for the delete to resolve to avoid timing issues below
-		time.Sleep(250 * time.Millisecond)
+					return tls.X509KeyPair(certpem, keypem)
+				}
+			})
 
-		settings, err = settingsManager.GetSettings()
-		require.NoError(t, err)
-		// should now have an internal cert
-		assert.NotNil(t, settings.Certificate)
-		assert.False(t, settings.CertificateIsExternal)
-		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
+			// should be called by first call to GetSettings
+			settings, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			assert.Equal(t, 1, callCount)
+			assert.NotNil(t, settings.Certificate)
+			assert.True(t, settings.CertificateIsExternal)
+			assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
+
+			// update secret
+			tlsSecret.SetResourceVersion("2")
+			_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), tlsSecret, metav1.UpdateOptions{})
+			require.NoError(t, err)
+
+			// wait for the informer to observe the update
+			synctest.Wait()
+
+			// should be called again after secret update resolves
+			settings, err = settingsManager.GetSettings()
+			require.NoError(t, err)
+			assert.Equal(t, 2, callCount)
+			assert.NotNil(t, settings.Certificate)
+			assert.True(t, settings.CertificateIsExternal)
+			assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
+		})
+	})
+	t.Run("Overrides cached internal TLS cert when external TLS secret added", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kubeClient := fake.NewClientset(
+				&corev1.ConfigMap{
+					Name:      common.ArgoCDConfigMapName,
+					Namespace: "default",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
+					},
+				},
+				&corev1.Secret{
+					Name:            common.ArgoCDSecretName,
+					Namespace:       "default",
+					ResourceVersion: "1",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
+					},
+					Data: map[string][]byte{
+						"server.secretkey": nil,
+						"tls.crt":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+						"tls.key":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+					},
+				},
+			)
+			settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
+			settings, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			// should have internal cert at this point
+			assert.NotNil(t, settings.Certificate)
+			assert.False(t, settings.CertificateIsExternal)
+			assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
+
+			externalTLSSecret := &corev1.Secret{
+				Name:            externalServerTLSSecretName,
+				Namespace:       "default",
+				ResourceVersion: "1",
+				Data: map[string][]byte{
+					"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+					"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+				},
+			}
+			_, err = kubeClient.CoreV1().Secrets("default").Create(t.Context(), externalTLSSecret, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			// wait for the informer to observe the create
+			synctest.Wait()
+
+			settings, err = settingsManager.GetSettings()
+			require.NoError(t, err)
+			// should now have an external cert
+			assert.NotNil(t, settings.Certificate)
+			assert.True(t, settings.CertificateIsExternal)
+			assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
+		})
+	})
+	t.Run("Falls back to internal TLS cert when external TLS secret deleted", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kubeClient := fake.NewClientset(
+				&corev1.ConfigMap{
+					Name:      common.ArgoCDConfigMapName,
+					Namespace: "default",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
+					},
+				},
+				&corev1.Secret{
+					Name:            common.ArgoCDSecretName,
+					Namespace:       "default",
+					ResourceVersion: "1",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
+					},
+					Data: map[string][]byte{
+						"server.secretkey": nil,
+						"tls.crt":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+						"tls.key":          []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+					},
+				},
+				&corev1.Secret{
+					Name:            externalServerTLSSecretName,
+					Namespace:       "default",
+					ResourceVersion: "1",
+					Data: map[string][]byte{
+						"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+						"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+					},
+				},
+			)
+			settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
+			settings, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			// should have external cert at this point
+			assert.NotNil(t, settings.Certificate)
+			assert.True(t, settings.CertificateIsExternal)
+			assert.Equal(t, "localhost", getCNFromCertificate(settings.Certificate))
+
+			err = kubeClient.CoreV1().Secrets("default").Delete(t.Context(), externalServerTLSSecretName, metav1.DeleteOptions{})
+			require.NoError(t, err)
+
+			// wait for the informer to observe the delete
+			synctest.Wait()
+
+			settings, err = settingsManager.GetSettings()
+			require.NoError(t, err)
+			// should now have an internal cert
+			assert.NotNil(t, settings.Certificate)
+			assert.False(t, settings.CertificateIsExternal)
+			assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
+		})
 	})
 	t.Run("No external TLS secret", func(t *testing.T) {
 		kubeClient := fake.NewClientset(

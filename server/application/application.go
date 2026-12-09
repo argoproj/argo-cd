@@ -118,6 +118,12 @@ type Server struct {
 	projInformer           cache.SharedIndexInformer
 	enabledNamespaces      []string
 	syncWithReplaceAllowed bool
+
+	// sharedAppLister returns the informer's own objects, not copies. Callers must not modify
+	// them. Use it only on read-only paths where copying every application costs too much,
+	// such as List. Everything else in this server uses appLister, which returns deep copies.
+	// Watch events also carry the informer's objects, so the watch path must not modify them either.
+	sharedAppLister applisters.ApplicationLister
 }
 
 // NewServer returns a new instance of the Application service
@@ -157,7 +163,8 @@ func NewServer(
 	s := &Server{
 		ns:                     namespace,
 		appclientset:           &deepCopyAppClientset{appclientset},
-		appLister:              &deepCopyApplicationLister{appLister},
+		appLister:              argo.NewDeepCopyApplicationLister(appLister),
+		sharedAppLister:        appLister,
 		appInformer:            appInformer,
 		appBroadcaster:         appBroadcaster,
 		kubeclientset:          kubeclientset,
@@ -305,9 +312,9 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	}
 	var apps []*v1alpha1.Application
 	if q.GetAppNamespace() == "" {
-		apps, err = s.appLister.List(selector)
+		apps, err = s.sharedAppLister.List(selector)
 	} else {
-		apps, err = s.appLister.Applications(q.GetAppNamespace()).List(selector)
+		apps, err = s.sharedAppLister.Applications(q.GetAppNamespace()).List(selector)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("error listing apps with selectors: %w", err)
@@ -336,13 +343,9 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 			continue
 		}
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
-			// Create a deep copy to ensure all metadata fields including annotations are preserved
-			appCopy := a.DeepCopy()
-			// Explicitly copy annotations in case DeepCopy does not preserve them
-			if a.Annotations != nil {
-				appCopy.Annotations = a.Annotations
-			}
-			newItems = append(newItems, *appCopy)
+			// List only sorts and marshals the items, so a shallow copy of the informer's object
+			// is enough. Deep copying every application was most of List's cost on large instances.
+			newItems = append(newItems, *a)
 		}
 	}
 
@@ -822,7 +825,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 	}
 
 	if q.Refresh == nil {
-		s.inferResourcesStatusHealth(a)
+		a.Status.Resources = s.resourcesWithInferredHealth(a)
 		return a.DeepCopy(), nil
 	}
 
@@ -911,7 +914,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 				}
 				if _, ok := annotations[v1alpha1.AnnotationKeyRefresh]; !ok {
 					refreshedApp := event.Application.DeepCopy()
-					s.inferResourcesStatusHealth(refreshedApp)
+					refreshedApp.Status.Resources = s.resourcesWithInferredHealth(refreshedApp)
 					return refreshedApp, nil
 				}
 			}
@@ -1049,7 +1052,7 @@ func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newAp
 			if err != nil {
 				return fmt.Errorf("error getting application: %w", err)
 			}
-			s.inferResourcesStatusHealth(latest)
+			latest.Status.Resources = s.resourcesWithInferredHealth(latest)
 			app = latest
 		}
 		firstAttempt = false
@@ -1318,7 +1321,7 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		s.inferResourcesStatusHealth(&a)
+		a.Status.Resources = s.resourcesWithInferredHealth(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
 			Application: a,
@@ -1330,10 +1333,17 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	}
 
 	events := make(chan *v1alpha1.ApplicationWatchEvent, watchAPIBufferSize)
-	// Mimic watch API behavior: send ADDED events if no resource version provided
-	// If watch API is executed for one application when emit event even if resource version is provided
-	// This is required since single app watch API is used for during operations like app syncing and it is
-	// critical to never miss events.
+	// Subscribe before listing. An update that lands after the list and before
+	// the subscription is otherwise discarded, and a sync watch then blocks until
+	// timeout because the application never changes again.
+	unsubscribe := s.appBroadcaster.Subscribe(events)
+	defer unsubscribe()
+
+	// Mimic watch API behavior: send ADDED events if no resource version provided.
+	// A watch for one application emits its current state even when a resource
+	// version is provided. Single-app watches back operations such as sync, so
+	// missing the current state means the client waits until timeout.
+	sentVersion := map[string]int{}
 	if q.GetResourceVersion() == "" || q.GetName() != "" {
 		apps, err := s.appLister.List(selector)
 		if err != nil {
@@ -1343,14 +1353,25 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return apps[i].QualifiedName() < apps[j].QualifiedName()
 		})
 		for i := range apps {
+			if rv, err := strconv.Atoi(apps[i].ResourceVersion); err == nil {
+				sentVersion[apps[i].QualifiedName()] = rv
+			}
 			sendIfPermitted(*apps[i], watch.Added)
 		}
 	}
-	unsubscribe := s.appBroadcaster.Subscribe(events)
-	defer unsubscribe()
 	for {
 		select {
 		case event := <-events:
+			// The list can observe a newer version than an event already buffered
+			// from the subscription. Sending that older event would move the
+			// client backward. Later events are not recorded: the informer
+			// delivers them in order, and storing every name would grow for the
+			// life of the watch.
+			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil {
+				if sent, ok := sentVersion[event.Application.QualifiedName()]; ok && rv <= sent {
+					continue
+				}
+			}
 			sendIfPermitted(event.Application, event.Type)
 		case <-ws.Context().Done():
 			return nil
@@ -1800,8 +1821,17 @@ func (s *Server) GetOCIMetadata(ctx context.Context, q *application.RevisionMeta
 // version ID are optional. If the source index is not specified, it defaults to 0. If the version ID is not specified,
 // we use the source(s) currently configured for the app. If the version ID is specified, we find the source for that
 // version ID. If the version ID is not found, we return an error. If the source index is out of bounds for whichever
-// source we choose (configured sources or sources for a specific version), we return an error.
+// source we choose (configured sources or sources for a specific version), we return an error. For source hydrator
+// apps, a negative source index refers to the dry source, which is always taken from the app spec.
 func getAppSourceBySourceIndexAndVersionId(a *v1alpha1.Application, sourceIndexMaybe *int32, versionIdMaybe *int32) (v1alpha1.ApplicationSource, error) {
+	if sourceIndexMaybe != nil && *sourceIndexMaybe < 0 {
+		if a.Spec.SourceHydrator == nil {
+			return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d is only valid for applications using the source hydrator", *sourceIndexMaybe)
+		}
+		// The revision history only records the sync source, so the version ID can't be used to look up the dry source.
+		return a.Spec.SourceHydrator.GetDrySource(), nil
+	}
+
 	// Start with all the app's configured sources.
 	sources := a.Spec.GetSources()
 
@@ -2147,7 +2177,7 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 		return nil, err
 	}
 
-	s.inferResourcesStatusHealth(a)
+	a.Status.Resources = s.resourcesWithInferredHealth(a)
 
 	canSync, err := proj.Spec.SyncWindows.Matches(a).CanSync(true, nil)
 	if err != nil {
@@ -2352,7 +2382,7 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 		return nil, err
 	}
 
-	s.inferResourcesStatusHealth(a)
+	a.Status.Resources = s.resourcesWithInferredHealth(a)
 
 	if a.DeletionTimestamp != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
@@ -2998,27 +3028,34 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 	return res, nil
 }
 
-func (s *Server) inferResourcesStatusHealth(app *v1alpha1.Application) {
-	if app.Status.ResourceHealthSource == v1alpha1.ResourceHealthLocationAppTree {
-		tree := &v1alpha1.ApplicationTree{}
-		if err := s.cache.GetAppResourcesTree(app.InstanceName(s.ns), tree); err == nil {
-			healthByKey := map[kube.ResourceKey]*v1alpha1.HealthStatus{}
-			for _, node := range tree.Nodes {
-				if node.Health != nil {
-					healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = node.Health
-				} else if node.ResourceVersion == "" && node.UID == "" && node.CreatedAt == nil {
-					healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = &v1alpha1.HealthStatus{
-						Status:  health.HealthStatusMissing,
-						Message: "Resource has not been created",
-					}
-				}
-			}
-			for i, res := range app.Status.Resources {
-				res.Health = healthByKey[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]
-				app.Status.Resources[i] = res
+// resourcesWithInferredHealth returns the application's resources with their health filled in from
+// the cached resource tree. It never modifies app, so app may be the informer's own object. When
+// there is nothing to infer it returns app.Status.Resources itself.
+func (s *Server) resourcesWithInferredHealth(app *v1alpha1.Application) []v1alpha1.ResourceStatus {
+	if app.Status.ResourceHealthSource != v1alpha1.ResourceHealthLocationAppTree || len(app.Status.Resources) == 0 {
+		return app.Status.Resources
+	}
+	tree := &v1alpha1.ApplicationTree{}
+	if err := s.cache.GetAppResourcesTree(app.InstanceName(s.ns), tree); err != nil {
+		return app.Status.Resources
+	}
+	healthByKey := map[kube.ResourceKey]*v1alpha1.HealthStatus{}
+	for _, node := range tree.Nodes {
+		if node.Health != nil {
+			healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = node.Health
+		} else if node.ResourceVersion == "" && node.UID == "" && node.CreatedAt == nil {
+			healthByKey[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = &v1alpha1.HealthStatus{
+				Status:  health.HealthStatusMissing,
+				Message: "Resource has not been created",
 			}
 		}
 	}
+	resources := make([]v1alpha1.ResourceStatus, len(app.Status.Resources))
+	for i, res := range app.Status.Resources {
+		res.Health = healthByKey[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]
+		resources[i] = res
+	}
+	return resources
 }
 
 func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncWindow {
@@ -3117,11 +3154,6 @@ func (s *Server) ServerSideDiff(ctx context.Context, q *application.ApplicationS
 	}
 
 	// Create server-side diff dry run applier
-	_, gvkParser, err := s.kubectl.LoadOpenAPISchema(clusterConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get OpenAPI schema: %w", err)
-	}
-
 	applier, cleanup, err := s.kubectl.ManageServerSideDiffDryRuns(clusterConfig)
 	if err != nil {
 		return nil, fmt.Errorf("error creating server-side dry run applier: %w", err)
@@ -3144,7 +3176,7 @@ func (s *Server) ServerSideDiff(ctx context.Context, q *application.ApplicationS
 		WithManager(argocommon.ArgoCDSSAManager).
 		WithServerSideDiff(true).
 		WithServerSideDryRunner(dryRunner).
-		WithGVKParser(gvkParser).
+		WithOpenAPISchemaResolver(s.kubectl.NewOpenAPISchemaResolver(clusterConfig, nil)).
 		WithIgnoreMutationWebhook(!resourceutil.HasAnnotationOption(a, argocommon.AnnotationCompareOptions, "IncludeMutationWebhook=true")).
 		Build()
 	if err != nil {
