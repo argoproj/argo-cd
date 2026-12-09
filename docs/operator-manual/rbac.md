@@ -277,7 +277,7 @@ The `generate` action sits between the `get` and `create` actions:
 
 The project still restricts the `Application`: its source repository, its destination and its namespace must be permitted by the project. Unlike `create`, the source is not validated before rendering, and rendering an `Application` that would move an existing one to another project does not require the `create` and `update` permissions that this move requires.
 
-Since the caller chooses the `Application` name, a policy on `<project>/<application>` grants the same as `<project>/*`: restrict `generate` by project rather than by application.
+Since the caller chooses the `Application` name, a policy on `<project>/<application>` does not restrict which sources permitted by the project can be rendered: restrict `generate` by project rather than by application.
 
 #### The `override` action
 
