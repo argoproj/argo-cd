@@ -125,7 +125,7 @@ func (r *valueFileResolver) resolveRawPath(rawValueFile string) (*resolveRawPath
 	if referencedSource := getReferencedSource(rawValueFile, r.refSources); referencedSource != nil {
 		// If the $-prefixed path appears to reference another source, do env substitution _after_ resolving that source.
 		// The referenced source's root becomes the boundary for the glob symlink check.
-		resolvedPath, root, err := resolveRefValueFile(rawValueFile, r.env, r.allowedValueFilesSchemas, referencedSource.Repo.Repo, r.gitRepoPaths, r.ociPaths)
+		resolvedPath, root, err := resolveRefValueFile(rawValueFile, r.env, r.allowedValueFilesSchemas, referencedSource.Repo, r.gitRepoPaths, r.ociPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +171,7 @@ func (r *valueFileResolver) checkFileExists(rawValueFile string, resolvedPath pa
 // against the referenced Git/OCI source, anything else against the application path.
 func (r *valueFileResolver) ResolveFileParameter(rawPath string) (pathutil.ResolvedFilePath, error) {
 	if referencedSource := getReferencedSource(rawPath, r.refSources); referencedSource != nil {
-		resolvedPath, _, err := resolveRefValueFile(rawPath, r.env, r.allowedValueFilesSchemas, referencedSource.Repo.Repo, r.gitRepoPaths, r.ociPaths)
+		resolvedPath, _, err := resolveRefValueFile(rawPath, r.env, r.allowedValueFilesSchemas, referencedSource.Repo, r.gitRepoPaths, r.ociPaths)
 		if err != nil {
 			return "", fmt.Errorf("error resolving set-file path: %w", err)
 		}
@@ -191,10 +191,11 @@ func resolveRefValueFile(
 	rawValueFile string,
 	env *v1alpha1.Env,
 	allowedValueFilesSchemas []string,
-	refSourceRepo string,
+	refSource v1alpha1.Repository,
 	gitRepoPaths utilio.TempPaths,
 	ociPaths utilio.TempPaths,
 ) (pathutil.ResolvedFilePath, string, error) {
+	refSourceRepo := refSource.Repo
 	// Remove the first segment (the ref variable name); pathutil re-inserts the root. Keep the
 	// leading slash: pathutil joins an absolute path onto the root, and a bare "https://..."
 	// remainder would otherwise be treated as a remote URL instead of a file inside the source.
@@ -229,7 +230,7 @@ func resolveRefValueFile(
 			return "", "", fmt.Errorf("invalid OCI value file path %q: no file path after the ref name", rawValueFile)
 		}
 	} else {
-		root = gitRepoPaths.GetPathIfExists(git.NormalizeGitURL(refSourceRepo))
+		root = gitRepoPaths.GetPathIfExists(repoPathKey(refSource))
 		if root == "" {
 			return "", "", fmt.Errorf("failed to find repo %q", refSourceRepo)
 		}
@@ -507,7 +508,7 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 		// For multi-source Applications where the primary source is a Helm/OCI artifact,
 		// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
 		// referenced git repository regardless of its configured depth.
-		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, refSourceMapping.Repo.SparsePaths, clean)
 	})
 	if err != nil {
 		log.Errorf("failed to acquire lock for referenced source %s", req.normalizedRepoURL)
