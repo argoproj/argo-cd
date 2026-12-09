@@ -35,13 +35,7 @@ func ComputePathHash(paths []string) string {
 // make `git sparse-checkout set` fail, so they are rejected up front.
 func NormalizeSparsePaths(paths []string) ([]string, error) {
 	for _, p := range paths {
-		cleaned := path.Clean(strings.TrimSpace(p))
 		switch {
-		// Normalization strips leading '/', so "/-x" would be stored as "-x".
-		case strings.HasPrefix(strings.TrimLeft(cleaned, "/"), "-"):
-			return nil, fmt.Errorf("invalid sparse path %q: must not start with '-'", p)
-		case cleaned == ".." || strings.HasPrefix(cleaned, "../"):
-			return nil, fmt.Errorf("invalid sparse path %q: must not reference a parent directory", p)
 		case strings.ContainsAny(p, "*?[\\"):
 			return nil, fmt.Errorf("invalid sparse path %q: must be a directory, not a pattern", p)
 		// The secret stores the list comma-joined, and `sparse-checkout list` C-quotes '"', so neither would round-trip.
@@ -52,6 +46,15 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 	normalized := normalizeSparsePaths(paths)
 	if len(paths) > 0 && len(normalized) == 0 {
 		return nil, fmt.Errorf("invalid sparse paths %q: no directory given", paths)
+	}
+	// Checked after normalization, which can expose them: "/-x" becomes "-x", "/ ../x" becomes "../x".
+	for _, p := range normalized {
+		switch {
+		case strings.HasPrefix(p, "-"):
+			return nil, fmt.Errorf("invalid sparse path %q: must not start with '-'", p)
+		case p == ".." || strings.HasPrefix(p, "../"):
+			return nil, fmt.Errorf("invalid sparse path %q: must not reference a parent directory", p)
+		}
 	}
 	return normalized, nil
 }
@@ -74,8 +77,14 @@ func normalizeSparsePaths(paths []string) []string {
 	}
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		// Trim spaces again after the slashes, or "/ a /" is stored as " a " and read back as "a".
-		p = strings.TrimSpace(strings.Trim(path.Clean(strings.TrimSpace(p)), "/"))
+		// Repeat until stable: trimming can expose more slashes, spaces or "." ("/ /a", "/ ./a").
+		for {
+			q := strings.TrimFunc(path.Clean(p), func(r rune) bool { return r == '/' || unicode.IsSpace(r) })
+			if q == p {
+				break
+			}
+			p = q
+		}
 		if p != "" && p != "." {
 			seen[p] = struct{}{}
 		}

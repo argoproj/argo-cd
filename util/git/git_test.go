@@ -1088,11 +1088,16 @@ func TestNormalizeSparsePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, got)
 
+	// Trimming can expose more slashes or "."; a leading "/" would loop forever in the ancestor walk.
+	got, err = NormalizeSparsePaths([]string{"/ /apps", "/ ./charts"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"apps", "charts"}, got)
+
 	got, err = NormalizeSparsePaths(nil)
 	require.NoError(t, err)
 	assert.Nil(t, got)
 
-	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", `a"b`, "/-x", "/", "."} {
+	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", `a"b`, "/-x", "/ ../x", "/ -x", "/", "."} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := NormalizeSparsePaths([]string{"ok", bad})
 			if bad == "/" || bad == "." {
@@ -1413,6 +1418,9 @@ func Test_nativeGitClient_Fetch_Combinations(t *testing.T) {
 			require.NoError(t, err)
 
 			require.NoError(t, runCmd(ctx, tempDir, "git", "config", "uploadpack.allowFilter", "true"))
+			// A file gives the partial fetch a blob to filter out.
+			require.NoError(t, os.WriteFile(filepath.Join(tempDir, "file.txt"), []byte("content"), 0o644))
+			require.NoError(t, runCmd(ctx, tempDir, "git", "add", "file.txt"))
 			// Add some commits to the origin repo to test depth
 			for i := range 15 {
 				err = runCmd(ctx, tempDir, "git", "commit", "--allow-empty", "-m", fmt.Sprintf("Commit %d", i))
@@ -1450,6 +1458,7 @@ func Test_nativeGitClient_Fetch_Combinations(t *testing.T) {
 				output, err := runCmdOutput(ctx, clientDir, "git", "config", "remote.origin.promisor")
 				require.NoError(t, err)
 				assert.Contains(t, string(output), "true", "Expected promisor to be configured for partial clone")
+				assertBlobsMissing(ctx, t, clientDir)
 			}
 		})
 	}
