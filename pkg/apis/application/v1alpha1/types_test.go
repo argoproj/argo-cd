@@ -557,6 +557,24 @@ func TestAppProject_IsSourcePermitted(t *testing.T) {
 			isPermitted: false,
 		},
 		{
+			name:        "allow pattern with ? wildcard and .git suffix matches source with .git",
+			projSources: []string{"https://github.com/org/repo-?.git"},
+			appSource:   "https://github.com/org/repo-a.git",
+			isPermitted: true,
+		},
+		{
+			name:        "SCP allow pattern with ? in host matches SCP source",
+			projSources: []string{"git@git-?.example.com:org/**"},
+			appSource:   "git@git-a.example.com:org/repo.git",
+			isPermitted: true,
+		},
+		{
+			name:        "host character class after ? wildcard still rejects invalid host pattern",
+			projSources: []string{"https://git-?[abc].example.com/**"},
+			appSource:   "https://git-a.example.com/org/repo",
+			isPermitted: false,
+		},
+		{
 			name:        "an unparseable SSH entry does not permit a normal HTTPS repository",
 			projSources: []string{"ssh://git@github.com:argoproj/argo-cd"},
 			appSource:   "https://github.com/argoproj/argo-cd",
@@ -619,6 +637,10 @@ func TestAppProject_IsNegatedSourcePermitted(t *testing.T) {
 		projSources: []string{"*", "!ssh://git@git.example.com*/**"}, appSource: "ssh://git@git.example.com:2222/org/repo.git", isPermitted: false,
 	}, {
 		projSources: []string{"*", "!ssh://git@git.example.com:2222/**"}, appSource: "git@git.example.com:2222/org/repo.git", isPermitted: true,
+	}, {
+		projSources: []string{"*", "!https://github.com/org/repo-?.git"}, appSource: "https://github.com/org/repo-a.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!git@git-?.example.com:org/**"}, appSource: "git@git-a.example.com:org/repo.git", isPermitted: false,
 	}}
 
 	for _, data := range testData {

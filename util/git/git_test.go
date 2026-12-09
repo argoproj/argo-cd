@@ -206,6 +206,21 @@ func TestNormalizeGitURL(t *testing.T) {
 			want: "git@github.com?x=a:b",
 		},
 		{
+			name: "ssh with authority-only host ending in .git retains scheme for idempotence",
+			in:   "ssh://alias.git",
+			want: "ssh://alias.git",
+		},
+		{
+			name: "ssh with authority-only host ending in .git and query retains scheme",
+			in:   "ssh://alias.git?x=1",
+			want: "ssh://alias.git?x=1",
+		},
+		{
+			name: "scp pattern with ? wildcard in hostname rewrites colon",
+			in:   "git@git-?.example.com:org/**",
+			want: "git@git-?.example.com/org/**",
+		},
+		{
 			name: "repeated .git suffix",
 			in:   "https://github.com/org/repo.git.git",
 			want: "https://github.com/org/repo",
@@ -325,6 +340,64 @@ func TestNormalizeGitURLForMatching(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, NormalizeGitURLForMatching(tt.in))
+		})
+	}
+}
+
+func TestNormalizeGitURLPatternForMatching(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "HTTPS pattern with ? wildcard trims .git suffix",
+			in:   "https://github.com/org/repo-?.git",
+			want: "https://github.com/org/repo-?",
+		},
+		{
+			name: "SCP pattern with ? in host and path rewrites colon and trims .git",
+			in:   "git@git-?.example.com:org/repo-?.git",
+			want: "git@git-?.example.com/org/repo-?",
+		},
+		{
+			name: "SSH explicit port pattern with ? in host and path preserves port",
+			in:   "ssh://git@git-?.example.com:2222/org/repo-?.git",
+			want: "git@git-?.example.com:2222/org/repo-?",
+		},
+		{
+			name: "userless SCP pattern with ? wildcard trims .git",
+			in:   "git.example.com:org/repo-?.git",
+			want: "git.example.com:org/repo-?",
+		},
+		{
+			name: "percent-encoded path with ? wildcard trims .git consistently",
+			in:   "https://github.com/org/a%2Fb-?.git",
+			want: "https://github.com/org/a%2fb-?",
+		},
+		{
+			name: "pattern containing default placeholder avoids collision",
+			in:   "https://github.com/org/xqmark0z-?.git",
+			want: "https://github.com/org/xqmark0z-?",
+		},
+		{
+			name: "host character class after ? wildcard is still rejected",
+			in:   "https://git-?[abc].example.com/**",
+			want: "",
+		},
+		{
+			name: "invalid percent-escape with ? wildcard returns empty string",
+			in:   "https://github.com/%zz/repo-?.git",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NormalizeGitURLPatternForMatching(tt.in))
 		})
 	}
 }

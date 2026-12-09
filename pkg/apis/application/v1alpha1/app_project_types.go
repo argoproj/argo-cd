@@ -463,9 +463,9 @@ func (proj AppProject) IsSourcePermitted(src ApplicationSource) bool {
 
 	for _, repoURL := range proj.Spec.SourceRepos {
 		if isDenyPattern(repoURL) {
-			normalized = "!" + git.NormalizeGitURLForMatching(strings.TrimPrefix(repoURL, "!"))
+			normalized = "!" + git.NormalizeGitURLPatternForMatching(strings.TrimPrefix(repoURL, "!"))
 		} else {
-			normalized = git.NormalizeGitURLForMatching(repoURL)
+			normalized = git.NormalizeGitURLPatternForMatching(repoURL)
 		}
 
 		matched := globMatch(normalized, srcNormalized, true, '/')

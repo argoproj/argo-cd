@@ -119,6 +119,12 @@ func shouldKeepSSHScheme(repoURL *url.URL) bool {
 			return true
 		}
 	}
+	// Keep ssh:// for userless authority-only hosts ending in ".git" (such as ssh://alias.git),
+	// otherwise stripping "ssh://" causes the next call to parse the host as a relative path
+	// and trim ".git".
+	if repoURL.User == nil && repoURL.Path == "" && strings.HasSuffix(repoURL.Host, ".git") {
+		return true
+	}
 	return false
 }
 
@@ -131,13 +137,16 @@ func NormalizeGitURL(repo string) string {
 	if yes, _ := IsSSHURL(repo); yes {
 		if !strings.HasPrefix(repo, "ssh://") {
 			// Replace the host:path colon in SCP-style SSH URLs (user@host:path) with a slash,
-			// otherwise net/url.Parse will interpret it incorrectly as the port. Only rewrite a
-			// colon preceding any path/query/fragment separator so a colon inside an
-			// already-normalized path or query is left untouched.
+			// otherwise net/url.Parse will interpret it incorrectly as the port. Leave a colon
+			// inside an already-normalized path, fragment, or query string (such as ?x=a:b)
+			// untouched while still rewriting host:path when '?' is a hostname glob wildcard.
 			colonIdx := strings.IndexByte(repo, ':')
-			sepIdx := strings.IndexAny(repo, "/?#")
+			sepIdx := strings.IndexAny(repo, "/#")
 			if colonIdx != -1 && (sepIdx == -1 || colonIdx < sepIdx) {
-				repo = repo[:colonIdx] + "/" + repo[colonIdx+1:]
+				queryIdx := strings.IndexByte(repo, '?')
+				if queryIdx == -1 || queryIdx > colonIdx || !strings.ContainsAny(repo[queryIdx:colonIdx], "=&") {
+					repo = repo[:colonIdx] + "/" + repo[colonIdx+1:]
+				}
 			}
 			repo = ensurePrefix(repo, "ssh://")
 		}
@@ -161,6 +170,39 @@ func NormalizeGitURL(repo string) string {
 // Do not persist or re-normalize its return value as a canonical URL.
 func NormalizeGitURLForMatching(repo string) string {
 	return strings.TrimPrefix(NormalizeGitURL(repo), "ssh://")
+}
+
+// NormalizeGitURLPatternForMatching normalizes an AppProject SourceRepos glob pattern
+// for matching without treating '?' single-character wildcards as URL query delimiters,
+// ensuring trailing ".git" suffixes and SCP host:path colons normalize consistently with
+// literal repository URLs passed to NormalizeGitURLForMatching.
+func NormalizeGitURLPatternForMatching(pattern string) string {
+	if !strings.Contains(pattern, "?") {
+		return NormalizeGitURLForMatching(pattern)
+	}
+	lower := strings.ToLower(strings.TrimSpace(pattern))
+	unescaped, err := url.PathUnescape(lower)
+	if err != nil {
+		unescaped = lower
+	} else {
+		unescaped = strings.ToLower(unescaped)
+	}
+	// Substitute '?' with a URL-safe lowercase token absent from the input (both raw and
+	// decoded) whose distinct endpoints ('x'...'z') cannot overlap adjacent text.
+	mid := "0"
+	var placeholder, replaced string
+	expectedCount := strings.Count(lower, "?")
+	for {
+		placeholder = "xqmark" + mid + "z"
+		if !strings.Contains(lower, placeholder) && !strings.Contains(unescaped, placeholder) {
+			replaced = strings.ReplaceAll(lower, "?", placeholder)
+			if strings.Count(replaced, placeholder) == expectedCount {
+				break
+			}
+		}
+		mid += "0"
+	}
+	return strings.ReplaceAll(NormalizeGitURLForMatching(replaced), placeholder, "?")
 }
 
 // IsSSHURL returns true if supplied URL is SSH URL
