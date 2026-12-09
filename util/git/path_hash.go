@@ -37,7 +37,8 @@ func NormalizeSparsePaths(paths []string) ([]string, error) {
 	for _, p := range paths {
 		cleaned := path.Clean(strings.TrimSpace(p))
 		switch {
-		case strings.HasPrefix(cleaned, "-"):
+		// Normalization strips leading '/', so "/-x" would be stored as "-x".
+		case strings.HasPrefix(strings.TrimLeft(cleaned, "/"), "-"):
 			return nil, fmt.Errorf("invalid sparse path %q: must not start with '-'", p)
 		case cleaned == ".." || strings.HasPrefix(cleaned, "../"):
 			return nil, fmt.Errorf("invalid sparse path %q: must not reference a parent directory", p)

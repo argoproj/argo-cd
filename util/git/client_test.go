@@ -3710,6 +3710,22 @@ func Test_nativeGitClient_LsSignatures_PartialCloneBranchSkipsTagFetch(t *testin
 	assert.Zero(t, creds.environCalls, "branch revision must not trigger a credentialed tag fetch")
 }
 
+// A fully qualified tag must still be faulted in, or head mode verifies the commit instead of the tag.
+func Test_nativeGitClient_LsSignatures_PartialCloneQualifiedTagFetchesTag(t *testing.T) {
+	ctx := t.Context()
+	client, revision, _ := checkoutCredsTestRepo(t)
+	simulatePartialClone(ctx, t, client.Root(), revision)
+
+	remote, err := outputCmd(ctx, client.Root(), "git", "config", "remote.origin.url")
+	require.NoError(t, err)
+	remoteDir := strings.TrimPrefix(strings.TrimSpace(string(remote)), "file://")
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "-a", "v1", "-m", "v1"))
+
+	_, _, _ = client.LsSignatures(ctx, "refs/tags/v1", false)
+	_, err = outputCmd(ctx, client.Root(), "git", "show-ref", "--verify", "refs/tags/v1")
+	require.NoError(t, err, "refs/tags/v1 must be fetched before signature verification")
+}
+
 func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
 	ctx := t.Context()
 

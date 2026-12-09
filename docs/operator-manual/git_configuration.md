@@ -72,8 +72,11 @@ Kustomize bases they reference elsewhere in the repository.
 > a partial set of manifests. With automated sync and pruning enabled, Argo CD
 > then deletes the live resources that are missing from those manifests.
 > The same applies to ApplicationSet Git generators: files and directories
-> outside the configured paths are not matched, so the Applications generated
-> from them are deleted. Check every Application and ApplicationSet using the
+> outside the sparse cone are not matched, so the Applications generated from
+> them may be deleted, unless the ApplicationSet's sync policy prevents deletion
+> (for example `create-only`). Cone mode also keeps the files directly inside
+> each parent directory of a sparse path: with `apps/foo`, `apps/root.yaml` is
+> still checked out. Check every Application and ApplicationSet using the
 > repository before adding or narrowing sparse paths.
 
 ### Enabling
@@ -115,9 +118,11 @@ Paths must be directories relative to the repository root (e.g. `charts` or
 used, so each entry must be a directory rather than a glob. Leading and
 trailing slashes are stripped. Globs, paths that start with `-`, paths that
 reference a parent directory (`..`), and paths containing `,`, `"` or control
-characters are rejected when the repository is created or updated. If Git still refuses the configuration (for example
-because an entry names a file), manifest generation fails with an error
-rather than falling back to a full checkout.
+characters are rejected when the repository is created or updated through the
+API, CLI or UI. A Repository Secret applied directly skips that check, so an
+invalid entry there fails at manifest generation instead. If Git still refuses
+the configuration (for example because an entry names a file), manifest
+generation fails with an error rather than falling back to a full checkout.
 
 > [!TIP]
 > Set the repository's `depth` as well. Partial clone skips file contents but

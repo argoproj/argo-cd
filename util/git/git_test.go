@@ -1092,7 +1092,7 @@ func TestNormalizeSparsePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got)
 
-	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", `a"b`, "/", "."} {
+	for _, bad := range []string{"../x", "a/../../x", "a/*.yaml", "a?", "[ab]", `a\b`, "--no-cone", " -x", "a, b", "a\nb", `a"b`, "/-x", "/", "."} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := NormalizeSparsePaths([]string{"ok", bad})
 			if bad == "/" || bad == "." {
@@ -1234,6 +1234,8 @@ func TestPartialCloneFetch(t *testing.T) {
 	bareDir := t.TempDir()
 	require.NoError(t, runCmd(ctx, bareDir, "git", "init", "--bare"))
 	require.NoError(t, runCmd(ctx, bareDir, "git", "symbolic-ref", "HEAD", "refs/heads/main"))
+	// Without this, git ignores --filter and fetches every blob.
+	require.NoError(t, runCmd(ctx, bareDir, "git", "config", "uploadpack.allowFilter", "true"))
 
 	// Create a source repo, commit some content, then push to the bare remote.
 	srcDir := t.TempDir()
@@ -1264,11 +1266,18 @@ func TestPartialCloneFetch(t *testing.T) {
 	err = client.Fetch(ctx, "HEAD", 0, true)
 	require.NoError(t, err)
 
-	// Verify that the repo was cloned with partial clone
 	output, err := runCmdOutput(ctx, tmpDir, "git", "config", "remote.origin.promisor")
-	if err == nil {
-		assert.Contains(t, string(output), "true")
-	}
+	require.NoError(t, err)
+	assert.Contains(t, string(output), "true")
+	assertBlobsMissing(ctx, t, tmpDir)
+}
+
+// assertBlobsMissing fails unless FETCH_HEAD has blobs that were filtered out of the fetch.
+func assertBlobsMissing(ctx context.Context, t *testing.T, dir string) {
+	t.Helper()
+	out, err := runCmdOutput(ctx, dir, "git", "rev-list", "--objects", "--missing=print", "FETCH_HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+string(out), "\n?", "expected blobs to be filtered out of the fetch")
 }
 
 func TestSparseCheckoutWithMultiplePaths(t *testing.T) {
@@ -1403,6 +1412,7 @@ func Test_nativeGitClient_Fetch_Combinations(t *testing.T) {
 			tempDir, err := _createEmptyGitRepo(ctx)
 			require.NoError(t, err)
 
+			require.NoError(t, runCmd(ctx, tempDir, "git", "config", "uploadpack.allowFilter", "true"))
 			// Add some commits to the origin repo to test depth
 			for i := range 15 {
 				err = runCmd(ctx, tempDir, "git", "commit", "--allow-empty", "-m", fmt.Sprintf("Commit %d", i))
@@ -1438,9 +1448,8 @@ func Test_nativeGitClient_Fetch_Combinations(t *testing.T) {
 			// If partial clone is specified, verify promisor remote was configured
 			if tt.usePartialClone {
 				output, err := runCmdOutput(ctx, clientDir, "git", "config", "remote.origin.promisor")
-				if err == nil {
-					assert.Contains(t, string(output), "true", "Expected promisor to be configured for partial clone")
-				}
+				require.NoError(t, err)
+				assert.Contains(t, string(output), "true", "Expected promisor to be configured for partial clone")
 			}
 		})
 	}
@@ -1452,6 +1461,7 @@ func Test_nativeGitClient_Fetch_PartialClone_WithCheckout(t *testing.T) {
 	tempDir, err := _createEmptyGitRepo(ctx)
 	require.NoError(t, err)
 
+	require.NoError(t, runCmd(ctx, tempDir, "git", "config", "uploadpack.allowFilter", "true"))
 	// Create a file in the origin repo
 	testFile := filepath.Join(tempDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("test content"), 0o644)
@@ -1474,6 +1484,7 @@ func Test_nativeGitClient_Fetch_PartialClone_WithCheckout(t *testing.T) {
 	// Fetch with partial clone
 	err = client.Fetch(ctx, "", 0, true)
 	require.NoError(t, err)
+	assertBlobsMissing(ctx, t, clientDir)
 
 	// Checkout should trigger blob download on demand
 	commitSHA, err := client.LsRemote("HEAD")
@@ -1495,6 +1506,7 @@ func Test_nativeGitClient_Fetch_ShallowAndPartial_Together(t *testing.T) {
 	tempDir, err := _createEmptyGitRepo(ctx)
 	require.NoError(t, err)
 
+	require.NoError(t, runCmd(ctx, tempDir, "git", "config", "uploadpack.allowFilter", "true"))
 	// Create multiple commits with files
 	for i := range 20 {
 		testFile := filepath.Join(tempDir, fmt.Sprintf("file%d.txt", i))
@@ -1527,9 +1539,9 @@ func Test_nativeGitClient_Fetch_ShallowAndPartial_Together(t *testing.T) {
 	require.NoError(t, err, "Expected shallow file for depth-limited fetch")
 
 	output, err := runCmdOutput(ctx, clientDir, "git", "config", "remote.origin.promisor")
-	if err == nil {
-		assert.Contains(t, string(output), "true", "Expected promisor for partial clone")
-	}
+	require.NoError(t, err)
+	assert.Contains(t, string(output), "true", "Expected promisor for partial clone")
+	assertBlobsMissing(ctx, t, clientDir)
 
 	// Verify checkout still works
 	commitSHA, err := client.LsRemote("HEAD")

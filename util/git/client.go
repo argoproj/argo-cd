@@ -1910,6 +1910,8 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		}
 		unresolvedRevision = resolvedRevision
 	}
+	// LsRefs, ensureLocalTagRef and tagSignature all take short tag names.
+	unresolvedRevision = strings.TrimPrefix(unresolvedRevision, "refs/tags/")
 
 	// Partial-clone fetches omit --tags, so an annotated-tag revision may have no
 	// local ref here: VerifyCommitSignature would run against an unknown name and
