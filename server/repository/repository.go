@@ -497,6 +497,10 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 		existing.Type = text.FirstNonEmpty(existing.Type, "git")
 		// repository ConnectionState may differ, so make consistent before testing
 		existing.ConnectionState = r.ConnectionState
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, r):
 			repo, err = existing, nil
@@ -547,6 +551,10 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		existing, getErr := s.db.GetWriteRepository(ctx, q.Repo.Repo, q.Repo.Project)
 		if getErr != nil {
 			return nil, status.Errorf(codes.Internal, "unable to check existing repository details: %v", getErr)
+		}
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
 		}
 		switch {
 		case reflect.DeepEqual(existing, q.Repo):

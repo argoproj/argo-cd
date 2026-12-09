@@ -4056,6 +4056,43 @@ func Test_nativeGitClient_DisableSparseCheckout(t *testing.T) {
 	require.NoError(t, client.DisableSparseCheckout())
 }
 
+// Re-applying the same paths must not run sparse-checkout init/set, which rewrite the index.
+func Test_nativeGitClient_ConfigureSparseCheckout_SkipsUnchangedPaths(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	for _, d := range []string{"a", "b"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(remoteDir, d), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(remoteDir, d, "f"), []byte(d), 0o644))
+	}
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "add", "a", "b"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", "dirs"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"a"}))
+	sha, err := client.LsRemote("HEAD")
+	require.NoError(t, err)
+	_, err = client.Checkout(ctx, sha, false, true)
+	require.NoError(t, err)
+
+	index := filepath.Join(localDir, ".git", "index")
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(index, old, old))
+
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"a/"}))
+	fi, err := os.Stat(index)
+	require.NoError(t, err)
+	assert.True(t, fi.ModTime().Equal(old), "unchanged paths must not rewrite the index")
+
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"b"}))
+	require.FileExists(t, filepath.Join(localDir, "b", "f"))
+	require.NoFileExists(t, filepath.Join(localDir, "a", "f"))
+}
+
 func Test_nativeGitClient_HasLocalRef(t *testing.T) {
 	ctx := t.Context()
 	remoteDir, err := _createEmptyGitRepo(ctx)

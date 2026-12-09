@@ -477,6 +477,21 @@ func TestRepositoryServer(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("Test_CreateRepositoryNonCanonicalStoredSparsePathsIsIdempotent", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Error(codes.AlreadyExists, "repository already exists"))
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}},
+		})
+		require.NoError(t, err)
+	})
+
 	t.Run("Test_CreateRepositoryChecksRBACBeforeSparsePaths", func(t *testing.T) {
 		readonly := newEnforcer(kubeclientset)
 		readonly.SetDefaultRole("role:readonly")

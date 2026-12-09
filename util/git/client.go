@@ -804,6 +804,12 @@ func (m *nativeGitClient) ConfigureSparseCheckout(paths []string) error {
 
 	ctx := context.Background()
 
+	// Unchanged paths: skip init/set, which rewrite the index on every checkout under the repo lock.
+	list := exec.CommandContext(ctx, "git", "-c", "core.quotePath=false", "sparse-checkout", "list")
+	if out, err := m.runCmdOutput(list, runOpts{SkipErrorLogging: true}); err == nil && slices.Equal(normalizeSparsePaths(strings.Split(out, "\n")), paths) {
+		return nil
+	}
+
 	// go-git's PlainInit (used by Init()) writes a config without
 	// core.repositoryformatversion. When that key is absent, git ignores
 	// extensions.worktreeConfig — where sparse-checkout state is stored — so the
