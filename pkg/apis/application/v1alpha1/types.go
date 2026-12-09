@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,6 +54,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/helm"
 	utilhttp "github.com/argoproj/argo-cd/v3/util/http"
+	"github.com/argoproj/argo-cd/v3/util/oci"
 	"github.com/argoproj/argo-cd/v3/util/security"
 )
 
@@ -343,8 +345,30 @@ func (source *ApplicationSource) AllowsConcurrentProcessing() bool {
 	return true
 }
 
+// IsOCIURL returns true if the URL is an OCI registry URL.
+func IsOCIURL(url string) bool {
+	return strings.HasPrefix(url, oci.URLPrefix)
+}
+
+// NormalizeOCIURL returns a canonical representation of an OCI repository URL, suitable
+// for map keys and equality checks. Only a lowercase oci:// scheme is recognized. The host
+// is lowercased; the repository path is preserved as-is because OCI repository names are
+// case-sensitive. The oci:// prefix is kept to avoid collisions with Git
+// repository URLs. Non-OCI URLs are returned unchanged.
+func NormalizeOCIURL(repoURL string) string {
+	if !IsOCIURL(repoURL) {
+		return repoURL
+	}
+	host, repoPath, hasPath := strings.Cut(repoURL[len(oci.URLPrefix):], "/")
+	normalized := oci.URLPrefix + strings.ToLower(host)
+	if hasPath {
+		normalized += "/" + repoPath
+	}
+	return normalized
+}
+
 func (source *ApplicationSource) IsOCI() bool {
-	return strings.HasPrefix(source.RepoURL, "oci://")
+	return IsOCIURL(source.RepoURL)
 }
 
 // IsRef returns true when the application source is of type Ref
@@ -498,13 +522,14 @@ func (in DrySource) Equals(other DrySource) bool {
 	if !in.Plugin.Equals(other.Plugin) {
 		return false
 	}
-	// reflect.DeepEqual works fine for the other fields. Since the plugin fields are equal, set them to null so they're
-	// not considered in the DeepEqual comparison.
+	// A semantic DeepEqual works for the other fields. Since the plugin fields are equal, set them to null so they're
+	// not considered in the comparison. The comparison is semantic so that an empty list or map equals a missing one:
+	// the hydrator compares the spec with a copy stored in the status, and the copy loses empty fields (omitempty).
 	sourceCopy := in
 	otherCopy := other
 	sourceCopy.Plugin = nil
 	otherCopy.Plugin = nil
-	return reflect.DeepEqual(sourceCopy, otherCopy)
+	return apiequality.Semantic.DeepEqual(sourceCopy, otherCopy)
 }
 
 // SyncSource specifies a location from which hydrated manifests may be synced. If RepoURL is not set, it is assumed
@@ -1170,7 +1195,8 @@ func (c *ApplicationSourcePlugin) Equals(other *ApplicationSourcePlugin) bool {
 	rightCopy := other.DeepCopy()
 	leftCopy.Parameters = nil
 	rightCopy.Parameters = nil
-	return reflect.DeepEqual(leftCopy, rightCopy)
+	// Semantic, so that an empty env equals a missing one.
+	return apiequality.Semantic.DeepEqual(leftCopy, rightCopy)
 }
 
 // IsZero returns true if the ApplicationSourcePlugin is considered empty

@@ -3,7 +3,7 @@ import classNames from 'classnames';
 import * as dagre from 'dagre';
 import * as React from 'react';
 import Moment from 'react-moment';
-import * as moment from 'moment';
+import moment from 'moment';
 
 import * as models from '../../../shared/models';
 import {isValidManagedByURL, MANAGED_BY_URL_INVALID_TEXT, MANAGED_BY_URL_INVALID_COLOR} from '../../../shared/utils';

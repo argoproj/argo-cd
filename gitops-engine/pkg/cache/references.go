@@ -16,7 +16,8 @@ import (
 
 // mightHaveInferredOwner returns true of given resource might have inferred owners
 func mightHaveInferredOwner(r *Resource) bool {
-	return r.Ref.GroupVersionKind().Group == "" && r.Ref.Kind == kube.PersistentVolumeClaimKind
+	// Kind first: it's a plain comparison, while the group has to be parsed out of the API version.
+	return r.Ref.Kind == kube.PersistentVolumeClaimKind && r.Ref.GroupVersionKind().Group == ""
 }
 
 func (c *store) resolveResourceReferences(un *unstructured.Unstructured) ([]metav1.OwnerReference, func(kube.ResourceKey) bool) {
@@ -35,9 +36,9 @@ func (c *store) resolveResourceReferences(un *unstructured.Unstructured) ([]meta
 
 	// Special case for Operator Lifecycle Manager ClusterServiceVersion:
 	case gvk.Group == "operators.coreos.com" && gvk.Kind == "ClusterServiceVersion":
-		if un.GetAnnotations()["olm.operatorGroup"] != "" {
+		if operatorGroup := un.GetAnnotations()["olm.operatorGroup"]; operatorGroup != "" {
 			ownerRefs = append(ownerRefs, metav1.OwnerReference{
-				Name:       un.GetAnnotations()["olm.operatorGroup"],
+				Name:       operatorGroup,
 				Kind:       "OperatorGroup",
 				APIVersion: "operators.coreos.com/v1",
 			})
