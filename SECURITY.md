@@ -107,6 +107,11 @@ Argo CD, so that vendors can ship fixes to their users at the same time
 as the upstream release. The vendors that take part in this process are
 selected by the Argo CD core maintainers.
 
+> [!IMPORTANT]
+> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
+> until the GHSAs are published. Failing to keep the embargo may result in
+> the vendor being excluded from this process.
+
 ### Release schedule
 
 Argo CD security patch releases are published on **Tuesdays**.
@@ -152,10 +157,6 @@ If a security patch release includes at least one GHSA with a CVSS score of
    and prepare their internal releases. Release branches are not frozen.
 3. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
-
-> [!IMPORTANT]
-> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
-> until the GHSAs are published.
 
 ## Securing your Argo CD Instance
 
