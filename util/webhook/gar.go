@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	log "github.com/sirupsen/logrus"
@@ -29,6 +30,8 @@ const (
 	googleIssuer = "https://accounts.google.com"
 	// googleCertsURL serves the public keys that verify Google-signed OIDC tokens.
 	googleCertsURL = "https://www.googleapis.com/oauth2/v3/certs"
+	// garKeyFetchTimeout bounds a single fetch of Google's public keys.
+	garKeyFetchTimeout = 10 * time.Second
 )
 
 // garPubSubEnvelope is the body of a Pub/Sub push request.
@@ -81,7 +84,10 @@ func newGARParser(audience, serviceAccount string) *garParser {
 		log.Warn("Google Artifact Registry webhook audience or service account is not configured; Google Artifact Registry webhook support is disabled")
 		return &garParser{audience: audience, serviceAccount: serviceAccount}
 	}
-	keySet := oidc.NewRemoteKeySet(context.Background(), googleCertsURL)
+	// The key set fetches Google's keys with a context detached from the request, and a
+	// stalled fetch would block every later request, so give its HTTP client a timeout.
+	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: garKeyFetchTimeout})
+	keySet := oidc.NewRemoteKeySet(ctx, googleCertsURL)
 	verifier := oidc.NewVerifier(googleIssuer, keySet, &oidc.Config{
 		ClientID:             audience,
 		SupportedSigningAlgs: []string{oidc.RS256},

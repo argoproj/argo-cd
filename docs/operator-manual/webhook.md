@@ -500,7 +500,12 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: my-app
+  namespace: argocd
 spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: my-app
   source:
     repoURL: oci://us-docker.pkg.dev/my-project/my-repo/my-chart
     targetRevision: 1.0.0
