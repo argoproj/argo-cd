@@ -3711,6 +3711,19 @@ func Test_nativeGitClient_LsSignatures_PartialCloneBranchSkipsTagFetch(t *testin
 }
 
 // A fully qualified tag must still be faulted in, or head mode verifies the commit instead of the tag.
+// A tag named after its own commit's SHA must be checked as a tag; the short name resolves to the commit.
+func Test_nativeGitClient_LsSignatures_TagNamedAfterCommitSHA(t *testing.T) {
+	ctx := t.Context()
+	client, revision, _ := checkoutCredsTestRepo(t)
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "-c", "user.name=Tagger", "-c", "user.email=tagger@example.com", "tag", "-a", revision, "-m", "tag", revision))
+
+	sigs, _, err := client.LsSignatures(ctx, "refs/tags/"+revision, false)
+	require.NoError(t, err)
+	require.Len(t, sigs, 1)
+	assert.Equal(t, GPGVerificationResultUnsigned, sigs[0].VerificationResult)
+	assert.Contains(t, sigs[0].AuthorIdentity, "Tagger", "expected the tag's signature info, not the commit's")
+}
+
 func Test_nativeGitClient_LsSignatures_PartialCloneQualifiedTagFetchesTag(t *testing.T) {
 	ctx := t.Context()
 	client, revision, _ := checkoutCredsTestRepo(t)

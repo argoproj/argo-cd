@@ -74,7 +74,8 @@ func normalizeSparsePaths(paths []string) []string {
 	}
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		p = strings.Trim(path.Clean(strings.TrimSpace(p)), "/")
+		// Trim spaces again after the slashes, or "/ a /" is stored as " a " and read back as "a".
+		p = strings.TrimSpace(strings.Trim(path.Clean(strings.TrimSpace(p)), "/"))
 		if p != "" && p != "." {
 			seen[p] = struct{}{}
 		}

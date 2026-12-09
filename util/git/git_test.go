@@ -1084,9 +1084,9 @@ func TestNormalizeSparsePaths(t *testing.T) {
 	assert.Equal(t, []string{"apps/foo", "charts"}, got)
 
 	// The secret reader trims entries, so normalization must too or a re-create fails DeepEqual.
-	got, err = NormalizeSparsePaths([]string{"a", " b "})
+	got, err = NormalizeSparsePaths([]string{"a", " b ", "/ c /"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"a", "b"}, got)
+	assert.Equal(t, []string{"a", "b", "c"}, got)
 
 	got, err = NormalizeSparsePaths(nil)
 	require.NoError(t, err)

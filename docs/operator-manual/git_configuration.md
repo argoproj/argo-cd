@@ -116,11 +116,14 @@ stringData:
 Paths must be directories relative to the repository root (e.g. `charts` or
 `apps/foo`). Cone mode (`git sparse-checkout init --cone --sparse-index`) is
 used, so each entry must be a directory rather than a glob. Leading and
-trailing slashes are stripped. Globs, paths that start with `-`, paths that
-reference a parent directory (`..`), and paths containing `,`, `"` or control
-characters are rejected when the repository is created or updated through the
-API, CLI or UI. A Repository Secret applied directly skips that check, so an
-invalid entry there fails at manifest generation instead. If Git still refuses
+trailing slashes are stripped, and paths are normalized first, so
+`apps/../foo` is stored as `foo`. Globs, paths that start with `-`, paths that
+still reach outside the repository after normalization (`../x`), and paths
+containing `,`, `"` or control characters are rejected when the repository is
+created or updated through the API, CLI or UI. A Repository Secret applied
+directly skips that check, so an invalid entry there fails at manifest
+generation instead. The Secret stores the list comma-separated, so a directory
+whose name contains a comma cannot be used as a sparse path. If Git still refuses
 the configuration (for example because an entry names a file), manifest
 generation fails with an error rather than falling back to a full checkout.
 

@@ -1867,7 +1867,7 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 		return nil, fmt.Errorf("failed to parse tag %q for revisions %q", tagOut, tagRevision)
 	}
 
-	cmd = m.cmdWithGPG(ctx, "git", "verify-tag", tagRevision, "--raw")
+	cmd = m.cmdWithGPG(ctx, "git", "verify-tag", "refs/tags/"+tagRevision, "--raw")
 	tagGpgOut, err := m.runCmdOutput(cmd, runOpts{
 		CaptureStderr:    true, // The structured --raw output is printed to stderr only
 		SkipErrorLogging: true, // Unsigned returns rc=1
@@ -1928,8 +1928,9 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		}
 		unresolvedRevision = resolvedRevision
 	}
-	// LsRefs, ensureLocalTagRef and tagSignature all take short tag names.
-	unresolvedRevision = strings.TrimPrefix(unresolvedRevision, "refs/tags/")
+	// LsRefs, ensureLocalTagRef and tagSignature take short tag names. Object lookups keep the
+	// qualified name: a tag named after a commit SHA would otherwise resolve to the commit.
+	tagName := strings.TrimPrefix(unresolvedRevision, "refs/tags/")
 
 	// Partial-clone fetches omit --tags, so an annotated-tag revision may have no
 	// local ref here: VerifyCommitSignature would run against an unknown name and
@@ -1940,9 +1941,9 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 	if m.isPartialClone() && !m.resolvesLocally(unresolvedRevision) {
 		// Sparse fetches are SHA-only, so branch names have no local ref either: only fault in names the
 		// cached ls-remote lists as tags (or when it fails), not branches.
-		if refs, err := m.LsRefs(); err != nil || slices.Contains(refs.Tags, unresolvedRevision) {
-			if err := m.ensureLocalTagRef(ctx, unresolvedRevision); err != nil {
-				log.Debugf("failed to fault-in tag ref %q before signature verification: %v", unresolvedRevision, err)
+		if refs, err := m.LsRefs(); err != nil || slices.Contains(refs.Tags, tagName) {
+			if err := m.ensureLocalTagRef(ctx, tagName); err != nil {
+				log.Debugf("failed to fault-in tag ref %q before signature verification: %v", tagName, err)
 			}
 		}
 	}
@@ -1954,7 +1955,7 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 
 	var signatures []RevisionSignatureInfo
 	if m.IsAnnotatedTag(ctx, unresolvedRevision) {
-		signature, err := m.tagSignature(ctx, unresolvedRevision)
+		signature, err := m.tagSignature(ctx, tagName)
 		if err != nil {
 			return nil, "", err
 		}
