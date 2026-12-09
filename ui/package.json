@@ -2,7 +2,7 @@
   "name": "argo-cd-ui",
   "version": "1.0.0",
   "license": "Apache-2.0",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.27.0",
   "scarfSettings": {
     "enabled": false
   },
@@ -71,7 +71,7 @@
     "@types/jest": "^29.5.14",
     "@types/lodash-es": "^4.17.6",
     "@types/node": "^26.6.3",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/react-helmet": "^6.1.6",
     "@types/react-router": "^5.1.20",
