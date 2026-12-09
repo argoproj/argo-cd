@@ -40,6 +40,9 @@ GRAFANA_CHART_VERSION=14.7.0
 # 18.3.0 renders unexpected explicit nulls and maxUnavailable 1 with Helm 4, differently from Helm 3.
 # 18.3.0 render result: https://github.com/argoproj/argo-cd/pull/31432/changes/d25dba227b58ef7420170cd7cad8ca7dd4dee0d2 
 LOKI_CHART_VERSION=21.6.5
+# Jenkins and Cilium render null values differently with Helm 3 and Helm 4. See their values.yaml.
+JENKINS_CHART_VERSION=5.14.10
+CILIUM_CHART_VERSION=1.20.5
 
 actual_helm_version="$("${HELM}" version --template '{{.Version}}')"
 echo "Helm: $(command -v "${HELM}") ${actual_helm_version} (bundled: v${HELM_VERSION})"
@@ -57,9 +60,10 @@ export HELM_CACHE_HOME="${HELM_HOME_DIR}/cache"
 export HELM_CONFIG_HOME="${HELM_HOME_DIR}/config"
 export HELM_DATA_HOME="${HELM_HOME_DIR}/data"
 
-# render <dir> <release name> <namespace> <chart reference> <chart version>
+# render <dir> <release name> <namespace> <chart reference> <chart version> [<extra helm template args>...]
 render() {
   local dir="$1" release="$2" namespace="$3" chart="$4" version="$5"
+  shift 5
   local out="${RENDER_DIR}/${dir}/rendered.yaml"
 
   echo "Rendering ${chart}:${version} into ${out#"${SRCROOT}/"}"
@@ -79,6 +83,7 @@ render() {
     --values "${RENDER_DIR}/${dir}/values.yaml"
     --kube-version "${KUBE_VERSION}"
     --include-crds
+    "$@"
   )
   local api_version
   for api_version in "${API_VERSIONS[@]}"; do
@@ -97,3 +102,6 @@ render kube-prometheus-stack monitoring monitoring oci://ghcr.io/prometheus-comm
 render cert-manager cert-manager cert-manager oci://quay.io/jetstack/charts/cert-manager "${CERT_MANAGER_CHART_VERSION}"
 render grafana grafana monitoring oci://ghcr.io/grafana-community/helm-charts/grafana "${GRAFANA_CHART_VERSION}"
 render loki release-name loki oci://ghcr.io/grafana-community/helm-charts/loki "${LOKI_CHART_VERSION}"
+# The chart's test Pod has a random name.
+render jenkins jenkins jenkins oci://ghcr.io/jenkinsci/helm-charts/jenkins "${JENKINS_CHART_VERSION}" --skip-tests
+render cilium cilium kube-system oci://quay.io/cilium/charts/cilium "${CILIUM_CHART_VERSION}"

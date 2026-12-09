@@ -3,7 +3,7 @@
 Argo CD bundles Helm and renders Helm charts with `helm template`. When a Helm upgrade changes how a chart renders,
 applications that use the chart can become OutOfSync after users upgrade Argo CD, even though nothing changed in Git.
 
-This directory catches these rendering changes before a release. `generate.sh` renders five popular charts with the
+This directory catches these rendering changes before a release. `generate.sh` renders seven popular charts with the
 Helm version that is bundled in Argo CD (`HELM_VERSION` in [`hack/tool-versions.sh`](../tool-versions.sh)), and the
 output is committed in `<chart>/rendered.yaml`:
 
@@ -14,10 +14,14 @@ output is committed in `<chart>/rendered.yaml`:
 | `cert-manager/` | `oci://quay.io/jetstack/charts/cert-manager` |
 | `grafana/` | `oci://ghcr.io/grafana-community/helm-charts/grafana` |
 | `loki/` | `oci://ghcr.io/grafana-community/helm-charts/loki` (see [`loki/values.yaml`](loki/values.yaml)) |
+| `jenkins/` | `oci://ghcr.io/jenkinsci/helm-charts/jenkins` |
+| `cilium/` | `oci://quay.io/cilium/charts/cilium` |
 
 Each `<chart>/values.yaml` sets values that exercise areas of Helm rendering known to be sensitive to Helm upgrades:
 
 - values set to `null` to remove chart defaults, including on PodDisruptionBudgets
+- `null` chart defaults and `null` values, in maps rendered with `toYaml` and in keys checked with `hasKey`
+  ([`jenkins/values.yaml`](jenkins/values.yaml), [`cilium/values.yaml`](cilium/values.yaml))
 - empty strings, maps and lists
 - large integers, floats, scientific notation, strings that look like numbers, octal numbers or YAML 1.1 booleans
 - multi-line strings with and without a trailing newline, document separators and non-ASCII text
