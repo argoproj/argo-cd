@@ -505,7 +505,7 @@ spec:
   project: default
   destination:
     server: https://kubernetes.default.svc
-    namespace: my-app
+    namespace: default
   source:
     repoURL: oci://us-docker.pkg.dev/my-project/my-repo/my-chart
     targetRevision: 1.0.0
