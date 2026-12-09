@@ -3040,6 +3040,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 		return nil, 0
 	}
 
+	checkedRollback := rolledBackRecord{app.Status.RolledBackRevision, slices.Clone(app.Status.RolledBackRevisions), app.Status.AutoSyncResumeCode}
 	if skip, cond := ctrl.skipRolledBackRevision(ctx, app, syncStatus, logCtx); skip {
 		return cond, 0
 	}
@@ -3147,10 +3148,26 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	appIf := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace)
 	ts.AddCheckpoint("get_applications_ms")
 	start := time.Now()
-	updatedApp, err := argo.SetAppOperation(appIf, app.Name, &op)
+	var rolledBackSkip *appv1.ApplicationCondition
+	updatedApp, err := argo.SetAppOperationChecked(appIf, app.Name, &op, func(fresh *appv1.Application) error {
+		// A rollback can complete between reading the application for this refresh and setting the
+		// operation, so decide again against the application as it is now.
+		if checkedRollback.equal(fresh) {
+			return nil
+		}
+		if skip, cond := ctrl.skipRolledBackRevision(ctx, fresh, syncStatus, logCtx); skip {
+			rolledBackSkip = cond
+			return errSkipRolledBackRevision
+		}
+		return nil
+	})
 	ts.AddCheckpoint("set_app_operation_ms")
 	setOpTime := time.Since(start)
 	if err != nil {
+		if stderrors.Is(err, errSkipRolledBackRevision) {
+			logCtx.Infof("Skipping auto-sync to %s: the application was rolled back while it was being refreshed", desiredRevisions)
+			return rolledBackSkip, 0
+		}
 		if stderrors.Is(err, argo.ErrAnotherOperationInProgress) {
 			// skipping auto-sync because another operation is in progress and was not noticed due to stale data in informer
 			// it is safe to skip auto-sync because it is already running
@@ -3168,6 +3185,19 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ctrl.logAppEvent(context.TODO(), app, argo.EventInfo{Reason: argo.EventReasonOperationStarted, Type: corev1.EventTypeNormal}, message)
 	logCtx.Info(message)
 	return nil, setOpTime
+}
+
+var errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
+
+// rolledBackRecord is the rollback record of an application as seen by one skipRolledBackRevision call.
+type rolledBackRecord struct {
+	revision  string
+	revisions []string
+	code      string
+}
+
+func (r rolledBackRecord) equal(app *appv1.Application) bool {
+	return r.revision == app.Status.RolledBackRevision && slices.Equal(r.revisions, app.Status.RolledBackRevisions) && r.code == app.Status.AutoSyncResumeCode
 }
 
 // skipRolledBackRevision implements rollback-aware automated sync. It reports whether automated sync has to be

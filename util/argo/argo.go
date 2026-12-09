@@ -1047,6 +1047,13 @@ func verifyGenerateManifests(
 
 // SetAppOperation updates an application with the specified operation, retrying conflict errors
 func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation) (*argoappv1.Application, error) {
+	return SetAppOperationChecked(appIf, appName, op, nil)
+}
+
+// SetAppOperationChecked behaves like SetAppOperation but first calls check with a copy of the freshly fetched
+// application, on every attempt. A non-nil error from check is returned as is and nothing is written, which lets
+// callers decide against the current state of the application rather than a copy they read earlier.
+func SetAppOperationChecked(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation, check func(*argoappv1.Application) error) (*argoappv1.Application, error) {
 	for {
 		a, err := appIf.Get(context.Background(), appName, metav1.GetOptions{})
 		if err != nil {
@@ -1055,6 +1062,11 @@ func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *ar
 		a = a.DeepCopy()
 		if a.Operation != nil {
 			return nil, ErrAnotherOperationInProgress
+		}
+		if check != nil {
+			if err := check(a.DeepCopy()); err != nil {
+				return nil, err
+			}
 		}
 		a.Operation = op
 		a.Status.OperationState = nil
