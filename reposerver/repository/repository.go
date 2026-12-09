@@ -920,7 +920,7 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 
 	if err != nil {
 		// If manifest generation error caching is enabled
-		if s.initConstants.PauseGenerationAfterFailedGenerationAttempts > 0 {
+		if s.initConstants.PauseGenerationAfterFailedGenerationAttempts > 0 && !q.NoCacheWrite {
 			logCtx.Debug("getting manifests cache: GenerateManifests error")
 
 			// Retrieve a new copy (if available) of the cached response: this ensures we are updating the latest copy of the cache,
@@ -956,8 +956,6 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 		return
 	}
 
-	logCtx.Info("setting manifests cache")
-
 	// Otherwise, no error occurred, so ensure the manifest generation error data in the cache entry is reset before we cache the value
 	manifestGenCacheEntry := cache.CachedManifestResponse{
 		ManifestResponse:                manifestGenResult,
@@ -970,9 +968,12 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 	manifestGenResult.SourceIntegrityResult = opContext.sourceIntegrityResult
 	// TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
 	manifestGenResult.VerifyResult = opContext.verificationResult // nolint:staticcheck
-	err = s.cache.SetManifests(manifestKey, &manifestGenCacheEntry)
-	if err != nil {
-		log.Warnf("manifest cache set error %s/%s: %v", appSourceCopy.String(), revision, err)
+	if !q.NoCacheWrite {
+		logCtx.Info("setting manifests cache")
+		err = s.cache.SetManifests(manifestKey, &manifestGenCacheEntry)
+		if err != nil {
+			log.Warnf("manifest cache set error %s/%s: %v", appSourceCopy.String(), revision, err)
+		}
 	}
 	ch.responseCh <- manifestGenCacheEntry.ManifestResponse
 }

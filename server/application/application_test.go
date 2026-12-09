@@ -6235,4 +6235,19 @@ func TestGenerate(t *testing.T) {
 		require.Len(t, res.Manifests, 1)
 		assert.Contains(t, res.Manifests[0], "my-cm")
 	})
+
+	t.Run("generate neither reads nor writes the manifest cache", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/test-app, allow")
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifest(mock.Anything, mock.MatchedBy(func(mr *apiclient.ManifestRequest) bool {
+			return mr.NoCache && mr.NoCacheWrite
+		})).Return(&apiclient.ManifestResponse{}, nil)
+		mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+		mockRepoServiceClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil).Maybe()
+		mockRepoServiceClient.EXPECT().ResolveRevision(mock.Anything, mock.Anything).Return(fakeResolveRevisionResponse(), nil).Maybe()
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: newTestApp()})
+		require.NoError(t, err)
+	})
 }

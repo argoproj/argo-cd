@@ -515,7 +515,7 @@ func (s *Server) GetManifests(ctx context.Context, q *application.ApplicationMan
 		return nil, security.NamespaceNotPermittedError(a.Namespace)
 	}
 
-	return s.generateManifests(ctx, a, proj, q)
+	return s.generateManifests(ctx, a, proj, q, false)
 }
 
 func (s *Server) Generate(ctx context.Context, q *application.ApplicationGenerateRequest) (*apiclient.ManifestResponse, error) {
@@ -545,12 +545,14 @@ func (s *Server) Generate(ctx context.Context, q *application.ApplicationGenerat
 		return nil, fmt.Errorf("error while validating and normalizing app: %w", err)
 	}
 
-	return s.generateManifests(ctx, a, proj, &application.ApplicationManifestQuery{})
+	// The Application comes from the caller: neither read nor write the manifest cache used by existing Applications
+	return s.generateManifests(ctx, a, proj, &application.ApplicationManifestQuery{NoCache: new(true)}, true)
 }
 
 // generateManifests renders the manifests of the given application through the repo server.
 // The caller is responsible for RBAC enforcement and for validating the application.
-func (s *Server) generateManifests(ctx context.Context, a *v1alpha1.Application, proj *v1alpha1.AppProject, q *application.ApplicationManifestQuery) (*apiclient.ManifestResponse, error) {
+// If noCacheWrite is true, the repo server does not write the result to the manifest cache.
+func (s *Server) generateManifests(ctx context.Context, a *v1alpha1.Application, proj *v1alpha1.AppProject, q *application.ApplicationManifestQuery, noCacheWrite bool) (*apiclient.ManifestResponse, error) {
 	manifestInfos := make([]*apiclient.ManifestResponse, 0)
 	err := s.queryRepoServer(ctx, proj, func(
 		client apiclient.RepoServerServiceClient, helmRepos []*v1alpha1.Repository, helmCreds []*v1alpha1.RepoCreds, ociRepos []*v1alpha1.Repository, ociCreds []*v1alpha1.RepoCreds, helmOptions *v1alpha1.HelmOptions, enableGenerateManifests map[string]bool,
@@ -661,6 +663,7 @@ func (s *Server) generateManifests(ctx context.Context, a *v1alpha1.Application,
 				AnnotationManifestGeneratePaths: a.GetAnnotation(v1alpha1.AnnotationKeyManifestGeneratePaths),
 				InstallationID:                  installationID,
 				NoCache:                         q.NoCache != nil && *q.NoCache,
+				NoCacheWrite:                    noCacheWrite,
 			})
 			if err != nil {
 				return fmt.Errorf("error generating manifests: %w", err)
