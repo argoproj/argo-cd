@@ -139,7 +139,7 @@ describe('sidebar accessibility', () => {
         client.clear();
     });
 
-    it('renders semantic nav items with accessible names, no aria-expanded, and non-interactive tooltips', () => {
+    it('renders semantic nav items with accessible names, no aria-expanded, and hoverable tooltips', () => {
         const history = createMemoryHistory({initialEntries: ['/applications']});
         const {container} = render(
             <QueryClientProvider client={client}>
@@ -171,7 +171,7 @@ describe('sidebar accessibility', () => {
 
         expect(mockTooltip).toHaveBeenCalledTimes(navItems.length + 1);
         for (const [tooltipProps] of mockTooltip.mock.calls) {
-            expect(tooltipProps.interactive).toBe(false);
+            expect(tooltipProps.interactive).not.toBe(false);
         }
     });
 });

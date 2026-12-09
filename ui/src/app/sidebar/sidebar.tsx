@@ -1,8 +1,8 @@
 import {useQuery} from '@tanstack/react-query';
-import {Tooltip} from 'argo-ui';
 import {Boundary, Placement} from 'popper.js';
 import * as React from 'react';
 import {useLocation} from 'react-router';
+import {NonDisclosureTooltip} from '../shared/components';
 import {Context} from '../shared/context';
 import {versionQueries} from '../shared/queries';
 import {services, ViewPreferences} from '../shared/services';
@@ -81,7 +81,7 @@ export const Sidebar = (props: SidebarProps) => {
                             const active = locationPath === item.path || locationPath.startsWith(`${item.path}/`);
                             return (
                                 <li key={item.path} className='sidebar__nav-li'>
-                                    <Tooltip content={<div className='sidebar__tooltip'>{item?.tooltip || item.title}</div>} interactive={false} {...tooltipProps}>
+                                    <NonDisclosureTooltip content={<div className='sidebar__tooltip'>{item?.tooltip || item.title}</div>} {...tooltipProps}>
                                         <a
                                             href={href}
                                             // The title text is hidden when collapsed, so name the link explicitly for screen readers.
@@ -99,14 +99,14 @@ export const Sidebar = (props: SidebarProps) => {
                                             <i className={item?.iconClassName || ''} aria-hidden='true' />
                                             {!props.pref.hideSidebar && item.title}
                                         </a>
-                                    </Tooltip>
+                                    </NonDisclosureTooltip>
                                 </li>
                             );
                         })}
 
                         {props.pref.hideSidebar && (
                             <li className='sidebar__nav-li'>
-                                <Tooltip content='Show Filters' interactive={false} {...tooltipProps}>
+                                <NonDisclosureTooltip content='Show Filters' {...tooltipProps}>
                                     <button
                                         type='button'
                                         aria-label='Show Filters'
@@ -116,7 +116,7 @@ export const Sidebar = (props: SidebarProps) => {
                                             <i className={`fas fa-filter`} aria-hidden='true' />
                                         </div>
                                     </button>
-                                </Tooltip>
+                                </NonDisclosureTooltip>
                             </li>
                         )}
                     </ul>
