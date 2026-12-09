@@ -102,9 +102,13 @@ is released.
 
 ## Coordinated Security Releases
 
-Argo CD coordinates security patch releases with vendors that distribute
-Argo CD, so that vendors can ship fixes to their users at the same time
-as the upstream release.
+Argo CD coordinates security patch releases with official vendors, so that
+they can ship fixes to their users at the same time as the upstream release.
+
+An **official vendor** is a company that distributes Argo CD and has an Argo CD
+core maintainer who is responsible for the company's internal Argo CD
+release. Only official vendors take part in the process described in this
+section. In this section, "vendors" means official vendors.
 
 ### Release schedule
 
