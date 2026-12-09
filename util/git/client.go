@@ -136,6 +136,7 @@ type Refs struct {
 
 type gitRefCache interface {
 	SetGitReferences(repo string, references []*plumbing.Reference) error
+	GetGitReferences(repo string, references *[]*plumbing.Reference) (string, error)
 	GetOrLockGitReferences(repo string, lockId string, references *[]*plumbing.Reference) (string, error)
 	UnlockGitReferences(repo string, lockId string) error
 }
@@ -1410,22 +1411,12 @@ func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string)
 }
 
 // remoteTagsPointingAt returns the sorted names of the remote tags that point at commitSHA. It
-// reads the same (cached) ref list used for revision resolution, in which annotated tags are
-// already peeled to their commit, so it needs no tag refs or objects in the local clone.
+// reads the remote ref list, in which annotated tags are already peeled to their commit, so it
+// needs no tag refs or objects in the local clone.
 func (m *nativeGitClient) remoteTagsPointingAt(commitSHA string) ([]string, error) {
-	var refs []*plumbing.Reference
-	var err error
-	if m.optimizedLsRemoteEnabled {
-		refs, err = m.getOptimizedLsRemoteRefs()
-		if err != nil {
-			log.Debugf("optimized ls-remote failed while listing tags, falling back to default ref list: %v", err)
-		}
-	}
-	if !m.optimizedLsRemoteEnabled || err != nil {
-		refs, err = m.getRefs()
-		if err != nil {
-			return nil, err
-		}
+	refs, err := m.getTagRefs()
+	if err != nil {
+		return nil, err
 	}
 
 	tags := []string{}
@@ -1436,6 +1427,33 @@ func (m *nativeGitClient) remoteTagsPointingAt(commitSHA string) ([]string, erro
 	}
 	sort.Strings(tags)
 	return tags, nil
+}
+
+// getTagRefs returns a remote ref list that includes all tags. With optimized ls-remote enabled it
+// reuses the ref list that revision resolution cached, and on a cache miss lists only tags, so it
+// never starts the HEAD fetch that getOptimizedLsRemoteRefs runs.
+func (m *nativeGitClient) getTagRefs() ([]*plumbing.Reference, error) {
+	if !m.optimizedLsRemoteEnabled {
+		return m.getRefs()
+	}
+	if m.gitRefCache != nil && m.loadRefFromCache {
+		var refs []*plumbing.Reference
+		if _, err := m.gitRefCache.GetGitReferences(m.optimizedLsRemoteCacheKey(), &refs); err == nil && len(refs) > 0 {
+			return refs, nil
+		}
+	}
+	refs, err := func() ([]*plumbing.Reference, error) {
+		if m.OnLsRemote != nil {
+			done := m.OnLsRemote(m.repoURL)
+			defer done()
+		}
+		return m.runLsRemote("ls-remote", "--tags", "--", m.repoURL)
+	}()
+	if err != nil {
+		log.Debugf("ls-remote --tags failed while listing tags, falling back to default ref list: %v", err)
+		return m.getRefs()
+	}
+	return refs, nil
 }
 
 func truncate(str string) string {

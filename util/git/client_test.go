@@ -217,6 +217,17 @@ func (c *coalescingGitRefCache) GetOrLockGitReferences(repo string, lockID strin
 	}
 }
 
+func (c *coalescingGitRefCache) GetGitReferences(repo string, references *[]*plumbing.Reference) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if refs, ok := c.refsByKey[repo]; ok {
+		*references = refs
+		return "", nil
+	}
+	return c.lockByKey[repo], nil
+}
+
 func (c *coalescingGitRefCache) SetGitReferences(repo string, references []*plumbing.Reference) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2380,6 +2391,58 @@ func Test_nativeGitClient_RevisionMetadata_ShallowCloneTags(t *testing.T) {
 			assert.Equal(t, []string{"v1.0.0", "v1.0.0-annotated"}, metadata.Tags)
 		})
 	}
+}
+
+func Test_nativeGitClient_RevisionMetadata_OptimizedTagLookup(t *testing.T) {
+	setupGitEnv(t)
+	sourceRepoPath, commitSHA := createTaggedSourceRepo(t)
+
+	t.Run("reuses the cached optimized ref list", func(t *testing.T) {
+		ctx := t.Context()
+		client, err := NewClientExt("file://"+sourceRepoPath, t.TempDir(), NopCreds{}, true, false, "", "", WithOptimizedLsRemote(true))
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+		require.NoError(t, client.Fetch(ctx, commitSHA, 1))
+
+		nativeClient := client.(*nativeGitClient)
+		cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{
+			nativeClient.optimizedLsRemoteCacheKey(): {
+				plumbing.NewHashReference("refs/tags/cached-tag", plumbing.NewHash(commitSHA)),
+			},
+		}}
+		nativeClient.gitRefCache = cache
+		nativeClient.loadRefFromCache = true
+		lsRemoteCalls := 0
+		nativeClient.OnLsRemote = func(string) func() {
+			lsRemoteCalls++
+			return func() {}
+		}
+
+		metadata, err := client.RevisionMetadata(ctx, commitSHA)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"cached-tag"}, metadata.Tags)
+		assert.Zero(t, lsRemoteCalls)
+	})
+
+	t.Run("cache miss lists tags without the HEAD query", func(t *testing.T) {
+		ctx := t.Context()
+		client, err := NewClientExt("file://"+sourceRepoPath, t.TempDir(), NopCreds{}, true, false, "", "", WithOptimizedLsRemote(true))
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+		require.NoError(t, client.Fetch(ctx, commitSHA, 1))
+
+		nativeClient := client.(*nativeGitClient)
+		cache := &fakeGitRefCache{refsByKey: map[string][]*plumbing.Reference{}}
+		nativeClient.gitRefCache = cache
+		nativeClient.loadRefFromCache = true
+
+		metadata, err := client.RevisionMetadata(ctx, commitSHA)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"v1.0.0", "v1.0.0-annotated"}, metadata.Tags)
+		// The optimized ref list, which carries HEAD, is never fetched or stored for a tag lookup.
+		assert.Zero(t, cache.setCalls)
+		assert.Zero(t, cache.getOrLockCalls)
+	})
 }
 
 func Test_nativeGitClient_RevisionMetadata_FallsBackToLocalTags(t *testing.T) {
