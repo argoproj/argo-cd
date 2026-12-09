@@ -1,6 +1,6 @@
 # Security Policy for Argo CD
 
-Version: **v1.7 (2026-10-22)**
+Version: **v1.8 (2026-12-09)**
 
 ## Preface
 
@@ -99,6 +99,45 @@ that we triage as low or medium severity will be fixed in the open: we will
 publish the GitHub security advisory right away, before a fix is available.
 High and critical severity vulnerabilities remain under embargo until a fix
 is released.
+
+## Coordinated Security Releases
+
+Argo CD coordinates security patch releases with vendors that distribute
+Argo CD, so that vendors can ship fixes to their users at the same time
+as the upstream release.
+
+### Release schedule
+
+Argo CD security patch releases are published on **Tuesdays**.
+
+### Process
+
+1. **Fix preparation:** For each GitHub Security Advisory (GHSA), a fix PR
+   is created for **every supported version** of Argo CD (see
+   [Supported Versions](#supported-versions)).
+2. **Review deadline:** GHSA PRs must be reviewed and approved **one week
+   before** the release Tuesday to be included in that security patch
+   release. PRs approved after this deadline move to the next security
+   patch release.
+3. **Release branch freeze:** From the review deadline until the security
+   patch release is cut, the release branches of all supported versions are
+   frozen. No changes are merged into them during this period.
+4. **Vendor preparation:** During the freeze, vendors can cherry-pick the
+   approved GHSA PRs and prepare their internal releases.
+5. **Release and disclosure:** On the release Tuesday, the security patch
+   releases are cut and all related GHSAs are published.
+
+> [!IMPORTANT]
+> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
+> until the GHSAs are published.
+
+### Example timeline
+
+| Day                  | Action                                                                    |
+|----------------------|---------------------------------------------------------------------------|
+| Tuesday (week 1)     | Review deadline: GHSA PRs approved. Release branches frozen.              |
+| Tuesday to Monday    | Vendors cherry-pick GHSA PRs and prepare their internal releases.         |
+| Tuesday (week 2)     | Security patch releases cut. GHSAs published. Release branches unfrozen.  |
 
 ## Securing your Argo CD Instance
 
