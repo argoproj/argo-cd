@@ -141,29 +141,17 @@ If a security patch release includes at least one GHSA with a CVSS score of
 5. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
 
-| Day                  | Action                                                                    |
-|----------------------|---------------------------------------------------------------------------|
-| Tuesday (week 1)     | Review deadline: GHSA PRs approved and communicated in `#argo-security`. Release branches frozen. |
-| Tuesday to Monday    | Vendors cherry-pick GHSA PRs and prepare their internal releases.         |
-| Tuesday (week 2)     | Security patch releases cut. GHSAs published. Release branches unfrozen.  |
-
 ### Short process (CVSS lower than 8.0)
 
-1. **Finalization:** GHSA PRs must be reviewed and approved **the day
-   before** the release Tuesday. PRs approved after this point move to the
-   next security patch release.
-2. **Vendor communication:** The same day, the GHSA PRs included in the
-   security patch release are communicated to vendors in the
-   `#argo-security` channel in the CNCF Slack.
-3. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
+1. **Finalization:** **The day before** the release Tuesday, GHSA PRs must
+   be reviewed and approved, and the GHSA PRs included in the security patch
+   release are communicated to vendors in the `#argo-security` channel in
+   the CNCF Slack. PRs approved after this point move to the next security
+   patch release.
+2. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
    and prepare their internal releases. Release branches are not frozen.
-4. **Release and disclosure:** On the release Tuesday, the security patch
+3. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
-
-| Day                  | Action                                                                          |
-|----------------------|---------------------------------------------------------------------------------|
-| Monday               | GHSA PRs approved and communicated in `#argo-security`.                         |
-| Tuesday              | Security patch releases cut. GHSAs published.                                   |
 
 > [!IMPORTANT]
 > Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
