@@ -4433,12 +4433,12 @@ func TestFetchAndCheckoutLFS(t *testing.T) {
 		{
 			name:          "skips git lfs fetch and checkout when repository has no LFS files",
 			lsFilesOutput: "",
-			wantCalls:     []string{"ls-files -n", "ls-files -n"},
+			wantCalls:     []string{"ls-files -n"},
 		},
 		{
 			name:          "runs git lfs fetch and checkout when repository has LFS files",
 			lsFilesOutput: "assets/model.bin\n",
-			wantCalls:     []string{"ls-files -n", "fetch --all", "ls-files -n", "fetch origin HEAD", "checkout"},
+			wantCalls:     []string{"ls-files -n", "fetch --include= --exclude= origin HEAD", "checkout"},
 		},
 	}
 
@@ -4451,7 +4451,7 @@ func TestFetchAndCheckoutLFS(t *testing.T) {
 			client, err := NewClientExt(bareDir, cloneDir, NopCreds{}, false, true, "", "")
 			require.NoError(t, err)
 			require.NoError(t, client.Init())
-			require.NoError(t, client.Fetch(t.Context(), "", 0))
+			require.NoError(t, client.Fetch(t.Context(), "", 0, false))
 			_, err = client.Checkout(t.Context(), commitSHA, false, true)
 			require.NoError(t, err)
 
@@ -4467,7 +4467,7 @@ func TestFetchAndCheckoutLFS(t *testing.T) {
 		client, err := NewClientExt(bareDir, cloneDir, NopCreds{}, false, true, "", "")
 		require.NoError(t, err)
 		require.NoError(t, client.Init())
-		require.NoError(t, client.Fetch(t.Context(), "", 0))
+		require.NoError(t, client.Fetch(t.Context(), "", 0, false))
 		_, err = client.Checkout(t.Context(), commit1, false, true)
 		require.NoError(t, err)
 
@@ -4482,11 +4482,11 @@ func TestFetchAndCheckoutLFS(t *testing.T) {
 		t.Setenv("ARGOCD_TEST_LFS_COMMIT", commit2)
 		require.NoError(t, os.Remove(logFile))
 
-		// Fetch inspects the currently checked out commit1 (no LFS files), so it skips lfs fetch --all.
-		require.NoError(t, client.Fetch(t.Context(), "", 0))
+		// Fetch does not invoke git-lfs; Checkout fetches and materializes LFS objects for commit2.
+		require.NoError(t, client.Fetch(t.Context(), "", 0, false))
 		_, err = client.Checkout(t.Context(), commit2, false, true)
 		require.NoError(t, err)
 
-		assert.Equal(t, []string{"ls-files -n", "ls-files -n", "fetch origin HEAD", "checkout"}, readFakeGitLFSCalls(t, logFile))
+		assert.Equal(t, []string{"ls-files -n", "fetch --include= --exclude= origin HEAD", "checkout"}, readFakeGitLFSCalls(t, logFile))
 	})
 }
