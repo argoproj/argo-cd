@@ -1,0 +1,20 @@
+apiVersion: rollouts.kruise.io/v1beta1
+kind: Rollout
+metadata:
+  name: rollouts-demo
+  namespace: default
+  generation: 1
+spec:
+  workloadRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: workload-demo
+  strategy:
+    canary:
+      steps:
+      - replicas: 1
+      - replicas: 100%
+status:
+  message: Workload Not Found
+  observedGeneration: 1
+  phase: Initial

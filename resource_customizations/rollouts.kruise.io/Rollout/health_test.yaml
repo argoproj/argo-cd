@@ -15,3 +15,15 @@ tests:
       status: Suspended
       message: "Rollout is Paused need manual intervention"
     inputPath: testdata/suspended.yaml
+  - healthStatus:
+      status: Healthy
+      message: "Rollout is Completed"
+    inputPath: testdata/healthy_bluegreen.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Rollout is still progressing"
+    inputPath: testdata/progressing_workload_not_found.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Rollout is still progressing"
+    inputPath: testdata/progressing_no_status.yaml
