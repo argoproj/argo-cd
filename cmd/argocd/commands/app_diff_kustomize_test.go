@@ -147,3 +147,69 @@ func TestLocalKustomizeOptionsRelativeBinaryPath(t *testing.T) {
 	require.NoError(t, cmd.Run())
 	assert.Equal(t, "./tools/kustomize", argoSettings.KustomizeOptions.Versions[0].Path, "server settings must not be modified")
 }
+
+// writeFakeKustomize writes an executable that stands in for kustomize and renders a ConfigMap named after
+// the binary, so a test can tell which binary generated the manifests.
+func writeFakeKustomize(t *testing.T, path, configMapName string) {
+	t.Helper()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"version\" ]; then echo v5.4.3; exit 0; fi\n" +
+		"printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: " + configMapName + "\\n'\n"
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+}
+
+func TestGetLocalObjectsStringKustomizeVersion(t *testing.T) {
+	appDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "kustomization.yaml"), []byte("resources: []\n"), 0o600))
+
+	pathDir := t.TempDir()
+	writeFakeKustomize(t, filepath.Join(pathDir, "kustomize"), "rendered-by-path-kustomize")
+	t.Setenv("PATH", pathDir)
+
+	registeredBinary := filepath.Join(t.TempDir(), "kustomize-v1.2.3")
+	writeFakeKustomize(t, registeredBinary, "rendered-by-registered-kustomize")
+
+	app := &argoappv1.Application{
+		Name:      "app",
+		Namespace: "argocd",
+		Spec: argoappv1.ApplicationSpec{
+			Source: &argoappv1.ApplicationSource{
+				RepoURL:   "https://example.com/repo.git",
+				Path:      ".",
+				Kustomize: &argoappv1.ApplicationSourceKustomize{Version: "v1.2.3"},
+			},
+		},
+	}
+	proj := &argoappv1.AppProject{Name: "default"}
+
+	tests := []struct {
+		name         string
+		path         string
+		expectedName string
+	}{
+		{
+			name:         "registered binary is available locally",
+			path:         registeredBinary,
+			expectedName: "rendered-by-registered-kustomize",
+		},
+		{
+			name:         "registered binary is missing locally",
+			path:         filepath.Join(t.TempDir(), "does-not-exist", "kustomize"),
+			expectedName: "rendered-by-path-kustomize",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			argoSettings := &settings.Settings{KustomizeOptions: &argoappv1.KustomizeOptions{
+				Versions: []argoappv1.KustomizeVersion{{Name: "v1.2.3", Path: tt.path}},
+			}}
+
+			manifests := getLocalObjectsString(t.Context(), app, proj, appDir, appDir, argoSettings, &argoappv1.ClusterInfo{})
+
+			require.Len(t, manifests, 1)
+			assert.Contains(t, manifests[0], `"name":"`+tt.expectedName+`"`)
+		})
+	}
+}
