@@ -1432,6 +1432,19 @@ func TestAutoSyncRollbackAware(t *testing.T) {
 		assert.Nil(t, getApp(t, ctrl).Operation, "a rollback recorded after the refresh started must still pause auto-sync")
 	})
 
+	t.Run("syncs when a rollback recorded after the application was read no longer matches the desired revision", func(t *testing.T) {
+		stale := newFakeApp()
+		persisted := stale.DeepCopy()
+		persisted.Status.RolledBackRevision = "older-revision"
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{persisted}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), stale, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
 	t.Run("multi-source pauses only while every desired revision matches", func(t *testing.T) {
 		app := newFakeMultiSourceApp()
 		app.Status.RolledBackRevisions = []string{"b1", "b2", "b3"}
