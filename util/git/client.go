@@ -1367,17 +1367,18 @@ func (m *nativeGitClient) CommitSHA(ctx context.Context) (string, error) {
 
 // RevisionMetadata returns the meta-data for the commit
 func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string) (*RevisionMetadata, error) {
-	out, err := m.runCmd(ctx, "show", "-s", "--format=%an <%ae>%n%at%n%B", revision)
+	out, err := m.runCmd(ctx, "show", "-s", "--format=%H%n%an <%ae>%n%at%n%B", revision)
 	if err != nil {
 		return nil, err
 	}
-	segments := strings.SplitN(out, "\n", 3)
-	if len(segments) != 3 {
-		return nil, fmt.Errorf("expected 3 segments, got %v", segments)
+	segments := strings.SplitN(out, "\n", 4)
+	if len(segments) != 4 {
+		return nil, fmt.Errorf("expected 4 segments, got %v", segments)
 	}
-	author := segments[0]
-	authorDateUnixTimestamp, _ := strconv.ParseInt(segments[1], 10, 64)
-	message := strings.TrimSpace(segments[2])
+	commitSHA := segments[0]
+	author := segments[1]
+	authorDateUnixTimestamp, _ := strconv.ParseInt(segments[2], 10, 64)
+	message := strings.TrimSpace(segments[3])
 
 	cmd := exec.CommandContext(ctx, "git", "interpret-trailers", "--parse")
 	cmd.Stdin = strings.NewReader(message)
@@ -1387,11 +1388,17 @@ func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string)
 	}
 	relatedCommits, _ := GetReferences(log.WithFields(log.Fields{"repo": m.repoURL, "revision": revision}), out)
 
-	out, err = m.runCmd(ctx, "tag", "--points-at", revision)
+	tags, err := m.remoteTagsPointingAt(commitSHA)
 	if err != nil {
-		return nil, err
+		// Shallow and partial clones have no local tag refs, so the remote ref list is
+		// preferred. Without it, fall back to the tags present in the local clone.
+		log.Debugf("Failed to list remote tags for revision %q in repo %q, falling back to local tags: %v", revision, SanitizeRepoURL(m.repoURL), err)
+		out, err = m.runCmd(ctx, "tag", "--points-at", revision)
+		if err != nil {
+			return nil, err
+		}
+		tags = strings.Fields(out)
 	}
-	tags := strings.Fields(out)
 
 	return &RevisionMetadata{
 		Author:     author,
@@ -1400,6 +1407,35 @@ func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string)
 		Message:    message,
 		References: relatedCommits,
 	}, nil
+}
+
+// remoteTagsPointingAt returns the sorted names of the remote tags that point at commitSHA. It
+// reads the same (cached) ref list used for revision resolution, in which annotated tags are
+// already peeled to their commit, so it needs no tag refs or objects in the local clone.
+func (m *nativeGitClient) remoteTagsPointingAt(commitSHA string) ([]string, error) {
+	var refs []*plumbing.Reference
+	var err error
+	if m.optimizedLsRemoteEnabled {
+		refs, err = m.getOptimizedLsRemoteRefs()
+		if err != nil {
+			log.Debugf("optimized ls-remote failed while listing tags, falling back to default ref list: %v", err)
+		}
+	}
+	if !m.optimizedLsRemoteEnabled || err != nil {
+		refs, err = m.getRefs()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	tags := []string{}
+	for _, ref := range refs {
+		if ref.Type() == plumbing.HashReference && ref.Name().IsTag() && ref.Hash().String() == commitSHA {
+			tags = append(tags, ref.Name().Short())
+		}
+	}
+	sort.Strings(tags)
+	return tags, nil
 }
 
 func truncate(str string) string {
