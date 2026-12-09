@@ -1333,10 +1333,17 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	}
 
 	events := make(chan *v1alpha1.ApplicationWatchEvent, watchAPIBufferSize)
-	// Mimic watch API behavior: send ADDED events if no resource version provided
-	// If watch API is executed for one application when emit event even if resource version is provided
-	// This is required since single app watch API is used for during operations like app syncing and it is
-	// critical to never miss events.
+	// Subscribe before listing. An update that lands after the list and before
+	// the subscription is otherwise discarded, and a sync watch then blocks until
+	// timeout because the application never changes again.
+	unsubscribe := s.appBroadcaster.Subscribe(events)
+	defer unsubscribe()
+
+	// Mimic watch API behavior: send ADDED events if no resource version provided.
+	// A watch for one application emits its current state even when a resource
+	// version is provided. Single-app watches back operations such as sync, so
+	// missing the current state means the client waits until timeout.
+	sentVersion := map[string]int{}
 	if q.GetResourceVersion() == "" || q.GetName() != "" {
 		apps, err := s.appLister.List(selector)
 		if err != nil {
@@ -1346,14 +1353,25 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return apps[i].QualifiedName() < apps[j].QualifiedName()
 		})
 		for i := range apps {
+			if rv, err := strconv.Atoi(apps[i].ResourceVersion); err == nil {
+				sentVersion[apps[i].QualifiedName()] = rv
+			}
 			sendIfPermitted(*apps[i], watch.Added)
 		}
 	}
-	unsubscribe := s.appBroadcaster.Subscribe(events)
-	defer unsubscribe()
 	for {
 		select {
 		case event := <-events:
+			// The list can observe a newer version than an event already buffered
+			// from the subscription. Sending that older event would move the
+			// client backward. Later events are not recorded: the informer
+			// delivers them in order, and storing every name would grow for the
+			// life of the watch.
+			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil {
+				if sent, ok := sentVersion[event.Application.QualifiedName()]; ok && rv <= sent {
+					continue
+				}
+			}
 			sendIfPermitted(event.Application, event.Type)
 		case <-ws.Context().Done():
 			return nil
@@ -1803,8 +1821,17 @@ func (s *Server) GetOCIMetadata(ctx context.Context, q *application.RevisionMeta
 // version ID are optional. If the source index is not specified, it defaults to 0. If the version ID is not specified,
 // we use the source(s) currently configured for the app. If the version ID is specified, we find the source for that
 // version ID. If the version ID is not found, we return an error. If the source index is out of bounds for whichever
-// source we choose (configured sources or sources for a specific version), we return an error.
+// source we choose (configured sources or sources for a specific version), we return an error. For source hydrator
+// apps, a negative source index refers to the dry source, which is always taken from the app spec.
 func getAppSourceBySourceIndexAndVersionId(a *v1alpha1.Application, sourceIndexMaybe *int32, versionIdMaybe *int32) (v1alpha1.ApplicationSource, error) {
+	if sourceIndexMaybe != nil && *sourceIndexMaybe < 0 {
+		if a.Spec.SourceHydrator == nil {
+			return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d is only valid for applications using the source hydrator", *sourceIndexMaybe)
+		}
+		// The revision history only records the sync source, so the version ID can't be used to look up the dry source.
+		return a.Spec.SourceHydrator.GetDrySource(), nil
+	}
+
 	// Start with all the app's configured sources.
 	sources := a.Spec.GetSources()
 
