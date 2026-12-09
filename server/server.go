@@ -849,6 +849,8 @@ func (server *ArgoCDServer) watchSettings() {
 	prevBitbucketServerSecret := server.settings.GetWebhookBitbucketServerSecret()
 	prevGogsSecret := server.settings.GetWebhookGogsSecret()
 	prevHarborSecret := server.settings.GetWebhookHarborSecret()
+	prevGARAudience := server.settings.GetWebhookGARAudience()
+	prevGARServiceAccount := server.settings.GetWebhookGARServiceAccount()
 	prevAzureDevOpsUsername := server.settings.GetWebhookAzureDevOpsUsername()
 	prevAzureDevOpsPassword := server.settings.GetWebhookAzureDevOpsPassword()
 	prevExtConfig := server.settings.ExtensionConfig
@@ -908,6 +910,10 @@ func (server *ArgoCDServer) watchSettings() {
 		}
 		if prevHarborSecret != server.settings.GetWebhookHarborSecret() {
 			log.Infof("harbor secret modified. restarting")
+			break
+		}
+		if prevGARAudience != server.settings.GetWebhookGARAudience() || prevGARServiceAccount != server.settings.GetWebhookGARServiceAccount() {
+			log.Infof("google artifact registry webhook config modified. restarting")
 			break
 		}
 		if prevAzureDevOpsUsername != server.settings.GetWebhookAzureDevOpsUsername() || prevAzureDevOpsPassword != server.settings.GetWebhookAzureDevOpsPassword() {

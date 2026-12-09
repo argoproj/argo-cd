@@ -124,6 +124,10 @@ type ArgoCDSettings struct {
 	WebhookGogsSecret string `json:"webhookGogsSecret,omitempty"`
 	// WebhookHarborSecret holds the shared secret for authenticating Harbor webhook events
 	WebhookHarborSecret string `json:"webhookHarborSecret,omitempty"`
+	// WebhookGARAudience holds the audience that Google Pub/Sub push tokens must be issued for
+	WebhookGARAudience string `json:"webhookGARAudience,omitempty"`
+	// WebhookGARServiceAccount holds the service account email that Google Pub/Sub push tokens must belong to
+	WebhookGARServiceAccount string `json:"webhookGARServiceAccount,omitempty"`
 	// WebhookAzureDevOpsUsername holds the username for authenticating Azure DevOps webhook events
 	WebhookAzureDevOpsUsername string `json:"webhookAzureDevOpsUsername,omitempty"`
 	// WebhookAzureDevOpsPassword holds the password for authenticating Azure DevOps webhook events
@@ -481,6 +485,10 @@ const (
 	settingsWebhookGogsSecretKey = "webhook.gogs.secret"
 	// settingsWebhookHarborSecret is the key for Harbor webhook secret
 	settingsWebhookHarborSecretKey = "webhook.harbor.secret"
+	// settingsWebhookGARAudienceKey is the key for the audience of Google Artifact Registry (Pub/Sub push) webhooks
+	settingsWebhookGARAudienceKey = "webhook.gar.audience"
+	// settingsWebhookGARServiceAccountKey is the key for the service account of Google Artifact Registry (Pub/Sub push) webhooks
+	settingsWebhookGARServiceAccountKey = "webhook.gar.serviceaccount"
 	// settingsWebhookAzureDevOpsUsernameKey is the key for Azure DevOps webhook username
 	settingsWebhookAzureDevOpsUsernameKey = "webhook.azuredevops.username"
 	// settingsWebhookAzureDevOpsPasswordKey is the key for Azure DevOps webhook password
@@ -1946,6 +1954,8 @@ func (mgr *SettingsManager) updateSettingsFromSecret(settings *ArgoCDSettings, a
 	settings.WebhookBitbucketServerSecret = string(argoCDSecret.Data[settingsWebhookBitbucketServerSecretKey])
 	settings.WebhookGogsSecret = string(argoCDSecret.Data[settingsWebhookGogsSecretKey])
 	settings.WebhookHarborSecret = string(argoCDSecret.Data[settingsWebhookHarborSecretKey])
+	settings.WebhookGARAudience = string(argoCDSecret.Data[settingsWebhookGARAudienceKey])
+	settings.WebhookGARServiceAccount = string(argoCDSecret.Data[settingsWebhookGARServiceAccountKey])
 	settings.WebhookAzureDevOpsUsername = string(argoCDSecret.Data[settingsWebhookAzureDevOpsUsernameKey])
 	settings.WebhookAzureDevOpsPassword = string(argoCDSecret.Data[settingsWebhookAzureDevOpsPasswordKey])
 
@@ -2260,6 +2270,16 @@ func (a *ArgoCDSettings) GetWebhookGogsSecret() string {
 // GetWebhookHarborSecret returns the resolved Harbor webhook secret
 func (a *ArgoCDSettings) GetWebhookHarborSecret() string {
 	return ReplaceStringSecret(a.WebhookHarborSecret, a.Secrets)
+}
+
+// GetWebhookGARAudience returns the resolved Google Artifact Registry webhook token audience
+func (a *ArgoCDSettings) GetWebhookGARAudience() string {
+	return ReplaceStringSecret(a.WebhookGARAudience, a.Secrets)
+}
+
+// GetWebhookGARServiceAccount returns the resolved Google Artifact Registry webhook service account email
+func (a *ArgoCDSettings) GetWebhookGARServiceAccount() string {
+	return ReplaceStringSecret(a.WebhookGARServiceAccount, a.Secrets)
 }
 
 // GetWebhookAzureDevOpsUsername returns the resolved Azure DevOps webhook username
