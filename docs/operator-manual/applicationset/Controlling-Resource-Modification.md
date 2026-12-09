@@ -140,7 +140,7 @@ spec:
 
 > [!TIP]
 > If you disable auto-sync only to roll back an Application, you may not need this rule. With
-> [rollback-aware automated sync](../../user-guide/auto_sync.md#rollback-aware-automated-sync-v37), you can roll back
+> [rollback-aware automated sync](../../user-guide/auto_sync.md#rollback-aware-automated-sync), you can roll back
 > while auto-sync stays enabled.
 
 ### Limitations of `ignoreApplicationDifferences`

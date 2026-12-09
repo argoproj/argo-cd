@@ -35,7 +35,7 @@ For a standalone application, toggling auto-sync is performed by changing the ap
 [Controlling Resource Modification](../operator-manual/applicationset/Controlling-Resource-Modification.md) has more details about how to perform the toggling for applications managed by ApplicationSets.
 
 If you only need to disable auto-sync so that you can roll back an application, consider using
-[rollback-aware automated sync](#rollback-aware-automated-sync-v37) instead. It lets you roll back while auto-sync
+[rollback-aware automated sync](#rollback-aware-automated-sync) instead. It lets you roll back while auto-sync
 stays enabled, so you don't need to change the ApplicationSet at all.
 
 
@@ -217,10 +217,10 @@ which is controlled by `--self-heal-timeout-seconds` flag of `argocd-application
   and parameters had failed.
 
 * Rollback cannot be performed against an application with automated sync enabled, unless
-  [rollback-aware automated sync](#rollback-aware-automated-sync-v37) is enabled for the application.
+  [rollback-aware automated sync](#rollback-aware-automated-sync) is enabled for the application.
 * The automatic sync interval is determined by [the `timeout.reconciliation` value in the `argocd-cm` ConfigMap](../faq.md#how-often-does-argo-cd-check-for-changes-to-my-git-or-helm-repository), which defaults to `120s` with added jitter of `60s` for a maximum period of 3 minutes.
 
-## Rollback-Aware Automated Sync (v3.7)
+## Rollback-Aware Automated Sync
 
 By default, a rollback is rejected while automated sync is enabled, because the next automated sync would immediately
 re-deploy the revision you just rolled back from. The usual workaround is to disable automated sync, roll back, fix the
@@ -363,10 +363,12 @@ condition as a Prometheus metric. See
 * For a multi-source application there is one code, and a commit that carries it in any one of the Git sources ends
   the pause. If the fix needs changes in more than one source, put the trailer on the change that lands last. A new
   revision of a Helm chart repository or OCI source in the same application ends the pause without the trailer.
+* If the number of sources in the application changes, automated sync resumes.
 * The trailer is searched in the commits that the new revision contains and the rolled-back revision does not. If
   you point `targetRevision` at an older commit of the same history there are no such commits, so automated sync
   stays paused. Sync manually in that case.
-* If the repository is configured with a clone depth, commits beyond that depth are not searched.
+* If the repository is configured with a clone depth, commits beyond that depth are not searched. See
+  [Shallow clones](#shallow-clones).
 * Automated sync also stays paused while Argo CD cannot resolve the application source at all, or cannot search its
   commits, for example during a repository outage. The record is kept until a successful comparison shows which
   revision the source points at, and the search is repeated on the next reconciliation.
@@ -376,3 +378,15 @@ condition as a Prometheus metric. See
 * If you disable the feature while a revision is recorded, automated sync stops consulting the record immediately. The
   record stays in the status until the next successful sync clears it.
 * `revisionHistoryLimit` has no effect on the record.
+
+### Shallow clones
+
+The search for the resume trailer reads only the commits that the repository's [shallow clone](../operator-manual/high_availability.md#shallow-clone)
+`depth` makes available. If `depth` is set too low for how often the repository receives commits, the commit that
+carries the trailer may fall outside the fetched history, and automated sync stays paused even though the trailer is
+there.
+
+If you use shallow clones together with rollback-aware automated sync, set `depth` to a value large enough to cover the
+commits that land between a rollback and the fix. For example, a repository that was set to `depth: "1"` because a
+full clone timed out can use `depth: "1000"` instead. Set it in the repository secret, or with the `--depth` flag
+of `argocd repo add`.
