@@ -1195,10 +1195,10 @@ export function getPodStateReason(pod: appModels.State): {message: string; reaso
 
         if (container.state.terminated) {
             if (container.state.terminated.reason) {
-                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
-            } else {
                 reason = `Init:${container.state.terminated.reason}`;
                 message = container.state.terminated.message;
+            } else {
+                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
             }
         } else if (container.state.waiting && container.state.waiting.reason && container.state.waiting.reason !== 'PodInitializing') {
             reason = `Init:${container.state.waiting.reason}`;
