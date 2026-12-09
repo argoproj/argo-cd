@@ -848,6 +848,7 @@ func (server *ArgoCDServer) watchSettings() {
 	prevBitbucketUUID := server.settings.GetWebhookBitbucketUUID()
 	prevBitbucketServerSecret := server.settings.GetWebhookBitbucketServerSecret()
 	prevGogsSecret := server.settings.GetWebhookGogsSecret()
+	prevGiteaSecret := server.settings.GetWebhookGiteaSecret()
 	prevHarborSecret := server.settings.GetWebhookHarborSecret()
 	prevAzureDevOpsUsername := server.settings.GetWebhookAzureDevOpsUsername()
 	prevAzureDevOpsPassword := server.settings.GetWebhookAzureDevOpsPassword()
@@ -904,6 +905,10 @@ func (server *ArgoCDServer) watchSettings() {
 		}
 		if prevGogsSecret != server.settings.GetWebhookGogsSecret() {
 			log.Infof("gogs secret modified. restarting")
+			break
+		}
+		if prevGiteaSecret != server.settings.GetWebhookGiteaSecret() {
+			log.Infof("gitea secret modified. restarting")
 			break
 		}
 		if prevHarborSecret != server.settings.GetWebhookHarborSecret() {

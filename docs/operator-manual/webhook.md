@@ -72,6 +72,7 @@ provider's webhook secret configured in step 1.
 | BitBucket       | `webhook.bitbucket.uuid`         |
 | BitBucketServer | `webhook.bitbucketserver.secret` |
 | Gogs            | `webhook.gogs.secret`            |
+| Gitea / Forgejo | `webhook.gitea.secret`           |
 | Azure DevOps    | `webhook.azuredevops.username`   |
 |                 | `webhook.azuredevops.password`   |
 | Harbor          | `webhook.harbor.secret`          |
@@ -112,6 +113,9 @@ stringData:
 
   # gogs server webhook secret
   webhook.gogs.secret: shhhh! it's a gogs server secret
+
+  # gitea/forgejo server webhook secret (ApplicationSet webhook only)
+  webhook.gitea.secret: shhhh! it's a gitea server secret
 
   # azuredevops username and password
   webhook.azuredevops.username: admin

@@ -27,6 +27,8 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
+	"github.com/go-playground/webhooks/v6/gitea"
+
 	"github.com/argoproj/argo-cd/v3/applicationset/generators"
 	"github.com/argoproj/argo-cd/v3/applicationset/services/scm_provider"
 	"github.com/argoproj/argo-cd/v3/common"
@@ -62,11 +64,14 @@ func TestMain(m *testing.M) {
 func TestWebhookHandler(t *testing.T) {
 	t.Parallel()
 	tt := []struct {
-		desc               string
-		headerKey          string
-		headerValue        string
-		effectedAppSets    []string
-		payloadFile        string
+		desc            string
+		headerKey       string
+		headerValue     string
+		effectedAppSets []string
+		payloadFile     string
+		// payloadAction, if set, replaces the "opened" action of the payload file in memory,
+		// so a real upstream fixture can be exercised with another action
+		payloadAction      string
 		expectedStatusCode int
 		expectedRefresh    bool
 	}{
@@ -248,6 +253,80 @@ func TestWebhookHandler(t *testing.T) {
 			expectedStatusCode: http.StatusOK,
 			expectedRefresh:    true,
 		},
+		{
+			desc:               "WebHook from a Gitea repository via push event",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "push",
+			payloadFile:        "gitea-push-event.json",
+			effectedAppSets:    []string{"git-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Forgejo repository via push event (X-Forgejo-Event header)",
+			headerKey:          "X-Forgejo-Event",
+			headerValue:        "push",
+			payloadFile:        "gitea-push-event.json",
+			effectedAppSets:    []string{"git-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request opened event",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Forgejo repository via pull_request opened event (X-Forgejo-Event header)",
+			headerKey:          "X-Forgejo-Event",
+			headerValue:        "pull_request",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request_sync event",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request_sync",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			payloadAction:      "synchronized",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request_sync event with an action that does not refresh",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request_sync",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			payloadAction:      "assigned",
+			effectedAppSets:    []string{"pull-request-gitea"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    false,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request_label event",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request_label",
+			payloadFile:        "gitea-pull-request-label-event.json",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request with unallowed action",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request",
+			payloadFile:        "gitea-pull-request-assigned-event.json",
+			effectedAppSets:    []string{"pull-request-gitea"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    false,
+		},
 	}
 
 	namespace := "test"
@@ -271,6 +350,7 @@ func TestWebhookHandler(t *testing.T) {
 				fakeAppWithGitGenerator("git-gitlab-ssh", namespace, "ssh://git@gitlab.com/group/name"),
 				fakeAppWithGitGenerator("git-gitlab-alt-ssh", namespace, "ssh://git@altssh.gitlab.com:443/group/name"),
 				fakeAppWithGitGenerator("git-azure-devops", namespace, "https://dev.azure.com/fabrikam-fiber-inc/DefaultCollection/_git/Fabrikam-Fiber-Git"),
+				fakeAppWithGitGenerator("git-gitea", namespace, "http://localhost:3000/example/example"),
 				fakeAppWithGitGeneratorWithRevision("github-shorthand", namespace, "https://github.com/org/repo", "env/dev"),
 				fakeAppWithGitGeneratorWithRevision("git-github-tag", namespace, "https://github.com/org/repo", "v1.2.0"),
 				fakeAppWithGitGeneratorWithRevision("git-github-semver", namespace, "https://github.com/org/repo", ">=1.0.0 <2.0.0"),
@@ -284,6 +364,7 @@ func TestWebhookHandler(t *testing.T) {
 				fakeAppWithGitlabPullRequestGenerator("pull-request-gitlab-path-case", namespace, "Group/Name"),
 				fakeAppWithGitlabPullRequestGenerator("pull-request-gitlab-path-nomatch", namespace, "group/other"),
 				fakeAppWithAzureDevOpsPullRequestGenerator("pull-request-azure-devops", namespace, "DefaultCollection", "Fabrikam"),
+				fakeAppWithGiteaPullRequestGenerator("pull-request-gitea", namespace, "example", "example", "http://localhost:3000/"),
 				fakeAppWithPluginGenerator("plugin", namespace),
 				fakeAppWithOciGenerator("oci-ghcr", namespace, "oci://ghcr.io/org/image", "1.0.0"),
 				fakeAppWithMatrixAndGitGenerator("matrix-git-github", namespace, "https://github.com/org/repo"),
@@ -304,6 +385,10 @@ func TestWebhookHandler(t *testing.T) {
 			req.Header.Set(test.headerKey, test.headerValue)
 			eventJSON, err := os.ReadFile(filepath.Join("testdata", test.payloadFile))
 			require.NoError(t, err)
+			if test.payloadAction != "" {
+				require.Contains(t, string(eventJSON), `"action": "opened"`)
+				eventJSON = bytes.Replace(eventJSON, []byte(`"action": "opened"`), []byte(`"action": "`+test.payloadAction+`"`), 1)
+			}
 			req.Body = io.NopCloser(bytes.NewReader(eventJSON))
 			w := httptest.NewRecorder()
 
@@ -456,6 +541,71 @@ func TestWebhookHandlerRejectsRequests(t *testing.T) {
 
 			assert.Equal(t, test.expectedStatusCode, w.Code)
 			assert.Equal(t, test.expectedBody, strings.TrimSpace(w.Body.String()))
+		})
+	}
+}
+
+func TestShouldRefreshPRGeneratorGitea(t *testing.T) {
+	t.Parallel()
+	info := &prGeneratorInfo{
+		Gitea: &prGeneratorGiteaInfo{
+			Owner:       "myorg",
+			Repo:        "myrepo",
+			APIHostname: "gitea.example.com",
+		},
+	}
+	tests := []struct {
+		name string
+		gen  *v1alpha1.PullRequestGenerator
+		want bool
+	}{
+		{
+			name: "match",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "myorg", Repo: "myrepo", API: "http://gitea.example.com/"},
+			},
+			want: true,
+		},
+		{
+			name: "owner case-insensitive match",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "MyOrg", Repo: "myrepo", API: "http://gitea.example.com/"},
+			},
+			want: true,
+		},
+		{
+			name: "repo case-insensitive match",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "myorg", Repo: "MyRepo", API: "http://gitea.example.com/"},
+			},
+			want: true,
+		},
+		{
+			name: "owner mismatch",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "other-org", Repo: "myrepo", API: "http://gitea.example.com/"},
+			},
+			want: false,
+		},
+		{
+			name: "repo mismatch",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "myorg", Repo: "other-repo", API: "http://gitea.example.com/"},
+			},
+			want: false,
+		},
+		{
+			name: "hostname mismatch",
+			gen: &v1alpha1.PullRequestGenerator{
+				Gitea: &v1alpha1.PullRequestGeneratorGitea{Owner: "myorg", Repo: "myrepo", API: "http://other-gitea.example.com/"},
+			},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, shouldRefreshPRGenerator(tt.gen, info))
 		})
 	}
 }
@@ -685,6 +835,26 @@ func fakeAppWithGithubPullRequestGenerator(name, namespace, owner, repo string) 
 						Github: &v1alpha1.PullRequestGeneratorGithub{
 							Owner: owner,
 							Repo:  repo,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func fakeAppWithGiteaPullRequestGenerator(name, namespace, owner, repo, api string) *v1alpha1.ApplicationSet {
+	return &v1alpha1.ApplicationSet{
+		Name:      name,
+		Namespace: namespace,
+		Spec: v1alpha1.ApplicationSetSpec{
+			Generators: []v1alpha1.ApplicationSetGenerator{
+				{
+					PullRequest: &v1alpha1.PullRequestGenerator{
+						Gitea: &v1alpha1.PullRequestGeneratorGitea{
+							Owner: owner,
+							Repo:  repo,
+							API:   api,
 						},
 					},
 				},
@@ -1045,4 +1215,9 @@ func newFakeClientWithSettings(ns string, cmData map[string]string, secretData m
 		},
 		Data: data,
 	})
+}
+
+func TestGetPRGeneratorInfoGiteaWithoutRepository(t *testing.T) {
+	t.Parallel()
+	assert.Nil(t, getPRGeneratorInfo(gitea.PullRequestPayload{Action: "opened"}))
 }
