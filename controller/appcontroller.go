@@ -3152,8 +3152,6 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	start := time.Now()
 	var rolledBackSkip *appv1.ApplicationCondition
 	updatedApp, err := argo.SetAppOperationChecked(appIf, app.Name, &op, func(fresh *appv1.Application) error {
-		// A rollback can complete between reading the application for this refresh and setting the
-		// operation, so decide again against the application as it is now.
 		if checkedRollback.equal(fresh) {
 			return nil
 		}
@@ -3191,7 +3189,6 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 
 var errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
 
-// rolledBackRecord is the rollback record of an application as seen by one skipRolledBackRevision call.
 type rolledBackRecord struct {
 	revision  string
 	revisions []string
