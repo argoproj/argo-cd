@@ -37,6 +37,7 @@ func Test_AdvanceHydratorNote(t *testing.T) {
 			SyncBranch:          "env/test",
 			DrySha:              "dry-sha-123",
 			ExpectedHydratedSha: expectedHydratedSha,
+			HydrationFormat:     common.HydrationFormatSimple,
 		}
 	}
 
@@ -51,7 +52,7 @@ func Test_AdvanceHydratorNote(t *testing.T) {
 		mockGitClient.EXPECT().CheckoutOrOrphan(mock.Anything, "env/test", false).Return("", nil).Once()
 		mockGitClient.EXPECT().CheckoutOrNew(mock.Anything, "main", "env/test", false).Return("", nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("existing-head-sha", nil).Once()
-		mockGitClient.EXPECT().GetCommitNote(mock.Anything, "existing-head-sha", NoteNamespace).Return(`{"drySha":"dry-sha-123"}`, nil).Once()
+		mockGitClient.EXPECT().GetCommitNote(mock.Anything, "existing-head-sha", NoteNamespace).Return(`{"drySha":"dry-sha-123", "hydrationFormat":"simple"}`, nil).Once()
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		resp, err := service.AdvanceHydratorNote(t.Context(), request("existing-head-sha"))
@@ -73,7 +74,7 @@ func Test_AdvanceHydratorNote(t *testing.T) {
 		mockGitClient.EXPECT().CheckoutOrNew(mock.Anything, "main", "env/test", false).Return("", nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("new-head-sha", nil).Once()
 		mockGitClient.EXPECT().GetCommitNote(mock.Anything, "new-head-sha", NoteNamespace).Return("", fmt.Errorf("test %w", git.ErrNoNoteFound)).Once()
-		mockGitClient.EXPECT().AddAndPushNote(mock.Anything, "new-head-sha", NoteNamespace, `{"drySha":"dry-sha-123"}`).Return(nil).Once()
+		mockGitClient.EXPECT().AddAndPushNote(mock.Anything, "new-head-sha", NoteNamespace, `{"drySha":"dry-sha-123","hydrationFormat":"simple"}`).Return(nil).Once()
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		resp, err := service.AdvanceHydratorNote(t.Context(), request("new-head-sha"))
@@ -117,9 +118,10 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		Repo: &v1alpha1.Repository{
 			Repo: "https://github.com/argoproj/argocd-example-apps.git",
 		},
-		TargetBranch:  "main",
-		SyncBranch:    "env/test",
-		CommitMessage: "test commit message",
+		TargetBranch:    "main",
+		SyncBranch:      "env/test",
+		CommitMessage:   "test commit message",
+		HydrationFormat: common.HydrationFormatSimple,
 	}
 
 	t.Run("missing repo", func(t *testing.T) {
@@ -201,14 +203,15 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		requestWithCustomAuthor := &apiclient.CommitHydratedManifestsRequest{
-			Repo:          validRequest.Repo,
-			SyncBranch:    validRequest.SyncBranch,
-			TargetBranch:  validRequest.TargetBranch,
-			DrySha:        validRequest.DrySha,
-			CommitMessage: validRequest.CommitMessage,
-			Paths:         validRequest.Paths,
-			AuthorName:    "Custom Author",
-			AuthorEmail:   "custom@example.com",
+			Repo:            validRequest.Repo,
+			SyncBranch:      validRequest.SyncBranch,
+			TargetBranch:    validRequest.TargetBranch,
+			DrySha:          validRequest.DrySha,
+			CommitMessage:   validRequest.CommitMessage,
+			Paths:           validRequest.Paths,
+			AuthorName:      "Custom Author",
+			AuthorEmail:     "custom@example.com",
+			HydrationFormat: common.HydrationFormatSimple,
 		}
 
 		resp, err := service.CommitHydratedManifests(t.Context(), requestWithCustomAuthor)
@@ -235,14 +238,15 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		requestWithEmailOnly := &apiclient.CommitHydratedManifestsRequest{
-			Repo:          validRequest.Repo,
-			SyncBranch:    validRequest.SyncBranch,
-			TargetBranch:  validRequest.TargetBranch,
-			DrySha:        validRequest.DrySha,
-			CommitMessage: validRequest.CommitMessage,
-			Paths:         validRequest.Paths,
-			AuthorName:    "",
-			AuthorEmail:   "custom@example.com",
+			Repo:            validRequest.Repo,
+			SyncBranch:      validRequest.SyncBranch,
+			TargetBranch:    validRequest.TargetBranch,
+			DrySha:          validRequest.DrySha,
+			CommitMessage:   validRequest.CommitMessage,
+			Paths:           validRequest.Paths,
+			AuthorName:      "",
+			AuthorEmail:     "custom@example.com",
+			HydrationFormat: common.HydrationFormatSimple,
 		}
 
 		resp, err := service.CommitHydratedManifests(t.Context(), requestWithEmailOnly)
@@ -294,9 +298,10 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			CommitMessage: "test commit message",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			CommitMessage:   "test commit message",
+			HydrationFormat: common.HydrationFormatSimple,
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: ".",
@@ -347,7 +352,8 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			TargetBranch: "main",
 			SyncBranch:   "env/test",
 
-			CommitMessage: "test commit message",
+			CommitMessage:   "test commit message",
+			HydrationFormat: common.HydrationFormatSimple,
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: "apps/staging", // subdirectory path
@@ -388,9 +394,10 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			CommitMessage: "test commit message",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			HydrationFormat: common.HydrationFormatSimple,
+			CommitMessage:   "test commit message",
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: ".", // root path - should NOT trigger removal
@@ -444,10 +451,11 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			CommitMessage: "test commit message",
-			DrySha:        "dry-sha-456",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			CommitMessage:   "test commit message",
+			DrySha:          "dry-sha-456",
+			HydrationFormat: common.HydrationFormatSimple,
 		}
 
 		resp, err := service.CommitHydratedManifests(t.Context(), requestWithEmptyPaths)
@@ -459,7 +467,7 @@ func Test_CommitHydratedManifests(t *testing.T) {
 	t.Run("duplicate request already hydrated", func(t *testing.T) {
 		t.Parallel()
 
-		strnote := "{\"drySha\":\"abc123\"}"
+		strnote := "{\"drySha\":\"abc123\",\"hydrationFormat\":\"simple\"}"
 		service, mockRepoClientFactory := newServiceWithMocks(t)
 		mockGitClient := gitmocks.NewClient(t)
 		mockGitClient.EXPECT().Init().Return(nil).Once()
@@ -469,17 +477,18 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		mockGitClient.EXPECT().CheckoutOrNew(mock.Anything, "main", "env/test", false).Return("", nil).Once()
 		mockGitClient.EXPECT().GetCommitNote(mock.Anything, mock.Anything, mock.Anything).Return(strnote, nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("dupe-test-sha", nil).Once()
-		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "manifest.yaml").Return(false, nil).Once()
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "").Return(false, nil).Once()
 		mockRepoClientFactory.EXPECT().NewClient(mock.Anything, mock.Anything).Return(mockGitClient, nil).Once()
 
 		request := &apiclient.CommitHydratedManifestsRequest{
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			DrySha:        "abc123",
-			CommitMessage: "test commit message",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			DrySha:          "abc123",
+			CommitMessage:   "test commit message",
+			HydrationFormat: common.HydrationFormatSimple,
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: ".",
@@ -501,7 +510,7 @@ func Test_CommitHydratedManifests(t *testing.T) {
 	t.Run("already hydrated but new path added - should proceed with full hydration", func(t *testing.T) {
 		t.Parallel()
 
-		strnote := "{\"drySha\":\"abc123\"}"
+		strnote := "{\"drySha\":\"abc123\",\"hydrationFormat\":\"simple\"}"
 		service, mockRepoClientFactory := newServiceWithMocks(t)
 		mockGitClient := gitmocks.NewClient(t)
 		mockGitClient.EXPECT().Init().Return(nil).Once()
@@ -512,8 +521,8 @@ func Test_CommitHydratedManifests(t *testing.T) {
 		mockGitClient.EXPECT().GetCommitNote(mock.Anything, mock.Anything, mock.Anything).Return(strnote, nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("hydrated-sha-before-new-path", nil).Once()
 		// app1 is an existing, unchanged path; app2 is the new path added to this batch.
-		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app1/manifest.yaml").Return(false, nil).Once()
-		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app2/manifest.yaml").Return(true, nil).Once()
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app1").Return(false, nil).Once()
+		mockGitClient.EXPECT().HasFileChanged(mock.Anything, "app2").Return(true, nil).Once()
 		mockGitClient.EXPECT().Commit("test commit message", "").Return("", nil).Once()
 		mockGitClient.EXPECT().Push("main").Return("", nil).Once()
 		mockGitClient.EXPECT().CommitSHA(mock.Anything).Return("new-hydrated-sha", nil).Once()
@@ -524,10 +533,11 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			DrySha:        "abc123",
-			CommitMessage: "test commit message",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			DrySha:          "abc123",
+			CommitMessage:   "test commit message",
+			HydrationFormat: common.HydrationFormatSimple,
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: "app1",
@@ -574,10 +584,11 @@ func Test_CommitHydratedManifests(t *testing.T) {
 			Repo: &v1alpha1.Repository{
 				Repo: "https://github.com/argoproj/argocd-example-apps.git",
 			},
-			TargetBranch:  "main",
-			SyncBranch:    "env/test",
-			CommitMessage: "test commit message",
-			DrySha:        "dry-sha-123",
+			TargetBranch:    "main",
+			SyncBranch:      "env/test",
+			CommitMessage:   "test commit message",
+			DrySha:          "dry-sha-123",
+			HydrationFormat: common.HydrationFormatSimple,
 			Paths: []*apiclient.PathDetails{
 				{
 					Path: ".",
@@ -620,6 +631,7 @@ func Test_CommitHydratedManifests_Signing(t *testing.T) {
 				ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}`,
 			}},
 		}},
+		HydrationFormat: common.HydrationFormatSimple,
 	}
 
 	commonMockExpectations := func(c *gitmocks.Client) {
@@ -768,6 +780,7 @@ func Test_CommitHydratedManifests_Signing_FullFlow(t *testing.T) {
 				ManifestJSON: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}`,
 			}},
 		}},
+		HydrationFormat: common.HydrationFormatSimple,
 	}
 
 	resp, err := service.CommitHydratedManifests(t.Context(), req)
@@ -822,6 +835,7 @@ func Test_CommitHydratedManifests_DrySourceRepoURL(t *testing.T) {
 				CommitMessage:    "hydrate manifests",
 				DrySha:           "0123456789abcdef0123456789abcdef01234567",
 				ReadmeMessage:    "git clone {{ .RepoURL }}",
+				HydrationFormat:  common.HydrationFormatSimple,
 				Paths: []*apiclient.PathDetails{{
 					Path: "app",
 					Manifests: []*apiclient.HydratedManifestDetails{{
@@ -899,8 +913,8 @@ func TestAdvanceHydratorNote_RealignsEnvSkippedByPathFilter(t *testing.T) {
 	commitAndPushBranch(t, localPath, "stage")
 	stageNext := commitAndPushBranch(t, localPath, "stage-next")
 
-	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "1265141", intNext))
-	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "db205bd", stageNext))
+	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "1265141", intNext, common.HydrationFormatSimple))
+	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "db205bd", stageNext, common.HydrationFormatSimple))
 	require.NotEqual(t, noteDrySHA(t, remotePath, intNext), noteDrySHA(t, remotePath, stageNext), "precondition: stalled state")
 
 	svc := NewService(nil, nil, nil)
@@ -941,7 +955,7 @@ func TestAdvanceHydratorNote_RefusesWhenBranchMoved(t *testing.T) {
 	remotePath, localPath := setupRepoWithRemote(t)
 	commitAndPushBranch(t, localPath, "int")
 	verified := commitAndPushBranch(t, localPath, "int-next")
-	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "1265141", verified))
+	require.NoError(t, AddNote(t.Context(), getClientForClone(t, remotePath), "1265141", verified, common.HydrationFormatSimple))
 
 	_, err := runGitCmd(t.Context(), localPath, "checkout", "-q", "int-next")
 	require.NoError(t, err)
