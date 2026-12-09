@@ -2054,8 +2054,10 @@ func TestValidateSyncPermissions(t *testing.T) {
 	t.Run("namespace denied by a destination that selects the cluster by name returns error", func(t *testing.T) {
 		t.Parallel()
 		projectWithNamedDestinations := &v1alpha1.AppProject{
-			Name:      "named-project",
-			Namespace: "argocd",
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "named-project",
+				Namespace: "argocd",
+			},
 			Spec: v1alpha1.AppProjectSpec{
 				Destinations: []v1alpha1.ApplicationDestination{
 					{Namespace: "*", Name: "*"},
