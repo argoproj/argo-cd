@@ -1,4 +1,5 @@
 import * as React from 'react';
+import {NotificationType} from 'argo-ui';
 import {fireEvent, render, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter} from 'react-router';
@@ -49,8 +50,8 @@ const appWithAutomated = (automated?: Automated) =>
         }
     }) as Application;
 
-const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock, rollbackAwareAutoSyncEnabled = false) => (
-    <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}} as any}>
+const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock, rollbackAwareAutoSyncEnabled = false, showNotification: jest.Mock = jest.fn()) => (
+    <Provider value={{notifications: {show: showNotification}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}} as any}>
         <AuthSettingsCtx.Provider value={{rollbackAwareAutoSyncEnabled} as AuthSettings}>
             <MemoryRouter>
                 <ApplicationSummary app={app} updateApp={updateApp} />
@@ -97,8 +98,7 @@ describe('ApplicationSummary pause after rollback checkbox', () => {
 
         await waitFor(() => expect(updateApp).toHaveBeenCalled());
         const updated = updateApp.mock.calls[0][0] as Application;
-        expect(updated.spec.syncPolicy.automated.enabled).toBe(false);
-        expect(updated.spec.syncPolicy.automated.rollbackAware).toBe(true);
+        expect(updated.spec.syncPolicy.automated).toEqual({prune: false, selfHeal: false, enabled: false, rollbackAware: true});
     });
 
     it('does not update the application when the confirmation is cancelled', async () => {
@@ -110,5 +110,30 @@ describe('ApplicationSummary pause after rollback checkbox', () => {
 
         await waitFor(() => expect(popupConfirm).toHaveBeenCalled());
         expect(updateApp).not.toHaveBeenCalled();
+    });
+
+    it('writes an explicit false and keeps auto-sync enabled when unchecked against an enabled default', async () => {
+        const popupConfirm = jest.fn((_title: string, _text: string) => Promise.resolve(true));
+        const updateApp = jest.fn((_app: Application) => Promise.resolve({}));
+        render(summaryJsx(appWithAutomated({prune: false, selfHeal: false, enabled: true}), popupConfirm, updateApp, true));
+        expect(rollbackAwareCheckbox().checked).toBe(true);
+
+        fireEvent.click(rollbackAwareCheckbox());
+
+        await waitFor(() => expect(updateApp).toHaveBeenCalledTimes(1));
+        expect(popupConfirm).toHaveBeenCalledWith('Disable Pause After Rollback?', expect.stringContaining('Rollbacks are then rejected while auto-sync is enabled'));
+        expect(updateApp.mock.calls[0][0].spec.syncPolicy.automated).toEqual({prune: false, selfHeal: false, enabled: true, rollbackAware: false});
+    });
+
+    it('shows an error notification when the update fails', async () => {
+        const popupConfirm = jest.fn(() => Promise.resolve(true));
+        const updateApp = jest.fn(() => Promise.reject(new Error('forbidden')));
+        const showNotification = jest.fn();
+        render(summaryJsx(appWithAutomated({prune: false, selfHeal: false, enabled: true}), popupConfirm, updateApp, false, showNotification));
+
+        fireEvent.click(rollbackAwareCheckbox());
+
+        await waitFor(() => expect(showNotification).toHaveBeenCalledTimes(1));
+        expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({type: NotificationType.Error}));
     });
 });
