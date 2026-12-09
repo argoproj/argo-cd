@@ -65,22 +65,15 @@ func (e *garTestEnv) token(t *testing.T, o garTokenOpts) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: e.key}, (&jose.SignerOptions{}).WithType("JWT"))
 	require.NoError(t, err)
-	claims := struct {
-		jwt.Claims
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-	}{
-		Claims: jwt.Claims{
-			Issuer:   o.issuer,
-			Subject:  "1234567890",
-			Audience: jwt.Audience{o.audience},
-			Expiry:   jwt.NewNumericDate(time.Now().Add(o.expiry)),
-			IssuedAt: jwt.NewNumericDate(time.Now()),
-		},
-		Email:         o.email,
-		EmailVerified: o.emailVerified,
+	base := jwt.Claims{
+		Issuer:   o.issuer,
+		Subject:  "1234567890",
+		Audience: jwt.Audience{o.audience},
+		Expiry:   jwt.NewNumericDate(time.Now().Add(o.expiry)),
+		IssuedAt: jwt.NewNumericDate(time.Now()),
 	}
-	raw, err := jwt.Signed(signer).Claims(claims).Serialize()
+	extra := map[string]any{"email": o.email, "email_verified": o.emailVerified}
+	raw, err := jwt.Signed(signer).Claims(base).Claims(extra).Serialize()
 	require.NoError(t, err)
 	return raw
 }
@@ -98,8 +91,9 @@ func garBody(t *testing.T, msg string) string {
 	return string(body)
 }
 
-func garRequest(method, body, authorization string) *http.Request {
-	r := httptest.NewRequest(method, "/api/webhook?type=gar", strings.NewReader(body))
+func garRequest(t *testing.T, method, body, authorization string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, "/api/webhook?type=gar", strings.NewReader(body))
 	if authorization != "" {
 		r.Header.Set("Authorization", authorization)
 	}
@@ -123,7 +117,7 @@ func TestGARParser_CanHandle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newGARParser(tt.audience, tt.sa)
-			assert.Equal(t, tt.expected, p.CanHandle(httptest.NewRequest(http.MethodPost, tt.url, http.NoBody)))
+			assert.Equal(t, tt.expected, p.CanHandle(httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.url, http.NoBody)))
 		})
 	}
 }
@@ -175,11 +169,11 @@ func TestGARParser_Parse(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload, err := env.parser.Parse(garRequest(http.MethodPost, garBody(t, tt.msg), valid))
+			payload, err := env.parser.Parse(garRequest(t, http.MethodPost, garBody(t, tt.msg), valid))
 			switch {
 			case tt.expectErr:
 				require.Error(t, err)
-				assert.NotErrorIs(t, err, ErrSecretVerificationFailed)
+				require.NotErrorIs(t, err, ErrSecretVerificationFailed)
 			case tt.expectSkip:
 				require.NoError(t, err)
 				assert.Nil(t, payload)
@@ -191,12 +185,12 @@ func TestGARParser_Parse(t *testing.T) {
 	}
 
 	t.Run("envelope is not JSON", func(t *testing.T) {
-		_, err := env.parser.Parse(garRequest(http.MethodPost, "nope", valid))
+		_, err := env.parser.Parse(garRequest(t, http.MethodPost, "nope", valid))
 		require.Error(t, err)
 	})
 
 	t.Run("non-POST method", func(t *testing.T) {
-		_, err := env.parser.Parse(garRequest(http.MethodGet, "", valid))
+		_, err := env.parser.Parse(garRequest(t, http.MethodGet, "", valid))
 		require.Error(t, err)
 	})
 }
@@ -234,7 +228,7 @@ func TestGARParser_Authentication(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload, err := env.parser.Parse(garRequest(http.MethodPost, body, tt.authorization))
+			payload, err := env.parser.Parse(garRequest(t, http.MethodPost, body, tt.authorization))
 			if tt.expectOK {
 				require.NoError(t, err)
 				assert.NotNil(t, payload)
@@ -251,14 +245,14 @@ func TestGARParser_HandleRequest(t *testing.T) {
 	queue := make(chan any, 1)
 
 	rec := httptest.NewRecorder()
-	r := garRequest(http.MethodPost, garBody(t, `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:1.0"}`), "Bearer "+env.token(t, defaultGARTokenOpts()))
+	r := garRequest(t, http.MethodPost, garBody(t, `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:1.0"}`), "Bearer "+env.token(t, defaultGARTokenOpts()))
 	HandleRequest(rec, r, []Extractor{env.parser}, 1<<20, queue)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, queue, 1)
 	assert.Equal(t, &RegistryEvent{RegistryURL: "us-docker.pkg.dev", Repository: "p/r/app", Tag: "1.0"}, <-queue)
 
 	rec = httptest.NewRecorder()
-	r = garRequest(http.MethodPost, garBody(t, `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:1.0"}`), "")
+	r = garRequest(t, http.MethodPost, garBody(t, `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:1.0"}`), "")
 	HandleRequest(rec, r, []Extractor{env.parser}, 1<<20, queue)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Empty(t, queue)
