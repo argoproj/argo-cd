@@ -18,6 +18,7 @@ import (
 	"time"
 
 	clustercache "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
@@ -291,6 +292,10 @@ type cacheSettings struct {
 	installationID      string
 	// resourceOverrides provides a list of ignored differences to ignore watched resource updates
 	resourceOverrides map[string]appv1.ResourceOverride
+	// resourceUpdatesNormalizer applies resourceOverrides. Building it compiles every ignore rule, so
+	// it is built once with the settings rather than for each resource event. It is nil if it could
+	// not be built, in which case no resource update is ignored.
+	resourceUpdatesNormalizer diff.Normalizer
 
 	// ignoreResourceUpdates is a flag to enable resource-ignore rules.
 	ignoreResourceUpdatesEnabled bool
@@ -371,6 +376,12 @@ func (c *liveStateCache) loadCacheSettings() (*cacheSettings, error) {
 		ResourceHealthOverride: lua.ResourceHealthOverrides(resourceOverrides),
 		ResourcesFilter:        resourcesFilter,
 	}
+	resourceUpdatesNormalizer, err := normalizers.NewIgnoreNormalizer(nil, resourceUpdatesOverrides, c.ignoreNormalizerOpts)
+	if err != nil {
+		// Not fatal: without manifest hashes, no resource update is ignored.
+		log.Errorf("Failed to create the normalizer for ignoring resource updates: %v", err)
+		resourceUpdatesNormalizer = nil
+	}
 
 	return &cacheSettings{
 		clusterSettings:              clusterSettings,
@@ -378,6 +389,7 @@ func (c *liveStateCache) loadCacheSettings() (*cacheSettings, error) {
 		trackingMethod:               appv1.TrackingMethod(trackingMethod),
 		installationID:               installationID,
 		resourceOverrides:            resourceUpdatesOverrides,
+		resourceUpdatesNormalizer:    resourceUpdatesNormalizer,
 		ignoreResourceUpdatesEnabled: ignoreResourceUpdatesEnabled,
 		manifestCompressionEnabled:   manifestCompressionEnabled,
 		manifestStorageType:          clustercache.ManifestStorageType(manifestStorage),
@@ -663,8 +675,8 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 
 			gvk := un.GroupVersionKind()
 
-			if cacheSettings.ignoreResourceUpdatesEnabled && shouldHashManifest(appName, gvk, un) {
-				hash, err := generateManifestHash(un, nil, cacheSettings.resourceOverrides, c.ignoreNormalizerOpts)
+			if cacheSettings.ignoreResourceUpdatesEnabled && cacheSettings.resourceUpdatesNormalizer != nil && shouldHashManifest(appName, gvk, un) {
+				hash, err := generateManifestHash(un, cacheSettings.resourceUpdatesNormalizer)
 				if err != nil {
 					log.Errorf("Failed to generate manifest hash: %v", err)
 				} else {
@@ -802,6 +814,8 @@ func (c *liveStateCache) applyCacheSettings(nextCacheSettings cacheSettings) {
 func compareCacheSettings(prev, next cacheSettings) (otherSettingsChanged, caBundleChanged bool) {
 	caBundleChanged = !bytes.Equal(prev.clusterCABundle, next.clusterCABundle)
 	prev.clusterCABundle, next.clusterCABundle = nil, nil
+	// The normalizer is derived from resourceOverrides, which is compared, and holds compiled rules that never compare equal.
+	prev.resourceUpdatesNormalizer, next.resourceUpdatesNormalizer = nil, nil
 	return !reflect.DeepEqual(prev, next), caBundleChanged
 }
 

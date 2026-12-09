@@ -7,8 +7,10 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
@@ -2065,7 +2067,78 @@ func TestManifestHash(t *testing.T) {
 
 	expected := hash(data)
 
-	hash, err := generateManifestHash(manifest, ignores, nil, normalizers.IgnoreNormalizerOpts{})
+	normalizer, err := normalizers.NewIgnoreNormalizer(ignores, nil, normalizers.IgnoreNormalizerOpts{})
+	require.NoError(t, err)
+	hash, err := generateManifestHash(manifest, normalizer)
 	assert.Equal(t, expected, hash)
 	assert.NoError(t, err)
+}
+
+// defaultResourceUpdatesOverrides mirrors what SettingsManager.GetIgnoreResourceUpdatesOverrides
+// returns for the ignoreResourceUpdates defaults of manifests/base/config/argocd-cm.yaml.
+func defaultResourceUpdatesOverrides() map[string]v1alpha1.ResourceOverride {
+	annotations := func(names ...string) []string {
+		expressions := make([]string, 0, len(names))
+		for _, name := range names {
+			expressions = append(expressions, `.metadata.annotations."`+name+`"`)
+		}
+		return expressions
+	}
+	return map[string]v1alpha1.ResourceOverride{
+		"*/*": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/status", "/metadata/resourceVersion", "/metadata/generation", "/metadata/managedFields"}}},
+		"argoproj.io/Application": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: append(annotations(
+			"notified.notifications.argoproj.io", "argocd.argoproj.io/refresh", "argocd.argoproj.io/refresh-timestamp",
+			"argocd.argoproj.io/hydrate", "argocd.argoproj.io/hydrate-timestamp"), ".operation")}},
+		"argoproj.io/Rollout": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations("notified.notifications.argoproj.io")}},
+		"autoscaling/HorizontalPodAutoscaler": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
+			"autoscaling.alpha.kubernetes.io/behavior", "autoscaling.alpha.kubernetes.io/conditions",
+			"autoscaling.alpha.kubernetes.io/metrics", "autoscaling.alpha.kubernetes.io/current-metrics")}},
+		"/ConfigMap": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
+			"cluster-autoscaler.kubernetes.io/last-updated", "control-plane.alpha.kubernetes.io/leader")}},
+		"apps/ReplicaSet": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
+			"deployment.kubernetes.io/desired-replicas", "deployment.kubernetes.io/max-replicas", "rollout.argoproj.io/desired-replicas")}},
+		"discovery.k8s.io/EndpointSlice": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/metadata", "/endpoints", "/ports"}}},
+		"/Endpoints":                     {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/metadata", "/subsets"}}},
+	}
+}
+
+// BenchmarkGenerateManifestHash measures hashing a tracked Deployment with the default
+// ignoreResourceUpdates rules, as done for each of its watch events.
+func BenchmarkGenerateManifestHash(b *testing.B) {
+	labels := map[string]string{"app": "guestbook"}
+	container := corev1.Container{
+		Name: "main", Image: "example.com/guestbook:1.0",
+		Env:       []corev1.EnvVar{{Name: "A", Value: "a"}, {Name: "B", Value: "b"}, {Name: "C", Value: "c"}},
+		Ports:     []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}},
+		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")}},
+	}
+	sidecar := container
+	sidecar.Name = "sidecar"
+	deployment, err := kube.ToUnstructured(&appsv1.Deployment{
+		APIVersion: "apps/v1", Kind: kube.DeploymentKind,
+		Name: "guestbook", Namespace: "default", UID: "uid", ResourceVersion: "1", Generation: 1, Labels: labels,
+		Annotations: map[string]string{
+			"deployment.kubernetes.io/revision": "3",
+			common.AnnotationKeyAppInstance:     "guestbook:apps/Deployment:default/guestbook",
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32(3)),
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{container, sidecar}}},
+		},
+		Status: appsv1.DeploymentStatus{
+			Replicas: 3, ReadyReplicas: 3, AvailableReplicas: 3, UpdatedReplicas: 3, ObservedGeneration: 1,
+			Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}},
+		},
+	})
+	require.NoError(b, err)
+	normalizer, err := normalizers.NewIgnoreNormalizer(nil, defaultResourceUpdatesOverrides(), normalizers.IgnoreNormalizerOpts{})
+	require.NoError(b, err)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := generateManifestHash(deployment, normalizer); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
