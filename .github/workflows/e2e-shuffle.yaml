@@ -23,7 +23,7 @@ concurrency:
 
 env:
   # renovate: datasource=golang-version packageName=golang
-  GOLANG_VERSION: '1.27.4'
+  GOLANG_VERSION: '1.27.5'
   # Order dependence is not specific to a Kubernetes version, so pin one and spend the
   # runner budget on more orderings instead.
   K3S_VERSION: v1.37.0
@@ -126,7 +126,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
