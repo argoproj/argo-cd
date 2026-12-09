@@ -335,6 +335,16 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	// Filter applications by name
 	filteredApps = argo.FilterByNamesP(filteredApps, q.GetNames())
 
+	// Sort by name before projecting, since a projection may leave out the name.
+	sort.Slice(filteredApps, func(i, j int) bool {
+		return filteredApps[i].Name < filteredApps[j].Name
+	})
+
+	// With a field selection, build only the selected fields, so the gateway doesn't receive and
+	// decode whole applications only to drop most of each one.
+	projection := application.NewListProjection(q.GetFields())
+
+	// RBAC may hide most applications, so let append size the slice.
 	newItems := make([]v1alpha1.Application, 0)
 	for _, a := range filteredApps {
 		// Skip any application that is neither in the control plane's namespace
@@ -345,14 +355,9 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
 			// List only sorts and marshals the items, so a shallow copy of the informer's object
 			// is enough. Deep copying every application was most of List's cost on large instances.
-			newItems = append(newItems, *a)
+			newItems = append(newItems, projection.Apply(a))
 		}
 	}
-
-	// Sort found applications by name
-	sort.Slice(newItems, func(i, j int) bool {
-		return newItems[i].Name < newItems[j].Name
-	})
 
 	appList := v1alpha1.ApplicationList{
 		ResourceVersion: s.appInformer.LastSyncResourceVersion(),
@@ -1314,6 +1319,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		}
 	}
 
+	// With a field selection the gateway can trim to, send only the selected fields.
+	projection := application.NewWatchProjection(q.GetFields())
+
 	// sendIfPermitted is a helper to send the application to the client's streaming channel if the
 	// caller has RBAC privileges permissions to view it
 	sendIfPermitted := func(a v1alpha1.Application, eventType watch.EventType) {
@@ -1321,7 +1329,12 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		// Inferring resource health reads the application's resource tree from Redis, so skip it
+		// when the projection leaves out status.resources, the only field it changes.
+		if projection.Keeps("status.resources") {
+			a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		}
+		a = projection.Apply(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
 			Application: a,
