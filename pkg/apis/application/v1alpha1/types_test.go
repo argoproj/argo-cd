@@ -641,6 +641,14 @@ func TestAppProject_IsNegatedSourcePermitted(t *testing.T) {
 		projSources: []string{"*", "!https://github.com/org/repo-?.git"}, appSource: "https://github.com/org/repo-a.git", isPermitted: false,
 	}, {
 		projSources: []string{"*", "!git@git-?.example.com:org/**"}, appSource: "git@git-a.example.com:org/repo.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git-?[abc].example.com/**"}, appSource: "https://git-aa.example.com/org/repo", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref=main"}, appSource: "https://git.example.com/org/repo.git?ref=main", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref=main"}, appSource: "https://git.example.com/org/other.git?ref=main", isPermitted: true,
+	}, {
+		projSources: []string{"*", "!https://git-?.example.com/org/repo.git?ref=main"}, appSource: "https://git-a.example.com/org/repo.git?ref=main", isPermitted: false,
 	}}
 
 	for _, data := range testData {

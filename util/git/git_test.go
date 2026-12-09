@@ -383,6 +383,26 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 			want: "https://github.com/org/xqmark0z-?",
 		},
 		{
+			name: "query-bearing HTTPS pattern trims .git before query",
+			in:   "https://git.example.com/org/repo.git?ref=main",
+			want: "https://git.example.com/org/repo?ref=main",
+		},
+		{
+			name: "host ? wildcard combined with query trims .git before query",
+			in:   "https://git-?.example.com/org/repo.git?ref=main",
+			want: "https://git-?.example.com/org/repo?ref=main",
+		},
+		{
+			name: "path ? wildcard combined with query trims .git before query",
+			in:   "https://github.com/org/repo-?.git?ref=main",
+			want: "https://github.com/org/repo-??ref=main",
+		},
+		{
+			name: "query value containing ? wildcard trims path .git",
+			in:   "https://git.example.com/org/repo.git?ref=v?",
+			want: "https://git.example.com/org/repo?ref=v?",
+		},
+		{
 			name: "host character class after ? wildcard is still rejected",
 			in:   "https://git-?[abc].example.com/**",
 			want: "",

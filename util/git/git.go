@@ -172,10 +172,47 @@ func NormalizeGitURLForMatching(repo string) string {
 	return strings.TrimPrefix(NormalizeGitURL(repo), "ssh://")
 }
 
+func isQueryDelimiterAt(s string, idx, limit int) bool {
+	segment := s[idx+1 : limit]
+	if sep := strings.IndexAny(segment, "/?"); sep != -1 {
+		segment = segment[:sep]
+	}
+	return strings.Contains(segment, "=")
+}
+
+func replaceWildcardQuestionMarks(lower, placeholder string) (string, int) {
+	var b strings.Builder
+	b.Grow(len(lower))
+	fragIdx := strings.IndexByte(lower, '#')
+	limit := len(lower)
+	if fragIdx != -1 {
+		limit = fragIdx
+	}
+	count := 0
+	for i := range limit {
+		if lower[i] != '?' {
+			b.WriteByte(lower[i])
+			continue
+		}
+		if isQueryDelimiterAt(lower, i, limit) {
+			// Preserve the query delimiter and remainder so query-bearing patterns strip ".git"
+			// from the path identically to literal source URLs.
+			b.WriteString(lower[i:])
+			return b.String(), count
+		}
+		b.WriteString(placeholder)
+		count++
+	}
+	if fragIdx != -1 {
+		b.WriteString(lower[fragIdx:])
+	}
+	return b.String(), count
+}
+
 // NormalizeGitURLPatternForMatching normalizes an AppProject SourceRepos glob pattern
 // for matching without treating '?' single-character wildcards as URL query delimiters,
-// ensuring trailing ".git" suffixes and SCP host:path colons normalize consistently with
-// literal repository URLs passed to NormalizeGitURLForMatching.
+// while preserving real query strings (?key=value) so trailing ".git" suffixes and SCP
+// host:path colons normalize consistently with literal repository URLs.
 func NormalizeGitURLPatternForMatching(pattern string) string {
 	if !strings.Contains(pattern, "?") {
 		return NormalizeGitURLForMatching(pattern)
@@ -187,16 +224,19 @@ func NormalizeGitURLPatternForMatching(pattern string) string {
 	} else {
 		unescaped = strings.ToLower(unescaped)
 	}
-	// Substitute '?' with a URL-safe lowercase token absent from the input (both raw and
-	// decoded) whose distinct endpoints ('x'...'z') cannot overlap adjacent text.
+	// Substitute wildcard '?' characters with a URL-safe lowercase token absent from the input
+	// (raw and decoded) whose distinct endpoints ('x'...'z') cannot overlap adjacent text.
 	mid := "0"
 	var placeholder, replaced string
-	expectedCount := strings.Count(lower, "?")
 	for {
 		placeholder = "xqmark" + mid + "z"
 		if !strings.Contains(lower, placeholder) && !strings.Contains(unescaped, placeholder) {
-			replaced = strings.ReplaceAll(lower, "?", placeholder)
-			if strings.Count(replaced, placeholder) == expectedCount {
+			var count int
+			replaced, count = replaceWildcardQuestionMarks(lower, placeholder)
+			if count == 0 {
+				return NormalizeGitURLForMatching(pattern)
+			}
+			if strings.Count(replaced, placeholder) == count {
 				break
 			}
 		}
