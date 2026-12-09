@@ -117,6 +117,9 @@ at that URL. If the `path` field is not set, Argo CD will use the repository sol
 > [!NOTE]
 > Even when the `ref` field is configured with the `path` field, `$values` still represents the root of sources with the `ref` field. Consequently, `valueFiles` must be specified as relative paths from the root of sources.
 
+> [!NOTE]
+> Config Management Plugin sources (for example helmfile) do not expand `$ref` into the plugin working directory the way Helm `valueFiles` do — see [argoproj/argo-cd#12476](https://github.com/argoproj/argo-cd/issues/12476). Listing a secondary source with `ref:` still includes that source's resolved revision in the plugin generate cache key, so a push to the secondary repo invalidates generate (poll / soft Refresh) without requiring a hard refresh. The plugin must still obtain the files itself (sidecar clone, etc.).
+
 ## Creating with the CLI
 
 Multi-source applications cannot be created using individual flags like `--repo` and `--path` (those apply to a single source). Instead, provide a full Application manifest via `--file`:

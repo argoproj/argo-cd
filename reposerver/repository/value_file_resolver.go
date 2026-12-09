@@ -253,8 +253,10 @@ type ociClientGetter func(ctx context.Context, repo *v1alpha1.Repository, revisi
 // settings: gitClientOpts already encodes the caller's no-cache request for Git, and
 // ociNoRevisionCache carries the equivalent flag for OCI.
 type refSourceResolver struct {
-	// hasMultipleSources, helmSource and refSources are the inputs being resolved: the Helm
-	// source whose value files may reference other sources, and the ref sources it may name.
+	// hasMultipleSources and refSources are the inputs being resolved. helmSource is optional:
+	// when set, its valueFiles / fileParameters are validated against refSources; resolution
+	// always walks every refSources entry so plugin (non-Helm) multi-source apps invalidate
+	// the manifest cache when a secondary repo moves.
 	hasMultipleSources          bool
 	helmSource                  *v1alpha1.ApplicationSourceHelm
 	refSources                  map[string]*v1alpha1.RefTarget
@@ -271,15 +273,50 @@ type refSourceResolver struct {
 	sourceCommitSHA string
 }
 
-// resolveReferencedSources resolves the revisions for the given referenced sources. This lets us invalidate the cached
-// when one or more referenced sources change.
+// resolveReferencedSources resolves the revisions for every entry in refSources. Those SHAs
+// become part of the manifest cache key so a change to a secondary source invalidates generate.
 //
-// Much of this logic is duplicated in runManifestGenAsync. If making changes here, check whether runManifestGenAsync
-// should be updated.
+// For Helm, valueFiles / fileParameters that use $ref are validated first (unknown refs still
+// error). Resolution itself walks all RefSources — including refs that are not named in Helm
+// valueFiles — so Config Management Plugin apps (helmfile, etc.) whose secondary repos are only
+// listed with `ref:` still get a cache miss when that repo moves. Previously helmSource == nil
+// returned an empty map, so plugin generate stayed cached on the primary revision alone.
+//
+// Much of this logic is duplicated in runManifestGenAsync. If making changes here, check whether
+// runManifestGenAsync should be updated.
 func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (map[string]string, error) {
 	repoRefs := make(map[string]string)
 	source, refSources := resolver.helmSource, resolver.refSources
-	if !resolver.hasMultipleSources || source == nil {
+	if !resolver.hasMultipleSources {
+		return repoRefs, nil
+	}
+
+	if source != nil {
+		refFileParams := make([]string, 0)
+		for _, fileParam := range source.FileParameters {
+			refFileParams = append(refFileParams, fileParam.Path)
+		}
+		refCandidates := append(source.ValueFiles, refFileParams...)
+		for _, valueFile := range refCandidates {
+			if !strings.HasPrefix(valueFile, "$") {
+				continue
+			}
+			refVar, _, _ := strings.Cut(valueFile, "/")
+			if _, ok := refSources[refVar]; ok {
+				continue
+			}
+			if len(refSources) == 0 {
+				return nil, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refVar)
+			}
+			refKeys := make([]string, 0, len(refSources))
+			for refKey := range refSources {
+				refKeys = append(refKeys, refKey)
+			}
+			return nil, fmt.Errorf("source referenced %q, which is not one of the available sources (%s)", refVar, strings.Join(refKeys, ", "))
+		}
+	}
+
+	if len(refSources) == 0 {
 		return repoRefs, nil
 	}
 
@@ -296,30 +333,7 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 	}
 	referencedRevisions := make(map[string]referencedRevision)
 
-	refFileParams := make([]string, 0)
-	for _, fileParam := range source.FileParameters {
-		refFileParams = append(refFileParams, fileParam.Path)
-	}
-	refCandidates := append(source.ValueFiles, refFileParams...)
-
-	for _, valueFile := range refCandidates {
-		if !strings.HasPrefix(valueFile, "$") {
-			continue
-		}
-		refVar, _, _ := strings.Cut(valueFile, "/")
-
-		refSourceMapping, ok := refSources[refVar]
-		if !ok {
-			if len(refSources) == 0 {
-				return nil, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refVar)
-			}
-			refKeys := make([]string, 0)
-			for refKey := range refSources {
-				refKeys = append(refKeys, refKey)
-			}
-			return nil, fmt.Errorf("source referenced %q, which is not one of the available sources (%s)", refVar, strings.Join(refKeys, ", "))
-		}
-
+	for refVar, refSourceMapping := range refSources {
 		// The 'chart' field is not honored for ref sources: ref resolution keys off the
 		// repository URL only and does not incorporate 'chart', so accepting it (for Git or
 		// OCI) would silently ignore it. Reject it instead of misleading users.

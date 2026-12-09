@@ -903,11 +903,16 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 
 		manifestGenResult, err = GenerateManifests(ctx, opContext.appPath, repoRoot, commitSHA, q, false, s.gitCredsStore, s.initConstants.MaxCombinedDirectoryManifestsSize, s.gitRepoPaths, WithCMPTarDoneChannel(ch.tarDoneCh), WithCMPTarExcludedGlobs(s.initConstants.CMPTarExcludedGlobs), WithCMPUseManifestGeneratePaths(s.initConstants.CMPUseManifestGeneratePaths), WithOCIPaths(ociRefPaths))
 	}
-	refSourceCommitSHAs := make(map[string]string)
-	if len(repoRefs) > 0 {
-		for normalizedURL, repoRef := range repoRefs {
-			refSourceCommitSHAs[normalizedURL] = repoRef.commitSHA
-		}
+	// Start from the revisions resolveReferencedSources already put in the cache lookup key.
+	// Helm checkouts may refine them; plugin apps never fill local repoRefs, so without this
+	// the SET key would omit secondary-source SHAs and the next GET (which includes them)
+	// would miss every time — or worse, a prior empty-key entry would keep serving stale YAML.
+	refSourceCommitSHAs := make(map[string]string, len(resolvedRefRevisions)+len(repoRefs))
+	for normalizedURL, sha := range resolvedRefRevisions {
+		refSourceCommitSHAs[normalizedURL] = sha
+	}
+	for normalizedURL, repoRef := range repoRefs {
+		refSourceCommitSHAs[normalizedURL] = repoRef.commitSHA
 	}
 	manifestKey := cache.NewManifestKey(revision, appSourceCopy, q.GetRefSources(), q.GetNamespace(), q.GetTrackingMethod(),
 		q.GetAppLabelKey(), q.GetAppName(), q.GetInstallationID(), q.GetSourceIntegrity(), q, refSourceCommitSHAs,
@@ -3328,31 +3333,36 @@ func (s *Service) UpdateRevisionForPaths(ctx context.Context, request *apiclient
 		}
 	}
 
-	// Only SyncedRefSources that refer to a specific source should be compared
+	// Only SyncedRefSources that refer to a specific source should be compared.
+	// Helm: refs named from valueFiles / fileParameters. Plugin (and any non-Helm
+	// multi-source): every SyncedRefSource — secondary repos are not named in Helm
+	// fields, but a push to them must still force regenerate.
 	refsToCompare := v1alpha1.RefTargetRevisionMapping{}
 
-	refCandidates := make([]string, 0)
 	if request.HasMultipleSources && request.ApplicationSource.Helm != nil {
 		refFileParams := make([]string, 0)
 		for _, fileParam := range request.ApplicationSource.Helm.FileParameters {
 			refFileParams = append(refFileParams, fileParam.Path)
 		}
-		refCandidates = append(request.ApplicationSource.Helm.ValueFiles, refFileParams...)
-	}
-
-	for _, valueFile := range refCandidates {
-		if !strings.HasPrefix(valueFile, "$") {
-			continue
+		refCandidates := append(request.ApplicationSource.Helm.ValueFiles, refFileParams...)
+		for _, valueFile := range refCandidates {
+			if !strings.HasPrefix(valueFile, "$") {
+				continue
+			}
+			refName, _, _ := strings.Cut(valueFile, "/")
+			if _, ok := refsToCompare[refName]; ok {
+				continue
+			}
+			sRefSource, ok := request.SyncedRefSources[refName]
+			if !ok {
+				return &apiclient.UpdateRevisionForPathsResponse{Changes: true, Revision: rRevision}, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refName)
+			}
+			refsToCompare[refName] = sRefSource
 		}
-		refName, _, _ := strings.Cut(valueFile, "/")
-		if _, ok := refsToCompare[refName]; ok {
-			continue
+	} else if request.HasMultipleSources {
+		for refName, sRefSource := range request.SyncedRefSources {
+			refsToCompare[refName] = sRefSource
 		}
-		sRefSource, ok := request.SyncedRefSources[refName]
-		if !ok {
-			return &apiclient.UpdateRevisionForPathsResponse{Changes: true, Revision: rRevision}, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refName)
-		}
-		refsToCompare[refName] = sRefSource
 	}
 
 	for refName, sRefSource := range refsToCompare {
