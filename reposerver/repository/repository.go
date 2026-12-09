@@ -2924,6 +2924,27 @@ func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, 
 		}
 		return nil
 	}
+	// Like checkoutRevision: a default-refspec partial fetch pulls every branch's commits and trees,
+	// so try the explicit revisions first and fall back only if the server refuses them.
+	if usePartialClone {
+		var err error
+		for _, revision := range targetRevisions {
+			if !gitClient.IsRevisionPresent(ctx, revision) {
+				if err = gitClient.Fetch(ctx, revision, 0, true); err != nil {
+					break
+				}
+				// A ref name only lands in FETCH_HEAD.
+				if !gitClient.IsRevisionPresent(ctx, revision) {
+					err = fmt.Errorf("revision %s not present after explicit fetch", revision)
+					break
+				}
+			}
+		}
+		if err == nil {
+			return nil
+		}
+		log.Infof("Explicit partial fetch failed, falling back to default refspec: %v", err)
+	}
 	// Fetching with no revision first. Fetching with an explicit version can cause repo bloat. https://github.com/argoproj/argo-cd/issues/8845
 	err := gitClient.Fetch(ctx, "", 0, usePartialClone)
 	if err != nil {
@@ -3038,7 +3059,8 @@ func checkoutRevision(ctx context.Context, gitClient git.Client, revision string
 			return status.Errorf(codes.Internal, "Failed to checkout revision %s: %v", revision, err)
 		}
 		if useSparse {
-			if prefetchErr := gitClient.FetchSparseBlobs(revision, sparsePaths); prefetchErr != nil {
+			// The fetched commit may only be reachable through FETCH_HEAD.
+			if prefetchErr := gitClient.FetchSparseBlobs("FETCH_HEAD", sparsePaths); prefetchErr != nil {
 				log.Warnf("Sparse blob pre-fetch failed (checkout will still work via lazy fetch): %v", prefetchErr)
 			}
 		}

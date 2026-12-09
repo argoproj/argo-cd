@@ -595,8 +595,14 @@ func (m *nativeGitClient) Init() error {
 	gitDir := filepath.Join(m.root, ".git")
 	if info, err := os.Stat(gitDir); err == nil && info.IsDir() {
 		probe := exec.CommandContext(context.Background(), "git", "rev-parse", "--resolve-git-dir", gitDir)
-		if _, err := m.runCmdOutput(probe, runOpts{SkipErrorLogging: true}); err == nil {
+		_, err := m.runCmdOutput(probe, runOpts{SkipErrorLogging: true})
+		if err == nil {
 			return nil
+		}
+		// Only reinitialize when git ran and rejected the dir; a failed exec or timeout must not wipe a clone.
+		var cmdErr *executil.CmdError
+		if !errors.As(err, &cmdErr) || cmdErr.Stderr == "" {
+			return fmt.Errorf("failed to probe repository at %s: %w", m.root, err)
 		}
 		log.Warnf("Repository at %s is corrupt or incomplete; reinitializing", m.root)
 	}
@@ -658,6 +664,15 @@ func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int6
 	// fetch with a "cannot lock ref" directory/file conflict.
 	if !usePartialClone || revision == "" {
 		args = append(args, "--prune")
+	}
+	// SHA-only fetches write no refs, and git sends no haves for a detached HEAD by default,
+	// so without HEAD as a tip every fetch re-downloads all commits and trees.
+	// Older git (e.g. 2.39) aborts on an unborn HEAD tip, so skip it on a fresh workdir.
+	if usePartialClone && m.IsRevisionPresent(ctx, "HEAD") {
+		args = append(args, "--negotiation-tip=HEAD")
+		if revision == "" {
+			args = append(args, "--negotiation-tip=refs/*")
+		}
 	}
 
 	return m.runCredentialedCmd(ctx, args...)
@@ -1822,8 +1837,11 @@ func (m *nativeGitClient) ensureLocalTagRef(ctx context.Context, tagRevision str
 	if m.hasLocalRef(ctx, ref) {
 		return nil
 	}
-	refspec := ref + ":" + ref
-	return m.runCredentialedCmd(ctx, "fetch", "--no-tags", "origin", refspec)
+	args := []string{"fetch", "--no-tags", "origin", ref + ":" + ref}
+	if m.IsRevisionPresent(ctx, "HEAD") {
+		args = append(args, "--negotiation-tip=HEAD")
+	}
+	return m.runCredentialedCmd(ctx, args...)
 }
 
 func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) (*RevisionSignatureInfo, error) {

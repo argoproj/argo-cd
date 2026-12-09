@@ -4106,7 +4106,8 @@ func TestCheckoutRevisionSparseFallbackPrefetchesBlobs(t *testing.T) {
 	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
 	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil)
 	gitClient.EXPECT().Fetch(ctx, revision, int64(0), true).Return(nil).Twice()
-	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Twice()
+	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Once()
+	gitClient.EXPECT().FetchSparseBlobs("FETCH_HEAD", sparsePaths).Return(nil).Once()
 	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", errors.New("reference is not a tree")).Once()
 	gitClient.EXPECT().Checkout(ctx, "FETCH_HEAD", mock.Anything, mock.Anything).Return("", nil).Once()
 
@@ -4134,7 +4135,7 @@ func TestCheckoutRevisionSparseFallbackPreservesDepth(t *testing.T) {
 	// preserve depth. .Times(2) forces the mock to fail if either call drops
 	// depth (e.g., reverts to Fetch(revision, 0, true)).
 	gitClient.EXPECT().Fetch(ctx, revision, depth, true).Return(nil).Times(2)
-	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Maybe()
+	gitClient.EXPECT().FetchSparseBlobs(mock.Anything, sparsePaths).Return(nil).Maybe()
 	// First Checkout fails to drive the fallback path.
 	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", errors.New("simulated checkout failure")).Once()
@@ -7039,13 +7040,27 @@ func Test_fetch_PartialClone_UsesFilteredFetch(t *testing.T) {
 	gitClient := &gitmocks.Client{}
 	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
 
-	// When partial clone is enabled, fetch should use usePartialClone=true
-	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil)
-	// After fetch, revision is now present
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
+	// The revision is fetched first: a default-refspec partial fetch pulls every branch's commits and trees.
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(nil).Once()
 	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(true).Once()
 
 	err := fetch(ctx, gitClient, []string{"abc123"}, 0, true)
 	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+	gitClient.AssertNotCalled(t, "Fetch", ctx, "", mock.Anything, mock.Anything)
+}
+
+// A ref name fetched explicitly only lands in FETCH_HEAD, so fetch must fall back rather than report success.
+func Test_fetch_PartialClone_RefNameNotPresentFallsBack(t *testing.T) {
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().IsRevisionPresent(ctx, "main").Return(false).Times(3)
+	gitClient.EXPECT().Fetch(ctx, "main", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().IsRevisionPresent(ctx, "main").Return(true).Once()
+
+	require.NoError(t, fetch(ctx, gitClient, []string{"main"}, 0, true))
 	gitClient.AssertExpectations(t)
 }
 
@@ -7064,18 +7079,14 @@ func Test_fetch_NonPartialClone_UsesFullFetch(t *testing.T) {
 	gitClient.AssertExpectations(t)
 }
 
-func Test_fetch_PartialClone_FallbackToSpecificRevision(t *testing.T) {
-	// When the initial fetch doesn't include the revision, the fallback
-	// should also use the partial clone filter
+func Test_fetch_PartialClone_FallbackToDefaultRefspec(t *testing.T) {
+	// When the server refuses the explicit fetch, fall back to a filtered default-refspec fetch.
 	ctx := t.Context()
 	gitClient := &gitmocks.Client{}
-	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
-
-	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil)
-	// After the initial fetch, revision is still not present
-	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
-	// Fallback fetch should also use partial clone
-	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Twice()
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(errors.New("Server does not allow request for unadvertised object")).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(true).Once()
 
 	err := fetch(ctx, gitClient, []string{"abc123"}, 0, true)
 	require.NoError(t, err)

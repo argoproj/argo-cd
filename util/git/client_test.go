@@ -3726,6 +3726,78 @@ func Test_nativeGitClient_LsSignatures_PartialCloneQualifiedTagFetchesTag(t *tes
 	require.NoError(t, err, "refs/tags/v1 must be fetched before signature verification")
 }
 
+// Explicit-SHA partial fetches leave no refs; the next fetch must still negotiate from HEAD.
+func Test_nativeGitClient_Fetch_PartialCloneExplicitRevisionNegotiatesFromHEAD(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "config", "uploadpack.allowFilter", "true"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "config", "uploadpack.allowAnySHA1InWant", "true"))
+	commit := func(i int) string {
+		name := fmt.Sprintf("f%d", i)
+		require.NoError(t, os.WriteFile(filepath.Join(remoteDir, name), []byte(name), 0o644))
+		require.NoError(t, runCmd(ctx, remoteDir, "git", "add", name))
+		require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", name))
+		out, err := outputCmd(ctx, remoteDir, "git", "rev-parse", "HEAD")
+		require.NoError(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	for i := range 30 {
+		commit(i)
+	}
+	first := commit(30)
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, first, 0, true))
+	_, err = client.Checkout(ctx, first, false, true)
+	require.NoError(t, err)
+
+	countObjects := func() int {
+		out, err := outputCmd(ctx, localDir, "git", "count-objects", "-v")
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if n, ok := strings.CutPrefix(line, "in-pack: "); ok {
+				v, err := strconv.Atoi(n)
+				require.NoError(t, err)
+				return v
+			}
+		}
+		t.Fatal("no in-pack line")
+		return 0
+	}
+	before := countObjects()
+	require.NoError(t, client.Fetch(ctx, commit(31), 0, true))
+	assert.Less(t, countObjects()-before, 10, "explicit fetch must only transfer the new commit, not the whole history")
+
+	commit(32)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "-a", "v1", "-m", "v1"))
+	before = countObjects()
+	require.NoError(t, client.(*nativeGitClient).ensureLocalTagRef(ctx, "v1"))
+	assert.Less(t, countObjects()-before, 10, "tag fetch must only transfer the new commit, not the whole history")
+
+	commit(33)
+	before = countObjects()
+	require.NoError(t, client.Fetch(ctx, "", 0, true))
+	assert.Less(t, countObjects()-before, 10, "default-refspec fetch must only transfer the new commit, not the whole history")
+}
+
+// A failed git exec must not be mistaken for a corrupt repository and wipe the clone.
+func Test_nativeGitClient_Init_ProbeExecFailureKeepsRepo(t *testing.T) {
+	localDir := t.TempDir()
+	client, err := NewClientExt("file:///nonexistent", localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	marker := filepath.Join(localDir, "keep")
+	require.NoError(t, os.WriteFile(marker, nil, 0o644))
+
+	t.Setenv("PATH", "")
+	require.Error(t, client.Init())
+	assert.FileExists(t, marker)
+}
+
 func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
 	ctx := t.Context()
 
