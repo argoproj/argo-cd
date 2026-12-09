@@ -834,10 +834,20 @@ func (m *nativeGitClient) ConfigureSparseCheckout(paths []string) error {
 		return fmt.Errorf("failed to set core.repositoryformatversion: %w", err)
 	}
 
+	// init and set rewrite a populated worktree, lazily fetching blobs newly in the cone, which needs credentials.
+	run := func(args ...string) error {
+		if m.isPartialClone() {
+			_, err := m.runCredentialedCmdOutput(ctx, runOpts{}, args...)
+			return err
+		}
+		_, err := m.runCmd(ctx, args...)
+		return err
+	}
+
 	// Initialize sparse-checkout with cone mode and sparse index.
 	// --sparse-index collapses out-of-cone directories to single index entries,
 	// dramatically reducing index size and speeding up git status/checkout/diff operations.
-	if _, err := m.runCmd(ctx, "sparse-checkout", "init", "--cone", "--sparse-index"); err != nil {
+	if err := run("sparse-checkout", "init", "--cone", "--sparse-index"); err != nil {
 		return fmt.Errorf("failed to initialize sparse-checkout: %w", err)
 	}
 
@@ -845,7 +855,7 @@ func (m *nativeGitClient) ConfigureSparseCheckout(paths []string) error {
 	// subsequent argument as a positional path even on git versions where
 	// `sparse-checkout set` honors flag parsing.
 	args := append([]string{"sparse-checkout", "set", "--"}, paths...)
-	if _, err := m.runCmd(ctx, args...); err != nil {
+	if err := run(args...); err != nil {
 		return fmt.Errorf("failed to set sparse-checkout paths: %w", err)
 	}
 
@@ -867,7 +877,14 @@ func (m *nativeGitClient) DisableSparseCheckout() error {
 	if out, err := m.runCmdOutput(probe, runOpts{SkipErrorLogging: true}); err != nil || strings.TrimSpace(out) != "true" {
 		return nil
 	}
-	if _, err := m.runCmd(ctx, "sparse-checkout", "disable"); err != nil {
+	// Restoring the full tree lazily fetches the missing blobs, which needs credentials.
+	var err error
+	if m.isPartialClone() {
+		_, err = m.runCredentialedCmdOutput(ctx, runOpts{}, "sparse-checkout", "disable")
+	} else {
+		_, err = m.runCmd(ctx, "sparse-checkout", "disable")
+	}
+	if err != nil {
 		return fmt.Errorf("failed to disable sparse-checkout: %w", err)
 	}
 	return nil

@@ -3694,6 +3694,27 @@ func Test_nativeGitClient_Checkout_PartialClone_UsesCredentials(t *testing.T) {
 	assert.Positive(t, creds.environCalls, "partial-clone Checkout must call creds.Environ() so lazy blob fetches can authenticate")
 }
 
+// Changing the cone of a checked-out partial clone lazily fetches the blobs newly in it, so it must authenticate.
+func Test_nativeGitClient_ConfigureSparseCheckout_PartialClone_UsesCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+
+	creds.environCalls = 0
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"sub"}))
+	assert.Positive(t, creds.environCalls)
+}
+
+// Disabling sparse mode on a partial clone lazily fetches the blobs outside the cone, so it must authenticate.
+func Test_nativeGitClient_DisableSparseCheckout_PartialClone_UsesCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"sub"}))
+
+	creds.environCalls = 0
+	require.NoError(t, client.DisableSparseCheckout())
+	assert.Positive(t, creds.environCalls)
+}
+
 // Sparse fetches are SHA-only, so a branch name has no local ref on a partial clone; LsSignatures
 // must not attempt a credentialed refs/tags/<branch> fetch for it.
 func Test_nativeGitClient_LsSignatures_PartialCloneBranchSkipsTagFetch(t *testing.T) {
