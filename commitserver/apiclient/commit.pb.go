@@ -50,8 +50,12 @@ type CommitHydratedManifestsRequest struct {
 	AuthorEmail string `protobuf:"bytes,9,opt,name=authorEmail,proto3" json:"authorEmail,omitempty"`
 	// ReadmeMessage is the message content for README template updates.
 	ReadmeMessage string `protobuf:"bytes,10,opt,name=readmeMessage,proto3" json:"readmeMessage,omitempty"`
-	// ReadmeMessage is the message content for README template updates.
-	HydrationFormat      string   `protobuf:"bytes,11,opt,name=hydrationFormat,proto3" json:"hydrationFormat,omitempty"`
+	// DrySourceRepoURL is the URL of the repository the manifests were hydrated from. It is written to the README and
+	// hydrator.metadata files. If empty, the URL of Repo is used, as it was before the hydrated manifests could be
+	// written to a different repository.
+	DrySourceRepoURL string `protobuf:"bytes,11,opt,name=drySourceRepoURL,proto3" json:"drySourceRepoURL,omitempty"`
+	// HydrationFormat is the hydration format for hydrating the manifests.
+	HydrationFormat      string   `protobuf:"bytes,12,opt,name=hydrationFormat,proto3" json:"hydrationFormat,omitempty"`
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -156,6 +160,13 @@ func (m *CommitHydratedManifestsRequest) GetAuthorEmail() string {
 func (m *CommitHydratedManifestsRequest) GetReadmeMessage() string {
 	if m != nil {
 		return m.ReadmeMessage
+	}
+	return ""
+}
+
+func (m *CommitHydratedManifestsRequest) GetDrySourceRepoURL() string {
+	if m != nil {
+		return m.DrySourceRepoURL
 	}
 	return ""
 }
@@ -333,51 +344,214 @@ func (m *CommitHydratedManifestsResponse) GetHydratedSha() string {
 	return ""
 }
 
+// AdvanceHydratorNoteRequest is the request to advance the hydrator git note
+// without performing a full hydration.
+type AdvanceHydratorNoteRequest struct {
+	// Repo contains repository information including, at minimum, the URL of the repository.
+	Repo *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	// SyncBranch is the hydrated branch to read the HEAD from.
+	SyncBranch string `protobuf:"bytes,2,opt,name=syncBranch,proto3" json:"syncBranch,omitempty"`
+	// TargetBranch is the branch whose commit notes are associated with.
+	TargetBranch string `protobuf:"bytes,3,opt,name=targetBranch,proto3" json:"targetBranch,omitempty"`
+	// DrySha is the commit SHA from the dry branch.
+	DrySha string `protobuf:"bytes,4,opt,name=drySha,proto3" json:"drySha,omitempty"`
+	// ExpectedHydratedSha is the hydrated commit the caller verified. The note is written only if the target
+	// branch HEAD still equals it.
+	ExpectedHydratedSha string `protobuf:"bytes,5,opt,name=expectedHydratedSha,proto3" json:"expectedHydratedSha,omitempty"`
+	// HydrationFormat is the hydration format for hydrating the manifests.
+	HydrationFormat      string   `protobuf:"bytes,6,opt,name=hydrationFormat,proto3" json:"hydrationFormat,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *AdvanceHydratorNoteRequest) Reset()         { *m = AdvanceHydratorNoteRequest{} }
+func (m *AdvanceHydratorNoteRequest) String() string { return proto.CompactTextString(m) }
+func (*AdvanceHydratorNoteRequest) ProtoMessage()    {}
+func (*AdvanceHydratorNoteRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_cf3a3abbc35e3069, []int{4}
+}
+func (m *AdvanceHydratorNoteRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *AdvanceHydratorNoteRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_AdvanceHydratorNoteRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *AdvanceHydratorNoteRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_AdvanceHydratorNoteRequest.Merge(m, src)
+}
+func (m *AdvanceHydratorNoteRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *AdvanceHydratorNoteRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_AdvanceHydratorNoteRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_AdvanceHydratorNoteRequest proto.InternalMessageInfo
+
+func (m *AdvanceHydratorNoteRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *AdvanceHydratorNoteRequest) GetSyncBranch() string {
+	if m != nil {
+		return m.SyncBranch
+	}
+	return ""
+}
+
+func (m *AdvanceHydratorNoteRequest) GetTargetBranch() string {
+	if m != nil {
+		return m.TargetBranch
+	}
+	return ""
+}
+
+func (m *AdvanceHydratorNoteRequest) GetDrySha() string {
+	if m != nil {
+		return m.DrySha
+	}
+	return ""
+}
+
+func (m *AdvanceHydratorNoteRequest) GetExpectedHydratedSha() string {
+	if m != nil {
+		return m.ExpectedHydratedSha
+	}
+	return ""
+}
+
+func (m *AdvanceHydratorNoteRequest) GetHydrationFormat() string {
+	if m != nil {
+		return m.HydrationFormat
+	}
+	return ""
+}
+
+// AdvanceHydratorNoteResponse is the response after attempting to advance the
+// hydrator git note.
+type AdvanceHydratorNoteResponse struct {
+	// HydratedSha is the existing HEAD commit SHA.
+	HydratedSha string `protobuf:"bytes,1,opt,name=hydratedSha,proto3" json:"hydratedSha,omitempty"`
+	// NoteAdvanced indicates whether a new git note was written.
+	NoteAdvanced         bool     `protobuf:"varint,2,opt,name=noteAdvanced,proto3" json:"noteAdvanced,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *AdvanceHydratorNoteResponse) Reset()         { *m = AdvanceHydratorNoteResponse{} }
+func (m *AdvanceHydratorNoteResponse) String() string { return proto.CompactTextString(m) }
+func (*AdvanceHydratorNoteResponse) ProtoMessage()    {}
+func (*AdvanceHydratorNoteResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_cf3a3abbc35e3069, []int{5}
+}
+func (m *AdvanceHydratorNoteResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *AdvanceHydratorNoteResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_AdvanceHydratorNoteResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *AdvanceHydratorNoteResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_AdvanceHydratorNoteResponse.Merge(m, src)
+}
+func (m *AdvanceHydratorNoteResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *AdvanceHydratorNoteResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_AdvanceHydratorNoteResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_AdvanceHydratorNoteResponse proto.InternalMessageInfo
+
+func (m *AdvanceHydratorNoteResponse) GetHydratedSha() string {
+	if m != nil {
+		return m.HydratedSha
+	}
+	return ""
+}
+
+func (m *AdvanceHydratorNoteResponse) GetNoteAdvanced() bool {
+	if m != nil {
+		return m.NoteAdvanced
+	}
+	return false
+}
+
 func init() {
 	proto.RegisterType((*CommitHydratedManifestsRequest)(nil), "CommitHydratedManifestsRequest")
 	proto.RegisterType((*PathDetails)(nil), "PathDetails")
 	proto.RegisterType((*HydratedManifestDetails)(nil), "HydratedManifestDetails")
 	proto.RegisterType((*CommitHydratedManifestsResponse)(nil), "CommitHydratedManifestsResponse")
+	proto.RegisterType((*AdvanceHydratorNoteRequest)(nil), "AdvanceHydratorNoteRequest")
+	proto.RegisterType((*AdvanceHydratorNoteResponse)(nil), "AdvanceHydratorNoteResponse")
 }
 
 func init() { proto.RegisterFile("commitserver/commit/commit.proto", fileDescriptor_cf3a3abbc35e3069) }
 
 var fileDescriptor_cf3a3abbc35e3069 = []byte{
-	// 536 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xa4, 0x94, 0xc1, 0x6e, 0xd3, 0x4e,
-	0x10, 0xc6, 0xe5, 0x26, 0xed, 0xbf, 0x99, 0xb4, 0xfa, 0x8b, 0x3d, 0xd0, 0x55, 0x0e, 0xa9, 0x65,
-	0x71, 0xc8, 0x85, 0xb5, 0x9a, 0x08, 0x6e, 0x5c, 0x1a, 0x40, 0x15, 0xa2, 0x01, 0x39, 0x37, 0x54,
-	0x09, 0x4d, 0xed, 0xc5, 0x5e, 0x1a, 0x7b, 0x97, 0xdd, 0x8d, 0xa5, 0x48, 0x3c, 0x16, 0x0f, 0xc1,
-	0x91, 0x47, 0x40, 0x79, 0x12, 0xe4, 0xb5, 0x4d, 0x92, 0xa2, 0xd0, 0x03, 0xa7, 0xec, 0x7c, 0x33,
-	0xf9, 0x66, 0xf5, 0xcb, 0xb7, 0x01, 0x3f, 0x96, 0x79, 0x2e, 0xac, 0xe1, 0xba, 0xe4, 0x3a, 0xac,
-	0x8b, 0xe6, 0x83, 0x29, 0x2d, 0xad, 0x1c, 0xbc, 0x4d, 0x85, 0xcd, 0x96, 0xb7, 0x2c, 0x96, 0x79,
-	0x88, 0x3a, 0x95, 0x4a, 0xcb, 0xcf, 0xee, 0xf0, 0x34, 0x4e, 0xc2, 0x72, 0x12, 0xaa, 0xbb, 0x34,
-	0x44, 0x25, 0x4c, 0x88, 0x4a, 0x2d, 0x44, 0x8c, 0x56, 0xc8, 0x22, 0x2c, 0x2f, 0x70, 0xa1, 0x32,
-	0xbc, 0x08, 0x53, 0x5e, 0x70, 0x8d, 0x96, 0x27, 0xb5, 0x5b, 0xf0, 0xad, 0x0b, 0xc3, 0xa9, 0xb3,
-	0xbf, 0x5a, 0x25, 0xae, 0x71, 0x8d, 0x85, 0xf8, 0xc4, 0x8d, 0x35, 0x11, 0xff, 0xb2, 0xe4, 0xc6,
-	0x92, 0x1b, 0xe8, 0x6a, 0xae, 0x24, 0xf5, 0x7c, 0x6f, 0xd4, 0x1f, 0x5f, 0xb1, 0xcd, 0x7e, 0xd6,
-	0xee, 0x77, 0x87, 0x8f, 0x71, 0xc2, 0xca, 0x09, 0x53, 0x77, 0x29, 0xab, 0xf6, 0xb3, 0xad, 0xfd,
-	0xac, 0xdd, 0xcf, 0x22, 0xae, 0xa4, 0x11, 0x56, 0xea, 0x55, 0xe4, 0x5c, 0xc9, 0x10, 0xc0, 0xac,
-	0x8a, 0xf8, 0x52, 0x63, 0x11, 0x67, 0xf4, 0xc0, 0xf7, 0x46, 0xbd, 0x68, 0x4b, 0x21, 0x01, 0x9c,
-	0x58, 0xd4, 0x29, 0xb7, 0xcd, 0x44, 0xc7, 0x4d, 0xec, 0x68, 0xe4, 0x31, 0x1c, 0x25, 0x7a, 0x35,
-	0xcf, 0x90, 0x76, 0x5d, 0xb7, 0xa9, 0xc8, 0x13, 0x38, 0xad, 0xd1, 0x5d, 0x73, 0x63, 0x30, 0xe5,
-	0xf4, 0xd0, 0xb5, 0x77, 0x45, 0x12, 0xc0, 0xa1, 0x42, 0x9b, 0x19, 0x7a, 0xe4, 0x77, 0x46, 0xfd,
-	0xf1, 0x09, 0x7b, 0x8f, 0x36, 0x7b, 0xc9, 0x2d, 0x8a, 0x85, 0x89, 0xea, 0x16, 0xf9, 0x0a, 0x8f,
-	0x12, 0xbd, 0x9a, 0x36, 0xdf, 0xb3, 0x98, 0xa0, 0x45, 0xfa, 0x9f, 0x03, 0x32, 0xfb, 0x57, 0x20,
-	0xa5, 0x30, 0x42, 0x16, 0xad, 0x6b, 0xf4, 0xe7, 0xa2, 0x8a, 0x11, 0x2e, 0x6d, 0x26, 0xf5, 0x0c,
-	0x73, 0x4e, 0x8f, 0x6b, 0x46, 0x1b, 0x85, 0xf8, 0xd0, 0xaf, 0xab, 0x57, 0x39, 0x8a, 0x05, 0xed,
-	0xb9, 0x81, 0x6d, 0xa9, 0x22, 0xa1, 0x39, 0x26, 0x39, 0x6f, 0x49, 0x40, 0x4d, 0x62, 0x47, 0x24,
-	0x23, 0xf8, 0x3f, 0x73, 0x29, 0x10, 0xb2, 0x78, 0x2d, 0x75, 0x8e, 0x96, 0xf6, 0xdd, 0xdc, 0x7d,
-	0x39, 0x58, 0x42, 0x7f, 0x8b, 0x12, 0x21, 0xd0, 0xad, 0x38, 0xb9, 0x88, 0xf4, 0x22, 0x77, 0x26,
-	0xcf, 0xa1, 0x97, 0xb7, 0x51, 0xa2, 0x07, 0x0e, 0x2d, 0x65, 0xf7, 0x43, 0xd6, 0x62, 0xde, 0x8c,
-	0x92, 0x01, 0x1c, 0x57, 0xbf, 0x0f, 0x16, 0x89, 0xa1, 0x1d, 0xbf, 0x33, 0xea, 0x45, 0xbf, 0xeb,
-	0xe0, 0x05, 0x9c, 0xed, 0x71, 0xa8, 0x72, 0xd2, 0x7a, 0xbc, 0x99, 0xbf, 0x9b, 0x35, 0x57, 0xd9,
-	0xd1, 0x82, 0x29, 0x9c, 0xef, 0xcd, 0xba, 0x51, 0xb2, 0x30, 0x0e, 0x65, 0xd6, 0x34, 0xab, 0x3c,
-	0xd5, 0x2e, 0xdb, 0xd2, 0x38, 0x87, 0xd3, 0xda, 0x64, 0xce, 0x75, 0x29, 0x62, 0x4e, 0x6e, 0xe0,
-	0x6c, 0x8f, 0x2b, 0x39, 0x67, 0x7f, 0x7f, 0x5b, 0x03, 0x9f, 0x3d, 0x70, 0xa1, 0xcb, 0xe9, 0xf7,
-	0xf5, 0xd0, 0xfb, 0xb1, 0x1e, 0x7a, 0x3f, 0xd7, 0x43, 0xef, 0xc3, 0xb3, 0x07, 0x1e, 0xff, 0xce,
-	0xbf, 0x07, 0x2a, 0x11, 0x2f, 0x04, 0x2f, 0xec, 0xed, 0x91, 0x7b, 0xec, 0x93, 0x5f, 0x03, 0x00,
-	0xcc, 0x9d, 0x17, 0xa4, 0x5e, 0x04, 0x00, 0x00,
+	// 640 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xd4, 0x55, 0x41, 0x6f, 0xd3, 0x30,
+	0x14, 0x56, 0xd6, 0xae, 0xac, 0xee, 0x26, 0xc0, 0x93, 0x58, 0xd4, 0xa1, 0x2e, 0x8a, 0x38, 0x54,
+	0x48, 0x38, 0x6c, 0x13, 0xdc, 0x38, 0xb0, 0x02, 0x9a, 0xd0, 0x56, 0xa6, 0x4c, 0x5c, 0xd0, 0x24,
+	0xe4, 0x39, 0x8f, 0xc4, 0xac, 0x89, 0x8d, 0xed, 0x46, 0x54, 0xe2, 0x57, 0xf1, 0x07, 0xb8, 0x72,
+	0xe4, 0x27, 0x4c, 0xfb, 0x25, 0x28, 0x4e, 0xc2, 0xda, 0xad, 0xdd, 0x90, 0x38, 0x71, 0x8a, 0xdf,
+	0xf7, 0x5e, 0xbe, 0x17, 0x7f, 0xef, 0x73, 0x8c, 0x3c, 0x26, 0xd2, 0x94, 0x1b, 0x0d, 0x2a, 0x07,
+	0x15, 0x94, 0x41, 0xf5, 0x20, 0x52, 0x09, 0x23, 0xba, 0x07, 0x31, 0x37, 0xc9, 0xf8, 0x94, 0x30,
+	0x91, 0x06, 0x54, 0xc5, 0x42, 0x2a, 0xf1, 0xd9, 0x2e, 0x9e, 0xb0, 0x28, 0xc8, 0x77, 0x03, 0x79,
+	0x16, 0x07, 0x54, 0x72, 0x1d, 0x50, 0x29, 0x47, 0x9c, 0x51, 0xc3, 0x45, 0x16, 0xe4, 0xdb, 0x74,
+	0x24, 0x13, 0xba, 0x1d, 0xc4, 0x90, 0x81, 0xa2, 0x06, 0xa2, 0x92, 0xcd, 0x3f, 0x6f, 0xa2, 0xde,
+	0xc0, 0xd2, 0xef, 0x4f, 0x22, 0x9b, 0x38, 0xa4, 0x19, 0xff, 0x04, 0xda, 0xe8, 0x10, 0xbe, 0x8c,
+	0x41, 0x1b, 0x7c, 0x82, 0x9a, 0x0a, 0xa4, 0x70, 0x1d, 0xcf, 0xe9, 0x77, 0x76, 0xf6, 0xc9, 0x65,
+	0x7f, 0x52, 0xf7, 0xb7, 0x8b, 0x8f, 0x2c, 0x22, 0xf9, 0x2e, 0x91, 0x67, 0x31, 0x29, 0xfa, 0x93,
+	0xa9, 0xfe, 0xa4, 0xee, 0x4f, 0x42, 0x90, 0x42, 0x73, 0x23, 0xd4, 0x24, 0xb4, 0xac, 0xb8, 0x87,
+	0x90, 0x9e, 0x64, 0x6c, 0x4f, 0xd1, 0x8c, 0x25, 0xee, 0x92, 0xe7, 0xf4, 0xdb, 0xe1, 0x14, 0x82,
+	0x7d, 0xb4, 0x6a, 0xa8, 0x8a, 0xc1, 0x54, 0x15, 0x0d, 0x5b, 0x31, 0x83, 0xe1, 0x07, 0xa8, 0x15,
+	0xa9, 0xc9, 0x71, 0x42, 0xdd, 0xa6, 0xcd, 0x56, 0x11, 0x7e, 0x84, 0xd6, 0x4a, 0xe9, 0x0e, 0x41,
+	0x6b, 0x1a, 0x83, 0xbb, 0x6c, 0xd3, 0xb3, 0x20, 0xf6, 0xd1, 0xb2, 0xa4, 0x26, 0xd1, 0x6e, 0xcb,
+	0x6b, 0xf4, 0x3b, 0x3b, 0xab, 0xe4, 0x88, 0x9a, 0xe4, 0x15, 0x18, 0xca, 0x47, 0x3a, 0x2c, 0x53,
+	0xf8, 0x1b, 0xba, 0x1f, 0xa9, 0xc9, 0xa0, 0x7a, 0xcf, 0xd0, 0x88, 0x1a, 0xea, 0xde, 0xb1, 0x82,
+	0x0c, 0xff, 0x55, 0x90, 0x9c, 0x6b, 0x2e, 0xb2, 0x9a, 0x35, 0xbc, 0xde, 0xa8, 0xd0, 0x88, 0x8e,
+	0x4d, 0x22, 0xd4, 0x90, 0xa6, 0xe0, 0xae, 0x94, 0x1a, 0x5d, 0x22, 0xd8, 0x43, 0x9d, 0x32, 0x7a,
+	0x9d, 0x52, 0x3e, 0x72, 0xdb, 0xb6, 0x60, 0x1a, 0x2a, 0x94, 0x50, 0x40, 0xa3, 0x14, 0x6a, 0x25,
+	0x50, 0xa9, 0xc4, 0x0c, 0x88, 0x1f, 0xa3, 0x7b, 0x85, 0x72, 0x62, 0xac, 0x18, 0x14, 0x83, 0x7a,
+	0x1f, 0x1e, 0xb8, 0x1d, 0x5b, 0x78, 0x0d, 0xc7, 0x7d, 0x74, 0x37, 0xb1, 0x8e, 0xe1, 0x22, 0x7b,
+	0x23, 0x54, 0x4a, 0x8d, 0xbb, 0x6a, 0x4b, 0xaf, 0xc2, 0xfe, 0x18, 0x75, 0xa6, 0x14, 0xc5, 0x18,
+	0x35, 0x0b, 0x4d, 0xad, 0x9d, 0xda, 0xa1, 0x5d, 0xe3, 0xe7, 0xa8, 0x9d, 0xd6, 0xb6, 0x73, 0x97,
+	0xec, 0x18, 0x5c, 0x72, 0xd5, 0x90, 0xf5, 0x48, 0x2e, 0x4b, 0x71, 0x17, 0xad, 0x14, 0xb3, 0xa4,
+	0x59, 0xa4, 0xdd, 0x86, 0xd7, 0xe8, 0xb7, 0xc3, 0x3f, 0xb1, 0xff, 0x02, 0x6d, 0x2c, 0x60, 0x28,
+	0x3c, 0x55, 0x73, 0xbc, 0x3d, 0x7e, 0x37, 0xac, 0x3e, 0x65, 0x06, 0xf3, 0x07, 0x68, 0x6b, 0xe1,
+	0xb9, 0xd0, 0x52, 0x64, 0xda, 0xca, 0x9e, 0x54, 0xc9, 0xc2, 0x7b, 0x25, 0xcb, 0x34, 0xe4, 0x7f,
+	0x5f, 0x42, 0xdd, 0x97, 0x51, 0x4e, 0x33, 0x06, 0x25, 0x8d, 0x50, 0x43, 0x61, 0xe0, 0xff, 0x3f,
+	0x59, 0x4f, 0xd1, 0x3a, 0x7c, 0x95, 0xc0, 0x0c, 0x44, 0xfb, 0x53, 0x12, 0x94, 0xe7, 0x6b, 0x5e,
+	0x6a, 0x9e, 0x5f, 0x5a, 0xf3, 0xfd, 0xc2, 0xd0, 0xe6, 0x5c, 0xcd, 0xfe, 0x56, 0xf5, 0x62, 0x63,
+	0x99, 0x30, 0x50, 0x91, 0x44, 0x76, 0xeb, 0x2b, 0xe1, 0x0c, 0xb6, 0xf3, 0xc3, 0x41, 0x6b, 0xe5,
+	0x7c, 0x8f, 0x41, 0xe5, 0x9c, 0x01, 0x3e, 0x41, 0x1b, 0x0b, 0x06, 0x8e, 0xb7, 0xc8, 0xcd, 0xbf,
+	0xc8, 0xae, 0x47, 0x6e, 0xf3, 0xca, 0x11, 0x5a, 0x9f, 0xb3, 0x29, 0xbc, 0x49, 0x16, 0xdb, 0xa3,
+	0xfb, 0x90, 0xdc, 0xa0, 0xc3, 0xde, 0xe0, 0xe7, 0x45, 0xcf, 0xf9, 0x75, 0xd1, 0x73, 0xce, 0x2f,
+	0x7a, 0xce, 0x87, 0x67, 0xb7, 0xdc, 0x0a, 0x33, 0xd7, 0x0a, 0x95, 0x9c, 0x8d, 0x38, 0x64, 0xe6,
+	0xb4, 0x65, 0x6f, 0x81, 0xdd, 0xdf, 0x03, 0x00, 0xad, 0xdd, 0x15, 0x3d, 0x77, 0x06, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -394,6 +568,8 @@ const _ = grpc.SupportPackageIsVersion4
 type CommitServiceClient interface {
 	// Commit commits hydrated manifests to a repository.
 	CommitHydratedManifests(ctx context.Context, in *CommitHydratedManifestsRequest, opts ...grpc.CallOption) (*CommitHydratedManifestsResponse, error)
+	// AdvanceHydratorNote advances the hydrator git note without performing full hydration.
+	AdvanceHydratorNote(ctx context.Context, in *AdvanceHydratorNoteRequest, opts ...grpc.CallOption) (*AdvanceHydratorNoteResponse, error)
 }
 
 type commitServiceClient struct {
@@ -413,10 +589,21 @@ func (c *commitServiceClient) CommitHydratedManifests(ctx context.Context, in *C
 	return out, nil
 }
 
+func (c *commitServiceClient) AdvanceHydratorNote(ctx context.Context, in *AdvanceHydratorNoteRequest, opts ...grpc.CallOption) (*AdvanceHydratorNoteResponse, error) {
+	out := new(AdvanceHydratorNoteResponse)
+	err := c.cc.Invoke(ctx, "/CommitService/AdvanceHydratorNote", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CommitServiceServer is the server API for CommitService service.
 type CommitServiceServer interface {
 	// Commit commits hydrated manifests to a repository.
 	CommitHydratedManifests(context.Context, *CommitHydratedManifestsRequest) (*CommitHydratedManifestsResponse, error)
+	// AdvanceHydratorNote advances the hydrator git note without performing full hydration.
+	AdvanceHydratorNote(context.Context, *AdvanceHydratorNoteRequest) (*AdvanceHydratorNoteResponse, error)
 }
 
 // UnimplementedCommitServiceServer can be embedded to have forward compatible implementations.
@@ -425,6 +612,9 @@ type UnimplementedCommitServiceServer struct {
 
 func (*UnimplementedCommitServiceServer) CommitHydratedManifests(ctx context.Context, req *CommitHydratedManifestsRequest) (*CommitHydratedManifestsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CommitHydratedManifests not implemented")
+}
+func (*UnimplementedCommitServiceServer) AdvanceHydratorNote(ctx context.Context, req *AdvanceHydratorNoteRequest) (*AdvanceHydratorNoteResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AdvanceHydratorNote not implemented")
 }
 
 func RegisterCommitServiceServer(s *grpc.Server, srv CommitServiceServer) {
@@ -449,6 +639,24 @@ func _CommitService_CommitHydratedManifests_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommitService_AdvanceHydratorNote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AdvanceHydratorNoteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommitServiceServer).AdvanceHydratorNote(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/CommitService/AdvanceHydratorNote",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommitServiceServer).AdvanceHydratorNote(ctx, req.(*AdvanceHydratorNoteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 var _CommitService_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "CommitService",
 	HandlerType: (*CommitServiceServer)(nil),
@@ -456,6 +664,10 @@ var _CommitService_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CommitHydratedManifests",
 			Handler:    _CommitService_CommitHydratedManifests_Handler,
+		},
+		{
+			MethodName: "AdvanceHydratorNote",
+			Handler:    _CommitService_AdvanceHydratorNote_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
@@ -490,6 +702,13 @@ func (m *CommitHydratedManifestsRequest) MarshalToSizedBuffer(dAtA []byte) (int,
 		i -= len(m.HydrationFormat)
 		copy(dAtA[i:], m.HydrationFormat)
 		i = encodeVarintCommit(dAtA, i, uint64(len(m.HydrationFormat)))
+		i--
+		dAtA[i] = 0x62
+	}
+	if len(m.DrySourceRepoURL) > 0 {
+		i -= len(m.DrySourceRepoURL)
+		copy(dAtA[i:], m.DrySourceRepoURL)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.DrySourceRepoURL)))
 		i--
 		dAtA[i] = 0x5a
 	}
@@ -708,6 +927,124 @@ func (m *CommitHydratedManifestsResponse) MarshalToSizedBuffer(dAtA []byte) (int
 	return len(dAtA) - i, nil
 }
 
+func (m *AdvanceHydratorNoteRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *AdvanceHydratorNoteRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *AdvanceHydratorNoteRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.HydrationFormat) > 0 {
+		i -= len(m.HydrationFormat)
+		copy(dAtA[i:], m.HydrationFormat)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.HydrationFormat)))
+		i--
+		dAtA[i] = 0x32
+	}
+	if len(m.ExpectedHydratedSha) > 0 {
+		i -= len(m.ExpectedHydratedSha)
+		copy(dAtA[i:], m.ExpectedHydratedSha)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.ExpectedHydratedSha)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.DrySha) > 0 {
+		i -= len(m.DrySha)
+		copy(dAtA[i:], m.DrySha)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.DrySha)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.TargetBranch) > 0 {
+		i -= len(m.TargetBranch)
+		copy(dAtA[i:], m.TargetBranch)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.TargetBranch)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.SyncBranch) > 0 {
+		i -= len(m.SyncBranch)
+		copy(dAtA[i:], m.SyncBranch)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.SyncBranch)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintCommit(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *AdvanceHydratorNoteResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *AdvanceHydratorNoteResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *AdvanceHydratorNoteResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.NoteAdvanced {
+		i--
+		if m.NoteAdvanced {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.HydratedSha) > 0 {
+		i -= len(m.HydratedSha)
+		copy(dAtA[i:], m.HydratedSha)
+		i = encodeVarintCommit(dAtA, i, uint64(len(m.HydratedSha)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
 func encodeVarintCommit(dAtA []byte, offset int, v uint64) int {
 	offset -= sovCommit(v)
 	base := offset
@@ -764,6 +1101,10 @@ func (m *CommitHydratedManifestsRequest) Size() (n int) {
 		n += 1 + l + sovCommit(uint64(l))
 	}
 	l = len(m.ReadmeMessage)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.DrySourceRepoURL)
 	if l > 0 {
 		n += 1 + l + sovCommit(uint64(l))
 	}
@@ -830,6 +1171,61 @@ func (m *CommitHydratedManifestsResponse) Size() (n int) {
 	l = len(m.HydratedSha)
 	if l > 0 {
 		n += 1 + l + sovCommit(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *AdvanceHydratorNoteRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.SyncBranch)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.TargetBranch)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.DrySha)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.ExpectedHydratedSha)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	l = len(m.HydrationFormat)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *AdvanceHydratorNoteResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.HydratedSha)
+	if l > 0 {
+		n += 1 + l + sovCommit(uint64(l))
+	}
+	if m.NoteAdvanced {
+		n += 2
 	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
@@ -1204,6 +1600,38 @@ func (m *CommitHydratedManifestsRequest) Unmarshal(dAtA []byte) error {
 			iNdEx = postIndex
 		case 11:
 			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field DrySourceRepoURL", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.DrySourceRepoURL = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 12:
+			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field HydrationFormat", wireType)
 			}
 			var stringLen uint64
@@ -1549,6 +1977,356 @@ func (m *CommitHydratedManifestsResponse) Unmarshal(dAtA []byte) error {
 			}
 			m.HydratedSha = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipCommit(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *AdvanceHydratorNoteRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowCommit
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: AdvanceHydratorNoteRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: AdvanceHydratorNoteRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SyncBranch", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SyncBranch = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TargetBranch", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.TargetBranch = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field DrySha", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.DrySha = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExpectedHydratedSha", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ExpectedHydratedSha = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 6:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field HydrationFormat", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.HydrationFormat = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipCommit(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *AdvanceHydratorNoteResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowCommit
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: AdvanceHydratorNoteResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: AdvanceHydratorNoteResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field HydratedSha", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthCommit
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthCommit
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.HydratedSha = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field NoteAdvanced", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowCommit
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.NoteAdvanced = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := skipCommit(dAtA[iNdEx:])
