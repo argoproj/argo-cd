@@ -14,7 +14,7 @@ on:
 env:
   # Golang version to use across CI steps
   # renovate: datasource=golang-version packageName=golang
-  GOLANG_VERSION: '1.27.4'
+  GOLANG_VERSION: '1.27.5'
   # a workaround to disable harden runner
   STEP_SECURITY_HARDEN_RUNNER: ${{ vars.disable_harden_runner }}
 
@@ -817,7 +817,7 @@ jobs:
           docker pull ghcr.io/dexidp/dex:v2.46.1
           docker pull argoproj/argo-cd-ci-builder:v1.0.0
           # renovate: datasource=docker packageName=docker.io/library/redis
-          docker pull redis:8.12.1-alpine
+          docker pull redis:8.12.2-alpine
       - name: Create target directory for binaries in the build-process
         run: |
           mkdir -p dist

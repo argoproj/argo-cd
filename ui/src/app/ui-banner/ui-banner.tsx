@@ -129,7 +129,7 @@ export const Banner = (props: React.PropsWithChildren<{}>) => {
             )}
             {show ? <div className={wrapperClassname}>{props.children}</div> : props.children}
             {chatUrl && (
-                <div style={{position: 'fixed', right: 10, bottom: chatBottomPosition}}>
+                <div style={{position: 'fixed', right: 10, bottom: chatBottomPosition, zIndex: 3}}>
                     {chatUrl === 'invalid-url' ? (
                         <Tooltip content='Invalid URL provided'>
                             <a className='argo-button disabled argo-button--special'>

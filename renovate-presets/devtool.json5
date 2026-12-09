@@ -11,6 +11,16 @@
       "enabled": true
     },
     {
+      "description": "Enable updates of the pnpm version pinned in the packageManager field of ui/package.json",
+      "matchDepTypes": [
+        "packageManager"
+      ],
+      "matchPackageNames": [
+        "pnpm"
+      ],
+      "enabled": true
+    },
+    {
       "description": "Enable updates from specified go modules",
       "matchDatasources": [
         "go"
