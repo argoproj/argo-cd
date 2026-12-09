@@ -130,34 +130,39 @@ If a security patch release includes at least one GHSA with a CVSS score of
    before** the release Tuesday to be included in that security patch
    release. PRs approved after this deadline move to the next security
    patch release.
-2. **Release branch freeze:** From the review deadline until the security
+2. **Vendor communication:** At the review deadline, the GHSA PRs included in
+   the security patch release are communicated to vendors in the
+   `#argo-security` channel in the CNCF Slack.
+3. **Release branch freeze:** From the review deadline until the security
    patch release is cut, the release branches of all supported versions are
    frozen. No changes are merged into them during this period.
-3. **Vendor preparation:** During the freeze, vendors can cherry-pick the
+4. **Vendor preparation:** During the freeze, vendors can cherry-pick the
    approved GHSA PRs and prepare their internal releases.
-4. **Release and disclosure:** On the release Tuesday, the security patch
+5. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
 
 | Day                  | Action                                                                    |
 |----------------------|---------------------------------------------------------------------------|
-| Tuesday (week 1)     | Review deadline: GHSA PRs approved. Release branches frozen.              |
+| Tuesday (week 1)     | Review deadline: GHSA PRs approved and communicated in `#argo-security`. Release branches frozen. |
 | Tuesday to Monday    | Vendors cherry-pick GHSA PRs and prepare their internal releases.         |
 | Tuesday (week 2)     | Security patch releases cut. GHSAs published. Release branches unfrozen.  |
 
 ### Short process (CVSS lower than 8.0)
 
-1. **Finalization:** GHSA PRs must be reviewed and approved, and the
-   security patch release announced to vendors, **the day before** the
-   release Tuesday. PRs approved after this point move to the next security
-   patch release.
-2. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
+1. **Finalization:** GHSA PRs must be reviewed and approved **the day
+   before** the release Tuesday. PRs approved after this point move to the
+   next security patch release.
+2. **Vendor communication:** The same day, the GHSA PRs included in the
+   security patch release are communicated to vendors in the
+   `#argo-security` channel in the CNCF Slack.
+3. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
    and prepare their internal releases. Release branches are not frozen.
-3. **Release and disclosure:** On the release Tuesday, the security patch
+4. **Release and disclosure:** On the release Tuesday, the security patch
    releases are cut and all related GHSAs are published.
 
 | Day                  | Action                                                                          |
 |----------------------|---------------------------------------------------------------------------------|
-| Monday               | GHSA PRs approved. Security patch release announced to vendors.                 |
+| Monday               | GHSA PRs approved and communicated in `#argo-security`.                         |
 | Tuesday              | Security patch releases cut. GHSAs published.                                   |
 
 > [!IMPORTANT]
