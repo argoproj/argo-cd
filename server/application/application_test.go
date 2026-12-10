@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	goruntime "runtime"
 	"slices"
 	"strconv"
@@ -4190,6 +4191,94 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 		assert.Equal(t, int32(1), atomic.LoadInt32(&patched))
 	case <-time.After(10 * time.Second):
 		assert.Fail(t, "Out of time ( 10 seconds )")
+	}
+}
+
+// refreshAnnotationCapturer waits until the refresh annotation shows up on the app, sends the annotations it found
+// to ch and removes them, like the application controller would.
+func refreshAnnotationCapturer(t *testing.T, ctx context.Context, appServer *Server, appName string, ch chan map[string]string) {
+	t.Helper()
+	for ctx.Err() == nil {
+		aName, appNs := argo.ParseFromQualifiedName(appName, appServer.ns)
+		a, err := appServer.appLister.Applications(appNs).Get(aName)
+		require.NoError(t, err)
+		if a.GetAnnotations()[v1alpha1.AnnotationKeyRefresh] != "" {
+			found := maps.Clone(a.GetAnnotations())
+			a = a.DeepCopy()
+			a.SetAnnotations(map[string]string{})
+			a.SetResourceVersion("999")
+			_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(a.Namespace).Update(
+				t.Context(), a, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			ch <- found
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestGetAppRefresh_HydrateAnnotations(t *testing.T) {
+	sourceHydrator := &v1alpha1.SourceHydrator{
+		DrySource: v1alpha1.DrySource{
+			RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+			Path:           "guestbook",
+			TargetRevision: "HEAD",
+		},
+		SyncSource: v1alpha1.SyncSource{
+			TargetBranch: "env/test",
+			Path:         "guestbook",
+		},
+	}
+
+	testCases := []struct {
+		name            string
+		sourceHydrator  *v1alpha1.SourceHydrator
+		refreshType     v1alpha1.RefreshType
+		expectedHydrate string
+	}{
+		{name: "normal refresh without source hydrator", refreshType: v1alpha1.RefreshTypeNormal},
+		{name: "hard refresh without source hydrator", refreshType: v1alpha1.RefreshTypeHard},
+		{name: "normal refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeNormal, expectedHydrate: string(v1alpha1.HydrateTypeNormal)},
+		{name: "hard refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeHard, expectedHydrate: string(v1alpha1.HydrateTypeHard)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			testApp := newTestApp()
+			testApp.ResourceVersion = "1"
+			testApp.Spec.SourceHydrator = tc.sourceHydrator
+			appServer := newTestAppServer(t, testApp)
+
+			mockRepoServiceClient := &mocks.RepoServerServiceClient{}
+			mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+			appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+			ch := make(chan map[string]string, 1)
+			go refreshAnnotationCapturer(t, ctx, appServer, testApp.Name, ch)
+
+			_, err := appServer.Get(t.Context(), &application.ApplicationQuery{
+				Name:    &testApp.Name,
+				Refresh: new(string(tc.refreshType)),
+			})
+			require.NoError(t, err)
+
+			select {
+			case annotations := <-ch:
+				assert.Equal(t, string(tc.refreshType), annotations[v1alpha1.AnnotationKeyRefresh])
+				assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyRefreshTimestamp])
+				if tc.expectedHydrate == "" {
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrate)
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrateTimestamp)
+				} else {
+					assert.Equal(t, tc.expectedHydrate, annotations[v1alpha1.AnnotationKeyHydrate])
+					assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyHydrateTimestamp])
+				}
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "Out of time ( 10 seconds )")
+			}
+		})
 	}
 }
 
