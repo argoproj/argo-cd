@@ -96,9 +96,16 @@ To run the ApplicationSet controller in high availability mode, enable leader el
     kubectl scale deployment argocd-applicationset-controller -n argocd --replicas=2
     ```
 
-    If you manage your Argo CD installation with Kustomize, set the replica count with a patch instead, so that it is not reverted the next time the manifests are applied:
+    If you manage your Argo CD installation with Kustomize, you can keep both settings in your manifests instead, so that they are version-controlled alongside the rest of your installation. Add patches like the following for the ConfigMap key from step 1 and for the replica count:
 
     ```yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-cmd-params-cm
+    data:
+      applicationsetcontroller.enable.leader.election: "true"
+    ---
     apiVersion: apps/v1
     kind: Deployment
     metadata:
