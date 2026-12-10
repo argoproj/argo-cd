@@ -789,6 +789,11 @@ func (s *Service) GenerateManifest(ctx context.Context, q *apiclient.ManifestReq
 
 	cacheFn := func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, firstInvocation bool) (bool, error) {
 		ok, resp, err := s.getManifestCacheEntry(revision, q, refSourceCommitSHAs, firstInvocation)
+		if resp != nil {
+			// A cache hit reports its key as the revision; drop the "|<chart version>" that
+			// runRepoOperation appends for oci:// provenance checks.
+			resp.Revision, _, _ = strings.Cut(resp.Revision, "|")
+		}
 		res = resp
 		return ok, err
 	}

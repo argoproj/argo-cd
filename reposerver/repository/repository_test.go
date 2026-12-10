@@ -7576,7 +7576,7 @@ func TestGenerateManifest_OCIProvenanceCachedPerVersion(t *testing.T) {
 	}}}}
 	generate := func(revision string) {
 		t.Helper()
-		_, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+		res, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
 			Repo:               &v1alpha1.Repository{Repo: source.RepoURL},
 			ApplicationSource:  source,
 			Revision:           revision,
@@ -7585,6 +7585,7 @@ func TestGenerateManifest_OCIProvenanceCachedPerVersion(t *testing.T) {
 			SourceIntegrity:    si,
 		})
 		require.NoError(t, err)
+		assert.Equal(t, "sha256:abc123", res.Revision)
 	}
 
 	generate("1.0.0")
