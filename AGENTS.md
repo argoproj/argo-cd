@@ -54,7 +54,7 @@ Put logic in the component that owns it. Read the nearest nested `AGENTS.md` bef
 
 ## 3b. Do-Not-Edit Zones (Generated Files)
 
-Never hand-edit these. Change the source, then regenerate with `make codegen` (Docker) or `make codegen-local`.
+Never hand-edit these. Change the source, then regenerate them (see **Running codegen** below).
 
 * `*.pb.go`, `*.pb.gw.go` — generated from `*.proto` files (e.g. `server/application/application.proto`, `pkg/apis/application/v1alpha1/generated.proto`).
 * `pkg/apis/application/v1alpha1/zz_generated.deepcopy.go`, `openapi_generated.go`, `generated.proto` — generated from the Go types in `pkg/apis/application/v1alpha1/types.go` and siblings.
@@ -66,6 +66,22 @@ Never hand-edit these. Change the source, then regenerate with `make codegen` (D
 * `docs/operator-manual/resource_actions_builtin.md` (`make actionsdocsgen`) and `ui/src/app/applications/components/resource-customizations.ts` (`make resourceiconsgen`).
 
 If your diff contains changes to these files, they must come from running the generator, not from manual edits.
+
+### Running codegen
+
+Pick the narrowest generator that covers your change:
+
+| Changed | Command | Notes |
+| --- | --- | --- |
+| A `.proto` file only | `make protogen-fast` | Needs `protoc` locally (see below). Fastest option. |
+| Go API types, protos, mocks, manifests | `make codegen-local-fast` | Needs local tools. |
+| Anything, with no local tools | `make codegen` | Runs in Docker. Slow: the first run builds the test-tools image and can take 15+ minutes. |
+
+Install the local tools once with `make install-codegen-tools-local`. It installs `protoc`, `helm` and `kustomize` into `$BIN` (default `/usr/local/bin`); set `BIN=<dir on your PATH>` if you cannot write there.
+
+> [!WARNING]
+> `hack/generate-proto.sh` writes its output to `$(go env GOPATH)/src/github.com/argoproj/argo-cd`, and the Docker `make` targets mount `$(GOPATH)/src`. If your working copy is anywhere else (a `git worktree`, a second clone, a temp directory), codegen silently writes into the checkout at that GOPATH path instead of yours, and can overwrite uncommitted work there.
+> Run codegen only from `$(go env GOPATH)/src/github.com/argoproj/argo-cd`, or give your working copy its own GOPATH layout: put it at `<dir>/src/github.com/argoproj/argo-cd` and export `GOPATH=<dir>` (and `GOMODCACHE=$(go env GOMODCACHE)` to reuse the module cache).
 
 ## 3c. Golden Examples (Copy These Patterns)
 
@@ -97,32 +113,35 @@ cd ui && pnpm run lint
 
 `make test-local TEST_MODULE=github.com/argoproj/argo-cd/v3/server/project` runs a single package through the same harness CI uses.
 
-## 3e. Planning & Verification Gate (Required Before Editing)
+After editing a `.proto` file, regenerate with `make protogen-fast` rather than the full Docker `make codegen` while iterating (see section 3b). Run the full `make codegen` before committing.
 
-Before modifying any code, output a short plan containing:
-1. **Target files:** The exact files/packages you plan to modify and why.
-2. **User Verification Plan:** State concretely: *"If this is implemented properly, a user can verify it by..."* using at least one observable check appropriate to the change:
+## 3e. Plan & Verification (Required in Your Final Summary and PR Description)
+
+Your final summary to the user, and the PR description, **must** include a `Plan & Verification` section with:
+
+1. **Changed files:** Each file or package you changed, and why it is the right layer for the change (see section 3a).
+2. **User verification:** Complete the sentence *"If this is implemented properly, a user can verify it by..."* with at least one concrete, observable check:
    - **Controller / AppSet:** Exact `kubectl get application ...` status/condition fields or event output.
    - **CLI / Server:** Exact `argocd ...` command, flags, and expected stdout/API response.
    - **UI:** Exact user flow, visible component state, and edge-case behavior (loading/error states).
-   - **Automated Proof:** The specific failing test case you will add first (unit or e2e) that passes once the fix is applied.
+3. **Automated proof:** The test you added, and confirmation that it fails without your change and passes with it.
 
-Do not write code until the plan is stated. If the change has no observable user or test verification path, stop and ask for clarification.
+Before your first edit, decide the changed files and the failing test you will add. If the change has no observable user or test verification path, stop and ask for clarification instead of writing code.
 
-## 3f. Architectural Self-Check & Diagrams
+## 3f. Architectural Self-Check & Diagram (Required for Cross-Component Changes)
 
-If your change crosses component boundaries (touches more than one of `controller/`, `reposerver/`, `server/`, `applicationset/`, `ui/`), adds a new API/CRD field, or alters sync/reconciliation flow:
+A change is cross-component if it touches more than one of `controller/`, `reposerver/`, `server/`, `applicationset/`, `ui/`, adds a new API/CRD or proto field, or alters sync/reconciliation flow. For these changes, your `Plan & Verification` section **must** also include:
 
-1. **Generate a Mermaid diagram** in your plan (and include it in the PR description) showing the exact component interactions and data flow introduced or modified by your change.
-2. **Audit against Argo CD layering invariants** before finalizing code:
+1. **A Mermaid diagram** (`mermaid` code block) showing the component interactions and data flow your change introduces or modifies.
+2. **A layering check** stating that the diagram respects these invariants:
    - `reposerver`: Manifest generation only; no direct target-cluster access.
    - `server`: API/RBAC layer; no reconciliation loops.
    - `controller`: Cluster reconciliation and Application status ownership.
    - `ui`: Communicates strictly through `server` APIs.
-   - If your diagram shows an arrow that violates these boundaries, refactor the design before opening the PR.
-3. **Update architecture docs** (`docs/developer-guide/architecture/`) only if the change alters a permanent system contract or component responsibility.
 
-Skip the diagram for single-component changes.
+   If an arrow in your diagram violates one of these, change the design before finishing.
+
+Update the architecture docs (`docs/developer-guide/architecture/`) only if the change alters a permanent system contract or component responsibility. Skip the diagram for single-component changes.
 
 ## 4. Required Local Checks (Do This Before Committing)
 Do not finalize your code or suggest a commit to your user without ensuring the following `make` targets pass successfully. Argo CD uses a heavy CI pipeline, and failing these basic checks wastes project resources:
@@ -143,8 +162,9 @@ If you are modifying or adding a feature, you must also update the corresponding
 
 ## Summary of Agent Workflow
 1. Verify an open issue exists.
-2. State the plan and verification gate (section 3e); add a Mermaid diagram for cross-component changes (section 3f).
+2. Decide the changed files and the failing test first (section 3e).
 3. Write code following the golden examples (section 3c) in the component that owns the logic (section 3a). Never hand-edit generated files (section 3b).
 4. Iterate with scoped tests (section 3d), then run `make codegen`, `make lint`, and `make test`.
-5. Format the PR title properly (e.g., `fix: resolve OutOfSync bug on PostDelete hook (#12345)`).
+5. End with the `Plan & Verification` section (section 3e), including a Mermaid diagram for cross-component changes (section 3f).
+6. Format the PR title properly (e.g., `fix: resolve OutOfSync bug on PostDelete hook (#12345)`).
 
