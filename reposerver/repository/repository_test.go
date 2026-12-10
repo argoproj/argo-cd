@@ -6381,6 +6381,114 @@ func TestFindCommitWithTrailer(t *testing.T) {
 	})
 }
 
+func TestHasPathChanges(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "remote")
+	repoURL := "file://" + repoPath
+	initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true, remote: repoURL, addEmptyCommit: true})
+	commitFile := func(file, content string) string {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repoPath, file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, file), []byte(content), 0o644))
+		runGit(t, repoPath, "add", file)
+		runGit(t, repoPath, "commit", "-m", "update "+file)
+		return strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
+	}
+	commitFile("app-a/manifest.yaml", "replicas: 1\n")
+	rolledBack := commitFile("app-b/manifest.yaml", "replicas: 1\n")
+	otherApp := commitFile("app-b/manifest.yaml", "replicas: 2\n")
+	runGit(t, repoPath, "commit", "--allow-empty", "-m", "empty")
+	empty := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
+	ownApp := commitFile("app-a/manifest.yaml", "replicas: 3\n")
+
+	newTestService := func(t *testing.T) (*Service, *repoCacheMocks) {
+		t.Helper()
+		cacheMocks := newCacheMocks()
+		t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+		s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
+		s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+		return s, cacheMocks
+	}
+	request := func(since, revision string, paths ...string) *apiclient.HasPathChangesRequest {
+		return &apiclient.HasPathChangesRequest{
+			Repo:          &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+			SinceRevision: since,
+			Revision:      revision,
+			Paths:         paths,
+		}
+	}
+
+	t.Run("reports no change when only another path changed and caches the changed files", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+
+		res, err := s.HasPathChanges(t.Context(), request(rolledBack, otherApp, "app-a"))
+		require.NoError(t, err)
+		assert.False(t, res.Changed)
+
+		files, err := cacheMocks.cache.GetGitFilesChanges(repoURL, otherApp, rolledBack)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"app-b/manifest.yaml"}, files)
+	})
+
+	t.Run("reports a change when a file under the path changed", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.HasPathChanges(t.Context(), request(rolledBack, ownApp, "app-a"))
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+	})
+
+	t.Run("reports no change when no file changed between the revisions", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.HasPathChanges(t.Context(), request(otherApp, empty, "app-a"))
+		require.NoError(t, err)
+		assert.False(t, res.Changed)
+	})
+
+	t.Run("reports no change for the same revision", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.HasPathChanges(t.Context(), request(rolledBack, rolledBack, "app-a"))
+		require.NoError(t, err)
+		assert.False(t, res.Changed)
+	})
+
+	t.Run("answers from the cache", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+		since := strings.Repeat("a", 40)
+		revision := strings.Repeat("b", 40)
+		require.NoError(t, cacheMocks.cache.SetGitFilesChanges(repoURL, revision, since, []string{"app-a/manifest.yaml"}))
+
+		res, err := s.HasPathChanges(t.Context(), request(since, revision, "app-a"))
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+	})
+
+	t.Run("fails and caches nothing when the rolled back revision cannot be fetched", func(t *testing.T) {
+		s, cacheMocks := newTestService(t)
+		since := strings.Repeat("a", 40)
+
+		_, err := s.HasPathChanges(t.Context(), request(since, ownApp, "app-a"))
+		require.Error(t, err)
+
+		_, err = cacheMocks.cache.GetGitFilesChanges(repoURL, ownApp, since)
+		require.ErrorIs(t, err, cache.ErrCacheMiss)
+	})
+
+	t.Run("rejects revisions that are not commit SHAs", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		_, err := s.HasPathChanges(t.Context(), request(rolledBack, "HEAD", "app-a"))
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	t.Run("rejects a request without paths", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		_, err := s.HasPathChanges(t.Context(), request(rolledBack, ownApp))
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+}
+
 func TestUpdateRevisionForPaths_CallerMustPersistResolvedRevision(t *testing.T) {
 	// UpdateRevisionForPaths renames the manifest cache entry from the synced
 	// revision to the resolved revision. Callers are expected to persist the

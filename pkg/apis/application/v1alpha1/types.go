@@ -302,8 +302,9 @@ func (spec *ApplicationSpec) HasMultipleSources() bool {
 }
 
 // AutoSyncResumesWithTrailer reports whether automated sync that a rollback paused waits for a commit carrying the
-// resume trailer. Helm chart repository and OCI sources have no commit message to carry it, and the commits the
-// source hydrator writes do not copy it, so such applications resume on any new revision.
+// resume trailer. Helm chart repository and OCI sources have no commit message to carry it, so such applications
+// resume on any new revision. Applications that use the source hydrator resume when a new revision changes the files
+// under their sync path instead.
 func (spec *ApplicationSpec) AutoSyncResumesWithTrailer() bool {
 	if spec.SourceHydrator != nil {
 		return false

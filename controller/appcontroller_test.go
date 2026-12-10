@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1595,21 +1596,70 @@ func TestAutoSyncRollbackAwareResumeCode(t *testing.T) {
 		assert.NotNil(t, getApp(t, ctrl).Operation)
 	})
 
-	t.Run("a source hydrator application resumes on any new revision", func(t *testing.T) {
+	newPausedHydratorApp := func() *v1alpha1.Application {
 		app := newPausedApp()
+		app.Status.AutoSyncResumeCode = ""
 		app.Spec.SourceHydrator = &v1alpha1.SourceHydrator{
 			DrySource:  v1alpha1.DrySource{RepoURL: app.Spec.Source.RepoURL, TargetRevision: "HEAD", Path: "some/path"},
 			SyncSource: v1alpha1.SyncSource{TargetBranch: "env/test", Path: "some/path"},
 		}
 		app.Spec.Source = nil
-		ctrl, _ := newController(t, app)
+		return app
+	}
+	comparesSyncPath := func(since, revision string) any {
+		return mock.MatchedBy(func(req *apiclient.HasPathChangesRequest) bool {
+			return req.SinceRevision == since && req.Revision == revision && slices.Equal(req.Paths, []string{"some/path"})
+		})
+	}
+
+	t.Run("a source hydrator application stays paused when the new revision leaves its sync path unchanged", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, comparesSyncPath(badRevision, newRevision)).
+			Return(&apiclient.HasPathChangesResponse{}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, `a new revision that changes path "some/path"`)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		repoClient.AssertExpectations(t)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
+
+	t.Run("a source hydrator application resumes when the new revision changes its sync path", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, comparesSyncPath(badRevision, newRevision)).
+			Return(&apiclient.HasPathChangesResponse{Changed: true}, nil).Once()
 		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
 
 		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
 
 		assert.Nil(t, cond)
 		assert.Empty(t, app.Status.RolledBackRevision)
-		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		persisted := getApp(t, ctrl)
+		require.NotNil(t, persisted.Operation)
+		assert.Equal(t, newRevision, persisted.Operation.Sync.Revision)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("a source hydrator application stays paused when the revisions cannot be compared", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, mock.Anything).Return(nil, errors.New("revision not found")).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		repoClient.AssertExpectations(t)
 	})
 
 	t.Run("multi-source searches every changed source and resumes on the first match", func(t *testing.T) {

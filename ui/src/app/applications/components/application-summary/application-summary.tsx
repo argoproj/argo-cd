@@ -937,7 +937,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                                             id='rollback-aware'
                                         />
                                         <label htmlFor='rollback-aware'>PAUSE AFTER ROLLBACK</label>
-                                        <HelpIcon title='If checked, the application can be rolled back while auto-sync is enabled, and auto-sync then skips the rolled back revision. Git sources resume when a commit carries the resume trailer; Helm, OCI and hydrated sources resume on any new revision.' />
+                                        <HelpIcon title='If checked, the application can be rolled back while auto-sync is enabled, and auto-sync then skips the rolled back revision. Git sources resume when a commit carries the resume trailer, Helm and OCI sources on any new revision, and hydrated applications when a new revision changes their sync path.' />
                                     </div>
                                 </div>
                             </div>

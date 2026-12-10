@@ -3259,7 +3259,7 @@ func (ctrl *ApplicationController) skipRolledBackRevision(ctx context.Context, a
 	if syncStatus.Status == appv1.SyncStatusCodeOutOfSync {
 		resumed, err := ctrl.autoSyncResumed(ctx, app, rolledBack, desired)
 		if err != nil {
-			logCtx.WithError(err).Warnf("Skipping auto-sync: cannot tell whether a commit after rolled back revision %s carries the %s trailer", strings.Join(rolledBack, ", "), appv1.AutoSyncResumeTrailerKey)
+			logCtx.WithError(err).Warnf("Skipping auto-sync: cannot tell whether auto-sync can resume after rolled back revision %s", strings.Join(rolledBack, ", "))
 			return true, paused
 		}
 		if !resumed {
@@ -3276,6 +3276,9 @@ func (ctrl *ApplicationController) skipRolledBackRevision(ctx context.Context, a
 }
 
 func (ctrl *ApplicationController) autoSyncResumed(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if app.Spec.SourceHydrator != nil {
+		return ctrl.hydratedPathChanged(ctx, app, rolledBack, desired)
+	}
 	sources := app.Spec.GetSources()
 	if !resumesWithTrailer(app) || len(sources) != len(rolledBack) || len(sources) != len(desired) {
 		return true, nil
@@ -3323,13 +3326,43 @@ func (ctrl *ApplicationController) autoSyncResumed(ctx context.Context, app *app
 	return false, stderrors.Join(errs...)
 }
 
+func (ctrl *ApplicationController) hydratedPathChanged(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if len(rolledBack) != 1 || len(desired) != 1 || !git.IsCommitSHA(rolledBack[0]) || !git.IsCommitSHA(desired[0]) {
+		return true, nil
+	}
+	source := app.Spec.SourceHydrator.GetSyncSource()
+	repo, err := ctrl.db.GetRepository(ctx, source.RepoURL, app.Spec.Project)
+	if err != nil {
+		return false, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(source.RepoURL), err)
+	}
+
+	conn, repoClient, err := ctrl.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to connect to the repo server: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	res, err := repoClient.HasPathChanges(ctx, &apiclient.HasPathChangesRequest{
+		Repo:          repo,
+		SinceRevision: rolledBack[0],
+		Revision:      desired[0],
+		Paths:         []string{source.Path},
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to compare path %q of repo %q: %w", source.Path, git.SanitizeRepoURL(source.RepoURL), err)
+	}
+	return res.GetChanged(), nil
+}
+
 func resumesWithTrailer(app *appv1.Application) bool {
 	return app.Status.AutoSyncResumeCode != "" && app.Spec.AutoSyncResumesWithTrailer()
 }
 
 func rollbackPauseCondition(app *appv1.Application, rolledBack []string) *appv1.ApplicationCondition {
 	waitingFor := "a new revision"
-	if resumesWithTrailer(app) {
+	if app.Spec.SourceHydrator != nil {
+		waitingFor = fmt.Sprintf("a new revision that changes path %q", app.Spec.SourceHydrator.SyncSource.Path)
+	} else if resumesWithTrailer(app) {
 		waitingFor = fmt.Sprintf("a commit with the trailer '%s: %s'", appv1.AutoSyncResumeTrailerKey, app.Status.AutoSyncResumeCode)
 	}
 	return &appv1.ApplicationCondition{
