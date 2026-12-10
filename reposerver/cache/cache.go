@@ -91,14 +91,17 @@ type refTargetForCacheKey struct {
 	Project        string `json:"project"`
 	TargetRevision string `json:"targetRevision"`
 	Chart          string `json:"chart"`
+	// omitempty keeps keys of non-sparse ref sources unchanged.
+	SparsePathsHash string `json:"sparsePathsHash,omitempty"`
 }
 
 func refTargetForCacheKeyFromRefTarget(refTarget *appv1.RefTarget) refTargetForCacheKey {
 	return refTargetForCacheKey{
-		RepoURL:        refTarget.Repo.Repo,
-		Project:        refTarget.Repo.Project,
-		TargetRevision: refTarget.TargetRevision,
-		Chart:          refTarget.Chart,
+		RepoURL:         refTarget.Repo.Repo,
+		Project:         refTarget.Repo.Project,
+		TargetRevision:  refTarget.TargetRevision,
+		Chart:           refTarget.Chart,
+		SparsePathsHash: git.ComputePathHash(refTarget.Repo.SparsePaths),
 	}
 }
 
@@ -108,9 +111,15 @@ func getRefTargetRevisionMappingForCacheKey(refTargetRevisionMapping appv1.RefTa
 	res := make(refTargetRevisionMappingForCacheKey)
 
 	for k, v := range refTargetRevisionMapping {
-		// forcefully update TargetRevision based on refSourceCommitSHAs so that the resolved revision is always stored in the cache
-		v.TargetRevision = refSourceCommitSHAs[git.NormalizeGitURL(v.Repo.Repo)]
-		res[k] = refTargetForCacheKeyFromRefTarget(v)
+		// Use the resolved revision from refSourceCommitSHAs so that the resolved revision is always stored in the
+		// cache key. NormalizeRepoURL (OCI-aware) must match how refSourceCommitSHAs is keyed when populated.
+		//
+		// Work on a copy: the mapping holds pointers shared with the caller's request, and overwriting
+		// TargetRevision in place would make later ref resolution (e.g. GetAppDetails, which passes no resolved
+		// revisions) operate on a blank or already-resolved revision instead of the one the user configured.
+		target := *v
+		target.TargetRevision = refSourceCommitSHAs[v.Repo.NormalizeRepoURL()]
+		res[k] = refTargetForCacheKeyFromRefTarget(&target)
 	}
 	return res
 }
@@ -119,7 +128,8 @@ func appSourceKey(appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisi
 	return hash.FNVa(appSourceKeyJSON(appSrc, srcRefs, refSourceCommitSHAs))
 }
 
-// ResolvedRevisions is a map of "normalized git URL" -> "git commit SHA". When one source references another source,
+// ResolvedRevisions is a map of "normalized repository URL" -> "resolved revision" (a Git commit SHA, or an OCI
+// digest for OCI referenced sources; see Repository.NormalizeRepoURL). When one source references another source,
 // the referenced source revision may change, for example, when someone pushes a commit to the referenced branch. This
 // map lets us keep track of the current revision for each referenced source.
 type ResolvedRevisions map[string]string
@@ -160,19 +170,24 @@ func clusterRuntimeInfoKeyUnhashed(info ClusterRuntimeInfo) string {
 	return info.GetKubeVersion() + "|" + strings.Join(apiVersions, ",")
 }
 
-func listApps(repoURL, revision string) string {
-	return fmt.Sprintf("ldir|%s|%s", repoURL, revision)
+func listApps(repoURL, revision, pathsSHA string) string {
+	// Preserve the legacy key shape when no sparse paths are configured so that
+	// existing cache entries (and mixed-version deployments) keep hitting.
+	if pathsSHA == "" {
+		return fmt.Sprintf("ldir|%s|%s", repoURL, revision)
+	}
+	return fmt.Sprintf("ldir|%s|%s|%s", repoURL, revision, pathsSHA)
 }
 
-func (c *Cache) ListApps(repoURL, revision string) (map[string]string, error) {
+func (c *Cache) ListApps(repoURL, revision, pathsSHA string) (map[string]string, error) {
 	res := make(map[string]string)
-	err := c.cache.GetItem(listApps(repoURL, revision), &res)
+	err := c.cache.GetItem(listApps(repoURL, revision, pathsSHA), &res)
 	return res, err
 }
 
-func (c *Cache) SetApps(repoURL, revision string, apps map[string]string) error {
+func (c *Cache) SetApps(repoURL, revision, pathsSHA string, apps map[string]string) error {
 	return c.cache.SetItem(
-		listApps(repoURL, revision),
+		listApps(repoURL, revision, pathsSHA),
 		apps,
 		&cacheutil.CacheActionOpts{
 			Expiration: c.repoCacheExpiration,
@@ -343,6 +358,12 @@ type manifestKey struct {
 	RefSourceCommitSHAs ResolvedRevisions
 	InstallationID      string
 	SourceIntegrity     *appv1.SourceIntegrity
+	// SparsePaths is the Repository.SparsePaths slice. Its hash is included in
+	// the key suffix so a change to a repo's sparse cone invalidates manifests
+	// cached at the same revision (since they were rendered against a different
+	// working-tree subset). Empty for non-sparse repos preserves the legacy key
+	// shape (no suffix) so post-upgrade caches remain readable.
+	SparsePaths []string
 }
 
 func NewManifestKey(
@@ -378,6 +399,9 @@ func (d manifestKey) String() string {
 	key := fmt.Sprintf("mfst|%s|%s|%s|%s|%d|%s", trackingKey, d.AppName, d.Revision, d.Namespace, appSourceKey(d.AppSource, d.RefSources, d.RefSourceCommitSHAs)+clusterRuntimeInfoKey(d.ClusterInfo), d.SourceIntegrity.CacheKey())
 	if d.InstallationID != "" {
 		key = fmt.Sprintf("%s|%s", key, d.InstallationID)
+	}
+	if pathsSHA := git.ComputePathHash(d.SparsePaths); pathsSHA != "" {
+		key = fmt.Sprintf("%s|sparse:%s", key, pathsSHA)
 	}
 	return key
 }
@@ -458,20 +482,24 @@ func (c *Cache) DeleteManifests(manifestKey manifestKey) error {
 		&cacheutil.CacheActionOpts{Delete: true})
 }
 
-func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) string {
+func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) string {
 	if trackingMethod == "" {
 		trackingMethod = appv1.TrackingMethodLabel
 	}
-	return fmt.Sprintf("appdetails|%s|%d|%s", revision, appSourceKey(appSrc, srcRefs, refSourceCommitSHAs), trackingMethod)
+	key := fmt.Sprintf("appdetails|%s|%d|%s", revision, appSourceKey(appSrc, srcRefs, refSourceCommitSHAs), trackingMethod)
+	if pathsSHA := git.ComputePathHash(sparsePaths); pathsSHA != "" {
+		key = fmt.Sprintf("%s|sparse:%s", key, pathsSHA)
+	}
+	return key
 }
 
-func (c *Cache) GetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
-	return c.cache.GetItem(appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs), res)
+func (c *Cache) GetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) error {
+	return c.cache.GetItem(appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths), res)
 }
 
-func (c *Cache) SetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions) error {
+func (c *Cache) SetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) error {
 	return c.cache.SetItem(
-		appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs),
+		appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths),
 		res,
 		&cacheutil.CacheActionOpts{
 			Expiration: c.repoCacheExpiration,
@@ -527,37 +555,45 @@ func (c *Cache) SetOCIMetadata(repoURL, revision string, item *appv1.OCIMetadata
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
 }
 
-func gitFilesKey(repoURL, revision, pattern string) string {
-	return fmt.Sprintf("gitfiles|%s|%s|%s", repoURL, revision, pattern)
+func gitFilesKey(repoURL, revision, pathsSHA, pattern string) string {
+	if pathsSHA == "" {
+		return fmt.Sprintf("gitfiles|%s|%s|%s", repoURL, revision, pattern)
+	}
+	return fmt.Sprintf("gitfiles|%s|%s|%s|%s", repoURL, revision, pattern, pathsSHA)
 }
 
-func (c *Cache) SetGitFiles(repoURL, revision, pattern string, files map[string][]byte) error {
+func (c *Cache) SetGitFiles(repoURL, revision, pathsSHA, pattern string, files map[string][]byte) error {
 	return c.cache.SetItem(
-		gitFilesKey(repoURL, revision, pattern),
+		gitFilesKey(repoURL, revision, pathsSHA, pattern),
 		&files,
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
 }
 
-func (c *Cache) GetGitFiles(repoURL, revision, pattern string) (map[string][]byte, error) {
+func (c *Cache) GetGitFiles(repoURL, revision, pathsSHA, pattern string) (map[string][]byte, error) {
 	var item map[string][]byte
-	err := c.cache.GetItem(gitFilesKey(repoURL, revision, pattern), &item)
+	err := c.cache.GetItem(gitFilesKey(repoURL, revision, pathsSHA, pattern), &item)
 	return item, err
 }
 
-func gitDirectoriesKey(repoURL, revision string) string {
-	return fmt.Sprintf("gitdirs|%s|%s", repoURL, revision)
+func gitDirectoriesKey(repoURL, revision, pathsSHA string) string {
+	// Preserve the legacy key shape when no sparse paths are configured so that
+	// existing cache entries (and mixed-version deployments) keep hitting.
+	if pathsSHA == "" {
+		return fmt.Sprintf("gitdirs|%s|%s", repoURL, revision)
+	}
+	return fmt.Sprintf("gitdirs|%s|%s|%s", repoURL, revision, pathsSHA)
 }
 
-func (c *Cache) SetGitDirectories(repoURL, revision string, directories []string) error {
+func (c *Cache) SetGitDirectories(repoURL, revision, pathsSHA string, directories []string) error {
 	return c.cache.SetItem(
-		gitDirectoriesKey(repoURL, revision),
+		gitDirectoriesKey(repoURL, revision, pathsSHA),
 		&directories,
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
 }
 
-func (c *Cache) GetGitDirectories(repoURL, revision string) ([]string, error) {
+func (c *Cache) GetGitDirectories(repoURL, revision, pathsSHA string) ([]string, error) {
 	var item []string
-	err := c.cache.GetItem(gitDirectoriesKey(repoURL, revision), &item)
+	err := c.cache.GetItem(gitDirectoriesKey(repoURL, revision, pathsSHA), &item)
 	return item, err
 }
 

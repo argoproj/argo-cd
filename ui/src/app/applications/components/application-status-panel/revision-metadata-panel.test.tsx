@@ -92,4 +92,10 @@ describe('RevisionMetadataPanel', () => {
         rerender(<RevisionMetadataPanel {...defaultProps} versionId={2} type='oci' />);
         expect(services.applications.ociMetadata).toHaveBeenCalledWith('test-app', 'default', 'abc123', 0, 2);
     });
+
+    it('passes the source index to the metadata service', () => {
+        const {services} = require('../../../shared/services');
+        render(<RevisionMetadataPanel {...defaultProps} type='' sourceIndex={-1} />);
+        expect(services.applications.revisionMetadata).toHaveBeenCalledWith('test-app', 'default', 'abc123', -1, 1);
+    });
 });

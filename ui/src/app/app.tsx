@@ -1,5 +1,5 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {AppContext, AppContextReact, DataLoader, NavigationManager, Notifications, NotificationsManager, PageContext, Popup, PopupManager, PopupProps} from 'argo-ui';
+import {AppContext, AppContextReact, NavigationManager, Notifications, NotificationsManager, PageContext, Popup, PopupManager, PopupProps} from 'argo-ui';
 import {createBrowserHistory} from 'history';
 import * as React from 'react';
 import {Helmet} from 'react-helmet';
@@ -11,6 +11,7 @@ import {PageSuspense} from './shared/components/page-suspense';
 import {Page} from './shared/components';
 import {Spinner} from './shared/components';
 import {VersionPanel} from './shared/components/version-info/version-info-panel';
+import {useViewPreferences} from './shared/hooks/use-view-preferences';
 import {AuthSettingsCtx, Provider} from './shared/context';
 import {newQueryClient} from './shared/query-client';
 import {services} from './shared/services';
@@ -20,6 +21,7 @@ import {resumeAutoLoginForSession} from './shared/sso-auto-login';
 import {Banner} from './ui-banner/ui-banner';
 import {AuthSettings, UserInfo} from './shared/models';
 import {SystemLevelExtension} from './shared/services/extensions-service';
+import applicationsModule from './applications';
 
 services.viewPreferences.init();
 const bases = document.getElementsByTagName('base');
@@ -36,7 +38,9 @@ let ssoRedirectInProgress = false;
 
 type Routes = {[path: string]: {component: React.ComponentType<RouteComponentProps<any>>; noLayout?: boolean}};
 
-const applications = React.lazy(() => import(/* webpackChunkName: "applications", webpackPrefetch: true */ './applications').then(m => ({default: m.default.component})));
+// The applications page is the landing page for nearly every session, so it's part of the main bundle: a lazy route
+// suspends on first render, and React reveals a suspended tree only after its fallback throttle (300 ms).
+const applications = applicationsModule.component;
 const applicationSets = React.lazy(() => import(/* webpackChunkName: "applicationsets", webpackPrefetch: true */ './applicationsets').then(m => ({default: m.default.component})));
 const help = React.lazy(() => import(/* webpackChunkName: "help" */ './help').then(m => ({default: m.default.component})));
 const login = React.lazy(() => import(/* webpackChunkName: "login", webpackPrefetch: true */ './login').then(m => ({default: m.default.component})));
@@ -99,6 +103,20 @@ const navItems: NavItem[] = [
     }
 ];
 
+const AppPopup = (props: {popupProps: PopupProps}) => {
+    const theme = useViewPreferences(pref => pref.theme);
+    return <ThemeWrapper theme={theme}>{props.popupProps && <Popup {...props.popupProps} />}</ThemeWrapper>;
+};
+
+const AppLayout = (props: {navItems: NavItem[]; onVersionClick: () => void; children: React.ReactNode}) => {
+    const pref = useViewPreferences();
+    return (
+        <Layout onVersionClick={props.onVersionClick} navItems={props.navItems} pref={pref}>
+            <Banner>{props.children}</Banner>
+        </Layout>
+    );
+};
+
 const versionLoader = services.version.version();
 
 async function fetchUserInfoSafe(): Promise<UserInfo> {
@@ -155,6 +173,7 @@ export class App extends React.Component<
     private routes: Routes;
     private popupPropsSubscription: Subscription;
     private unauthorizedSubscription: Subscription;
+    private systemLevelListener = this.onAddSystemLevelExtension.bind(this);
 
     constructor(props: {}) {
         super(props);
@@ -175,10 +194,10 @@ export class App extends React.Component<
         this.routes = routes;
         this.popupPropsSubscription = null;
         this.unauthorizedSubscription = null;
-        services.extensions.addEventListener('systemLevel', this.onAddSystemLevelExtension.bind(this));
     }
 
     public componentDidMount() {
+        services.extensions.addEventListener('systemLevel', this.systemLevelListener);
         this.popupPropsSubscription = this.popupManager.popupProps.subscribe(popupProps => this.setState({popupProps}));
         this.subscribeUnauthorized().then(subscription => {
             this.unauthorizedSubscription = subscription;
@@ -248,6 +267,7 @@ export class App extends React.Component<
     }
 
     public componentWillUnmount() {
+        services.extensions.removeEventListener('systemLevel', this.systemLevelListener);
         if (this.popupPropsSubscription) {
             this.popupPropsSubscription.unsubscribe();
         }
@@ -300,6 +320,11 @@ export class App extends React.Component<
             router: {history, route: {location: history.location, match: {params: {}, isExact: false, path: '', url: ''}}}
         };
 
+        // Built per render: system-level extensions add routes after startup.
+        const paths = Object.keys(this.routes);
+        const noLayoutPaths = paths.filter(path => this.routes[path].noLayout);
+        const layoutPaths = paths.filter(path => !this.routes[path].noLayout);
+
         return (
             <React.Fragment>
                 <Helmet>
@@ -316,47 +341,53 @@ export class App extends React.Component<
                           save/update/delete) throws "this.appContext is undefined".
                         */}
                             <AppContextReact.Provider value={appContext}>
-                                <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                                    {pref => <ThemeWrapper theme={pref.theme}>{this.state.popupProps && <Popup {...this.state.popupProps} />}</ThemeWrapper>}
-                                </DataLoader>
+                                <AppPopup popupProps={this.state.popupProps} />
                                 <AuthSettingsCtx.Provider value={this.state.authSettings}>
                                     <Router history={history}>
                                         <ErrorBoundary message='Failed to load this page. Please reload and try again.'>
                                             <Switch>
                                                 <Redirect exact={true} path='/' to='/applications' />
-                                                {Object.keys(this.routes).map(path => {
-                                                    const route = this.routes[path];
+                                                {noLayoutPaths.map(path => {
+                                                    const Component = this.routes[path].component;
                                                     return (
                                                         <Route
                                                             key={path}
                                                             path={path}
-                                                            render={routeProps =>
-                                                                route.noLayout ? (
-                                                                    <div>
-                                                                        <PageSuspense>
-                                                                            <route.component {...routeProps} />
-                                                                        </PageSuspense>
-                                                                    </div>
-                                                                ) : (
-                                                                    <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                                                                        {pref => (
-                                                                            <Layout
-                                                                                onVersionClick={() => this.setState({showVersionPanel: true})}
-                                                                                navItems={this.navItems}
-                                                                                pref={pref}>
-                                                                                <Banner>
-                                                                                    <PageSuspense>
-                                                                                        <route.component {...routeProps} />
-                                                                                    </PageSuspense>
-                                                                                </Banner>
-                                                                            </Layout>
-                                                                        )}
-                                                                    </DataLoader>
-                                                                )
-                                                            }
+                                                            render={routeProps => (
+                                                                <div>
+                                                                    <PageSuspense>
+                                                                        <Component {...routeProps} />
+                                                                    </PageSuspense>
+                                                                </div>
+                                                            )}
                                                         />
                                                     );
                                                 })}
+                                                {/* One Route for every page with the layout, so the sidebar and banner stay mounted
+                                                    across sections instead of refetching on each change. */}
+                                                <Route
+                                                    path={layoutPaths}
+                                                    render={() => (
+                                                        <AppLayout navItems={this.navItems} onVersionClick={() => this.setState({showVersionPanel: true})}>
+                                                            <Switch>
+                                                                {layoutPaths.map(path => {
+                                                                    const Component = this.routes[path].component;
+                                                                    return (
+                                                                        <Route
+                                                                            key={path}
+                                                                            path={path}
+                                                                            render={routeProps => (
+                                                                                <PageSuspense>
+                                                                                    <Component {...routeProps} />
+                                                                                </PageSuspense>
+                                                                            )}
+                                                                        />
+                                                                    );
+                                                                })}
+                                                            </Switch>
+                                                        </AppLayout>
+                                                    )}
+                                                />
                                             </Switch>
                                         </ErrorBoundary>
                                     </Router>
@@ -405,8 +436,8 @@ export class App extends React.Component<
     }
 
     private onAddSystemLevelExtension(extension: SystemLevelExtension) {
-        const extendedNavItems = this.navItems;
-        const extendedRoutes = this.routes;
+        const extendedNavItems = [...this.navItems];
+        const extendedRoutes = {...this.routes};
         extendedNavItems.push({
             title: extension.title,
             path: extension.path,
@@ -425,6 +456,8 @@ export class App extends React.Component<
         extendedRoutes[extension.path] = {
             component: component as React.ComponentType<React.ComponentProps<any>>
         };
+        this.navItems = extendedNavItems;
+        this.routes = extendedRoutes;
         this.setState(prev => ({...prev, navItems: extendedNavItems, routes: extendedRoutes}));
     }
 }
