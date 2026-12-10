@@ -327,6 +327,36 @@ func TestWebhookHandler(t *testing.T) {
 			expectedStatusCode: http.StatusOK,
 			expectedRefresh:    false,
 		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request closed action",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			payloadAction:      "closed",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request reopened action",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			payloadAction:      "reopened",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
+		{
+			desc:               "WebHook from a Gitea repository via pull_request_label label_cleared action",
+			headerKey:          "X-Gitea-Event",
+			headerValue:        "pull_request_label",
+			payloadFile:        "gitea-pull-request-opened-event.json",
+			payloadAction:      "label_cleared",
+			effectedAppSets:    []string{"pull-request-gitea", "plugin", "matrix-pull-request-github-plugin"},
+			expectedStatusCode: http.StatusOK,
+			expectedRefresh:    true,
+		},
 	}
 
 	namespace := "test"

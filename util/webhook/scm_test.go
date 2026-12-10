@@ -432,22 +432,25 @@ func TestGiteaParser_VerifiesSignature(t *testing.T) {
 		GitHubEvents: []github.Event{github.PushEvent},
 	})
 	tests := []struct {
-		name      string
-		eventHdr  string
-		signature string
-		wantErr   string
+		name             string
+		eventHdr         string
+		eventValue       string
+		signatureHdr     string
+		signature        string
+		wantErr          string
 	}{
-		{name: "Gitea", eventHdr: "X-Gitea-Event", signature: sig},
-		{name: "Forgejo", eventHdr: "X-Forgejo-Event", signature: sig},
-		{name: "bad signature", eventHdr: "X-Gitea-Event", signature: "deadbeef", wantErr: gitea.ErrHMACVerificationFailed.Error()},
+		{name: "Gitea", eventHdr: "X-Gitea-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
+		{name: "Forgejo event header", eventHdr: "X-Forgejo-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
+		{name: "Forgejo signature header", eventHdr: "X-Forgejo-Event", eventValue: "push", signatureHdr: "X-Forgejo-Signature", signature: sig},
+		{name: "bad signature", eventHdr: "X-Gitea-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: "deadbeef", wantErr: gitea.ErrHMACVerificationFailed.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(tt.eventHdr, "push")
+			req.Header.Set(tt.eventHdr, tt.eventValue)
 			req.Header.Set("X-GitHub-Event", "push")
-			req.Header.Set("X-Gitea-Signature", tt.signature)
+			req.Header.Set(tt.signatureHdr, tt.signature)
 
 			payload, handled, err := Dispatch(parsers, req)
 

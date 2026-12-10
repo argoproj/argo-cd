@@ -538,7 +538,7 @@ For more information about each event, please refer to the [official documentati
 
 ### Gitea / Forgejo webhook configuration
 
-Create a webhook of type Gitea or Forgejo that sends a JSON payload to the ApplicationSet webhook URL (`/api/webhook`), set its secret to the value of the `webhook.gitea.secret` key in `argocd-secret`, and enable the "Pull request", "Pull request label" and "Pull request sync" triggers. Gitea and Forgejo deliver label changes and new commits on a pull request as separate events, so without them the generator only picks them up on the next poll. Also enable "Push" for the [Git generator](Generators-Git.md#webhook-configuration)).
+Create a webhook of type Gitea or Forgejo that sends a JSON payload to the ApplicationSet webhook URL (`/api/webhook`), set its secret to the value of the `webhook.gitea.secret` key in `argocd-secret`, and enable the "Pull request", "Pull request label" and "Pull request sync" triggers. Gitea and Forgejo deliver label changes and new commits on a pull request as separate events, so without them the generator only picks them up on the next poll. Also enable "Push" for the [Git generator](Generators-Git.md#webhook-configuration).
 
 The Pull Request Generator will requeue when the next action occurs.
 
@@ -548,6 +548,9 @@ The Pull Request Generator will requeue when the next action occurs.
 - `synchronized`
 - `label_updated`
 - `label_cleared`
+
+> [!NOTE]
+> The hostname in the Gitea `api` field must match the hostname in the repository URL included in the webhook payload. If Gitea runs in-cluster with an internal service URL (e.g., `http://gitea-http.gitea.svc:3000/`), configure the generator's `api` field with the public URL included in the payload, rather than the internal service URL. Otherwise, webhook events will not trigger and the generator will fall back to polling.
 
 ## Lifecycle
 

@@ -275,9 +275,12 @@ func (p *giteaParser) CanHandle(r *http.Request) bool {
 
 func (p *giteaParser) Parse(r *http.Request) (any, error) {
 	// The webhooks library only reads the Gitea headers; Forgejo sends them too
-	// but fall back to its own event header for safety.
+	// but fall back to its own event and signature headers for safety.
 	if r.Header.Get("X-Gitea-Event") == "" {
 		r.Header.Set("X-Gitea-Event", r.Header.Get("X-Forgejo-Event"))
+	}
+	if r.Header.Get("X-Gitea-Signature") == "" {
+		r.Header.Set("X-Gitea-Signature", r.Header.Get("X-Forgejo-Signature"))
 	}
 	payload, err := p.webhook.Parse(r, p.events...)
 	if errors.Is(err, gitea.ErrHMACVerificationFailed) {
