@@ -1037,8 +1037,7 @@ func (c *store) IterateHierarchyV2(keys []kube.ResourceKey, action func(resource
 	// Process namespaced resources with standard hierarchy
 	for namespace, namespaceKeys := range keysPerNamespace {
 		nsNodes := c.nsIndex[namespace]
-		graph := buildGraph(nsNodes)
-		c.processNamespaceHierarchy(namespaceKeys, nsNodes, graph, actionCallState, action)
+		c.processNamespaceHierarchy(namespaceKeys, nsNodes, actionCallState, action)
 	}
 
 	// Process pre-computed cross-namespace children
@@ -1163,14 +1162,19 @@ func (c *store) iterateChildrenUsingIndex(
 func (c *store) processNamespaceHierarchy(
 	namespaceKeys []kube.ResourceKey,
 	nsNodes map[kube.ResourceKey]*Resource,
-	graph map[kube.ResourceKey]map[types.UID]*Resource,
 	actionCallState map[kube.ResourceKey]callState,
 	action func(resource *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool,
 ) {
+	// The graph of the whole namespace is expensive, so it is only built once a key's children are
+	// wanted. A caller whose action turns down every key never pays for it.
+	var graph map[kube.ResourceKey]map[types.UID]*Resource
 	for _, key := range namespaceKeys {
 		res := c.resources[key]
 		if actionCallState[key] == completed || !action(res, nsNodes) {
 			continue
+		}
+		if graph == nil {
+			graph = buildGraph(nsNodes)
 		}
 		actionCallState[key] = inProgress
 		for _, child := range graph[key] {

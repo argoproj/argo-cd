@@ -72,6 +72,7 @@ interface NewSSHRepoParams {
     depth?: number;
     // write should be true if saving as a write credential.
     write: boolean;
+    sparsePaths: string;
 }
 
 export interface NewHTTPSRepoParams {
@@ -95,6 +96,7 @@ export interface NewHTTPSRepoParams {
     // write should be true if saving as a write credential.
     write: boolean;
     useAzureWorkloadIdentity: boolean;
+    sparsePaths: string;
 }
 
 export const normalizeHTTPSRepoParams = (params: NewHTTPSRepoParams): NewHTTPSRepoParams => {
@@ -127,6 +129,7 @@ interface NewGitHubAppRepoParams {
     depth?: number;
     // write should be true if saving as a write credential.
     write: boolean;
+    sparsePaths: string;
 }
 
 interface NewGoogleCloudSourceRepoParams {
@@ -351,7 +354,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
     }, []);
 
     const onChooseDefaultValues = (): FormValues => {
-        return {type: 'git', ghType: 'GitHub', azureType: 'Azure Public Cloud', write: false};
+        return {type: 'git', ghType: 'GitHub', azureType: 'Azure Public Cloud', write: false, sparsePaths: ''};
     };
 
     const onValidateErrors = (params: FormValues): FormErrors => {
@@ -1083,6 +1086,12 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                                     <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
                                                 </div>
                                             )}
+                                            {formApi.getFormState().values.write === false && (
+                                                <div className='argo-form-row'>
+                                                    <FormField formApi={formApi} label='Sparse paths (optional, comma-separated)' field='sparsePaths' component={Text} />
+                                                    <HelpIcon title='Specify paths for sparse checkout (comma-separated). Only specified paths will be checked out. Ignored when saving as a credentials template.' />
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                     {method === ConnectionMethod.HTTPS && (
@@ -1181,6 +1190,12 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                                     <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
                                                 </div>
                                             )}
+                                            {formApi.getFormState().values.type === 'git' && formApi.getFormState().values.write === false && (
+                                                <div className='argo-form-row'>
+                                                    <FormField formApi={formApi} label='Sparse paths (optional, comma-separated)' field='sparsePaths' component={Text} />
+                                                    <HelpIcon title='Specify paths for sparse checkout (comma-separated). Only specified paths will be checked out. Ignored when saving as a credentials template.' />
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                     {method === ConnectionMethod.GITHUBAPP && (
@@ -1248,6 +1263,12 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
                                                     <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                                                </div>
+                                            )}
+                                            {formApi.getFormState().values.write === false && (
+                                                <div className='argo-form-row'>
+                                                    <FormField formApi={formApi} label='Sparse paths (comma-separated)' field='sparsePaths' component={Text} />
+                                                    <HelpIcon title='Specify paths for sparse checkout (comma-separated). Only specified paths will be checked out. Ignored when saving as a credentials template.' />
                                                 </div>
                                             )}
                                         </div>

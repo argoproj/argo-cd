@@ -291,6 +291,12 @@
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
+            "in": "query"
           }
         ],
         "responses": {
@@ -689,6 +695,12 @@
             "collectionFormat": "multi",
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
             "in": "query"
           }
         ],
@@ -4336,6 +4348,12 @@
             "collectionFormat": "multi",
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
             "in": "query"
           }
         ],
@@ -10052,6 +10070,13 @@
         "repo": {
           "type": "string",
           "title": "Repo contains the URL to the remote repository"
+        },
+        "sparsePaths": {
+          "description": "SparsePaths specifies which directories to checkout when using sparse\ncheckout with partial clone. Each entry must be a directory path relative\nto the repository root (e.g., \"charts\" or \"apps/foo\"). Leading slashes are\nrejected by git's cone-mode parser; trailing slashes are accepted and\nstripped. If empty, a full checkout will be used; otherwise a partial\nclone with the listed directories will be used.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "sshPrivateKey": {
           "description": "SSHPrivateKey contains the PEM data for authenticating at the repo server. Only used with Git repos.",
