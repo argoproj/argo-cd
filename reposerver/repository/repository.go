@@ -692,20 +692,35 @@ func ociChartVersion(ctx context.Context, ociClient oci.Client, source *v1alpha1
 		return v, nil
 	}
 	// A range, or a digest: the controller passes the digest it resolved targetRevision to. Hold the
-	// chart to targetRevision only if that still resolves to the same digest, so that a sync or
-	// rollback to another digest is not checked against the spec's version.
-	v := exactChartVersion(source.TargetRevision)
+	// chart to the version targetRevision picks only if that still resolves to the same digest, so
+	// that a sync or rollback to another digest is not checked against the spec's version.
+	target := source.TargetRevision
+	if versions.IsConstraint(requested) {
+		target = requested
+	}
+	tag := target
+	if versions.IsConstraint(target) {
+		// Pick the tag the way the OCI client does, so a tag moved onto an older signed chart fails.
+		tags, err := ociClient.GetTags(ctx, noCache)
+		if err != nil {
+			return "", fmt.Errorf("failed to list tags to check the signed chart version: %w", err)
+		}
+		if tag, err = versions.MaxVersion(target, tags, ""); err != nil {
+			return "", fmt.Errorf("failed to resolve %s to check the signed chart version: %w", target, err)
+		}
+	}
+	v := exactChartVersion(tag)
 	if v == "" {
 		return "", nil
 	}
-	resolved, err := ociClient.ResolveRevision(ctx, source.TargetRevision, noCache)
+	resolved, err := ociClient.ResolveRevision(ctx, tag, noCache)
 	switch {
 	case errors.Is(err, errdef.ErrNotFound):
 		// The tag is gone, so this digest cannot be what it points to.
 		return "", nil
 	case err != nil:
 		// Skipping the check on a transient error would pass a chart a moved tag points to.
-		return "", fmt.Errorf("failed to resolve %s to check the signed chart version: %w", source.TargetRevision, err)
+		return "", fmt.Errorf("failed to resolve %s to check the signed chart version: %w", tag, err)
 	case resolved != digest:
 		return "", nil
 	}

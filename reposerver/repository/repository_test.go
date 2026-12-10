@@ -7647,8 +7647,26 @@ func TestOCIChartVersion(t *testing.T) {
 		_, err := ociChartVersion(t.Context(), resolvesTo("", errors.New("connection reset")), source, previous, previous, false)
 		require.ErrorContains(t, err, "connection reset")
 	})
-	t.Run("range is not checked", func(t *testing.T) {
-		ranged := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "1.*"}
-		assert.Empty(t, check(t, &ocimocks.Client{}, ranged, current, current))
+	ranged := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "1.*"}
+	rangeResolvesTo := func(digest string) *ocimocks.Client {
+		c := &ocimocks.Client{}
+		c.EXPECT().GetTags(mock.Anything, false).Return([]string{"1.0.0", "1.9.0", "2.0.0"}, nil)
+		c.EXPECT().ResolveRevision(mock.Anything, "1.9.0", false).Return(digest, nil)
+		return c
+	}
+	t.Run("digest is held to the version a range picks", func(t *testing.T) {
+		assert.Equal(t, "1.9.0", check(t, rangeResolvesTo(current), ranged, current, current))
+	})
+	t.Run("requested range is held to the version it picks", func(t *testing.T) {
+		assert.Equal(t, "1.9.0", check(t, rangeResolvesTo(current), source, "1.*", current))
+	})
+	t.Run("digest a range no longer picks is not held to it", func(t *testing.T) {
+		assert.Empty(t, check(t, rangeResolvesTo(current), ranged, previous, previous))
+	})
+	t.Run("failed tag listing is an error", func(t *testing.T) {
+		c := &ocimocks.Client{}
+		c.EXPECT().GetTags(mock.Anything, false).Return(nil, errors.New("connection reset"))
+		_, err := ociChartVersion(t.Context(), c, ranged, current, current, false)
+		require.ErrorContains(t, err, "connection reset")
 	})
 }
