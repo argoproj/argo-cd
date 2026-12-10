@@ -14,7 +14,7 @@ on:
 env:
   # Golang version to use across CI steps
   # renovate: datasource=golang-version packageName=golang
-  GOLANG_VERSION: '1.27.4'
+  GOLANG_VERSION: '1.27.5'
   # a workaround to disable harden runner
   STEP_SECURITY_HARDEN_RUNNER: ${{ vars.disable_harden_runner }}
 
@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +115,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout code
@@ -152,7 +152,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout code
@@ -191,7 +191,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout code
@@ -216,7 +216,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # renovate: datasource=go packageName=github.com/golangci/golangci-lint/v2 versioning=regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)?$
-          version: v2.15.0
+          version: v2.16.0
           args: --verbose
 
   lint-actions:
@@ -230,7 +230,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout code
@@ -259,7 +259,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout code
@@ -291,7 +291,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Create checkout directory
@@ -369,7 +369,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit    
       - name: Create checkout directory
@@ -442,7 +442,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit      
       - name: Checkout code
@@ -500,6 +500,18 @@ jobs:
           make codegen-local
         # generalizing repo name for forks:  ${{ github.event.repository.name }}
         working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
+      - name: Check Helm rendering of the reference charts has not changed
+        run: |
+          if ! git diff --exit-code -- hack/helm-rendering/; then
+            . hack/tool-versions.sh
+            message="The reference charts in hack/helm-rendering render differently than the committed files (Helm v${HELM_VERSION}). Run 'make codegen' locally and commit the regenerated files in hack/helm-rendering/. If this PR bumps Helm, also describe the rendering changes in the upgrade notes in docs/operator-manual/upgrading/. See hack/helm-rendering/README.md."
+            echo "::error title=Helm rendering changed::${message}"
+            echo "## Helm rendering changed" >> "$GITHUB_STEP_SUMMARY"
+            echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+        # generalizing repo name for forks:  ${{ github.event.repository.name }}
+        working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
       - name: Check nothing has changed
         run: |
           set -xo pipefail
@@ -517,7 +529,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit      
       - name: Checkout code
@@ -529,10 +541,10 @@ jobs:
         with:
           package_json_file: ui/package.json
       - name: Setup NodeJS
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
           cache: 'pnpm'
           cache-dependency-path: '**/pnpm-lock.yaml'
       - name: Install node dependencies
@@ -587,7 +599,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit      
       - name: Checkout code
@@ -723,7 +735,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Free Disk Space (Ubuntu)
@@ -751,10 +763,10 @@ jobs:
         run: |
           echo "GOPATH=$HOME/go" >> $GITHUB_ENV
       - name: Setup NodeJS
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -765,6 +777,11 @@ jobs:
       - name: Install K3S
         env:
           INSTALL_K3S_VERSION: ${{ matrix.k3s.version }}+k3s1
+          # Log the garbage collector's per-object decisions. e2e tests that delete an
+          # ApplicationSet wait for it to delete the Applications, and when that is slow
+          # the Argo CD logs do not say why. Set on k3s itself: its components share one
+          # process, and a per-component logging flag makes the controller-manager exit.
+          INSTALL_K3S_EXEC: --vmodule=garbagecollector=5
         run: |
           set -x
           curl -sfL https://get.k3s.io | sh -
@@ -812,7 +829,7 @@ jobs:
           docker pull ghcr.io/dexidp/dex:v2.46.1
           docker pull argoproj/argo-cd-ci-builder:v1.0.0
           # renovate: datasource=docker packageName=docker.io/library/redis
-          docker pull redis:8.12.0-alpine
+          docker pull redis:8.12.2-alpine
       - name: Create target directory for binaries in the build-process
         run: |
           mkdir -p dist
@@ -840,8 +857,8 @@ jobs:
         run: |
           set -x
           make test-e2e-local
-          # gotestsum retries failures (--rerun-fails), so a green job can still hide a
-          # flake. Flag it so the server logs below are kept for diagnosis.
+          # With ARGOCD_E2E_RERUN_FAILS > 0, gotestsum retries failures, so a green job can
+          # still hide a flake. Flag it so the server logs below are kept for diagnosis.
           if [ -s rerunreport.txt ]; then
             echo "reran=true" >> "$GITHUB_OUTPUT"
             echo "::warning::e2e tests were retried; see the e2e-server log artifact"
@@ -849,6 +866,11 @@ jobs:
           fi
           goreman run stop-all || echo "goreman trouble"
           sleep 30
+      - name: Save k3s logs
+        if: ${{ failure() || steps.e2e.outputs.reran == 'true' }}
+        run: |
+          # shellcheck disable=SC2024
+          sudo journalctl -u k3s --no-pager > /tmp/k3s.log
       - name: Upload e2e coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -872,6 +894,7 @@ jobs:
           name: e2e-server-k8s${{ matrix.k3s.version }}-shard${{ matrix.shard }}.log
           path: |
             /tmp/e2e-server.log
+            /tmp/k3s.log
             rerunreport.txt
         if: ${{ failure() || steps.e2e.outputs.reran == 'true' }}
 
@@ -891,7 +914,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit      
       - run: |
