@@ -1,6 +1,7 @@
 package apiclient
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -71,4 +72,25 @@ func TestGRPCWebProxy_ClientStreaming(t *testing.T) {
 
 	err = stream.RecvMsg(&resp)
 	require.ErrorIs(t, err, io.EOF)
+}
+
+// framed returns msgs encoded as consecutive gRPC-Web data frames.
+func framed(msgs ...string) []byte {
+	var buf bytes.Buffer
+	for _, msg := range msgs {
+		writeFrame(&buf, []byte(msg))
+	}
+	return buf.Bytes()
+}
+
+func TestWriteFrame(t *testing.T) {
+	var buf bytes.Buffer
+	writeFrame(&buf, []byte("ab"))
+	writeFrame(&buf, nil)
+	writeFrame(&buf, []byte("xyz"))
+	assert.Equal(t, []byte{
+		0, 0, 0, 0, 2, 'a', 'b',
+		0, 0, 0, 0, 0,
+		0, 0, 0, 0, 3, 'x', 'y', 'z',
+	}, buf.Bytes())
 }

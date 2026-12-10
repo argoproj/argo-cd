@@ -46,14 +46,16 @@ func (noopCodec) Name() string {
 	return "proto"
 }
 
-func toFrame(msg []byte) []byte {
-	frame := append([]byte{0, 0, 0, 0}, msg...)
-	binary.BigEndian.PutUint32(frame, uint32(len(msg)))
-	frame = append([]byte{0}, frame...)
-	return frame
+// writeFrame appends msg to buf as a gRPC-Web data frame: a zero flag byte, the
+// big-endian message length and the message itself.
+func writeFrame(buf *bytes.Buffer, msg []byte) {
+	var header [frameHeaderLength]byte
+	binary.BigEndian.PutUint32(header[1:], uint32(len(msg)))
+	buf.Write(header[:])
+	buf.Write(msg)
 }
 
-func (c *client) executeRequest(ctx context.Context, fullMethodName string, msgs [][]byte, md metadata.MD) (*http.Response, error) {
+func (c *client) executeRequest(ctx context.Context, fullMethodName string, body []byte, md metadata.MD) (*http.Response, error) {
 	schema := "https"
 	if c.PlainText {
 		schema = "http"
@@ -66,12 +68,8 @@ func (c *client) executeRequest(ctx context.Context, fullMethodName string, msgs
 	} else {
 		requestURL = fmt.Sprintf("%s://%s%s", schema, c.ServerAddr, fullMethodName)
 	}
-	var body bytes.Buffer
-	for _, msg := range msgs {
-		body.Write(toFrame(msg))
-	}
 	// Use context in the HTTP request
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body.Bytes()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +148,9 @@ func (c *client) startGRPCProxy(ctx context.Context) (*grpc.Server, net.Listener
 			if !ok {
 				return errors.New("unable to get method name from stream context")
 			}
-			// gRPC-Web has no client streaming, so collect every message the client
-			// sends until it half-closes and forward them in a single request body.
-			var msgs [][]byte
+			// gRPC-Web has no client streaming, so frame every message the client
+			// sends into one request body as it arrives, until the client half-closes.
+			var body bytes.Buffer
 			for {
 				msg := make([]byte, 0)
 				err := stream.RecvMsg(&msg)
@@ -162,7 +160,7 @@ func (c *client) startGRPCProxy(ctx context.Context) (*grpc.Server, net.Listener
 				if err != nil {
 					return err
 				}
-				msgs = append(msgs, msg)
+				writeFrame(&body, msg)
 			}
 
 			md, _ := metadata.FromIncomingContext(stream.Context())
@@ -173,7 +171,7 @@ func (c *client) startGRPCProxy(ctx context.Context) (*grpc.Server, net.Listener
 
 			md = metadata.Join(md, headersMD)
 
-			resp, err := c.executeRequest(stream.Context(), fullMethodName, msgs, md)
+			resp, err := c.executeRequest(stream.Context(), fullMethodName, body.Bytes(), md)
 			if err != nil {
 				return err
 			}
