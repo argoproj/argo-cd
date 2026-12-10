@@ -744,6 +744,7 @@ describe('getPodStateReason', () => {
         state:
           terminated:
             exitCode: 2
+            message: boom
     containerStatuses:
       - ready: false
         restartCount: 0
@@ -753,8 +754,9 @@ describe('getPodStateReason', () => {
 `;
         const pod = jsYaml.load(podYaml);
 
-        const {reason} = getPodStateReason(pod as State);
+        const {reason, message} = getPodStateReason(pod as State);
         expect(reason).toBe('Init:ExitCode:2');
+        expect(message).toBe('boom');
     });
 
     it('TestPodConditionSucceeded', () => {
