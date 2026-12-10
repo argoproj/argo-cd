@@ -71,20 +71,20 @@ Syntax: `p, <role/user/group>, <resource>, <action>, <object>, <effect>`
 
 Below is a table that summarizes all possible resources and which actions are valid for each of them.
 
-| Resource\Action     | get | create | update | delete | sync | rollback | action | override | invoke |
-| :------------------ | :-: | :----: | :----: | :----: | :--: | :------: | :----: | :------: | :----: |
-| **applications**    | ✅  |   ✅   |   ✅   |   ✅   |  ✅  |    ✅    |   ✅   |    ✅    |   ❌   |
-| **applicationsets** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **clusters**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **projects**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **repositories**    | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **write-repositories** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **accounts**        | ✅  |   ❌   |   ✅   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **certificates**    | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **gpgkeys**         | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **logs**            | ✅  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **exec**            | ❌  |   ✅   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ❌   |
-| **extensions**      | ❌  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |   ❌   |    ❌    |   ✅   |
+| Resource\Action     | get | create | update | delete | sync | rollback | generate | action | override | invoke |
+| :------------------ | :-: | :----: | :----: | :----: | :--: | :------: | :------: | :----: | :------: | :----: |
+| **applications**    | ✅  |   ✅   |   ✅   |   ✅   |  ✅  |    ✅    |    ✅    |   ✅   |    ✅    |   ❌   |
+| **applicationsets** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **clusters**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **projects**        | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **repositories**    | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **write-repositories** | ✅  |   ✅   |   ✅   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **accounts**        | ✅  |   ❌   |   ✅   |   ❌   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **certificates**    | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **gpgkeys**         | ✅  |   ✅   |   ❌   |   ✅   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **logs**            | ✅  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **exec**            | ❌  |   ✅   |   ❌   |   ❌   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ❌   |
+| **extensions**      | ❌  |   ❌   |   ❌   |   ❌   |  ❌  |    ❌    |    ❌    |   ❌   |    ❌    |   ✅   |
 
 ### Application-Specific Policy
 
@@ -265,6 +265,19 @@ Allow a team to rollback specific applications:
 p, release-team, applications, rollback, prod-project/critical-app, allow
 p, release-team, applications, rollback, prod-project/api-service, allow
 ```
+
+#### The `generate` action
+
+The `generate` action allows rendering the manifests of an `Application` provided in the request, without creating it, for instance with `argocd app generate`. This is useful to preview the manifests of an `Application` change in a CI pipeline, without granting it write access to Argo CD.
+
+The `generate` action sits between the `get` and `create` actions:
+
+* Unlike `get`, it allows rendering any source permitted by the project, with the repository credentials configured in Argo CD. Granting it through `get` would allow users to render applications they are not allowed to create.
+* Unlike `create`, it does not allow creating the `Application`, so it can be granted to a CI pipeline without giving it write access.
+
+The project still restricts the `Application`: its source repository, its destination and its namespace must be permitted by the project. Unlike `create`, the source is not validated before rendering, and rendering an `Application` that would move an existing one to another project does not require the `create` and `update` permissions that this move requires.
+
+Since the caller chooses the `Application` name, a policy on `<project>/<application>` does not restrict which sources permitted by the project can be rendered: restrict `generate` by project rather than by application.
 
 #### The `override` action
 

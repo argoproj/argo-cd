@@ -91,6 +91,7 @@ var applicationsActions = actionTraitMap{
 	rbac.ActionOverride: rbacTrait{},
 	rbac.ActionSync:     rbacTrait{},
 	rbac.ActionRollback: rbacTrait{},
+	rbac.ActionGenerate: rbacTrait{},
 }
 
 var accountsActions = actionTraitMap{

@@ -356,6 +356,39 @@
         }
       }
     },
+    "/api/v1/applications/generate": {
+      "post": {
+        "tags": [
+          "ApplicationService"
+        ],
+        "summary": "Generate generates manifests of an Application",
+        "operationId": "ApplicationService_Generate",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/applicationApplicationGenerateRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/repositoryManifestResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
     "/api/v1/applications/manifestsWithFiles": {
       "post": {
         "tags": [
@@ -5186,6 +5219,15 @@
     },
     "accountUpdatePasswordResponse": {
       "type": "object"
+    },
+    "applicationApplicationGenerateRequest": {
+      "type": "object",
+      "title": "ApplicationGenerateRequest is a request for application generate",
+      "properties": {
+        "application": {
+          "$ref": "#/definitions/v1alpha1Application"
+        }
+      }
     },
     "applicationApplicationManifestQueryWithFiles": {
       "type": "object",

@@ -84,6 +84,7 @@ const (
 	ActionAction   = "action"
 	ActionInvoke   = "invoke"
 	ActionRollback = "rollback"
+	ActionGenerate = "generate"
 )
 
 var (
@@ -109,6 +110,7 @@ var (
 		ActionDelete,
 		ActionSync,
 		ActionRollback,
+		ActionGenerate,
 		ActionOverride,
 		ActionAction,
 		ActionInvoke,

@@ -455,6 +455,22 @@ func TestGenerateManifests_EmptyCache(t *testing.T) {
 	gitMocks.AssertCalled(t, "Fetch", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
+func TestGenerateManifest_NoCacheWrite(t *testing.T) {
+	service, _, mockCache := newServiceWithMocks(t, "../../manifests/base")
+
+	_, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+		Repo:               &v1alpha1.Repository{},
+		ApplicationSource:  &v1alpha1.ApplicationSource{Path: "."},
+		ProjectName:        "something",
+		ProjectSourceRepos: []string{"*"},
+		NoCache:            true,
+		NoCacheWrite:       true,
+	})
+	require.NoError(t, err)
+	// The manifests are not written to the cache
+	mockCache.mockCache.RedisClient.AssertNumberOfCalls(t, "Set", 0)
+}
+
 // Test that when Generate manifest is called with a source that is ref only it does not try to generate manifests or hit the manifest cache
 // but it does resolve and cache the revision
 func TestGenerateManifest_RefOnlyShortCircuit(t *testing.T) {
@@ -1621,6 +1637,40 @@ func TestManifestGenErrorCacheRespectsNoCache(t *testing.T) {
 	// 5) Ensure that the subsequent invocation, after nocache, is cached
 	assert.True(t, err != nil && res == nil)
 	assert.True(t, strings.HasPrefix(err.Error(), cachedManifestGenerationPrefix))
+}
+
+func TestManifestGenErrorCacheRespectsNoCacheWrite(t *testing.T) {
+	service := newService(t, ".")
+
+	service.initConstants = RepoServerInitConstants{
+		ParallelismLimit: 1,
+		PauseGenerationAfterFailedGenerationAttempts: 1,
+		PauseGenerationOnFailureForMinutes:           0,
+		PauseGenerationOnFailureForRequests:          4,
+	}
+
+	// 1) Fail a generation with NoCacheWrite enabled: the failure must not be counted
+	res, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+		Repo:    &v1alpha1.Repository{},
+		AppName: "test",
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			Path: "./testdata/invalid-helm",
+		},
+		NoCache:      true,
+		NoCacheWrite: true,
+	})
+	assert.True(t, err != nil && res == nil)
+
+	// 2) Ensure that a subsequent invocation is a new generation attempt, rather than a cached error
+	res, err = service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+		Repo:    &v1alpha1.Repository{},
+		AppName: "test",
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			Path: "./testdata/invalid-helm",
+		},
+	})
+	assert.True(t, err != nil && res == nil)
+	assert.False(t, strings.HasPrefix(err.Error(), cachedManifestGenerationPrefix))
 }
 
 func TestGenerateHelmKubeVersion(t *testing.T) {

@@ -636,6 +636,16 @@ func constructAppsFromStdin() ([]*argoappv1.Application, error) {
 	return apps, nil
 }
 
+func constructAppsFromURI(fileURL string) ([]*argoappv1.Application, error) {
+	apps := make([]*argoappv1.Application, 0)
+	// read uri
+	err := readAppsFromURI(fileURL, &apps)
+	if err != nil {
+		return nil, err
+	}
+	return apps, nil
+}
+
 func constructAppsBaseOnName(appName string, labels, annotations, args []string, appOpts AppOptions, flags *pflag.FlagSet) ([]*argoappv1.Application, error) {
 	var app *argoappv1.Application
 
@@ -664,9 +674,7 @@ func constructAppsBaseOnName(appName string, labels, annotations, args []string,
 }
 
 func constructAppsFromFileURL(fileURL, appName string, labels, annotations, args []string, appOpts AppOptions, flags *pflag.FlagSet) ([]*argoappv1.Application, error) {
-	apps := make([]*argoappv1.Application, 0)
-	// read uri
-	err := readAppsFromURI(fileURL, &apps)
+	apps, err := constructAppsFromURI(fileURL)
 	if err != nil {
 		return nil, err
 	}
@@ -691,6 +699,14 @@ func constructAppsFromFileURL(fileURL, appName string, labels, annotations, args
 		}
 	}
 	return apps, nil
+}
+
+// ReadApplications reads Applications from a file, a URL or stdin ("-"), without applying any override
+func ReadApplications(fileURL string) ([]*argoappv1.Application, error) {
+	if fileURL == "-" {
+		return constructAppsFromStdin()
+	}
+	return constructAppsFromURI(fileURL)
 }
 
 func ConstructApps(fileURL, appName string, labels, annotations, args []string, appOpts AppOptions, flags *pflag.FlagSet) ([]*argoappv1.Application, error) {

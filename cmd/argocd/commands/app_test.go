@@ -2679,6 +2679,10 @@ func (c *fakeAppServiceClient) GetManifests(_ context.Context, _ *applicationpkg
 	return nil, nil
 }
 
+func (c *fakeAppServiceClient) Generate(_ context.Context, _ *applicationpkg.ApplicationGenerateRequest, _ ...grpc.CallOption) (*apiclient.ManifestResponse, error) {
+	return nil, nil
+}
+
 func (c *fakeAppServiceClient) GetManifestsWithFiles(_ context.Context, _ ...grpc.CallOption) (applicationpkg.ApplicationService_GetManifestsWithFilesClient, error) {
 	return nil, nil
 }

@@ -6612,3 +6612,134 @@ func TestRollbackRBACPermissions_ProjectScoped(t *testing.T) {
 		assert.ErrorContains(t, err, "permission denied")
 	})
 }
+
+func TestGenerate(t *testing.T) {
+	setupServer := func(t *testing.T, policy string, objects ...runtime.Object) *Server {
+		t.Helper()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:readonly")
+		}
+		appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{}, objects...)
+		mockRepoServiceClient := &mocks.RepoServerServiceClient{}
+		mockRepoServiceClient.EXPECT().GenerateManifest(mock.Anything, mock.Anything).Return(&apiclient.ManifestResponse{
+			Manifests: []string{`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"my-cm"}}`},
+		}, nil)
+		mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil)
+		mockRepoServiceClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+		mockRepoServiceClient.EXPECT().ResolveRevision(mock.Anything, mock.Anything).Return(fakeResolveRevisionResponse(), nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+		require.NoError(t, appServer.enf.SetUserPolicy(policy))
+		return appServer
+	}
+	//nolint:staticcheck
+	userCtx := context.WithValue(t.Context(), "claims", &jwt.MapClaims{"sub": "user1"})
+
+	t.Run("generate permission allows generate", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/test-app, allow")
+
+		res, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: newTestApp()})
+		require.NoError(t, err)
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], "my-cm")
+	})
+
+	t.Run("get permission does not allow generate", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, get, default/test-app, allow")
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: newTestApp()})
+		assert.ErrorContains(t, err, "permission denied")
+	})
+
+	t.Run("create permission does not allow generate", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, create, default/test-app, allow")
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: newTestApp()})
+		assert.ErrorContains(t, err, "permission denied")
+	})
+
+	t.Run("generate permission allows generate when the application changes project", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, my-proj/test-app, allow", newTestApp())
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Spec.Project = "my-proj"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		require.NoError(t, err)
+	})
+
+	t.Run("source repository not permitted by the project is refused", func(t *testing.T) {
+		restrictedProj := &v1alpha1.AppProject{
+			Name: "restricted", Namespace: testNamespace,
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:  []string{"https://github.com/argoproj/other-repo.git"},
+				Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+			},
+		}
+		appServer := setupServer(t, "p, user1, applications, generate, restricted/test-app, allow", restrictedProj)
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Spec.Project = "restricted"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		assert.ErrorContains(t, err, "application repo https://github.com/argoproj/argocd-example-apps.git is not permitted in project 'restricted'")
+	})
+
+	t.Run("application in a namespace that is not enabled is refused", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/argocd-1/test-app, allow")
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		assert.ErrorContains(t, err, "namespace 'argocd-1' is not permitted")
+	})
+
+	t.Run("application in a namespace not allowed by the project is refused", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/argocd-1/test-app, allow")
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+		})
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		assert.ErrorContains(t, err, "app is not allowed in project")
+	})
+
+	t.Run("application in a namespace allowed by the project is rendered", func(t *testing.T) {
+		nsTestProj := &v1alpha1.AppProject{
+			Name: "ns-test", Namespace: testNamespace,
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:      []string{"*"},
+				Destinations:     []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SourceNamespaces: []string{"argocd-1"},
+			},
+		}
+		appServer := setupServer(t, "p, user1, applications, generate, ns-test/argocd-1/test-app, allow", nsTestProj)
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		testApp := newTestApp(func(app *v1alpha1.Application) {
+			app.Namespace = "argocd-1"
+			app.Spec.Project = "ns-test"
+		})
+
+		res, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: testApp})
+		require.NoError(t, err)
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], "my-cm")
+	})
+
+	t.Run("generate neither reads nor writes the manifest cache", func(t *testing.T) {
+		appServer := setupServer(t, "p, user1, applications, generate, default/test-app, allow")
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifest(mock.Anything, mock.MatchedBy(func(mr *apiclient.ManifestRequest) bool {
+			return mr.NoCache && mr.NoCacheWrite
+		})).Return(&apiclient.ManifestResponse{}, nil)
+		mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+		mockRepoServiceClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil).Maybe()
+		mockRepoServiceClient.EXPECT().ResolveRevision(mock.Anything, mock.Anything).Return(fakeResolveRevisionResponse(), nil).Maybe()
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		_, err := appServer.Generate(userCtx, &application.ApplicationGenerateRequest{Application: newTestApp()})
+		require.NoError(t, err)
+	})
+}

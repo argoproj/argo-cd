@@ -44,6 +44,8 @@ message ManifestRequest {
     string installationID = 27;
     // Source integrity constrains to verify the sources before use
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrity sourceIntegrity = 28;
+    // Do not write the generated manifests, or the generation error, to the manifest cache
+    bool noCacheWrite = 29;
 }
 
 message ManifestRequestWithFiles {

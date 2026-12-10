@@ -592,6 +592,25 @@ func TestConstructAppFromStdin(t *testing.T) {
 	assert.Equal(t, "sth2", apps[1].Name)
 }
 
+func TestReadApplications(t *testing.T) {
+	t.Parallel()
+	file, err := os.CreateTemp(os.TempDir(), "")
+	require.NoError(t, err)
+	defer func() {
+		_ = os.Remove(file.Name())
+	}()
+
+	_, _ = file.WriteString(appsYaml)
+	_ = file.Sync()
+
+	apps, err := ReadApplications(file.Name())
+	require.NoError(t, err)
+	require.Len(t, apps, 2)
+	assert.Equal(t, "sth1", apps[0].Name)
+	assert.Equal(t, "HEAD", apps[0].Spec.Source.TargetRevision)
+	assert.Equal(t, "sth2", apps[1].Name)
+}
+
 func TestConstructBasedOnName(t *testing.T) {
 	t.Parallel()
 	apps, err := ConstructApps("", "test", []string{}, []string{}, []string{}, AppOptions{}, nil)

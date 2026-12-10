@@ -82,6 +82,11 @@ message ApplicationManifestQuery {
 	optional bool noCache = 7;
 }
 
+// ApplicationGenerateRequest is a request for application generate
+message ApplicationGenerateRequest {
+	required github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Application application = 1;
+}
+
 message FileChunk {
 	required bytes chunk = 1;
 }
@@ -414,6 +419,14 @@ service ApplicationService {
 	rpc GetManifestsWithFiles (stream ApplicationManifestQueryWithFilesWrapper) returns (repository.ManifestResponse) {
 		option (google.api.http) = {
 			post: "/api/v1/applications/manifestsWithFiles"
+			body: "*"
+		};
+	}
+
+	// Generate generates manifests of an Application
+	rpc Generate (ApplicationGenerateRequest) returns (repository.ManifestResponse) {
+		option (google.api.http) = {
+			post: "/api/v1/applications/generate"
 			body: "*"
 		};
 	}
