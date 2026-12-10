@@ -3,12 +3,15 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -956,4 +959,115 @@ func TestWaitOperationWithSelectedResource(t *testing.T) {
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
 		Expect(SyncStatusIs(SyncStatusCodeSynced))
+}
+
+func TestHydratorRollbackAwareResumesOnlyWhenSyncPathChanges(t *testing.T) {
+	appA := Given(t).
+		Name("hydrator-rollback-aware").
+		DrySourcePath("guestbook").
+		DrySourceRevision("HEAD").
+		SyncSourcePath("hydrator-rollback-aware-a").
+		SyncSourceBranch("env/test")
+	appB := GivenWithSameState(appA).
+		Name("hydrator-rollback-aware-sibling").
+		DrySourcePath("hydrator-directory").
+		DrySourceRevision("HEAD").
+		SyncSourcePath("hydrator-rollback-aware-b").
+		SyncSourceBranch("env/test")
+
+	appA.When().CreateApp("--sync-policy", "automated", "--rollback-aware")
+	appB.When().CreateApp()
+	t.Cleanup(func() {
+		appB.When().Delete(true)
+		appA.When().Delete(true)
+	})
+
+	var firstRevision, badRevision, siblingRevision string
+	var firstHistoryID int64
+	var historyLen int
+	appA.When().
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			require.Len(t, app.Status.History, 1)
+			firstRevision = app.Status.Sync.Revision
+			firstHistoryID = app.Status.History[0].ID
+		})
+
+	// the offending change to the app's own dry source, which automated sync deploys as usual
+	appA.When().
+		PatchDrySourceFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 1}]`).
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(Status(func(status ApplicationStatus) (bool, string) {
+			return len(status.History) == 2 && status.Sync.Status == SyncStatusCodeSynced,
+				fmt.Sprintf("the offending revision to be deployed, history has %d entries", len(status.History))
+		})).
+		And(func(app *Application) {
+			require.NotEqual(t, firstRevision, app.Status.Sync.Revision)
+			badRevision = app.Status.Sync.Revision
+		})
+
+	// the rollback is accepted with automated sync still enabled, and pauses it until the sync path changes
+	appA.When().
+		And(func() {
+			_, err := fixture.RunCli("app", "rollback", appA.AppQualifiedName(), strconv.FormatInt(firstHistoryID, 10))
+			require.NoError(t, err)
+		}).
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, `a new revision that changes path "hydrator-rollback-aware-a"`)).
+		And(func(app *Application) {
+			require.Equal(t, badRevision, app.Status.RolledBackRevision)
+			require.Empty(t, app.Status.AutoSyncResumeCode, "a hydrated application gets no resume code")
+			require.Nil(t, app.Operation, "automated sync must not re-deploy the rolled back revision")
+			historyLen = len(app.Status.History)
+		})
+
+	// another app hydrating to the same branch moves it without touching this app's path
+	appB.When().
+		PatchDrySourceFile("config-map.yaml", `[{"op": "replace", "path": "/data/message", "value": "sibling-changed"}]`).
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated")
+	appA.When().
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(desiredRevisionIsNot(func() string { return badRevision })).
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		Expect(Condition(ApplicationConditionAutoSyncPausedWarning, "was rolled back")).
+		And(func(app *Application) {
+			siblingRevision = app.Status.Sync.Revision
+			changedFiles := fixture.GitChangedFiles(t, badRevision, siblingRevision)
+			require.Contains(t, changedFiles, "hydrator-rollback-aware-b/manifest.yaml")
+			for _, changedFile := range changedFiles {
+				require.False(t, strings.HasPrefix(changedFile, "hydrator-rollback-aware-a/"),
+					"the sibling's hydration must leave this app's path unchanged")
+			}
+			assert.Equal(t, badRevision, app.Status.RolledBackRevision, "a revision that leaves the sync path unchanged must not clear the record")
+			assert.Len(t, app.Status.History, historyLen, "a revision that leaves the sync path unchanged must not be deployed")
+			assert.Nil(t, app.Operation)
+		})
+
+	// a fix to the app's own dry source changes its sync path and resumes automated sync
+	appA.When().
+		PatchDrySourceFile("guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 2}]`).
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(Status(func(status ApplicationStatus) (bool, string) {
+			return status.RolledBackRevision == "" && status.Sync.Status == SyncStatusCodeSynced,
+				fmt.Sprintf("the pause to end, rolled back revision is %q and sync status %s", status.RolledBackRevision, status.Sync.Status)
+		})).
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(NoConditions()).
+		And(func(app *Application) {
+			assert.NotEqual(t, siblingRevision, app.Status.Sync.Revision)
+			assert.Equal(t, app.Status.Sync.Revision, app.Status.OperationState.SyncResult.Revision)
+		})
 }
