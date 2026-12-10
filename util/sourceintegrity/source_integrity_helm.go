@@ -112,6 +112,9 @@ func hasHelmCriteria(si *v1alpha1.SourceIntegrity, repoURL string) bool {
 
 func findMatchingHelmPolicies(si *v1alpha1.SourceIntegrityHelm, repoURL string) (policies []*v1alpha1.SourceIntegrityHelmPolicy) {
 	for _, p := range si.Policies {
+		if p == nil {
+			continue
+		}
 		include := false
 		for _, r := range p.Repos {
 			m := repoMatches(r.URL, repoURL)

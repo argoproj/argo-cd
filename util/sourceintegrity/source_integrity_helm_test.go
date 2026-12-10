@@ -279,6 +279,7 @@ func TestHasCriteriaHelm(t *testing.T) {
 	assert.False(t, HasCriteria(helmSI(provenancePolicy("https://other.example.com/*")), helmSource))
 	assert.False(t, HasCriteria(helmSI(provenancePolicy("*")), gitSource), "Helm policies do not apply to git sources")
 	assert.True(t, HasCriteria(helmSI(provenancePolicy("*")), gitSource, helmSource))
+	assert.True(t, HasCriteria(helmSI(nil, provenancePolicy("*")), helmSource), "nil policies are skipped")
 
 	assert.True(t, HasCriteria(helmSI(&v1alpha1.SourceIntegrityHelmPolicy{Repos: []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "*"}}}, &v1alpha1.SourceIntegrityHelmPolicy{Repos: []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "*"}}}), helmSource), "VerifyHelm fails when several policies match")
 
