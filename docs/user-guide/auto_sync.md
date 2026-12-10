@@ -377,6 +377,11 @@ condition as a Prometheus metric. See
 * Automated sync also stays paused while Argo CD cannot resolve the application source at all, or cannot search its
   commits, for example during a repository outage. The record is kept until a successful comparison shows which
   revision the source points at, and the search is repeated on the next reconciliation.
+* If the rolled-back revision itself can no longer be fetched, for example because a force-push removed it and the Git
+  server no longer serves it, the trailer search, or the path comparison for a source hydrator application, fails on
+  every reconciliation, and automated sync stays paused unless another source of the same application ends the pause.
+  The condition still names what automated sync is waiting for, and the cause shows only as a warning in the
+  application controller logs. Sync manually to clear the record.
 * The record is written whenever rollback-aware automated sync is enabled for the application, even if automated sync
   is disabled at the time of the rollback. Re-enabling automated sync later will therefore not re-deploy the
   rolled-back revision.
