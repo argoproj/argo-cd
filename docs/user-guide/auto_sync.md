@@ -160,6 +160,21 @@ spec:
       selfHeal: true
 ```
 
+By default, self-heal creates a resource-scoped sync operation (similar to selective sync), so hooks are not run.
+
+To opt in to full-sync semantics for self-heal (which allows hooks to run), set this sync option:
+
+```yaml
+spec:
+  syncPolicy:
+    syncOptions:
+      - SelfHealFullSync=true
+```
+
+> [!WARNING]
+> `SelfHealFullSync=true` makes each self-heal attempt sync the full application instead of only out-of-sync resources.
+> This can increase sync time and Kubernetes API load for large applications.
+
 > [!NOTE]
 > Disabling self-heal does not guarantee that live cluster changes in multi-source applications will persist. Although one of the resource's sources remains unchanged, changes in another can trigger `autosync`. To handle such cases, consider disabling `autosync`.
 

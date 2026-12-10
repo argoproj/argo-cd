@@ -1018,6 +1018,58 @@ func TestAutoSyncAllowEmpty(t *testing.T) {
 	assert.Nil(t, cond)
 }
 
+func TestAutoSyncSelfHealResourceScope(t *testing.T) {
+	testCases := []struct {
+		name        string
+		syncOptions v1alpha1.SyncOptions
+		assertScope func(t *testing.T, resources []v1alpha1.SyncOperationResource)
+	}{
+		{
+			name: "defaults to selective sync",
+			assertScope: func(t *testing.T, resources []v1alpha1.SyncOperationResource) {
+				assert.Equal(t, []v1alpha1.SyncOperationResource{{
+					Group: "apps",
+					Kind:  kube.DeploymentKind,
+					Name:  "guestbook",
+				}}, resources)
+			},
+		},
+		{
+			name:        "uses full sync when SelfHealFullSync sync option is enabled",
+			syncOptions: v1alpha1.SyncOptions{synccommon.SyncOptionSelfHealFullSync},
+			assertScope: func(t *testing.T, resources []v1alpha1.SyncOperationResource) {
+				assert.Empty(t, resources)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+			app.Spec.SyncPolicy.SyncOptions = tc.syncOptions
+
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+			syncStatus := v1alpha1.SyncStatus{
+				Status:   v1alpha1.SyncStatusCodeOutOfSync,
+				Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			}
+			cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, []v1alpha1.ResourceStatus{
+				{Group: "apps", Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync},
+				{Name: "guestbook-synced", Kind: "Service", Status: v1alpha1.SyncStatusCodeSynced},
+			}, true)
+			assert.Nil(t, cond)
+
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, app.Operation)
+			require.NotNil(t, app.Operation.Sync)
+			assert.Equal(t, int64(1), app.Operation.Sync.SelfHealAttemptsCount)
+			tc.assertScope(t, app.Operation.Sync.Resources)
+		})
+	}
+}
+
 func TestSkipAutoSync(t *testing.T) {
 	// Verify we skip when we previously synced to it in our most recent history
 	// Set current to 'aaaaa', desired to 'aaaa' and mark system OutOfSync
