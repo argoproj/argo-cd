@@ -368,7 +368,6 @@ func (c *nativeOCIClient) extract(ctx context.Context, digest string) (string, u
 		// Nothing owns the directory on failure, so drop whatever was already extracted into it.
 		_ = os.RemoveAll(manifestsDir)
 		if manifestsDir != "" {
-			_ = os.RemoveAll(manifestsDir)
 			_ = os.Remove(manifestsDir + helm.ChartDigestSuffix)
 			_ = os.Remove(manifestsDir + helm.ProvenanceSuffix)
 		}
