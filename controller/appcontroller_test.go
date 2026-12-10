@@ -1662,6 +1662,21 @@ func TestAutoSyncRollbackAwareResumeCode(t *testing.T) {
 		repoClient.AssertExpectations(t)
 	})
 
+	t.Run("a source hydrator application resumes without comparing when the rollback was recorded for multiple sources", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = []string{badRevision, "2222222222222222222222222222222222222222"}
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "HasPathChanges", mock.Anything, mock.Anything)
+	})
+
 	t.Run("multi-source searches every changed source and resumes on the first match", func(t *testing.T) {
 		const bad2 = "2222222222222222222222222222222222222222"
 		const bad3 = "3333333333333333333333333333333333333333"
