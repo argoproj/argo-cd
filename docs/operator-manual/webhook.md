@@ -78,7 +78,7 @@ provider's webhook secret configured in step 1.
 | Harbor          | `webhook.harbor.secret`          |
 
 > [!NOTE]
-> Gitea / Forgejo webhook support with the secret key `webhook.gitea.secret` is only available for ApplicationSet webhooks. For ApplicationSet configuration, refer to [Generators - Git](../applicationset/Generators-Git.md#webhook-configuration) and [Generators - Pull Request](../applicationset/Generators-Pull-Request.md#webhook-configuration).
+> Gitea / Forgejo webhook support with the secret key `webhook.gitea.secret` is only available for ApplicationSet webhooks. For ApplicationSet configuration, refer to [Generators - Git](applicationset/Generators-Git.md#webhook-configuration) and [Generators - Pull Request](applicationset/Generators-Pull-Request.md#webhook-configuration).
 
 Edit the Argo CD Kubernetes secret:
 
