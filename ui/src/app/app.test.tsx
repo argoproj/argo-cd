@@ -86,3 +86,65 @@ describe('App bootstrap', () => {
         expect(window.localStorage.getItem(pausedKey)).toBe('0');
     });
 });
+
+describe('ui.cssurl stylesheet', () => {
+    const cssLinks = () => Array.from(document.querySelectorAll('link#argocd-ui-css'));
+
+    const addServerLink = (href: string) => {
+        const link = document.createElement('link');
+        link.id = 'argocd-ui-css';
+        link.rel = 'stylesheet';
+        link.setAttribute('href', href);
+        document.body.appendChild(link);
+    };
+
+    beforeEach(() => {
+        jest.mocked(services.users.get).mockResolvedValue({loggedIn: true, username: 'alice', iss: 'https://idp.example.com', groups: []});
+    });
+
+    afterEach(() => {
+        cssLinks().forEach(link => link.remove());
+    });
+
+    const withCSSURL = (uiCssURL: string) =>
+        jest.mocked(services.authService.settings).mockResolvedValue({oidcConfig: {name: 'Keycloak'}, ssoAutoLogin: true, help: {}, uiCssURL} as any);
+
+    it('adds the link when the server did not', async () => {
+        withCSSURL('custom/styles.css');
+
+        await renderApp();
+
+        expect(cssLinks()).toHaveLength(1);
+        expect(cssLinks()[0].getAttribute('href')).toBe('custom/styles.css');
+    });
+
+    it('keeps the link the server added', async () => {
+        withCSSURL('custom/styles.css');
+        addServerLink('custom/styles.css');
+
+        await renderApp();
+
+        expect(cssLinks()).toHaveLength(1);
+        expect(cssLinks()[0].parentElement).toBe(document.body);
+    });
+
+    it('updates the link when the settings have a newer URL', async () => {
+        withCSSURL('custom/new.css');
+        addServerLink('custom/old.css');
+
+        await renderApp();
+
+        expect(cssLinks()).toHaveLength(1);
+        expect(cssLinks()[0].getAttribute('href')).toBe('custom/new.css');
+        expect(cssLinks()[0].parentElement).toBe(document.body);
+    });
+
+    it('removes the link when ui.cssurl is no longer set', async () => {
+        withCSSURL('');
+        addServerLink('custom/old.css');
+
+        await renderApp();
+
+        expect(cssLinks()).toHaveLength(0);
+    });
+});

@@ -1899,6 +1899,33 @@ func Test_addUICSSLink(t *testing.T) {
 	})
 }
 
+func Test_getIndexData_uiCSSURL(t *testing.T) {
+	const indexData = `<html><head></head><body><div id="app"></div></body></html>`
+	newServer := func(t *testing.T, cssURL string) *ArgoCDServer {
+		t.Helper()
+		cm := test.NewFakeConfigMap()
+		if cssURL != "" {
+			cm.Data["ui.cssurl"] = cssURL
+		}
+		kubeclientset := fake.NewClientset(cm, test.NewFakeSecret())
+		server := &ArgoCDServer{settingsMgr: settings_util.NewSettingsManager(t.Context(), kubeclientset, test.FakeArgoCDNamespace)}
+		server.indexDataInit.Do(func() { server.indexData = []byte(indexData) })
+		return server
+	}
+
+	t.Run("adds the link when ui.cssurl is set", func(t *testing.T) {
+		data, err := newServer(t, "./custom/custom.styles.css").getIndexData()
+		require.NoError(t, err)
+		assert.Equal(t, `<html><head></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css"></body></html>`, string(data))
+	})
+
+	t.Run("serves the index unchanged when ui.cssurl is not set", func(t *testing.T) {
+		data, err := newServer(t, "").getIndexData()
+		require.NoError(t, err)
+		assert.Equal(t, indexData, string(data))
+	})
+}
+
 func TestRegisterSwaggerUI(t *testing.T) {
 	t.Run("registers /swagger-ui when not disabled", func(t *testing.T) {
 		mux := http.NewServeMux()

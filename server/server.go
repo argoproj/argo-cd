@@ -1580,7 +1580,7 @@ func addUICSSLink(indexData []byte, cssURL string) []byte {
 	if i < 0 {
 		return indexData
 	}
-	link := fmt.Sprintf(`<link rel="stylesheet" id="%s" href="%s">`, uiCSSLinkID, html.EscapeString(cssURL))
+	link := `<link rel="stylesheet" id="` + uiCSSLinkID + `" href="` + html.EscapeString(cssURL) + `">`
 	out := make([]byte, 0, len(indexData)+len(link))
 	out = append(out, indexData[:i]...)
 	out = append(out, link...)
