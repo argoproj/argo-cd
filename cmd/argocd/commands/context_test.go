@@ -129,5 +129,13 @@ func TestPrintArgoCDContextsSkipsUnresolvableContext(t *testing.T) {
 	configPath := t.TempDir() + "/config"
 	require.NoError(t, os.WriteFile(configPath, []byte(testConfigMissingServer), 0o600))
 
-	assert.NotPanics(t, func() { printArgoCDContexts(configPath) })
+	var output string
+	require.NotPanics(t, func() {
+		var err error
+		output, err = captureStdout(func() { printArgoCDContexts(configPath) })
+		require.NoError(t, err)
+	})
+	// The contexts after the unresolvable one are still listed.
+	assert.Regexp(t, `(?m)^\*\s+localhost:8080\s+localhost:8080$`, output)
+	assert.NotContains(t, output, "dangling")
 }
