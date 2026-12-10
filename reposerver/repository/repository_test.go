@@ -164,7 +164,9 @@ func newServiceWithMocks(t *testing.T, root string) (*Service, *gitmocks.Client,
 	return newServiceWithOpt(t, func(gitClient *gitmocks.Client, helmClient *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().FetchSparseBlobs(mock.Anything, mock.Anything).Maybe().Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(mock.Anything, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(mock.Anything, nil)
@@ -243,7 +245,8 @@ func newServiceWithCommitSHA(t *testing.T, root, revision string) *Service {
 	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(revision).Return(revision, revisionErr)
 		gitClient.EXPECT().IsAnnotatedTag(mock.Anything, revision).Return(revisionErr != nil)
@@ -452,7 +455,7 @@ func TestGenerateManifests_EmptyCache(t *testing.T) {
 		ExternalDeletes: 1,
 	})
 	gitMocks.AssertCalled(t, "LsRemote", mock.Anything)
-	gitMocks.AssertCalled(t, "Fetch", mock.Anything, mock.Anything, mock.Anything)
+	gitMocks.AssertCalled(t, "Fetch", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 // Test that when Generate manifest is called with a source that is ref only it does not try to generate manifests or hit the manifest cache
@@ -747,8 +750,9 @@ func TestHelmChartReferencingExternalValues_RefSourceDepthIsHonored(t *testing.T
 		// depth (refSourceDepth), not the primary source's depth (which is 0
 		// because the primary source is Helm and Repository.Depth is unset).
 		// Any call with a different depth would fail this assertion.
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, refSourceDepth).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, refSourceDepth, mock.Anything).Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(mock.Anything, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(mock.Anything, nil)
 		gitClient.EXPECT().Root().Return(".")
@@ -805,6 +809,7 @@ func TestHelmChartReferencingSameRepoAndRevision_ResolvesRevisionOnce(t *testing
 	require.NoError(t, err)
 	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(branch).Return(oldSHA, nil).Once()
@@ -3932,6 +3937,37 @@ func TestInit(t *testing.T) {
 	initGitRepo(t, newGitRepoOptions{path: path.Join(dir, "repo2"), remote: "https://github.com/argo-cd/test-repo2", createPath: true, addEmptyCommit: false})
 }
 
+// TestInit_RegistersSparseWorkdir verifies that the restart-recovery loop in
+// Service.Init registers sparse-checkout workdirs under the sparse-aware path
+// key. go-git's PlainOpen rejects these repos (extensions.worktreeConfig at
+// repositoryformatversion 0), so a PlainOpen-gated loop would silently orphan
+// every sparse workdir on restart and re-clone from scratch.
+func TestInit_RegistersSparseWorkdir(t *testing.T) {
+	dir := t.TempDir()
+
+	// service.Init sets permission to 0300. Restore permissions when the test
+	// finishes so dir can be removed properly.
+	t.Cleanup(func() {
+		require.NoError(t, os.Chmod(dir, 0o777))
+	})
+
+	repoPath := path.Join(dir, "repo1")
+	// initGitRepo points the origin remote at the local repo path.
+	initGitRepo(t, newGitRepoOptions{path: repoPath, remote: repoPath, createPath: true, addEmptyCommit: true})
+	runGit(t, repoPath, "sparse-checkout", "init", "--cone", "--sparse-index")
+	runGit(t, repoPath, "sparse-checkout", "set", "--", "charts")
+
+	service := newService(t, ".")
+	service.rootDir = dir
+	paths := &iomocks.TempPaths{}
+	expectedKey := repoPathKey(v1alpha1.Repository{Repo: repoPath, SparsePaths: []string{"charts"}})
+	paths.EXPECT().Add(expectedKey, repoPath).Return().Once()
+	service.gitRepoPaths = paths
+
+	require.NoError(t, service.Init())
+	paths.AssertExpectations(t)
+}
+
 // TestCheckoutRevisionCanGetNonstandardRefs shows that we can fetch a revision that points to a non-standard ref. In
 // other words, we haven't regressed and caused this issue again: https://github.com/argoproj/argo-cd/issues/4935
 func TestCheckoutRevisionCanGetNonstandardRefs(t *testing.T) {
@@ -3961,22 +3997,155 @@ func TestCheckoutRevisionCanGetNonstandardRefs(t *testing.T) {
 	pullSha, err := gitClient.LsRemote("refs/pull/123/head")
 	require.NoError(t, err)
 
-	err = checkoutRevision(t.Context(), gitClient, "does-not-exist", false, 0, true)
+	err = checkoutRevision(t.Context(), gitClient, "does-not-exist", false, 0, nil, true)
 	require.Error(t, err)
 
-	err = checkoutRevision(t.Context(), gitClient, pullSha, false, 0, true)
+	err = checkoutRevision(t.Context(), gitClient, pullSha, false, 0, nil, true)
 	require.NoError(t, err)
 }
 
 func TestCheckoutRevisionPresentSkipFetch(t *testing.T) {
 	revision := "0123456789012345678901234567890123456789"
+	ctx := t.Context()
 
 	gitClient := &gitmocks.Client{}
 	gitClient.EXPECT().Init().Return(nil)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision).Return(true)
-	gitClient.EXPECT().Checkout(mock.Anything, revision, mock.Anything, mock.Anything).Return("", nil)
+	gitClient.EXPECT().DisableSparseCheckout().Return(nil).Once()
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", nil)
 
-	err := checkoutRevision(t.Context(), gitClient, revision, false, 0, true)
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, nil, true)
+	require.NoError(t, err)
+}
+
+// TestCheckoutRevisionReconfiguresSparseOnEveryCall guarantees that the sparse
+// cone is re-applied even when IsRevisionPresent returns true (the fast-path
+// that skips fetch). If we only configured sparse-checkout inside the
+// !revisionPresent branch, a prior ConfigureSparseCheckout-failure fallback
+// that ran DisableSparseCheckout would silently produce a full working tree
+// on every subsequent checkout at the same revision.
+func TestCheckoutRevisionReconfiguresSparseOnEveryCall(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(true)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil).Once()
+	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Maybe()
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", nil)
+
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true)
+	require.NoError(t, err)
+}
+
+// TestCheckoutRevisionConfigureSparseFailureFails verifies that an invalid sparse
+// configuration fails the checkout instead of silently fetching the whole repo.
+// testify-mock fails on unexpected calls, so the absence of a Fetch expectation
+// is what enforces "no fetch".
+func TestCheckoutRevisionConfigureSparseFailureFails(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(errors.New("boom")).Once()
+
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true)
+	require.ErrorContains(t, err, "boom")
+	assert.Equal(t, codes.Internal, status.Code(err))
+}
+
+func TestCheckoutRevisionInvalidSparsePathsIsInvalidArgument(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, []string{"../x"}, true)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	gitClient.AssertNotCalled(t, "ConfigureSparseCheckout", mock.Anything)
+}
+
+// TestCheckoutRevisionSparseExplicitFetchFallsBackToDefaultRefspec verifies
+// that when a git server rejects an explicit-SHA fetch (e.g.
+// uploadpack.allowReachableSHA1InWant disabled), the sparse path falls back to
+// a default-refspec partial fetch instead of failing permanently — mirroring
+// the non-sparse default behavior (#8845).
+func TestCheckoutRevisionSparseExplicitFetchFallsBackToDefaultRefspec(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil).Once()
+	gitClient.EXPECT().Fetch(ctx, revision, int64(0), true).Return(errors.New("Server does not allow request for unadvertised object")).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Maybe()
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", nil)
+
+	err := checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true)
+	require.NoError(t, err)
+}
+
+// The fallback fetch after a failed checkout must pre-fetch blobs again, or the retry
+// lazily fetches every in-cone blob one request at a time.
+func TestCheckoutRevisionSparseFallbackPrefetchesBlobs(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil)
+	gitClient.EXPECT().Fetch(ctx, revision, int64(0), true).Return(nil).Twice()
+	gitClient.EXPECT().FetchSparseBlobs(revision, sparsePaths).Return(nil).Once()
+	gitClient.EXPECT().FetchSparseBlobs("FETCH_HEAD", sparsePaths).Return(nil).Once()
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", errors.New("reference is not a tree")).Once()
+	gitClient.EXPECT().Checkout(ctx, "FETCH_HEAD", mock.Anything, mock.Anything).Return("", nil).Once()
+
+	require.NoError(t, checkoutRevision(ctx, gitClient, revision, false, 0, sparsePaths, true))
+	gitClient.AssertExpectations(t)
+}
+
+// TestCheckoutRevisionSparseFallbackPreservesDepth is a regression test for the
+// previous fallback behavior where, after a Checkout failure on a sparse repo,
+// `Fetch(revision, 0, true)` was issued — silently defeating the caller's Depth
+// configuration on every fallback. The fallback must thread `depth` through so
+// a sparse + shallow repo stays shallow.
+func TestCheckoutRevisionSparseFallbackPreservesDepth(t *testing.T) {
+	revision := "0123456789012345678901234567890123456789"
+	sparsePaths := []string{"charts"}
+	const depth int64 = 1
+	ctx := t.Context()
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, revision).Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout(sparsePaths).Return(nil).Once()
+	// Both the initial sparse fetch AND the post-Checkout-failure fallback must
+	// preserve depth. .Times(2) forces the mock to fail if either call drops
+	// depth (e.g., reverts to Fetch(revision, 0, true)).
+	gitClient.EXPECT().Fetch(ctx, revision, depth, true).Return(nil).Times(2)
+	gitClient.EXPECT().FetchSparseBlobs(mock.Anything, sparsePaths).Return(nil).Maybe()
+	// First Checkout fails to drive the fallback path.
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().Checkout(ctx, revision, mock.Anything, mock.Anything).Return("", errors.New("simulated checkout failure")).Once()
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().Checkout(ctx, "FETCH_HEAD", mock.Anything, mock.Anything).Return("", nil).Once()
+
+	err := checkoutRevision(ctx, gitClient, revision, false, depth, sparsePaths, true)
 	require.NoError(t, err)
 }
 
@@ -3986,10 +4155,11 @@ func TestCheckoutRevisionNotPresentCallFetch(t *testing.T) {
 	gitClient := &gitmocks.Client{}
 	gitClient.EXPECT().Init().Return(nil)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision).Return(false)
-	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything).Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Return(nil).Once()
+	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything, mock.Anything).Return(nil)
 	gitClient.EXPECT().Checkout(mock.Anything, revision, mock.Anything, mock.Anything).Return("", nil)
 
-	err := checkoutRevision(t.Context(), gitClient, revision, false, 0, true)
+	err := checkoutRevision(t.Context(), gitClient, revision, false, 0, nil, true)
 	require.NoError(t, err)
 }
 
@@ -3999,13 +4169,14 @@ func TestFetch(t *testing.T) {
 
 	gitClient := &gitmocks.Client{}
 	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(true)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision2).Once().Return(false)
-	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything).Return(nil)
+	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything, mock.Anything).Return(nil)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(true)
 	gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision2).Once().Return(true)
 
-	err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 0)
+	err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 0, false)
 	require.NoError(t, err)
 }
 
@@ -4018,7 +4189,7 @@ func TestFetchWithDepth(t *testing.T) {
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(true)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision2).Once().Return(true)
 
-		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1)
+		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1, false)
 		require.NoError(t, err)
 	})
 
@@ -4029,9 +4200,9 @@ func TestFetchWithDepth(t *testing.T) {
 		// After the initial check finds a missing revision, the per-revision loop runs
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(true)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision2).Once().Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, revision2, int64(1)).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, revision2, int64(1), false).Return(nil)
 
-		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1)
+		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1, false)
 		require.NoError(t, err)
 	})
 
@@ -4039,9 +4210,9 @@ func TestFetchWithDepth(t *testing.T) {
 		gitClient := &gitmocks.Client{}
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(false)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, revision1).Once().Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, revision1, int64(1)).Return(errors.New("fetch failed"))
+		gitClient.EXPECT().Fetch(mock.Anything, revision1, int64(1), false).Return(errors.New("fetch failed"))
 
-		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1)
+		err := fetch(t.Context(), gitClient, []string{revision1, revision2}, 1, false)
 		require.Error(t, err)
 	})
 }
@@ -4078,10 +4249,10 @@ func TestFetchRevisionCanGetNonstandardRefs(t *testing.T) {
 	pullSha, err := gitClient.LsRemote("refs/pull/123/head")
 	require.NoError(t, err)
 
-	err = fetch(t.Context(), gitClient, []string{"does-not-exist"}, 0)
+	err = fetch(t.Context(), gitClient, []string{"does-not-exist"}, 0, false)
 	require.Error(t, err)
 
-	err = fetch(t.Context(), gitClient, []string{pullSha}, 0)
+	err = fetch(t.Context(), gitClient, []string{pullSha}, 0, false)
 	require.NoError(t, err)
 }
 
@@ -4182,6 +4353,12 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 	var appPath string
 	var res apiclient.RepoAppDetailsResponse
 
+	// repoPathKey generates the cache key used by newClient/getResolvedRefValueFile
+	// to look up repository paths. Matches the format in repository.go's newClient().
+	repoPathKey := func(repoURL string) string {
+		return git.NormalizeGitURL(repoURL) + "|"
+	}
+
 	testCases := []struct {
 		name        string
 		makeQuery   func() apiclient.RepoServerAppDetailsQuery
@@ -4201,8 +4378,8 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			},
 			refSourceCommitSHAs: map[string]string{git.NormalizeGitURL(refRepoURL): refSha2},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(refRepoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4210,6 +4387,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha2).Return(true)
+				client.EXPECT().DisableSparseCheckout().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha2, false, true).Return("", nil)
 				t.Cleanup(func() { client.AssertExpectations(t) })
 				return &client, nil
@@ -4226,8 +4404,10 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return queryTemplate
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(refRepoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4235,6 +4415,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
+				client.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", nil)
 				return &client, nil
 			},
@@ -4256,7 +4437,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return queryTemplate
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4264,9 +4445,10 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
+				client.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", fmt.Errorf("%s", dummyErrMsg))
 				// one error is not enough: checkout falls back to fetch specific revision
-				client.EXPECT().Fetch(mock.Anything, refSha, int64(0)).Return(fmt.Errorf("%s", dummyErrMsg))
+				client.EXPECT().Fetch(mock.Anything, refSha, int64(0), false).Return(fmt.Errorf("%s", dummyErrMsg))
 				return &client, nil
 			},
 
@@ -4294,7 +4476,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			},
 
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(repoURL).Return(repoRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(repoRoot, nil)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4327,13 +4509,14 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return query
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(repoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(repoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(repoURL)).Return(refRoot)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
+				client.EXPECT().DisableSparseCheckout().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, sha).Return(true)
 				client.EXPECT().Checkout(mock.Anything, sha, false, true).Return("", nil)
 				return &client, nil
@@ -4360,13 +4543,14 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return query
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(repoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(repoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(repoURL)).Return(refRoot)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
+				client.EXPECT().DisableSparseCheckout().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, sha).Return(true)
 				client.EXPECT().Checkout(mock.Anything, sha, false, true).Return("", nil)
 				return &client, nil
@@ -4401,9 +4585,9 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			},
 
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(repoURL).Return(repoRoot, nil)
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(repoRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4413,6 +4597,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha2).Return(true)
+				client.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", nil)
 				client.EXPECT().Checkout(mock.Anything, refSha2, false, true).Return("", nil)
 				return &client, nil
@@ -4445,14 +4630,15 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			},
 			refSourceCommitSHAs: map[string]string{git.NormalizeGitURL(refRepoURL): refSha},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(refRepoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
+				client.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", nil)
 				return &client, nil
 			},
@@ -4468,8 +4654,8 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return queryTemplate
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				// paths.EXPECT().GetPath(repoURL).Return(repoRoot, nil)
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
+				// paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(repoRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
 			},
 			newGitClient: func(_ string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (gitClient git.Client, e error) {
 				client := gitmocks.Client{}
@@ -4504,7 +4690,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return query
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(repoURL).Return(repoRoot, nil)
+				paths.EXPECT().GetPath(repoPathKey(repoURL)).Return(repoRoot, nil)
 				ociClient.EXPECT().ResolveRevision(mock.Anything, refTargetRevision2, mock.Anything).Return(ociDigest, nil)
 				ociClient.EXPECT().Extract(mock.Anything, ociDigest).Return(absRefRoot, utilio.NopCloser, nil)
 			},
@@ -4544,8 +4730,10 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				return q
 			},
 			mockOpts: func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
-				paths.EXPECT().GetPath(refRepoURL).Return(refRoot, nil)
-				paths.EXPECT().GetPathIfExists(refRepoURL).Return(refRoot)
+				paths.EXPECT().GetPath(repoPathKey(refRepoURL)).Return(refRoot, nil)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
+				paths.EXPECT().GetPathIfExists(repoPathKey(refRepoURL)).Return(refRoot)
 				// No expectations for "https://github.com/foo/unused" on purpose: it should not be used.
 			},
 			newGitClient: func(repo string, _ string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (git.Client, error) {
@@ -4558,6 +4746,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Root().Return(refRoot)
 				client.EXPECT().Init().Return(nil)
 				client.EXPECT().IsRevisionPresent(mock.Anything, refSha).Return(true)
+				client.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				client.EXPECT().Checkout(mock.Anything, refSha, false, true).Return("", nil)
 				return &client, nil
 			},
@@ -4762,7 +4951,8 @@ func TestGetAppDetails_OCIRefResolvedAtConfiguredRevision(t *testing.T) {
 	service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(primarySHA, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(primarySHA, nil)
@@ -4812,7 +5002,8 @@ func TestGetAppDetails_OCIRefMovedTagInvalidatesCache(t *testing.T) {
 	service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(mock.Anything).Return(primarySHA, nil)
 		gitClient.EXPECT().CommitSHA(mock.Anything).Return(primarySHA, nil)
@@ -5008,6 +5199,7 @@ func TestErrorGetGitDirectories(t *testing.T) {
 		}, want: nil, wantErr: assert.Error},
 		{name: "InvalidResolveRevision", fields: fields{service: func() *Service {
 			s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("ah error"))
 				gitClient.EXPECT().Root().Return(root)
@@ -5025,6 +5217,7 @@ func TestErrorGetGitDirectories(t *testing.T) {
 		}, want: nil, wantErr: assert.Error},
 		{name: "ErrorListingSignatures", fields: fields{service: func() *Service {
 			s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("ah error"))
 				gitClient.EXPECT().LsSignatures(mock.Anything, mock.Anything, mock.Anything).Return([]git.RevisionSignatureInfo{}, "", errors.New("the thing have exploded"))
@@ -5061,7 +5254,8 @@ func TestGetGitDirectories(t *testing.T) {
 	s, _, cacheMocks := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 		gitClient.EXPECT().Root().Return(root)
@@ -5094,7 +5288,8 @@ func TestGetGitDirectoriesWithHiddenDirSupported(t *testing.T) {
 	s, _, cacheMocks := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 		gitClient.EXPECT().Root().Return(root)
@@ -5150,6 +5345,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 		}, want: nil, wantErr: assert.Error},
 		{name: "InvalidResolveRevision", fields: fields{service: func() *Service {
 			s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("ah error"))
 				gitClient.EXPECT().Root().Return(root)
@@ -5188,7 +5384,8 @@ func TestGetGitFiles(t *testing.T) {
 	s, _, cacheMocks := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 		gitClient.EXPECT().Root().Return(root)
@@ -5254,6 +5451,7 @@ func TestErrorUpdateRevisionForPaths(t *testing.T) {
 		}, want: nil, wantErr: assert.Error},
 		{name: "InvalidResolveRevision", fields: fields{service: func() *Service {
 			s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("ah error"))
 				gitClient.EXPECT().Root().Return(root)
@@ -5272,6 +5470,7 @@ func TestErrorUpdateRevisionForPaths(t *testing.T) {
 		}, want: nil, wantErr: assert.Error},
 		{name: "InvalidResolveSyncedRevision", fields: fields{service: func() *Service {
 			s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("ah error"))
@@ -5326,6 +5525,7 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 	}{
 		{name: "NoPathAbort", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, _ *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 			}, ".")
 			return fields{
@@ -5362,6 +5562,7 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		}, want: &apiclient.UpdateRevisionForPathsResponse{}, wantErr: assert.NoError},
 		{name: "SameResolvedRevisionAbort", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
@@ -5390,12 +5591,13 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "ChangedFilesDoNothing", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
 				gitClient.EXPECT().Checkout(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0", mock.Anything, mock.Anything).Once().Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
@@ -5427,12 +5629,13 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "NoChangesUpdateCache", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(false)
 				// fetch
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
@@ -5472,12 +5675,13 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "NoChangesHelmMultiSourceUpdateCache", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
 				paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
@@ -5518,14 +5722,15 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "NoChangesHelmWithRefMultiSourceUpdateCache", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "732039659e542ed7de0c170a4fcc1c571b288fc1").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "2e67a504d03def3a6a1125d934cb511680f72554").Once().Return(true)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
 				gitClient.EXPECT().LsRemote("HEAD-1").Once().Return("732039659e542ed7de0c170a4fcc1c571b288fc1", nil)
@@ -5575,14 +5780,15 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "NoChangesHelmWithRefMultiSource_IgnoreUnusedRef", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "732039659e542ed7de0c170a4fcc1c571b288fc1").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "2e67a504d03def3a6a1125d934cb511680f72554").Once().Return(true)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
 				paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
@@ -5630,14 +5836,15 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "NoChangesHelmWithRefMultiSource_UndefinedRef", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "732039659e542ed7de0c170a4fcc1c571b288fc1").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "2e67a504d03def3a6a1125d934cb511680f72554").Once().Return(true)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
 				paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
@@ -5678,14 +5885,15 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 		{name: "IgnoreRefSourcesForGitSource", fields: func() fields {
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 				gitClient.EXPECT().Init().Return(nil)
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(false)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// fetch
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "1e67a504d03def3a6a1125d934cb511680f72555").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "732039659e542ed7de0c170a4fcc1c571b288fc1").Once().Return(true)
 				gitClient.EXPECT().IsRevisionPresent(mock.Anything, "2e67a504d03def3a6a1125d934cb511680f72554").Once().Return(true)
-				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
+				gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("1e67a504d03def3a6a1125d934cb511680f72555", nil)
 				paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
@@ -5740,6 +5948,7 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 			// URL and fail with "repository not found" (issue #28890). The mocks below make
 			// any git resolution fail so that the test only passes when the git path is skipped.
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("failed to list refs: repository not found"))
 				gitClient.EXPECT().Root().Return("")
@@ -5786,6 +5995,7 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 			// otherwise a multi source app whose git repo also sets a chart would stop
 			// having its git revision resolved at all.
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 				gitClient.EXPECT().LsRemote("SYNCEDHEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
@@ -5903,6 +6113,7 @@ func TestUpdateRevisionForPaths(t *testing.T) {
 			// found". The mocks below make any git resolution fail so that the test only
 			// passes when the git path is skipped entirely.
 			s, _, c := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+				gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 				gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				gitClient.EXPECT().LsRemote(mock.Anything).Return("", errors.New("failed to list refs: repository not found"))
 				gitClient.EXPECT().Root().Return("")
@@ -6074,7 +6285,8 @@ func TestUpdateRevisionForPaths_CallerMustPersistResolvedRevision(t *testing.T) 
 
 	s, _, cacheMocks := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return(resolvedRevision, nil)
@@ -6140,7 +6352,8 @@ func TestUpdateRevisionForPaths_SiblingPathChangesCacheMiss(t *testing.T) {
 
 	s, _, cacheMocks := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
-		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Return(nil)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return(resolvedRevision, nil)
@@ -6752,6 +6965,137 @@ func TestGetHelmRepos_InsecureOCIForceHttpPropagatedFromRepoCreds(t *testing.T) 
 	assert.True(t, helmRepos[0].InsecureOCIForceHttp)
 }
 
+func Test_checkoutRevision_PartialClone_UsesFilteredFetch(t *testing.T) {
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout([]string{"./mypath"}).Return(nil)
+
+	// The key assertion: Fetch must be called with usePartialClone=true (3rd arg)
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(nil)
+	// Pre-fetch blobs for sparse paths before checkout
+	gitClient.EXPECT().FetchSparseBlobs("abc123", []string{"./mypath"}).Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().Checkout(ctx, "abc123", false, true).Return("", nil)
+
+	err := checkoutRevision(ctx, gitClient, "abc123", false, 0, []string{"./mypath"}, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
+func Test_checkoutRevision_NonPartialClone_UsesFullFetch(t *testing.T) {
+	// Without partial clone, Fetch should be called with usePartialClone=false
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false)
+	gitClient.EXPECT().DisableSparseCheckout().Return(nil).Once()
+
+	// Full fetch: usePartialClone=false
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), false).Return(nil)
+	gitClient.EXPECT().Checkout(ctx, "abc123", false, true).Return("", nil)
+
+	err := checkoutRevision(ctx, gitClient, "abc123", false, 0, nil, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
+func Test_checkoutRevision_PartialClone_PrefetchesSparseBlobs(t *testing.T) {
+	// Verify that FetchSparseBlobs is called before Checkout for partial clone repos
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false)
+	gitClient.EXPECT().ConfigureSparseCheckout([]string{"./app1", "./app2"}).Return(nil)
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(nil)
+	gitClient.EXPECT().FetchSparseBlobs("abc123", []string{"./app1", "./app2"}).Return(nil)
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+	gitClient.EXPECT().Checkout(ctx, "abc123", false, true).Return("", nil)
+
+	err := checkoutRevision(ctx, gitClient, "abc123", false, 0, []string{"./app1", "./app2"}, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
+func Test_checkoutRevision_NonPartialClone_SkipsPrefetch(t *testing.T) {
+	// Verify that FetchSparseBlobs is NOT called for non-partial-clone repos
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().Init().Return(nil)
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false)
+	gitClient.EXPECT().DisableSparseCheckout().Return(nil).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), false).Return(nil)
+	gitClient.EXPECT().Checkout(ctx, "abc123", false, true).Return("", nil)
+	// FetchSparseBlobs should NOT be called — no expectation set
+
+	err := checkoutRevision(ctx, gitClient, "abc123", false, 0, nil, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
+func Test_fetch_PartialClone_UsesFilteredFetch(t *testing.T) {
+	// Bug: fetch() always calls Fetch("", 0, false) even for partial clone repos,
+	// causing a full unfiltered fetch with --tags that times out on large repos.
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
+
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
+	// The revision is fetched first: a default-refspec partial fetch pulls every branch's commits and trees.
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(true).Once()
+
+	err := fetch(ctx, gitClient, []string{"abc123"}, 0, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+	gitClient.AssertNotCalled(t, "Fetch", ctx, "", mock.Anything, mock.Anything)
+}
+
+// A ref name fetched explicitly only lands in FETCH_HEAD, so fetch must fall back rather than report success.
+func Test_fetch_PartialClone_RefNameNotPresentFallsBack(t *testing.T) {
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().IsRevisionPresent(ctx, "main").Return(false).Times(3)
+	gitClient.EXPECT().Fetch(ctx, "main", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().IsRevisionPresent(ctx, "main").Return(true).Once()
+
+	require.NoError(t, fetch(ctx, gitClient, []string{"main"}, 0, true))
+	gitClient.AssertExpectations(t)
+}
+
+func Test_fetch_NonPartialClone_UsesFullFetch(t *testing.T) {
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Once()
+
+	// Without partial clone, should use usePartialClone=false (includes --tags)
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), false).Return(nil)
+	// After fetch, revision is now present
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(true).Once()
+
+	err := fetch(ctx, gitClient, []string{"abc123"}, 0, false)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
+func Test_fetch_PartialClone_FallbackToDefaultRefspec(t *testing.T) {
+	// When the server refuses the explicit fetch, fall back to a filtered default-refspec fetch.
+	ctx := t.Context()
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(false).Twice()
+	gitClient.EXPECT().Fetch(ctx, "abc123", int64(0), true).Return(errors.New("Server does not allow request for unadvertised object")).Once()
+	gitClient.EXPECT().Fetch(ctx, "", int64(0), true).Return(nil).Once()
+	gitClient.EXPECT().IsRevisionPresent(ctx, "abc123").Return(true).Once()
+
+	err := fetch(ctx, gitClient, []string{"abc123"}, 0, true)
+	require.NoError(t, err)
+	gitClient.AssertExpectations(t)
+}
+
 func TestErrorGetOciDirectories(t *testing.T) {
 	type fields struct {
 		service *Service
@@ -7068,6 +7412,7 @@ func TestHelmChartReferencingSameRepoAndRevision_TagPrefix(t *testing.T) {
 	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		gitClient.EXPECT().LsRemote(revision).Return(sha, nil).Once()
 		gitClient.EXPECT().Root().Return(root)
@@ -7174,7 +7519,8 @@ func setupInspectGitService(t *testing.T, configure func(*gitmocks.Client)) *Ser
 
 func expectInspectGitFetchAndCheckout(gitClient *gitmocks.Client) {
 	gitClient.EXPECT().Init().Return(nil)
-	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything).Return(nil).Once()
+	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything, mock.Anything).Return(nil).Once()
+	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil).Once()
 	gitClient.EXPECT().Checkout(mock.Anything, inspectResolvedRevision, mock.Anything, mock.Anything).Return("", nil).Once()
 }
 

@@ -686,6 +686,79 @@ describe('getPodStateReason', () => {
             expect(reason).toBe('Init:0/1');
     });
 
+    it('TestGetPodInfoWithFailedInitContainer', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            reason: OOMKilled
+            exitCode: 137
+            message: out of memory
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:OOMKilled');
+        expect(message).toBe('out of memory');
+    });
+
+    it('TestGetPodInfoWithFailedInitContainerWithoutReason', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            exitCode: 2
+            message: boom
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:ExitCode:2');
+        expect(message).toBe('boom');
+    });
+
     it('TestPodConditionSucceeded', () => {
         const podYaml = `
 apiVersion: v1

@@ -490,14 +490,10 @@ func getAppRecursive(r *clustercache.Resource, ns map[kube.ResourceKey]*clusterc
 	return "", true
 }
 
-var ignoredRefreshResources = map[string]bool{
-	"/" + kube.EndpointsKind: true,
-}
-
 // skipAppRequeuing checks if the object is an API type which we want to skip requeuing against.
 // We ignore API types which have a high churn rate, and/or whose updates are irrelevant to the app
 func skipAppRequeuing(key kube.ResourceKey) bool {
-	return ignoredRefreshResources[key.Group+"/"+key.Kind]
+	return key.Group == "" && key.Kind == kube.EndpointsKind
 }
 
 func skipResourceUpdate(oldInfo, newInfo *ResourceInfo) bool {
@@ -877,14 +873,10 @@ func (c *liveStateCache) GetNamespaceTopLevelResources(server *appv1.Cluster, na
 	}
 	resources := clusterInfo.FindResources(namespace, clustercache.TopLevelResource)
 
-	// Get all namespace resources for parent lookups
-	namespaceResources := clusterInfo.FindResources(namespace, func(_ *clustercache.Resource) bool {
-		return true
-	})
-
-	res := make(map[kube.ResourceKey]appv1.ResourceNode)
+	// Top-level resources have no owners, so asResourceNode has no parents to look up.
+	res := make(map[kube.ResourceKey]appv1.ResourceNode, len(resources))
 	for k, r := range resources {
-		res[k] = asResourceNode(r, namespaceResources)
+		res[k] = asResourceNode(r, nil)
 	}
 	return res, nil
 }

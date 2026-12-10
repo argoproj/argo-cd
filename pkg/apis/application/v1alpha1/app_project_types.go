@@ -530,7 +530,7 @@ func (proj AppProject) isDestinationMatched(dst ApplicationDestination) bool {
 			anyDestinationMatched = true
 		case ((!dstNameMatched && isDenyPattern(item.Name)) || (!dstServerMatched && isDenyPattern(item.Server))) && dstNamespaceMatched:
 			return false
-		case !dstNamespaceMatched && isDenyPattern(item.Namespace) && dstServerMatched:
+		case !dstNamespaceMatched && isDenyPattern(item.Namespace) && (dstServerMatched || dstNameMatched):
 			return false
 		}
 	}
