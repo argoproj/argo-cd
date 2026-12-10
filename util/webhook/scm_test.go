@@ -432,12 +432,12 @@ func TestGiteaParser_VerifiesSignature(t *testing.T) {
 		GitHubEvents: []github.Event{github.PushEvent},
 	})
 	tests := []struct {
-		name             string
-		eventHdr         string
-		eventValue       string
-		signatureHdr     string
-		signature        string
-		wantErr          string
+		name         string
+		eventHdr     string
+		eventValue   string
+		signatureHdr string
+		signature    string
+		wantErr      string
 	}{
 		{name: "Gitea", eventHdr: "X-Gitea-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
 		{name: "Forgejo event header", eventHdr: "X-Forgejo-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
