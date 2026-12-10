@@ -716,9 +716,13 @@ func (s *compressedLayerExtracterStore) Push(ctx context.Context, desc imagev1.D
 		}
 
 		if isHelmOCI(desc.MediaType) {
-			// The cached layer was verified against desc.Digest when it was downloaded.
-			if err := helm.SaveChartDigest(s.dest, desc.Digest.String()); err != nil {
-				return err
+			// Without a Helm config, the provenance layer is not saved either: report "not a Helm chart"
+			// rather than a missing provenance layer. The cached layer was verified against desc.Digest
+			// when it was downloaded.
+			if s.isHelmChart {
+				if err := helm.SaveChartDigest(s.dest, desc.Digest.String()); err != nil {
+					return err
+				}
 			}
 			infos, err := os.ReadDir(srcDir)
 			if err != nil {

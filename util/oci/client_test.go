@@ -502,6 +502,36 @@ func Test_nativeOCIClient_Extract(t *testing.T) {
 			},
 		},
 		{
+			name: "helm chart layer without a helm config is not a Helm chart",
+			fields: fields{
+				allowedMediaTypes: []string{"application/vnd.cncf.helm.chart.content.v1.tar+gzip"},
+			},
+			args: args{
+				digestFunc: func(store *memory.Store) string {
+					parent := filepath.Join(t.TempDir(), "parent")
+					chartPath := filepath.Join(parent, "mychart")
+					require.NoError(t, os.MkdirAll(chartPath, 0o755))
+					addFileToDirectory(t, chartPath, "Chart.yaml", "helm chart content")
+					var chartBlob bytes.Buffer
+					_, err := files.Tgz(parent, nil, nil, &chartBlob)
+					require.NoError(t, err)
+
+					prov := []byte("provenance data")
+					return generateManifest(t, store,
+						layerConf{content.NewDescriptorFromBytes("application/vnd.cncf.helm.chart.content.v1.tar+gzip", chartBlob.Bytes()), chartBlob.Bytes()},
+						layerConf{content.NewDescriptorFromBytes("application/vnd.cncf.helm.chart.provenance.v1.prov", prov), prov})
+				},
+				postValidationFunc: func(_, path string, _ Client, _ fields, _ args) {
+					chartDigest, provPath, err := helm.ChartProvenance(path)
+					require.NoError(t, err)
+					assert.Empty(t, chartDigest)
+					assert.NoFileExists(t, provPath)
+				},
+				manifestMaxExtractedSize:        10000,
+				disableManifestMaxExtractedSize: false,
+			},
+		},
+		{
 			name: "helm chart with multiple layers (attestation + provenance + chart content) should succeed",
 			fields: fields{
 				allowedMediaTypes: []string{"application/vnd.cncf.helm.chart.content.v1.tar+gzip"},
