@@ -1267,8 +1267,9 @@ func getAppStep(appName string, appStepMap map[string]int) int {
 
 // resolveMaxUpdate returns the effective maxUpdate for a step and whether
 // maxUpdate admission applies to it. An unset maxUpdate allows all updates.
-// An invalid value is logged and then treated the same way updateApplicationSetApplicationStatusProgress
-// treats it, so both admission sites enforce the same limit.
+// An invalid value, one that fails to parse or is negative, is logged and
+// admits one application at a time, so both admission sites enforce the same
+// limit.
 func (r *ApplicationSetReconciler) resolveMaxUpdate(statusLogCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, step, totalCount int) (int, bool) {
 	if !progressiveSyncsRollingSyncStrategyEnabled(applicationSet) {
 		return 0, false
@@ -1448,8 +1449,9 @@ func (r *ApplicationSetReconciler) updateApplicationSetApplicationStatus(ctx con
 				} else {
 					// A Synced but unhealthy application skips the sync queue, so
 					// promote it to Progressing only if the step still has a free
-					// maxUpdate slot. Otherwise it stays Waiting and the normal
-					// Waiting -> Pending admission re-checks it once a slot frees up.
+					// maxUpdate slot. Otherwise it stays Waiting and this same
+					// check admits it on a later reconcile once a slot frees up.
+					// The Waiting -> Pending admission skips Synced applications.
 					// A slot the application already holds does not count
 					// against it: it keeps updating under the same slot.
 					admitted := true

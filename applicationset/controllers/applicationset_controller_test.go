@@ -7200,7 +7200,8 @@ func TestRevisionChangeReleasesMaxUpdateSlot(t *testing.T) {
 // values: a positive percentage that scales down to zero still admits one
 // application, while a zero percentage admits none regardless of spelling.
 // "00%" parses to zero just like "0%" (intstr uses strconv.Atoi after
-// trimming "%"), so it must not gain the minimum.
+// trimming "%"), so it must not gain the minimum. Invalid values, including
+// a negative percentage or integer, are logged and admit one application.
 func TestResolveMaxUpdate(t *testing.T) {
 	t.Parallel()
 
