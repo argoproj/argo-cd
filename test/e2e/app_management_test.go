@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -196,6 +198,58 @@ func TestAppCreation(t *testing.T) {
 			assert.Equal(t, "label", app.Labels["test"])
 			assert.Equal(t, "annotation", app.Annotations["test"])
 			assert.Equal(t, "master", app.Spec.GetSource().TargetRevision)
+		})
+}
+
+// The HTTP API passes its "fields" selection on to the server, which then builds only the selected
+// fields. HTTP responses are the same with and without that, except in one case, which is what
+// shows that the selection reached the server: a watch that selects spec.sources used to get an
+// empty spec.source too, added by the gateway's filter when the server sent whole applications.
+func TestAppListAndWatchWithFields(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Then().
+		And(func(app *Application) {
+			var list struct {
+				Items []map[string]any `json:"items"`
+			}
+			err := fixture.DoHttpJsonRequest(http.MethodGet, "/api/v1/applications?name="+app.Name+"&fields=items.metadata.name", &list)
+			require.NoError(t, err)
+			require.Len(t, list.Items, 1)
+			assert.Equal(t, map[string]any{"metadata": map[string]any{"name": app.Name}}, list.Items[0])
+
+			require.NotNil(t, app.Spec.Source, "the test needs an application with spec.source set")
+			// The request returns only once the server sends its first event, so the timeout has
+			// to cover the request as well as reading the event.
+			type result struct {
+				event string
+				err   error
+			}
+			firstEvent := make(chan result, 1)
+			go func() {
+				resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/stream/applications?name="+app.Name+"&fields=result.type,result.application.spec.sources", "")
+				if err != nil {
+					firstEvent <- result{err: err}
+					return
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					firstEvent <- result{err: fmt.Errorf("unexpected status %s", resp.Status)}
+					return
+				}
+				line, err := bufio.NewReader(resp.Body).ReadString('\n')
+				firstEvent <- result{event: line, err: err}
+			}()
+			select {
+			case res := <-firstEvent:
+				require.NoError(t, res.err)
+				assert.Contains(t, res.event, `"result"`)
+				assert.NotContains(t, res.event, `"source"`)
+			case <-time.After(30 * time.Second):
+				require.Fail(t, "the watch sent no event")
+			}
 		})
 }
 

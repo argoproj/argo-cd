@@ -216,7 +216,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # renovate: datasource=go packageName=github.com/golangci/golangci-lint/v2 versioning=regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)?$
-          version: v2.15.0
+          version: v2.16.0
           args: --verbose
 
   lint-actions:
@@ -500,6 +500,18 @@ jobs:
           make codegen-local
         # generalizing repo name for forks:  ${{ github.event.repository.name }}
         working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
+      - name: Check Helm rendering of the reference charts has not changed
+        run: |
+          if ! git diff --exit-code -- hack/helm-rendering/; then
+            . hack/tool-versions.sh
+            message="The reference charts in hack/helm-rendering render differently than the committed files (Helm v${HELM_VERSION}). Run 'make codegen' locally and commit the regenerated files in hack/helm-rendering/. If this PR bumps Helm, also describe the rendering changes in the upgrade notes in docs/operator-manual/upgrading/. See hack/helm-rendering/README.md."
+            echo "::error title=Helm rendering changed::${message}"
+            echo "## Helm rendering changed" >> "$GITHUB_STEP_SUMMARY"
+            echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+        # generalizing repo name for forks:  ${{ github.event.repository.name }}
+        working-directory: /home/runner/go/src/github.com/argoproj/${{ github.event.repository.name }}
       - name: Check nothing has changed
         run: |
           set -xo pipefail
@@ -532,7 +544,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
           cache: 'pnpm'
           cache-dependency-path: '**/pnpm-lock.yaml'
       - name: Install node dependencies
@@ -754,7 +766,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
