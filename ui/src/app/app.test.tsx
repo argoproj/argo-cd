@@ -116,6 +116,7 @@ describe('ui.cssurl stylesheet', () => {
 
         expect(cssLinks()).toHaveLength(1);
         expect(cssLinks()[0].getAttribute('href')).toBe('custom/styles.css');
+        expect(cssLinks()[0].parentElement).toBe(document.body);
     });
 
     it('keeps the link the server added', async () => {
