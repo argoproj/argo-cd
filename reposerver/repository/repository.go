@@ -133,6 +133,7 @@ type RepoServerInitConstants struct {
 	GitLsRemoteOptimizedEnabled                  bool
 	HelmUserAgent                                string
 	HelmChartCacheExpiration                     time.Duration // Cache expiration for repo
+	EnableTrackingOnCRDs                         bool
 }
 
 var (
@@ -952,7 +953,7 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 			}
 		}
 
-		manifestGenResult, err = GenerateManifests(ctx, opContext.appPath, repoRoot, commitSHA, q, false, s.gitCredsStore, s.initConstants.MaxCombinedDirectoryManifestsSize, s.gitRepoPaths, WithCMPTarDoneChannel(ch.tarDoneCh), WithCMPTarExcludedGlobs(s.initConstants.CMPTarExcludedGlobs), WithCMPUseManifestGeneratePaths(s.initConstants.CMPUseManifestGeneratePaths), WithOCIPaths(ociRefPaths))
+		manifestGenResult, err = GenerateManifests(ctx, opContext.appPath, repoRoot, commitSHA, q, false, s.gitCredsStore, s.initConstants.MaxCombinedDirectoryManifestsSize, s.gitRepoPaths, WithCMPTarDoneChannel(ch.tarDoneCh), WithCMPTarExcludedGlobs(s.initConstants.CMPTarExcludedGlobs), WithCMPUseManifestGeneratePaths(s.initConstants.CMPUseManifestGeneratePaths), WithOCIPaths(ociRefPaths), WithTrackingOnCRDs(s.initConstants.EnableTrackingOnCRDs))
 	}
 	refSourceCommitSHAs := make(map[string]string)
 	if len(repoRefs) > 0 {
@@ -1473,6 +1474,7 @@ type (
 		cmpTarExcludedGlobs         []string
 		cmpUseManifestGeneratePaths bool
 		ociPaths                    utilio.TempPaths
+		trackingOnCRDs              bool
 	}
 )
 
@@ -1513,6 +1515,12 @@ func WithCMPUseManifestGeneratePaths(enabled bool) GenerateManifestOpt {
 func WithOCIPaths(ociPaths utilio.TempPaths) GenerateManifestOpt {
 	return func(o *generateManifestOpt) {
 		o.ociPaths = ociPaths
+	}
+}
+
+func WithTrackingOnCRDs(enabled bool) GenerateManifestOpt {
+	return func(o *generateManifestOpt) {
+		o.trackingOnCRDs = enabled
 	}
 }
 
@@ -1613,7 +1621,7 @@ func GenerateManifests(ctx context.Context, appPath, repoRoot, revision string, 
 		}
 
 		for _, target := range targets {
-			if q.AppLabelKey != "" && q.AppName != "" && !kube.IsCRD(target) {
+			if q.AppLabelKey != "" && q.AppName != "" && (opt.trackingOnCRDs || !kube.IsCRD(target)) {
 				err = resourceTracking.SetAppInstance(target, q.AppLabelKey, q.AppName, q.Namespace, v1alpha1.TrackingMethod(q.TrackingMethod), q.InstallationID)
 				if err != nil {
 					return nil, fmt.Errorf("failed to set app instance tracking info on manifest: %w", err)
