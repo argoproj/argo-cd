@@ -1867,17 +1867,17 @@ func Test_addUICSSLink(t *testing.T) {
 		{
 			name:     "relative path",
 			cssURL:   "./custom/custom.styles.css",
-			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css"></body><script defer src="extensions.js"></script></html>`,
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css" media="print"></body><script defer src="extensions.js"></script></html>`,
 		},
 		{
 			name:     "remote URL with query",
 			cssURL:   "https://example.com/argo.css?v=1&theme=dark",
-			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="https://example.com/argo.css?v=1&amp;theme=dark"></body><script defer src="extensions.js"></script></html>`,
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="https://example.com/argo.css?v=1&amp;theme=dark" media="print"></body><script defer src="extensions.js"></script></html>`,
 		},
 		{
 			name:     "escapes the URL",
 			cssURL:   `x.css"><script>alert(1)</script>`,
-			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="x.css&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"></body><script defer src="extensions.js"></script></html>`,
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="x.css&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;" media="print"></body><script defer src="extensions.js"></script></html>`,
 		},
 	}
 	for _, testCase := range testCases {
@@ -1916,7 +1916,7 @@ func Test_getIndexData_uiCSSURL(t *testing.T) {
 	t.Run("adds the link when ui.cssurl is set", func(t *testing.T) {
 		data, err := newServer(t, "./custom/custom.styles.css").getIndexData()
 		require.NoError(t, err)
-		assert.Equal(t, `<html><head></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css"></body></html>`, string(data))
+		assert.Equal(t, `<html><head></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css" media="print"></body></html>`, string(data))
 	})
 
 	t.Run("serves the index unchanged when ui.cssurl is not set", func(t *testing.T) {
