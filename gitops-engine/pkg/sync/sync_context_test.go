@@ -3670,3 +3670,171 @@ func TestTerminate_Hooks_Error(t *testing.T) {
 	assert.Equal(t, synccommon.OperationError, results[0].HookPhase)
 	assert.Contains(t, results[0].Message, "update failed")
 }
+
+func TestPreserveSyncWarnings(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		existing string
+		next     string
+		expected string
+	}{
+		{
+			name:     "empty next message leaves replacement skipped",
+			existing: `configmap/setup created. Warning: policy warning`,
+			next:     "",
+			expected: "",
+		},
+		{
+			name:     "no warning in existing returns next unchanged",
+			existing: "configmap/setup created",
+			next:     "setup created",
+			expected: "setup created",
+		},
+		{
+			name:     "preserves warning suffix when health update replaces message",
+			existing: `configmap/setup created. Warning: would violate PodSecurity "restricted"`,
+			next:     "setup created",
+			expected: `setup created. Warning: would violate PodSecurity "restricted"`,
+		},
+		{
+			name:     "preserves multiple warnings across repeated health updates without duplicating",
+			existing: "Waiting for job. Warning: warning 1\nWarning: warning 2",
+			next:     "Job completed",
+			expected: "Job completed. Warning: warning 1\nWarning: warning 2",
+		},
+		{
+			name:     "idempotent when next matches existing base message",
+			existing: "setup created. Warning: policy warning",
+			next:     "setup created",
+			expected: "setup created. Warning: policy warning",
+		},
+		{
+			name:     "preserves warning when existing has no stdout prefix",
+			existing: "Warning: policy warning",
+			next:     "setup created",
+			expected: "setup created. Warning: policy warning",
+		},
+		{
+			name:     "does not duplicate when next already includes the warning",
+			existing: "setup created. Warning: policy warning",
+			next:     "setup created. Warning: policy warning",
+			expected: "setup created. Warning: policy warning",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, preserveSyncWarnings(tc.existing, tc.next))
+		})
+	}
+}
+
+type resourceHealthWithMessageOverride map[string]*health.HealthStatus
+
+func (o resourceHealthWithMessageOverride) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
+	if status, ok := o[obj.GetName()]; ok {
+		return status, nil
+	}
+	return nil, nil
+}
+
+func TestSync_PreservesWarningsAcrossHookHealthUpdate(t *testing.T) {
+	hook := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name":      "setup",
+				"namespace": testingutils.FakeArgoCDNamespace,
+				"annotations": map[string]any{
+					synccommon.AnnotationKeyHook: string(synccommon.HookTypePreSync),
+				},
+			},
+		},
+	}
+	pod := testingutils.NewPod()
+	pod.SetNamespace(testingutils.FakeArgoCDNamespace)
+
+	const applyWarning = `Warning: policy warning on setup`
+	syncCtx := newTestSyncCtx(nil)
+	syncCtx.resourceOps = &kubetest.MockResourceOps{
+		Commands: map[string]kubetest.KubectlOutput{
+			"setup": {Output: "configmap/setup created. " + applyWarning},
+		},
+	}
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil},
+		Target: []*unstructured.Unstructured{pod},
+	})
+	syncCtx.hooks = []*unstructured.Unstructured{hook}
+
+	// Pass 1: PreSync ConfigMap hook is applied and captures the admission warning.
+	syncCtx.Sync(context.Background())
+	phase, _, results := syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationRunning, phase)
+	require.Len(t, results, 1)
+	assert.Equal(t, "configmap/setup created. "+applyWarning, results[0].Message)
+
+	// Pass 2: Hook is now live; ConfigMap has no health check so getOperationPhase returns "setup created".
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil, hook},
+		Target: []*unstructured.Unstructured{pod, nil},
+	})
+	syncCtx.Sync(context.Background())
+	phase, _, results = syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	require.Len(t, results, 2)
+	assert.Equal(t, kube.GetResourceKey(hook), results[0].ResourceKey)
+	assert.Equal(t, synccommon.OperationSucceeded, results[0].HookPhase)
+	assert.Equal(t, "setup created. "+applyWarning, results[0].Message)
+}
+
+func TestSync_PreservesWarningsAcrossHealthyHealthMessage(t *testing.T) {
+	wave0 := testingutils.NewPod()
+	wave0.SetName("wave-0")
+	wave0.SetNamespace(testingutils.FakeArgoCDNamespace)
+	wave0.SetAnnotations(map[string]string{synccommon.AnnotationSyncWave: "0"})
+
+	wave1 := testingutils.NewPod()
+	wave1.SetName("wave-1")
+	wave1.SetNamespace(testingutils.FakeArgoCDNamespace)
+	wave1.SetAnnotations(map[string]string{synccommon.AnnotationSyncWave: "1"})
+
+	const applyWarning = `Warning: would violate PodSecurity "restricted"`
+	syncCtx := newTestSyncCtx(nil, WithHealthOverride(resourceHealthWithMessageOverride{
+		"wave-0": {Status: health.HealthStatusHealthy, Message: "rollout complete"},
+		"wave-1": {Status: health.HealthStatusHealthy, Message: ""},
+	}))
+	syncCtx.resourceOps = &kubetest.MockResourceOps{
+		Commands: map[string]kubetest.KubectlOutput{
+			"wave-0": {Output: "pod/wave-0 created. " + applyWarning},
+		},
+	}
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil, nil},
+		Target: []*unstructured.Unstructured{wave0, wave1},
+	})
+
+	// Pass 1: wave 0 is applied with an admission warning; sync waits for wave 0 health.
+	syncCtx.Sync(context.Background())
+	phase, _, results := syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationRunning, phase)
+	require.Len(t, results, 1)
+	assert.Equal(t, "pod/wave-0 created. "+applyWarning, results[0].Message)
+
+	// Pass 2: wave 0 reports Healthy with a non-empty health message, then wave 1 is applied.
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{wave0, nil},
+		Target: []*unstructured.Unstructured{wave0, wave1},
+	})
+	syncCtx.Sync(context.Background())
+	phase, _, results = syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	require.Len(t, results, 2)
+	assert.Equal(t, kube.GetResourceKey(wave0), results[0].ResourceKey)
+	assert.Equal(t, synccommon.OperationSucceeded, results[0].HookPhase)
+	assert.Equal(t, "rollout complete. "+applyWarning, results[0].Message)
+}
