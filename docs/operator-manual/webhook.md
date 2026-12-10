@@ -449,7 +449,9 @@ a Pub/Sub [push subscription](https://cloud.google.com/pubsub/docs/push) deliver
 image or OCI artifact is pushed with a tag, which includes adding a tag to an existing image.
 
 > [!NOTE]
-> Deletions and uploads that carry no tag are acknowledged and ignored.
+> Deletions and uploads that carry no tag are acknowledged and ignored. Messages that Argo CD cannot parse are logged as a
+> warning and acknowledged too, so that Pub/Sub does not redeliver them. Do not enable
+> [payload unwrapping](https://cloud.google.com/pubsub/docs/payload-unwrapping) on the subscription.
 
 > [!NOTE]
 > Argo CD authenticates each request with the OIDC token that Pub/Sub attaches to
@@ -461,7 +463,10 @@ image or OCI artifact is pushed with a tag, which includes adding a tag to an ex
 #### Configure the Pub/Sub Push Subscription
 
 1. Enable [repository notifications](https://cloud.google.com/artifact-registry/docs/configure-notifications) by creating the `gcr` topic in the project that holds the repository. Artifact Registry publishes to it automatically.
-2. Create a service account that Pub/Sub will use to sign the push requests, and allow Pub/Sub to create tokens for it.
+2. Create a service account that Pub/Sub will use to sign the push requests, and grant the following on it:
+    - `roles/iam.serviceAccountTokenCreator` to the Pub/Sub service agent
+      (`service-<project-number>@gcp-sa-pubsub.iam.gserviceaccount.com`), so that it can create tokens.
+    - `roles/iam.serviceAccountUser` (which includes `iam.serviceAccounts.actAs`) to whoever creates the subscription.
 3. Create a push subscription on the `gcr` topic:
 
     ```bash
@@ -474,6 +479,9 @@ image or OCI artifact is pushed with a tag, which includes adding a tag to an ex
 
 The `type=gar` query parameter is how Argo CD recognizes the request, because Pub/Sub sends no provider-specific header. The audience can be any
 string, such as the push endpoint URL.
+
+`argocd-server` must be able to reach `https://www.googleapis.com` to fetch the keys that verify the tokens. If it cannot,
+every push request is rejected with `401 Unauthorized`.
 
 #### Configure Argo CD
 

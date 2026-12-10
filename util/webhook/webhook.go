@@ -611,11 +611,6 @@ func CompareRevisions(revision string, targetRevision string) bool {
 
 	version, err := semver.NewVersion(revision)
 	if err != nil {
-		// OCI tags cannot contain "+", so registries store Helm chart versions with build
-		// metadata (1.2.3+build.1) with an underscore instead (1.2.3_build.1).
-		version, err = semver.NewVersion(strings.ReplaceAll(revision, "_", "+"))
-	}
-	if err != nil {
 		// The new revision is not a valid semver version, so it can't match the constraint.
 		return false
 	}

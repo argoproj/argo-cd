@@ -129,7 +129,6 @@ func TestGARParser_Parse(t *testing.T) {
 	tests := []struct {
 		name       string
 		msg        string
-		expectErr  bool
 		expectSkip bool
 		expected   *RegistryEvent
 	}{
@@ -161,33 +160,38 @@ func TestGARParser_Parse(t *testing.T) {
 			msg:        `{"action":"DELETE","digest":"us-docker.pkg.dev/p/r/app@sha256:abc","tag":"us-docker.pkg.dev/p/r/app:1.0"}`,
 			expectSkip: true,
 		},
-		{name: "tag without separator", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app"}`, expectErr: true},
-		{name: "tag with empty value", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:"}`, expectErr: true},
-		{name: "tag without repository", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/:1.0"}`, expectErr: true},
-		{name: "registry port is not a tag", msg: `{"action":"INSERT","tag":"localhost:5000/app"}`, expectErr: true},
-		{name: "message data is not JSON", msg: `not json`, expectErr: true},
+		{name: "tag without separator", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app"}`, expectSkip: true},
+		{name: "tag with empty value", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:"}`, expectSkip: true},
+		{name: "tag without repository", msg: `{"action":"INSERT","tag":"us-docker.pkg.dev/:1.0"}`, expectSkip: true},
+		{name: "registry port is not a tag", msg: `{"action":"INSERT","tag":"localhost:5000/app"}`, expectSkip: true},
+		{name: "message data is not JSON", msg: `not json`, expectSkip: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			payload, err := env.parser.Parse(garRequest(t, http.MethodPost, garBody(t, tt.msg), valid))
-			switch {
-			case tt.expectErr:
-				require.Error(t, err)
-				require.NotErrorIs(t, err, ErrSecretVerificationFailed)
-			case tt.expectSkip:
-				require.NoError(t, err)
+			require.NoError(t, err)
+			if tt.expectSkip {
 				assert.Nil(t, payload)
-			default:
-				require.NoError(t, err)
-				assert.Equal(t, tt.expected, payload)
+				return
 			}
+			assert.Equal(t, tt.expected, payload)
 		})
 	}
 
-	t.Run("envelope is not JSON", func(t *testing.T) {
-		_, err := env.parser.Parse(garRequest(t, http.MethodPost, "nope", valid))
-		require.Error(t, err)
-	})
+	// Pub/Sub redelivers anything that is not acknowledged, so unparsable requests are
+	// answered with 200 and not queued.
+	for name, body := range map[string]string{
+		"envelope is not JSON":       "nope",
+		"payload unwrapping enabled": `{"action":"INSERT","tag":"us-docker.pkg.dev/p/r/app:1.0"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			queue := make(chan any, 1)
+			rec := httptest.NewRecorder()
+			HandleRequest(rec, garRequest(t, http.MethodPost, body, valid), []Extractor{env.parser}, 1<<20, queue)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Empty(t, queue)
+		})
+	}
 
 	t.Run("non-POST method", func(t *testing.T) {
 		_, err := env.parser.Parse(garRequest(t, http.MethodGet, "", valid))

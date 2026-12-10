@@ -105,8 +105,9 @@ func (p *garParser) CanHandle(r *http.Request) bool {
 }
 
 // Parse authenticates the request and extracts the pushed tag from the notification.
-// It returns nil, nil for events that are intentionally skipped (deletions and uploads
-// that carry no tag) and an error for malformed payloads or failed authentication.
+// It returns nil, nil for messages that are acknowledged without a refresh (deletions,
+// uploads that carry no tag and messages that cannot be parsed) and an error for failed
+// authentication or an unreadable request.
 func (p *garParser) Parse(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, fmt.Errorf("unexpected method %q for Google Artifact Registry webhook", r.Method)
@@ -119,6 +120,27 @@ func (p *garParser) Parse(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("google artifact registry webhook: failed to read request body: %w", err)
 	}
+	event, err := parseGARPush(body)
+	if err != nil {
+		// Pub/Sub redelivers every message that is not acknowledged until its retention
+		// runs out, and this one will never parse, so acknowledge it.
+		log.Warnf("Ignoring Google Artifact Registry webhook message: %v", err)
+		return nil, nil
+	}
+	if event == nil {
+		return nil, nil
+	}
+	log.WithFields(log.Fields{
+		"registry":   event.RegistryURL,
+		"repository": event.Repository,
+		"tag":        event.Tag,
+	}).Info("Parsed Google Artifact Registry webhook push event")
+	return event, nil
+}
+
+// parseGARPush decodes the body of a Pub/Sub push request. It returns nil, nil for
+// notifications that are not a tag push.
+func parseGARPush(body []byte) (*RegistryEvent, error) {
 	var envelope garPubSubEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("google artifact registry webhook: failed to parse Pub/Sub envelope: %w", err)
@@ -132,16 +154,7 @@ func (p *garParser) Parse(r *http.Request) (any, error) {
 		log.WithField("action", msg.Action).Debug("Skipping Google Artifact Registry webhook event: not a tag push")
 		return nil, nil
 	}
-	event, err := parseGARTag(msg.Tag)
-	if err != nil {
-		return nil, err
-	}
-	log.WithFields(log.Fields{
-		"registry":   event.RegistryURL,
-		"repository": event.Repository,
-		"tag":        event.Tag,
-	}).Info("Parsed Google Artifact Registry webhook push event")
-	return event, nil
+	return parseGARTag(msg.Tag)
 }
 
 // authenticate validates the bearer token Pub/Sub attaches to push requests. Every

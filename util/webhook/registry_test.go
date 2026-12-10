@@ -409,14 +409,33 @@ func TestCompareRevisions(t *testing.T) {
 		{"exact tag with underscore", "1.2.3_build.1", "1.2.3_build.1", true},
 		{"semver constraint", "1.2.4", ">=1.2.3", true},
 		{"semver constraint not satisfied", "1.2.2", ">=1.2.3", false},
-		{"helm build metadata stored with underscore", "1.2.3_build.1", ">=1.2.3", true},
-		{"helm build metadata with underscore, constraint not satisfied", "1.2.3_build.1", ">=1.2.4", false},
+		{"underscore tag against constraint", "1.2.3_build.1", ">=1.2.3", false},
 		{"non-semver tag against constraint", "latest", ">=1.2.3", false},
 		{"non-semver tag against other tag", "latest", "stable", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, CompareRevisions(tt.revision, tt.target))
+		})
+	}
+}
+
+func TestCompareOCITag(t *testing.T) {
+	tests := []struct {
+		name     string
+		tag      string
+		target   string
+		expected bool
+	}{
+		{"exact tag with underscore", "1.2.3_build.1", "1.2.3_build.1", true},
+		{"semver constraint", "1.2.4", ">=1.2.3", true},
+		{"helm build metadata stored with underscore", "1.2.3_build.1", ">=1.2.3", true},
+		{"helm build metadata with underscore, constraint not satisfied", "1.2.3_build.1", ">=1.2.4", false},
+		{"non-semver tag against constraint", "latest_build", ">=1.2.3", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, compareOCITag(tt.tag, tt.target))
 		})
 	}
 }
