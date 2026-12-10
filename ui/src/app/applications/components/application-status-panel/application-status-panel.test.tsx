@@ -78,6 +78,10 @@ describe('ApplicationStatusPanel', () => {
         expect(messageEl).not.toBeNull();
         expect(messageEl).toHaveTextContent(message);
         expect(messageEl?.querySelectorAll('wbr').length).toBe(1);
+        expect(messageEl).toHaveAttribute('tabindex', '0');
+
+        fireEvent.focus(messageEl as HTMLElement);
+        expect((messageEl as unknown as {_tippy?: {popper?: HTMLElement}})._tippy?.popper).toHaveTextContent(message);
     });
 
     it('renders plain health messages without extra break elements', () => {

@@ -309,6 +309,11 @@
         overflow: hidden;
         text-overflow: ellipsis;
         overflow-wrap: anywhere;
+        &:focus-visible {
+            outline: 2px solid $argo-color-teal-6;
+            outline-offset: 2px;
+            border-radius: 2px;
+        }
         i {
             position: relative;
             top: -2px;

@@ -143,7 +143,9 @@ const StatusPanelMessage = ({message}: {message: string}) => (
             </span>
         }
         placement='bottom'>
-        <div className='application-status-panel__item-name'>{renderBreakableMessage(message)}</div>
+        <div className='application-status-panel__item-name' tabIndex={0}>
+            {renderBreakableMessage(message)}
+        </div>
     </Tooltip>
 );
 
