@@ -22,3 +22,11 @@ rules:
   - list
   - watch
   - patch
+- apiGroups:
+  - "argoproj.io"
+  resources:
+  - "syncwindows"
+  verbs:
+  - get
+  - list
+  - watch

@@ -222,6 +222,32 @@ describe('ApplicationStatusPanel', () => {
         await waitFor(() => expect(screen.queryByText('SYNC WINDOWS')).toBeNull());
     });
 
+    const allow = {kind: 'allow'};
+    const deny = {kind: 'deny'};
+    it.each([
+        // An active project allow window next to a ref to a deleted SyncWindow.
+        ['denied', 'an active allow window', {canSync: false, canAutoSync: false, activeWindows: [allow], assignedWindows: [allow]}, COLORS.sync_window.deny, '.fa-stop-circle'],
+        // One tier has an active allow window, the other an inactive allow window with manualSync.
+        ['manual only', 'an active allow window', {canSync: true, canAutoSync: false, activeWindows: [allow], assignedWindows: [allow, allow]}, COLORS.sync_window.manual, '.fa-stop-circle'],
+        ['allowed', 'an active allow window', {canSync: true, canAutoSync: true, activeWindows: [allow], assignedWindows: [allow, allow]}, COLORS.sync_window.allow, '.fa-check-circle'],
+        // Older servers omit canAutoSync.
+        ['denied', 'an active deny window and no canAutoSync', {canSync: false, activeWindows: [deny], assignedWindows: [deny]}, COLORS.sync_window.deny, '.fa-stop-circle'],
+        ['manual only', 'an active deny window and no canAutoSync', {canSync: true, activeWindows: [deny], assignedWindows: [deny]}, COLORS.sync_window.manual, '.fa-stop-circle'],
+        ['allowed', 'an active allow window and no canAutoSync', {canSync: true, activeWindows: [allow], assignedWindows: [allow]}, COLORS.sync_window.allow, '.fa-check-circle']
+    ])('shows the sync window as %s with %s', async (_, __, state, color, icon) => {
+        (services.applications.getApplicationSyncWindowState as jest.Mock).mockImplementationOnce(() => Promise.resolve(state));
+
+        const {container} = render(
+            <Context.Provider value={{baseHref: '/'} as any}>
+                <ApplicationStatusPanel application={application} collapsed={false} />
+            </Context.Provider>
+        );
+
+        await waitFor(() => expect(screen.getByText('SYNC WINDOWS')).toBeInTheDocument());
+        expect(screen.getByText('SyncWindow')).toHaveStyle({color});
+        expect(container.querySelector(icon)).not.toBeNull();
+    });
+
     it('does not remount the progressive sync loader on live ownership transitions while collapsed', async () => {
         (services.applications.listApplicationSets as jest.Mock).mockClear();
         const withOwner = {

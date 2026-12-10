@@ -2902,6 +2902,114 @@ func TestRefreshAppConditions(t *testing.T) {
 		assert.Equal(t, v1alpha1.ApplicationConditionInvalidSpecError, app.Status.Conditions[0].Type)
 		assert.Contains(t, app.Status.Conditions[0].Message, "does-not-exist")
 	})
+
+	t.Run("UnresolvedSyncWindowRefsSetWarning", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "missing-app-window"}}
+		proj := defaultProj.DeepCopy()
+		proj.Spec.SyncWindowRefs = []v1alpha1.SyncWindowProjectRef{{Ref: v1alpha1.SyncWindowRef{Name: "missing-proj-window"}}}
+
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, proj}}, nil)
+
+		_, hasErrors := ctrl.refreshAppConditions(t.Context(), app)
+		assert.False(t, hasErrors)
+		require.Len(t, app.Status.Conditions, 2)
+		var messages []string
+		for _, c := range app.Status.Conditions {
+			assert.Equal(t, v1alpha1.ApplicationConditionSyncWindowRefWarning, c.Type)
+			messages = append(messages, c.Message)
+		}
+		assert.Contains(t, strings.Join(messages, "\n"), "missing-proj-window")
+		assert.Contains(t, strings.Join(messages, "\n"), "missing-app-window")
+	})
+
+	t.Run("InvalidSyncWindowSetsWarning", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "broken-window"}}
+		sw := &v1alpha1.SyncWindow{
+			Name: "broken-window", Namespace: test.FakeArgoCDNamespace,
+			Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{{Kind: "deny", Schedule: "* * * * *", Duration: "tomorrow"}}},
+		}
+
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, &defaultProj}}, nil)
+		require.NoError(t, ctrl.syncWindowInformer.GetIndexer().Add(sw))
+
+		_, hasErrors := ctrl.refreshAppConditions(t.Context(), app)
+		assert.False(t, hasErrors)
+		require.Len(t, app.Status.Conditions, 1)
+		assert.Equal(t, v1alpha1.ApplicationConditionSyncWindowRefWarning, app.Status.Conditions[0].Type)
+		assert.Contains(t, app.Status.Conditions[0].Message, "broken-window windows[0] is invalid")
+		assert.Contains(t, app.Status.Conditions[0].Message, "tomorrow")
+	})
+
+	t.Run("ResolvedSyncWindowRefClearsWarning", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "my-window"}}
+		app.Status.SetConditions([]v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionSyncWindowRefWarning, Message: "stale"}}, nil)
+		sw := &v1alpha1.SyncWindow{Name: "my-window", Namespace: test.FakeArgoCDNamespace}
+
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, &defaultProj}}, nil)
+		require.NoError(t, ctrl.syncWindowInformer.GetIndexer().Add(sw))
+
+		_, hasErrors := ctrl.refreshAppConditions(t.Context(), app)
+		assert.False(t, hasErrors)
+		assert.Empty(t, app.Status.Conditions)
+	})
+}
+
+// TestSyncWindowRefBlocksAutoSync drives a full refresh so it covers the lister and namespace the
+// controller actually wires into the auto-sync gate, not just the tier logic.
+func TestSyncWindowRefBlocksAutoSync(t *testing.T) {
+	tests := []struct {
+		name         string
+		swNamespace  string
+		kind         string
+		wantAutoSync bool
+	}{
+		{name: "deny window in the app namespace blocks auto-sync", swNamespace: test.FakeArgoCDNamespace, kind: "deny", wantAutoSync: false},
+		{name: "allow window in the app namespace lets auto-sync run", swNamespace: test.FakeArgoCDNamespace, kind: "allow", wantAutoSync: true},
+		// The window is an allow, so only the unresolved ref can be what blocks.
+		{name: "window only in another namespace leaves the ref unresolved and blocks auto-sync", swNamespace: "other-namespace", kind: "allow", wantAutoSync: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.SyncWindowRefs = []v1alpha1.SyncWindowRef{{Name: "freeze"}}
+			proj := &v1alpha1.AppProject{
+				Name: "default", Namespace: test.FakeArgoCDNamespace,
+				Spec: v1alpha1.AppProjectSpec{
+					SourceRepos:  []string{"*"},
+					Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				},
+			}
+			ctrl := newFakeController(t.Context(), &fakeData{
+				apps: []runtime.Object{app, proj},
+				manifestResponse: &apiclient.ManifestResponse{
+					Manifests: []string{toJSON(t, &unstructured.Unstructured{Object: newFakeCM()})},
+					Namespace: test.FakeDestNamespace,
+					Server:    test.FakeClusterURL,
+					Revision:  "abc123",
+				},
+				managedLiveObjs: make(map[kube.ResourceKey]*unstructured.Unstructured),
+			}, nil)
+			require.NoError(t, ctrl.syncWindowInformer.GetIndexer().Add(&v1alpha1.SyncWindow{
+				Name: "freeze", Namespace: tt.swNamespace,
+				Spec: v1alpha1.SyncWindowSpec{Windows: []v1alpha1.SyncWindowDefinition{
+					{Kind: tt.kind, Schedule: "* * * * *", Duration: "1h"},
+				}},
+			}))
+
+			key, err := cache.MetaNamespaceKeyFunc(app)
+			require.NoError(t, err)
+			ctrl.requestAppRefresh(app.QualifiedName(), CompareWithLatest.Pointer(), nil)
+			ctrl.appRefreshQueue.AddRateLimited(key)
+			ctrl.processAppRefreshQueueItem()
+
+			updated, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAutoSync, updated.Operation != nil)
+		})
+	}
 }
 
 func TestUpdateReconciledAt(t *testing.T) {

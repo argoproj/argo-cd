@@ -69,6 +69,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/security"
 	"github.com/argoproj/argo-cd/v3/util/session"
 	"github.com/argoproj/argo-cd/v3/util/settings"
+	"github.com/argoproj/argo-cd/v3/util/syncwindow"
 
 	resourceutil "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/resource"
 
@@ -118,6 +119,7 @@ type Server struct {
 	projInformer           cache.SharedIndexInformer
 	enabledNamespaces      []string
 	syncWithReplaceAllowed bool
+	syncWindowLister       applisters.SyncWindowLister
 
 	// sharedAppLister returns the informer's own objects, not copies. Callers must not modify
 	// them. Use it only on read-only paths where copying every application costs too much,
@@ -145,6 +147,7 @@ func NewServer(
 	enabledNamespaces []string,
 	enableK8sEvent []string,
 	syncWithReplaceAllowed bool,
+	syncWindowLister applisters.SyncWindowLister,
 ) (application.ApplicationServiceServer, AppResourceTreeFn) {
 	if appBroadcaster == nil {
 		appBroadcaster = broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
@@ -179,6 +182,7 @@ func NewServer(
 		projInformer:           projInformer,
 		enabledNamespaces:      enabledNamespaces,
 		syncWithReplaceAllowed: syncWithReplaceAllowed,
+		syncWindowLister:       syncWindowLister,
 	}
 	return s, s.getAppResources
 }
@@ -2188,7 +2192,10 @@ func (s *Server) Sync(ctx context.Context, syncReq *application.ApplicationSyncR
 
 	a.Status.Resources = s.resourcesWithInferredHealth(a)
 
-	canSync, err := proj.Spec.SyncWindows.Matches(a).CanSync(true, nil)
+	canSync, err := s.resolveSyncWindows(a, proj).CanSync(true, nil)
+	if errors.Is(err, syncwindow.ErrUnresolvedRef) {
+		return a, status.Errorf(codes.PermissionDenied, "cannot sync: %v", err)
+	}
 	if err != nil {
 		return a, status.Errorf(codes.PermissionDenied, "cannot sync: invalid sync window: %v", err)
 	}
@@ -3018,20 +3025,34 @@ func (s *Server) GetApplicationSyncWindows(ctx context.Context, q *application.A
 		return nil, err
 	}
 
-	windows := proj.Spec.SyncWindows.Matches(a)
-	sync, err := windows.CanSync(true, nil)
+	syncWindows := s.resolveSyncWindows(a, proj)
+	canSync := func(isManual bool) (bool, error) {
+		ok, err := syncWindows.CanSync(isManual, nil)
+		// An unresolved ref blocks syncs but must not hide the windows that did resolve.
+		if err != nil && !errors.Is(err, syncwindow.ErrUnresolvedRef) {
+			return false, fmt.Errorf("invalid sync windows: %w", err)
+		}
+		return ok, nil
+	}
+	sync, err := canSync(true)
 	if err != nil {
-		return nil, fmt.Errorf("invalid sync windows: %w", err)
+		return nil, err
+	}
+	autoSync, err := canSync(false)
+	if err != nil {
+		return nil, err
 	}
 
-	activeWindows, err := windows.Active()
+	allWindows := syncWindows.All()
+	activeWindows, err := allWindows.Active()
 	if err != nil {
 		return nil, fmt.Errorf("invalid sync windows: %w", err)
 	}
 	res := &application.ApplicationSyncWindowsResponse{
 		ActiveWindows:   convertSyncWindows(activeWindows),
-		AssignedWindows: convertSyncWindows(windows),
+		AssignedWindows: convertSyncWindows(&allWindows),
 		CanSync:         &sync,
+		CanAutoSync:     &autoSync,
 	}
 
 	return res, nil
@@ -3065,6 +3086,15 @@ func (s *Server) resourcesWithInferredHealth(app *v1alpha1.Application) []v1alph
 		resources[i] = res
 	}
 	return resources
+}
+
+// resolveSyncWindows returns the app's effective sync windows, logging any refs that could not be resolved.
+func (s *Server) resolveSyncWindows(a *v1alpha1.Application, proj *v1alpha1.AppProject) syncwindow.EffectiveWindows {
+	syncWindows := syncwindow.NewResolver(s.syncWindowLister, s.ns).Resolve(a, proj)
+	if err := syncWindows.RefsErr(); err != nil {
+		log.WithFields(applog.GetAppLogFields(a)).WithError(err).Warn("Failed to resolve some sync window refs")
+	}
+	return syncWindows
 }
 
 func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncWindow {
