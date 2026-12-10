@@ -2582,6 +2582,31 @@ func TestValidateSyncPermissions(t *testing.T) {
 		assert.Contains(t, err.Error(), "namespace kube-system is not permitted in project")
 	})
 
+	t.Run("namespace denied by a destination that selects the cluster by name returns error", func(t *testing.T) {
+		t.Parallel()
+		projectWithNamedDestinations := &v1alpha1.AppProject{
+			Name:      "named-project",
+			Namespace: "argocd",
+			Spec: v1alpha1.AppProjectSpec{
+				Destinations: []v1alpha1.ApplicationDestination{
+					{Namespace: "*", Name: "*"},
+					{Namespace: "!kube-system", Name: "*"},
+				},
+			},
+		}
+		namedCluster := &v1alpha1.Cluster{
+			Server: "https://kubernetes.default.svc",
+			Name:   "in-cluster",
+		}
+		un := newResource("", "ConfigMap", "my-cm", "kube-system")
+		res := &metav1.APIResource{Name: "configmaps", Namespaced: true}
+
+		err := validateSyncPermissions(projectWithNamedDestinations, namedCluster, noopGetClusters, un, res)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "namespace kube-system is not permitted in project")
+	})
+
 	t.Run("cluster-scoped resource skips namespace check", func(t *testing.T) {
 		t.Parallel()
 		projectWithClusterResources := &v1alpha1.AppProject{

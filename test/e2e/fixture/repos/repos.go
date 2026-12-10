@@ -46,6 +46,15 @@ func WithDepth(depth int64) AddRepoOpts {
 	}
 }
 
+func WithSparsePaths(paths ...string) AddRepoOpts {
+	return func(args []string) []string {
+		for _, path := range paths {
+			args = append(args, "--sparse-paths", path)
+		}
+		return args
+	}
+}
+
 func WithUpsert() AddRepoOpts {
 	return func(args []string) []string {
 		return append(args, "--upsert")

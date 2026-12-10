@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/kubectl/pkg/cmd/replace"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/kubectl/pkg/scheme"
+	"k8s.io/kubectl/pkg/validation"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/io"
@@ -150,6 +152,50 @@ type kubectlResourceOperations struct {
 	fact          cmdutil.Factory
 	optionsRunner KubectlOptionsRunner
 	outputMode    outputMode
+
+	// validators holds one kubectl validator per validation directive. A validator remembers which
+	// kinds it has already asked the server about, so sharing it between the objects of a sync
+	// spares fetching and parsing the group's OpenAPI document again for every object.
+	validatorsLock sync.Mutex
+	validators     map[string]validation.Schema
+}
+
+// validator returns the validator for the given validation directive, creating it on first use.
+func (k *kubectlResourceOperations) validator(validationDirective string) (validation.Schema, error) {
+	k.validatorsLock.Lock()
+	defer k.validatorsLock.Unlock()
+	if v, ok := k.validators[validationDirective]; ok {
+		return v, nil
+	}
+	v, err := k.fact.Validator(validationDirective)
+	if err != nil {
+		return nil, err
+	}
+	v = &serializedSchema{schema: v}
+	if k.validators == nil {
+		k.validators = map[string]validation.Schema{}
+	}
+	k.validators[validationDirective] = v
+	return v, nil
+}
+
+// serializedSchema lets the goroutines of a sync share a kubectl validator, which is written for
+// kubectl's single goroutine: its lookup of the cluster's CRDs caches its result without a lock.
+//
+// Holding the lock for the whole call also means that when several objects of a kind are applied
+// at once, one of them asks the server about the kind and the others wait for its answer instead
+// of each asking. Once a kind is known, a call only decodes the object and looks the kind up,
+// unless the server lacks server-side field validation: then objects are validated here, one at
+// a time.
+type serializedSchema struct {
+	lock   sync.Mutex
+	schema validation.Schema
+}
+
+func (s *serializedSchema) ValidateBytes(data []byte) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.schema.ValidateBytes(data)
 }
 
 type commandExecutor func(ioStreams genericiooptions.IOStreams, fileName string) error
@@ -478,7 +524,7 @@ func (k *kubectlResourceOperations) newApplyOptions(ioStreams genericiooptions.I
 	if validate {
 		validateDirective = metav1.FieldValidationStrict
 	}
-	o.Validator, err = k.fact.Validator(validateDirective)
+	o.Validator, err = k.validator(validateDirective)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create validator: %w", err)
 	}

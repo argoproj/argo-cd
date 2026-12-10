@@ -11,6 +11,16 @@
       "enabled": true
     },
     {
+      "description": "Enable updates of the pnpm version pinned in the packageManager field of ui/package.json",
+      "matchDepTypes": [
+        "packageManager"
+      ],
+      "matchPackageNames": [
+        "pnpm"
+      ],
+      "enabled": true
+    },
+    {
       "description": "Enable updates from specified go modules",
       "matchDatasources": [
         "go"
@@ -152,6 +162,22 @@
         "!docker.io/calico/node",
         "!kindest/node"
       ]
+    },
+    {
+      "description": "Wait a day before bumping the Go and Node toolchains. Docker Hub adds each architecture to an official image's index separately, and Renovate dates a Docker Hub tag by its last push, so this waits until the index has gone a day without changes. A digest pinned earlier can lack a release platform (such as linux/ppc64le) and fail the multi-arch release build. The golang-version and node-version updates wait too so each group still lands as one PR.",
+      "matchDatasources": [
+        "docker",
+        "golang-version",
+        "node-version"
+      ],
+      "matchPackageNames": [
+        "/(?:^|/)golang$/",
+        "/(?:^|/)node$/",
+        "!calico/node",
+        "!docker.io/calico/node",
+        "!kindest/node"
+      ],
+      "minimumReleaseAge": "1 day"
     },
     {
       "description": "Group ubuntu docker images",

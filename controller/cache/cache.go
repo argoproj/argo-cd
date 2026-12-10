@@ -873,14 +873,10 @@ func (c *liveStateCache) GetNamespaceTopLevelResources(server *appv1.Cluster, na
 	}
 	resources := clusterInfo.FindResources(namespace, clustercache.TopLevelResource)
 
-	// Get all namespace resources for parent lookups
-	namespaceResources := clusterInfo.FindResources(namespace, func(_ *clustercache.Resource) bool {
-		return true
-	})
-
-	res := make(map[kube.ResourceKey]appv1.ResourceNode)
+	// Top-level resources have no owners, so asResourceNode has no parents to look up.
+	res := make(map[kube.ResourceKey]appv1.ResourceNode, len(resources))
 	for k, r := range resources {
-		res[k] = asResourceNode(r, namespaceResources)
+		res[k] = asResourceNode(r, nil)
 	}
 	return res, nil
 }
