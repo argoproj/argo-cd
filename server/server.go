@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"html"
 	goio "io"
 	"io/fs"
 	"math"
@@ -1553,8 +1554,37 @@ func (server *ArgoCDServer) getIndexData() ([]byte, error) {
 			server.indexData = []byte(replaceBaseHRef(string(data), fmt.Sprintf(`<base href="/%s/">`, strings.Trim(server.BaseHRef, "/"))))
 		}
 	})
+	if server.indexDataErr != nil {
+		return nil, server.indexDataErr
+	}
 
-	return server.indexData, server.indexDataErr
+	argoCDSettings, err := server.settingsMgr.GetSettings()
+	if err != nil {
+		log.Warnf("Failed to read settings, serving index.html without ui.cssurl: %v", err)
+		return server.indexData, nil
+	}
+	return addUICSSLink(server.indexData, argoCDSettings.UiCssURL), nil
+}
+
+// uiCSSLinkID is the id of the <link> that loads ui.cssurl. The UI looks for it before adding its own.
+const uiCSSLinkID = "argocd-ui-css"
+
+// addUICSSLink loads the ui.cssurl stylesheet from index.html, so the browser applies it before the UI first renders
+// instead of after the UI has fetched its settings. The link goes at the end of the body: the UI's own styles are
+// added to the head at runtime, and a later stylesheet wins over them when selectors have the same specificity.
+func addUICSSLink(indexData []byte, cssURL string) []byte {
+	if cssURL == "" {
+		return indexData
+	}
+	i := bytes.LastIndex(indexData, []byte("</body>"))
+	if i < 0 {
+		return indexData
+	}
+	link := fmt.Sprintf(`<link rel="stylesheet" id="%s" href="%s">`, uiCSSLinkID, html.EscapeString(cssURL))
+	out := make([]byte, 0, len(indexData)+len(link))
+	out = append(out, indexData[:i]...)
+	out = append(out, link...)
+	return append(out, indexData[i:]...)
 }
 
 func (server *ArgoCDServer) uiAssetExists(filename string) bool {

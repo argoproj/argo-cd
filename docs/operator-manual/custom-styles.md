@@ -8,6 +8,10 @@ Such custom styling can be applied either by supplying a URL to a remotely hoste
 loading a CSS file directly onto the argocd-server container.  Both mechanisms are driven by modifying
 the argocd-cm configMap.
 
+The stylesheet is linked from the page argocd-server serves, so the browser loads it before the UI first
+renders and the default styles don't flash on each page load. A slow or unreachable `ui.cssurl` delays that
+first render.
+
 ## Adding Styles Via Remote URL
 
 The first method simply requires the addition of the remote URL to the argocd-cm configMap:

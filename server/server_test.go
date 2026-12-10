@@ -1852,6 +1852,53 @@ func TestReplaceBaseHRef(t *testing.T) {
 	}
 }
 
+func Test_addUICSSLink(t *testing.T) {
+	const indexData = `<html><head><base href="/"></head><body><div id="app"></div></body><script defer src="extensions.js"></script></html>`
+	testCases := []struct {
+		name     string
+		cssURL   string
+		expected string
+	}{
+		{
+			name:     "no ui.cssurl",
+			cssURL:   "",
+			expected: indexData,
+		},
+		{
+			name:     "relative path",
+			cssURL:   "./custom/custom.styles.css",
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css"></body><script defer src="extensions.js"></script></html>`,
+		},
+		{
+			name:     "remote URL with query",
+			cssURL:   "https://example.com/argo.css?v=1&theme=dark",
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="https://example.com/argo.css?v=1&amp;theme=dark"></body><script defer src="extensions.js"></script></html>`,
+		},
+		{
+			name:     "escapes the URL",
+			cssURL:   `x.css"><script>alert(1)</script>`,
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="x.css&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"></body><script defer src="extensions.js"></script></html>`,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			result := addUICSSLink([]byte(indexData), testCase.cssURL)
+			assert.Equal(t, testCase.expected, string(result))
+		})
+	}
+
+	t.Run("no body", func(t *testing.T) {
+		data := []byte(`<html><head></head></html>`)
+		assert.Equal(t, data, addUICSSLink(data, "x.css"))
+	})
+
+	t.Run("does not modify the cached index", func(t *testing.T) {
+		data := []byte(indexData)
+		addUICSSLink(data, "x.css")
+		assert.Equal(t, indexData, string(data))
+	})
+}
+
 func TestRegisterSwaggerUI(t *testing.T) {
 	t.Run("registers /swagger-ui when not disabled", func(t *testing.T) {
 		mux := http.NewServeMux()
