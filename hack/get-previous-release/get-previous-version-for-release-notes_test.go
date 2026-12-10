@@ -98,3 +98,17 @@ func TestFindPreviousTagRules(t *testing.T) {
 		})
 	}
 }
+
+func TestFindPreviousTagSkipsUnpublishedTags(t *testing.T) {
+	t.Parallel()
+	// v3.4.17 was tagged, but its release build failed, so it has no GitHub release.
+	tags := []string{"v3.5.0", "v3.4.18", "v3.4.17", "v3.4.16", "v3.4.15"}
+	published := map[string]bool{"v3.5.0": true, "v3.4.18": true, "v3.4.16": true, "v3.4.15": true}
+
+	tags = removeUnpublishedTags(tags, published)
+	assert.Equal(t, []string{"v3.5.0", "v3.4.18", "v3.4.16", "v3.4.15"}, tags)
+
+	result, err := findPreviousTag("v3.4.18", tags)
+	assert.NoError(t, err)
+	assert.Equal(t, "v3.4.16", result)
+}
