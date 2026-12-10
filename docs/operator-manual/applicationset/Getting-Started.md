@@ -74,18 +74,39 @@ There are no manual upgrade steps required between any release of ApplicationSet
 There are no breaking changes, however, a couple of behaviours have changed from v0.2.0 to v0.3.0. See the [v0.3.0 upgrade page](upgrading/v0.2.0-to-v0.3.0.md) for details. -->
 ## Enabling high availability mode
 
-To enable high availability, you have to set the command ``` --enable-leader-election=true  ``` in argocd-applicationset-controller container and increase the replicas. 
+To run the ApplicationSet controller in high availability mode, enable leader election and run more than one replica of the `argocd-applicationset-controller` Deployment. Only the elected leader reconciles ApplicationSets; the other replicas stand by and take over if the leader becomes unavailable.
 
-do following changes in manifests/install.yaml
+1. Enable leader election by setting `applicationsetcontroller.enable.leader.election` to `"true"` in the `argocd-cmd-params-cm` ConfigMap:
 
-```bash
+    ```yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-cmd-params-cm
+      namespace: argocd
+    data:
+      applicationsetcontroller.enable.leader.election: "true"
+    ```
+
+2. Increase the number of replicas of the `argocd-applicationset-controller` Deployment, for example with a Kustomize patch:
+
+    ```yaml
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-applicationset-controller
     spec:
-      containers:
-      - command:
-        - entrypoint.sh
-        - argocd-applicationset-controller
-        - --enable-leader-election=true
-```
+      replicas: 2
+    ```
+
+3. Restart the controller so that it picks up the new setting:
+
+    ```bash
+    kubectl rollout restart deployment argocd-applicationset-controller -n argocd
+    ```
+
+> [!NOTE]
+> The ConfigMap setting is passed to the controller as the `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_LEADER_ELECTION` environment variable, which is equivalent to the `--enable-leader-election=true` command-line flag. Using the ConfigMap is recommended over editing the container command in `install.yaml`, because the setting is preserved when you upgrade Argo CD.
 
 ### Optional: Additional Post-Upgrade Safeguards
 
