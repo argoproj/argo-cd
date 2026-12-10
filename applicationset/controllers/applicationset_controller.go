@@ -1278,14 +1278,16 @@ func (r *ApplicationSetReconciler) resolveMaxUpdate(statusLogCtx *log.Entry, app
 		return 0, false
 	}
 	maxUpdateVal, err := intstr.GetScaledValueFromIntOrPercent(maxUpdate, totalCount, false)
+	if err == nil && maxUpdateVal < 0 {
+		err = fmt.Errorf("negative value %q", maxUpdate.String())
+	}
 	if err != nil {
-		statusLogCtx.Warnf("AppSet has a invalid maxUpdate value '%+v', ignoring maxUpdate logic for this step: %v", maxUpdate, err)
-
-		// A value that failed to parse (for example "0.5%" or a quoted
-		// "2") still admits one application at a time: resolving it to
-		// zero would leave every application in the step that needs a
-		// sync stuck forever, and the docs promise values above 0% are
-		// floored at one application.
+		// A value that is invalid (for example "0.5%", a quoted "2", "-10%"
+		// or -1) still admits one application at a time: resolving it to
+		// zero or below would leave every application in the step that
+		// needs a sync stuck forever, and the docs promise values above 0%
+		// are floored at one application.
+		statusLogCtx.Warnf("AppSet has an invalid maxUpdate value '%+v', allowing one Application to update at a time in this step: %v", maxUpdate, err)
 		return 1, true
 	}
 
