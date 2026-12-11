@@ -32,7 +32,7 @@ argocd-applicationset-controller [flags]
       --enable-leader-election[=true|false]         Enable leader election for controller manager. Enabling this will ensure there is only one active controller manager.
       --enable-new-git-file-globbing[=true|false]   Enable new globbing in Git files generator.
       --enable-policy-override[=true|false]         For security reason if 'policy' is set, it is not possible to override it at applicationSet level. 'allow-policy-override' allows user to define their own policy (default true)
-      --enable-progressive-syncs[=true|false]       Enable use of the experimental progressive syncs feature.
+      --enable-progressive-syncs[=true|false]       Enable use of the progressive syncs feature.
       --enable-scm-providers[=true|false]           Enable retrieving information from SCM providers, used by the SCM and PR generators (Default: true) (default true)
   -h, --help[=true|false]                           help for argocd-applicationset-controller
       --insecure-skip-tls-verify[=true|false]       If true, the server's certificate will not be checked for validity. This will make your HTTPS connections insecure
