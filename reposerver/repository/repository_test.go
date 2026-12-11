@@ -273,7 +273,7 @@ func TestGenerateYamlManifestInDir(t *testing.T) {
 	}
 
 	// update this value if we add/remove manifests
-	const countOfManifests = 52
+	const countOfManifests = 53
 
 	res1, err := service.GenerateManifest(t.Context(), &q)
 
@@ -453,6 +453,50 @@ func TestGenerateManifests_EmptyCache(t *testing.T) {
 	})
 	gitMocks.AssertCalled(t, "LsRemote", mock.Anything)
 	gitMocks.AssertCalled(t, "Fetch", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestGenerateManifest_FailFastWhenAtCapacity verifies the end-to-end fail-fast
+// path: with --parallelism-limit-fail-fast enabled and the parallelism limit
+// already saturated, GenerateManifest rejects the request with ResourceExhausted
+// instead of queuing, and the rejection is treated as backpressure rather than a
+// failed generation attempt (nothing is written to the manifest cache, so it does
+// not count toward the consecutive-failure count that pauses generation).
+func TestGenerateManifest_FailFastWhenAtCapacity(t *testing.T) {
+	service, _, mockCache := newServiceWithMocks(t, "../../manifests/base")
+	// newServiceWithMocks builds the service with ParallelismLimit 1, so the
+	// semaphore already exists; just turn on fail-fast. Enable generation pausing
+	// too (PauseGenerationAfterFailedGenerationAttempts > 0), which arms the
+	// error-caching path that records a failed generation attempt — without it
+	// that path is dead code and the "not counted as a failure" check below can
+	// never fail.
+	service.initConstants.ParallelismLimitFailFast = true
+	service.initConstants.PauseGenerationAfterFailedGenerationAttempts = 3
+
+	// Saturate the single slot so the next generation has nowhere to run.
+	require.True(t, service.parallelismLimitSemaphore.TryAcquire(1))
+	defer service.parallelismLimitSemaphore.Release(1)
+
+	src := v1alpha1.ApplicationSource{Path: "."}
+	q := apiclient.ManifestRequest{
+		Repo:               &v1alpha1.Repository{},
+		ApplicationSource:  &src,
+		ProjectName:        "something",
+		ProjectSourceRepos: []string{"*"},
+		NoCache:            true, // skip the cache so we reach the parallelism gate
+	}
+
+	res, err := service.GenerateManifest(t.Context(), &q)
+
+	// 1) Rejected immediately with ResourceExhausted so the client can retry on
+	// another replica (the graceful scale-out behavior).
+	require.Error(t, err)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.Nil(t, res)
+
+	// 2) It is not recorded as a failed generation attempt: generation pausing is
+	// enabled above, so a counted failure would SetManifests an error entry.
+	// Asserting zero cache writes proves the rejection was treated as backpressure.
+	mockCache.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{})
 }
 
 // Test that when Generate manifest is called with a source that is ref only it does not try to generate manifests or hit the manifest cache
@@ -7475,4 +7519,64 @@ func TestHelmChartReferencingOCIValues_ResolvesRevisionOnce(t *testing.T) {
 	}
 	_, err = service.GenerateManifest(t.Context(), request)
 	require.NoError(t, err)
+}
+
+func TestVerifyHelmProvenance(t *testing.T) {
+	si := &v1alpha1.SourceIntegrity{Helm: &v1alpha1.SourceIntegrityHelm{Policies: []*v1alpha1.SourceIntegrityHelmPolicy{{
+		Repos:      []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "https://helm.example.com/*"}},
+		Provenance: &v1alpha1.SourceIntegrityHelmPolicyProvenance{Keys: []string{"D56C4FCA57A46444"}},
+	}}}}
+	source := &v1alpha1.ApplicationSource{RepoURL: "https://helm.example.com/charts", Chart: "my-chart"}
+	// extracted returns an extraction path with the given files saved next to it.
+	extracted := func(t *testing.T, siblings map[string]string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "my-chart")
+		for suffix, content := range siblings {
+			require.NoError(t, os.WriteFile(path+suffix, []byte(content), 0o600))
+		}
+		return path
+	}
+
+	t.Run("no matching policy is not checked", func(t *testing.T) {
+		other := &v1alpha1.ApplicationSource{RepoURL: "https://other.example.com", Chart: "my-chart"}
+		result, err := verifyHelmProvenance(t.Context(), si, other, extracted(t, nil), "my-chart", "1.1.0")
+		require.NoError(t, err)
+		assert.Nil(t, result)
+	})
+
+	t.Run("no chart digest is an error", func(t *testing.T) {
+		_, err := verifyHelmProvenance(t.Context(), si, source, extracted(t, nil), "my-chart", "1.1.0")
+		require.EqualError(t, err, "could not access chart for provenance verification: https://helm.example.com/charts is not a Helm chart")
+	})
+
+	t.Run("chart without .prov is an error", func(t *testing.T) {
+		_, err := verifyHelmProvenance(t.Context(), si, source, extracted(t, map[string]string{helm.ChartDigestSuffix: "sha256:2222"}), "my-chart", "1.1.0")
+		require.EqualError(t, err, "could not access chart for provenance verification: chart has no provenance file (.prov)")
+	})
+}
+
+func TestGenerateManifest_HelmProvenance(t *testing.T) {
+	root := t.TempDir()
+	chartPath := filepath.Join(root, "my-chart")
+	require.NoError(t, os.Mkdir(chartPath, 0o700))
+	require.NoError(t, os.WriteFile(chartPath+helm.ChartDigestSuffix, []byte("sha256:2222"), 0o600))
+	service, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, helmClient *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		paths.EXPECT().GetPaths().Return(map[string]string{"fake-nonce": root})
+		helmClient.EXPECT().GetIndex(mock.Anything, mock.Anything, mock.Anything).Return(&helm.Index{Entries: map[string]helm.Entries{"my-chart": {{Version: "1.1.0"}}}}, nil)
+		helmClient.EXPECT().CleanChartCache("my-chart", "1.1.0").Return(nil)
+		helmClient.EXPECT().ExtractChart(mock.Anything, "my-chart", "1.1.0", false, int64(0), false).Return(chartPath, utilio.NopCloser, nil)
+	}, root)
+
+	_, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+		Repo:               &v1alpha1.Repository{Repo: "https://helm.example.com"},
+		ApplicationSource:  &v1alpha1.ApplicationSource{Chart: "my-chart", TargetRevision: ">= 1.0.0", RepoURL: "https://helm.example.com"},
+		NoCache:            true,
+		ProjectName:        "something",
+		ProjectSourceRepos: []string{"*"},
+		SourceIntegrity: &v1alpha1.SourceIntegrity{Helm: &v1alpha1.SourceIntegrityHelm{Policies: []*v1alpha1.SourceIntegrityHelmPolicy{{
+			Repos:      []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "*"}},
+			Provenance: &v1alpha1.SourceIntegrityHelmPolicyProvenance{Keys: []string{"D56C4FCA57A46444"}},
+		}}}},
+	})
+	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
 }
