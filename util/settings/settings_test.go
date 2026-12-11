@@ -3356,3 +3356,17 @@ func TestGetSettings_SSOAutoLogin(t *testing.T) {
 		})
 	}
 }
+
+func TestGetSettings_WebhookGAR(t *testing.T) {
+	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
+		secret.Data["server.secretkey"] = []byte("secretkey")
+		secret.Data["webhook.gar.audience"] = []byte("https://argocd.example.com/api/webhook")
+		secret.Data["webhook.gar.serviceaccount"] = []byte("push@my-project.iam.gserviceaccount.com")
+	})
+	require.NotNil(t, kubeClient)
+
+	settings, err := settingsManager.GetSettings()
+	require.NoError(t, err)
+	assert.Equal(t, "https://argocd.example.com/api/webhook", settings.GetWebhookGARAudience())
+	assert.Equal(t, "push@my-project.iam.gserviceaccount.com", settings.GetWebhookGARServiceAccount())
+}

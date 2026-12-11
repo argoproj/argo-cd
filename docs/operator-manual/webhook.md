@@ -57,8 +57,8 @@ webhook UUID, not a signature, so treat that UUID as a secret.
 > `ARGOCD_WEBHOOK_ALLOW_UNAUTHENTICATED=true` environment variable on `argocd-server`, and on
 > `argocd-applicationset-controller` for the
 > [ApplicationSet webhook](applicationset/Generators-Git.md#webhook-configuration). A provider that
-> has a secret configured still verifies its events. This does not apply to the Harbor and Docker Hub
-> webhooks, which always require a secret, or to a GitLab webhook that sends a secret token, which is
+> has a secret configured still verifies its events. This does not apply to the Harbor, Docker Hub and
+> Google Artifact Registry webhooks, which always require their credentials to be configured, or to a GitLab webhook that sends a secret token, which is
 > rejected unless the same token is configured. If Argo CD is publicly accessible, anyone can then send
 > forged events, so this is not recommended.
 
@@ -75,6 +75,8 @@ provider's webhook secret configured in step 1.
 | Azure DevOps    | `webhook.azuredevops.username`   |
 |                 | `webhook.azuredevops.password`   |
 | Harbor          | `webhook.harbor.secret`          |
+| Google Artifact Registry | `webhook.gar.audience`   |
+|                 | `webhook.gar.serviceaccount`     |
 
 Edit the Argo CD Kubernetes secret:
 
@@ -438,6 +440,87 @@ As with GHCR, `targetRevision` supports exact tags and [semver constraints](http
 
 > [!NOTE]
 > The `repoURL` host must be `docker.io`. Official images (pushed without a namespace) are matched under the implicit `library/` namespace, e.g. a push to `nginx` matches `oci://docker.io/library/nginx`.
+
+### Google Artifact Registry (GAR)
+
+[Google Artifact Registry](https://cloud.google.com/artifact-registry/docs/overview) cannot call webhooks directly. It publishes
+[repository notifications](https://cloud.google.com/artifact-registry/docs/configure-notifications) to a Pub/Sub topic named `gcr`, and
+a Pub/Sub [push subscription](https://cloud.google.com/pubsub/docs/push) delivers them to Argo CD. Argo CD refreshes Applications when an
+image or OCI artifact is pushed with a tag, which includes adding a tag to an existing image.
+
+> [!NOTE]
+> Deletions and uploads that carry no tag are acknowledged and ignored. Messages that Argo CD cannot parse are logged as a
+> warning and acknowledged too, so that Pub/Sub does not redeliver them. Do not enable
+> [payload unwrapping](https://cloud.google.com/pubsub/docs/payload-unwrapping) on the subscription.
+
+> [!NOTE]
+> Argo CD authenticates each request with the OIDC token that Pub/Sub attaches to
+> [authenticated push requests](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions). The token must be signed by Google,
+> be issued for the configured audience, and belong to the configured service account. Both `webhook.gar.audience` and
+> `webhook.gar.serviceaccount` are **required** for Google Artifact Registry webhook support. Pub/Sub lets anyone choose the
+> audience of their own subscriptions, so the service account is what ties a request to your project.
+
+#### Configure the Pub/Sub Push Subscription
+
+1. Enable [repository notifications](https://cloud.google.com/artifact-registry/docs/configure-notifications) by creating the `gcr` topic in the project that holds the repository. Artifact Registry publishes to it automatically.
+2. Create a service account that Pub/Sub will use to sign the push requests, and grant the following on it:
+    - `roles/iam.serviceAccountTokenCreator` to the Pub/Sub service agent
+      (`service-<project-number>@gcp-sa-pubsub.iam.gserviceaccount.com`), so that it can create tokens.
+    - `roles/iam.serviceAccountUser` (which includes `iam.serviceAccounts.actAs`) to whoever creates the subscription.
+3. Create a push subscription on the `gcr` topic:
+
+    ```bash
+    gcloud pubsub subscriptions create argocd-gar \
+      --topic=gcr \
+      --push-endpoint="https://<argocd-server>/api/webhook?type=gar" \
+      --push-auth-service-account=<service-account-email> \
+      --push-auth-token-audience=<audience>
+    ```
+
+The `type=gar` query parameter is how Argo CD recognizes the request, because Pub/Sub sends no provider-specific header. The audience can be any
+string, such as the push endpoint URL.
+
+`argocd-server` must be able to reach `https://www.googleapis.com` to fetch the keys that verify the tokens. If it cannot,
+every push request is rejected with `401 Unauthorized`.
+
+#### Configure Argo CD
+
+In `argocd-secret`, set the audience and service account to the values used for the subscription:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: argocd-secret
+  namespace: argocd
+type: Opaque
+stringData:
+  webhook.gar.audience: <audience>
+  webhook.gar.serviceaccount: <service-account-email>
+```
+
+#### Example Application
+
+Use the registry host, project, repository and image as they appear in Artifact Registry, for example `us-docker.pkg.dev/my-project/my-repo/my-chart`:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: my-app
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  source:
+    repoURL: oci://us-docker.pkg.dev/my-project/my-repo/my-chart
+    targetRevision: 1.0.0
+    path: .
+```
+
+As with GHCR, `targetRevision` supports exact tags and [semver constraints](https://github.com/Masterminds/semver#checking-version-constraints), and a `chart` field is appended to `repoURL` before matching.
 
 ## Application Annotations Used by Webhooks
 
