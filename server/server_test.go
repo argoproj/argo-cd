@@ -1852,6 +1852,80 @@ func TestReplaceBaseHRef(t *testing.T) {
 	}
 }
 
+func Test_addUICSSLink(t *testing.T) {
+	const indexData = `<html><head><base href="/"></head><body><div id="app"></div></body><script defer src="extensions.js"></script></html>`
+	testCases := []struct {
+		name     string
+		cssURL   string
+		expected string
+	}{
+		{
+			name:     "no ui.cssurl",
+			cssURL:   "",
+			expected: indexData,
+		},
+		{
+			name:     "relative path",
+			cssURL:   "./custom/custom.styles.css",
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css" media="print"></body><script defer src="extensions.js"></script></html>`,
+		},
+		{
+			name:     "remote URL with query",
+			cssURL:   "https://example.com/argo.css?v=1&theme=dark",
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="https://example.com/argo.css?v=1&amp;theme=dark" media="print"></body><script defer src="extensions.js"></script></html>`,
+		},
+		{
+			name:     "escapes the URL",
+			cssURL:   `x.css"><script>alert(1)</script>`,
+			expected: `<html><head><base href="/"></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="x.css&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;" media="print"></body><script defer src="extensions.js"></script></html>`,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			result := addUICSSLink([]byte(indexData), testCase.cssURL)
+			assert.Equal(t, testCase.expected, string(result))
+		})
+	}
+
+	t.Run("no body", func(t *testing.T) {
+		data := []byte(`<html><head></head></html>`)
+		assert.Equal(t, data, addUICSSLink(data, "x.css"))
+	})
+
+	t.Run("does not modify the cached index", func(t *testing.T) {
+		data := []byte(indexData)
+		addUICSSLink(data, "x.css")
+		assert.Equal(t, indexData, string(data))
+	})
+}
+
+func Test_getIndexData_uiCSSURL(t *testing.T) {
+	const indexData = `<html><head></head><body><div id="app"></div></body></html>`
+	newServer := func(t *testing.T, cssURL string) *ArgoCDServer {
+		t.Helper()
+		cm := test.NewFakeConfigMap()
+		if cssURL != "" {
+			cm.Data["ui.cssurl"] = cssURL
+		}
+		kubeclientset := fake.NewClientset(cm, test.NewFakeSecret())
+		server := &ArgoCDServer{settingsMgr: settings_util.NewSettingsManager(t.Context(), kubeclientset, test.FakeArgoCDNamespace)}
+		server.indexDataInit.Do(func() { server.indexData = []byte(indexData) })
+		return server
+	}
+
+	t.Run("adds the link when ui.cssurl is set", func(t *testing.T) {
+		data, err := newServer(t, "./custom/custom.styles.css").getIndexData()
+		require.NoError(t, err)
+		assert.Equal(t, `<html><head></head><body><div id="app"></div><link rel="stylesheet" id="argocd-ui-css" href="./custom/custom.styles.css" media="print"></body></html>`, string(data))
+	})
+
+	t.Run("serves the index unchanged when ui.cssurl is not set", func(t *testing.T) {
+		data, err := newServer(t, "").getIndexData()
+		require.NoError(t, err)
+		assert.Equal(t, indexData, string(data))
+	})
+}
+
 func TestRegisterSwaggerUI(t *testing.T) {
 	t.Run("registers /swagger-ui when not disabled", func(t *testing.T) {
 		mux := http.NewServeMux()
