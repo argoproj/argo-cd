@@ -2247,6 +2247,40 @@ func TestStartMissingWatches_DoesNothingAfterInvalidate(t *testing.T) {
 	assert.Nil(t, cluster.apisMeta)
 }
 
+// Regression: the watch context is shared by every namespace of a GroupKind, so
+// stopWatching for one namespace must purge the whole GroupKind from the cache.
+func TestStopWatching_ClearsCacheForAllNamespaces(t *testing.T) {
+	ns1Pod := testPod1()
+	ns1Pod.SetNamespace("ns1")
+	ns1Pod.SetName("pod1")
+
+	ns2Pod := testPod1()
+	ns2Pod.SetNamespace("ns2")
+	gk := ns1Pod.GroupVersionKind().GroupKind()
+
+	cluster := newCluster(t, ns1Pod, ns2Pod)
+	require.NoError(t, cluster.EnsureSynced())
+
+	cluster.lock.Lock()
+	_, watched := cluster.apisMeta[gk]
+	cluster.lock.Unlock()
+	require.True(t, watched, "expected the pod GroupKind to be watched right after sync")
+
+	cluster.stopWatching(gk, "ns1")
+
+	cluster.lock.Lock()
+	defer cluster.lock.Unlock()
+
+	_, stillWatched := cluster.apisMeta[gk]
+	require.False(t, stillWatched, "stopWatching should tear down the shared watch for the whole GroupKind")
+
+	_, ok := cluster.resources[getResourceKey(t, ns1Pod)]
+	assert.False(t, ok, "ns1's resource should be cleared")
+
+	_, ok = cluster.resources[getResourceKey(t, ns2Pod)]
+	assert.False(t, ok, "ns2's resource is no longer watched either and must not stay in the cache")
+}
+
 // Regression: stopWatching left the GroupKind in namespacedResources.
 func TestStopWatching_RemovesNamespacedResourcesEntry(t *testing.T) {
 	pod := testPod1()

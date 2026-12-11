@@ -268,8 +268,8 @@ func (e *watchEngine) startMissingWatches() error {
 	return nil
 }
 
-// stopWatching stops the watch for gk in namespace ns and purges that
-// namespace's resources. It isn't on syncEngine; see the note there.
+// stopWatching stops the watch for gk and purges its resources from every
+// namespace, because the watch context is shared across namespaces. It isn't on syncEngine; see the note there.
 func (e *watchEngine) stopWatching(gk schema.GroupKind, ns string) {
 	c := e.c
 	c.lock.Lock()
@@ -281,8 +281,14 @@ func (e *watchEngine) stopWatching(gk schema.GroupKind, ns string) {
 		namespacedResources := maps.Clone(c.loadNamespacedResources())
 		delete(namespacedResources, gk)
 		c.namespacedResources.Store(&namespacedResources)
-		c.replaceResourceCache(gk, nil, ns)
-		c.log.Info(fmt.Sprintf("Stop watching: %s not found", gk))
+		// The cancelled watch context is shared by every namespace being watched for
+		// this GroupKind (see startMissingWatches, which creates one context per gk
+		// and passes it to watchEvents for every namespace), so this stops watching gk
+		// in all of them, not just ns. Purge the whole GroupKind to match; otherwise
+		// every namespace other than ns keeps cached resources that look live but no
+		// longer have a watch keeping them in sync, until the next full resync.
+		c.replaceResourceCache(gk, nil, "")
+		c.log.Info(fmt.Sprintf("Stop watching: %s not found in %s", gk, ns))
 	}
 }
 
