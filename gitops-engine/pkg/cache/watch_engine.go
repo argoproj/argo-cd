@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -239,7 +240,7 @@ func (e *watchEngine) startMissingWatches() error {
 			c.apisMeta[api.GroupKind] = &apiMeta{namespaced: api.Meta.Namespaced, watchCancel: cancel}
 
 			err := c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
-				resourceVersion, err := e.loadInitialState(ctx, api, resClient, ns, false) // don't lock here: startMissingWatches's caller holds c.lock
+				resourceVersion, err := e.loadInitialState(ctx, api, resClient, ns, false, nil) // don't lock here: startMissingWatches's caller holds c.lock
 				if err != nil && c.isRestrictedResource(err) {
 					keep := false
 					if c.respectRBAC == RespectRbacStrict {
@@ -307,7 +308,8 @@ func (e *watchEngine) invalidateEventMeta() {
 }
 
 // loadInitialState loads the state of all the resources retrieved by the given resource client.
-func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, lock bool) (string, error) {
+// A relisting watch passes its appliedRV to have the list compared with the cache (#18838).
+func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, lock bool, appliedRV *string) (string, error) {
 	c := e.c
 	var items []*Resource
 	resourceVersion, err := c.listResources(ctx, resClient, func(listPager *pager.ListPager) error {
@@ -329,7 +331,28 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 
 	if lock {
 		return resourceVersion, runSynced(&c.lock, func() error {
-			c.replaceResourceCache(api.GroupKind, items, ns)
+			// Cancelled while waiting for the lock: the cache was rebuilt or purged since this list.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if appliedRV == nil {
+				c.replaceResourceCache(api.GroupKind, items, ns)
+				return nil
+			}
+			missing, stale, newerMissing, newerStale, measured := e.relistDrift(api.GroupKind, items, *appliedRV)
+			extra := c.replaceResourceCache(api.GroupKind, items, ns)
+			*appliedRV = resourceVersion
+			if !measured {
+				return nil
+			}
+			// extra is only logged: a missed delete looks the same as one made after the watch stopped.
+			// Newer objects alone don't log: most relists have a few, so the metric reports them.
+			if missing+stale > 0 {
+				c.log.Info("Relist differs from cache", "groupKind", api.GroupKind.String(), "namespace", ns, "missing", missing, "stale", stale, "newerMissing", newerMissing, "newerStale", newerStale, "extra", extra)
+			}
+			for _, h := range c.getRelistDriftHandlers() {
+				h(api.GroupKind, missing, stale, newerMissing, newerStale)
+			}
 			return nil
 		})
 	}
@@ -340,6 +363,7 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 // watchEvents runs without c.lock, so callers pass the host: Invalidate may replace c.config.
 func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, resourceVersion string, host string) {
 	c := e.c
+	appliedRV := resourceVersion
 	kube.RetryUntilSucceed(ctx, watchResourcesRetryTimeout, fmt.Sprintf("watch %s on %s", api.GroupKind, host), c.log, func() (err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -349,7 +373,7 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 
 		// load API initial state if no resource version provided
 		if resourceVersion == "" {
-			resourceVersion, err = e.loadInitialState(ctx, api, resClient, ns, true)
+			resourceVersion, err = e.loadInitialState(ctx, api, resClient, ns, true, &appliedRV)
 			if err != nil {
 				return err
 			}
@@ -406,7 +430,7 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 					return fmt.Errorf("failed to convert to *unstructured.Unstructured: %v", event.Object)
 				}
 
-				e.recordEvent(event.Type, obj)
+				e.recordEvent(event.Type, obj, &appliedRV)
 				if kube.IsCRD(obj) {
 					c.handleCRDEvent(e, event.Type, obj)
 				} else if kube.IsAPIService(obj) {
@@ -417,7 +441,7 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 	})
 }
 
-func (e *watchEngine) recordEvent(event watch.EventType, un *unstructured.Unstructured) {
+func (e *watchEngine) recordEvent(event watch.EventType, un *unstructured.Unstructured, appliedRV *string) {
 	c := e.c
 	for _, h := range c.getEventHandlers() {
 		h(event, un)
@@ -428,11 +452,11 @@ func (e *watchEngine) recordEvent(event watch.EventType, un *unstructured.Unstru
 	}
 
 	if c.batchEventsProcessing {
-		e.eventMetaCh <- eventMeta{event, un}
+		e.eventMetaCh <- eventMeta{event: event, un: un, appliedRV: appliedRV}
 	} else {
 		c.lock.Lock()
 		defer c.lock.Unlock()
-		e.processEvent(key, eventMeta{event, un})
+		e.processEvent(key, eventMeta{event: event, un: un, appliedRV: appliedRV})
 	}
 }
 
@@ -521,4 +545,48 @@ func (e *watchEngine) processEventWithResource(key kube.ResourceKey, evMeta even
 		}
 		c.onNodeUpdated(existingNode, resource)
 	}
+	// An Error event carries a Status without a resource version.
+	if evMeta.appliedRV != nil && *evMeta.appliedRV != "" && evMeta.event != watch.Error {
+		rv := evMeta.un.GetResourceVersion()
+		if cmp, err := resourceversion.CompareResourceVersion(rv, *evMeta.appliedRV); err != nil {
+			c.log.V(1).Info("Not measuring the next relist: resource version not comparable", "key", key.String(), "resourceVersion", rv)
+			*evMeta.appliedRV = ""
+		} else if cmp > 0 {
+			*evMeta.appliedRV = rv
+		}
+	}
+}
+
+// relistDrift counts listed objects of gk missing from the cache or cached at another resource version.
+// Objects changed after appliedRV, the newest resource version the cache applied from the watch, may simply not
+// have been watched yet, so they are counted apart as newerMissing and newerStale: a few on a healthy watch, many
+// when it stalled before the relist. ok is false when the relist can't be measured. Caller must hold c.lock.
+func (e *watchEngine) relistDrift(gk schema.GroupKind, items []*Resource, appliedRV string) (missing, stale, newerMissing, newerStale int, ok bool) {
+	// Endpoints updates are dropped on purpose, so they would read as stale.
+	if skipAppRequeuing(kube.ResourceKey{Group: gk.Group, Kind: gk.Kind}) {
+		return 0, 0, 0, 0, false
+	}
+	// Also rejects "": an empty relist never compares an item, so check appliedRV itself.
+	if _, err := resourceversion.CompareResourceVersion(appliedRV, appliedRV); err != nil {
+		return 0, 0, 0, 0, false
+	}
+	for _, res := range items {
+		cmp, err := resourceversion.CompareResourceVersion(res.ResourceVersion, appliedRV)
+		if err != nil {
+			return 0, 0, 0, 0, false
+		}
+		cached, found := e.c.resources[res.ResourceKey()]
+		switch {
+		case found && cached.ResourceVersion == res.ResourceVersion:
+		case cmp > 0 && !found:
+			newerMissing++
+		case cmp > 0:
+			newerStale++
+		case !found:
+			missing++
+		default:
+			stale++
+		}
+	}
+	return missing, stale, newerMissing, newerStale, true
 }
