@@ -162,7 +162,7 @@ func (r *Resource) GetManifest() (*unstructured.Unstructured, error) {
 		return nil, nil
 	}
 
-	data, err := decompressManifestData(r.compressedManifest, r.manifestStorage, r.manifestCompression)
+	data, err := decompressManifestData(r.compressedManifest, r.manifestCompression)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decompress manifest (compression=%s): %w", r.manifestCompression, err)
 	}

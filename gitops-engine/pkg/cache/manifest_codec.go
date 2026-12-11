@@ -43,11 +43,11 @@ type manifestSerializer interface {
 	unmarshal(data []byte) (map[string]any, error)
 }
 
-// manifestCompressor handles compression and decompression of manifest bytes. storageType is the
-// byte format of data, for compressors that tune themselves to it.
+// manifestCompressor handles compression and decompression of manifest bytes. compress is given
+// the byte format of data, for compressors that tune themselves to it.
 type manifestCompressor interface {
 	compress(data []byte, storageType ManifestStorageType) ([]byte, error)
-	decompress(data []byte, storageType ManifestStorageType) ([]byte, error)
+	decompress(data []byte) ([]byte, error)
 }
 
 // serializers maps each ManifestStorageType to its codec implementation.
@@ -145,14 +145,13 @@ func trimExcessCapacity(b []byte) []byte {
 	return trimmed
 }
 
-// decompressManifestData decompresses manifest bytes of the given storage type using the
-// registered compressor.
-func decompressManifestData(data []byte, storageType ManifestStorageType, compressionType ManifestCompressionType) ([]byte, error) {
+// decompressManifestData decompresses manifest bytes using the registered compressor.
+func decompressManifestData(data []byte, compressionType ManifestCompressionType) ([]byte, error) {
 	c, ok := compressors[compressionType]
 	if !ok {
 		return nil, fmt.Errorf("unknown compression type: %s", compressionType)
 	}
-	return c.decompress(data, storageType)
+	return c.decompress(data)
 }
 
 type jsonSerializer struct{}
@@ -247,7 +246,7 @@ func (c *gzipCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, e
 	return buf.Bytes(), nil
 }
 
-func (*gzipCompressor) decompress(data []byte, _ ManifestStorageType) ([]byte, error) {
+func (*gzipCompressor) decompress(data []byte) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gzip reader: %w", err)
@@ -269,7 +268,7 @@ func (c s2Compressor) compress(data []byte, _ ManifestStorageType) ([]byte, erro
 	return s2.Encode(nil, data), nil
 }
 
-func (s2Compressor) decompress(data []byte, _ ManifestStorageType) ([]byte, error) {
+func (s2Compressor) decompress(data []byte) ([]byte, error) {
 	result, err := s2.Decode(nil, data)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode s2 data: %w", err)
@@ -291,7 +290,7 @@ func (zlibCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, erro
 	return buf.Bytes(), nil
 }
 
-func (zlibCompressor) decompress(data []byte, _ ManifestStorageType) ([]byte, error) {
+func (zlibCompressor) decompress(data []byte) ([]byte, error) {
 	r, err := zlib.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zlib reader: %w", err)
@@ -310,7 +309,7 @@ func (noneCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, erro
 	return data, nil
 }
 
-func (noneCompressor) decompress(data []byte, _ ManifestStorageType) ([]byte, error) {
+func (noneCompressor) decompress(data []byte) ([]byte, error) {
 	return data, nil
 }
 

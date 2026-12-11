@@ -11,7 +11,7 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 	k8sjson "k8s.io/apimachinery/pkg/util/json"
 
-	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/manifestdict"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/internal/manifestdict"
 )
 
 const (
@@ -99,11 +99,11 @@ func (c *zstdCompressor) compress(data []byte, storageType ManifestStorageType) 
 	return c.encoder(storageType).EncodeAll(data, nil), nil
 }
 
-func (c *zstdCompressor) decompress(data []byte, _ ManifestStorageType) ([]byte, error) {
+func (c *zstdCompressor) decompress(data []byte) ([]byte, error) {
 	if err := c.init(); err != nil {
 		return nil, err
 	}
-	// Each frame names its dictionary, and the decoder holds both, so the storage type isn't needed.
+	// Each frame names its dictionary, and the decoder holds both.
 	result, err := c.dec.DecodeAll(data, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode zstd data: %w", err)

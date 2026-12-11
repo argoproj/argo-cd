@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/manifestdict"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/internal/manifestdict"
 )
 
 func TestManifestDictionary(t *testing.T) {
@@ -58,7 +58,7 @@ func TestZstdCompressor_FramesUseFormatDictionary(t *testing.T) {
 			require.NoError(t, header.Decode(frame))
 			assert.Equal(t, wantID, header.DictionaryID)
 
-			got, err := c.decompress(frame, storageType)
+			got, err := c.decompress(frame)
 			require.NoError(t, err)
 			assert.Equal(t, data, got)
 		})

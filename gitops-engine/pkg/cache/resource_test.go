@@ -137,7 +137,7 @@ func TestManifestCodec_UnknownTypes(t *testing.T) {
 	_, err = compressManifestData(nil, ManifestStorageJSON, "unknown")
 	require.ErrorContains(t, err, "unknown compression type")
 
-	_, err = decompressManifestData(nil, ManifestStorageJSON, "unknown")
+	_, err = decompressManifestData(nil, "unknown")
 	require.ErrorContains(t, err, "unknown compression type")
 }
 
