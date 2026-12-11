@@ -1197,10 +1197,15 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
     }
 
     // Helper to check if edge should be reversed for correct traffic flow visualization
-    // Gateway API routes reference Gateway via parentRefs, but traffic flows Gateway -> Route
-    const gatewayAPIRouteKinds = new Set(['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute']);
+    // Gateway API routes and ListenerSets reference their parent (Gateway or ListenerSet) via parentRefs,
+    // but traffic flows Gateway -> ListenerSet -> Route
+    const gatewayAPIChildKinds = new Set(['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute', 'ListenerSet']);
+    const gatewayAPIParentKinds = new Set(['Gateway', 'ListenerSet']);
     const shouldReverseEdge = (source: ResourceTreeNode, target: ResourceTreeNode): boolean =>
-        source.group === 'gateway.networking.k8s.io' && gatewayAPIRouteKinds.has(source.kind) && target.group === 'gateway.networking.k8s.io' && target.kind === 'Gateway';
+        source.group === 'gateway.networking.k8s.io' &&
+        gatewayAPIChildKinds.has(source.kind) &&
+        target.group === 'gateway.networking.k8s.io' &&
+        gatewayAPIParentKinds.has(target.kind);
 
     if (props.useNetworkingHierarchy) {
         // Network view
