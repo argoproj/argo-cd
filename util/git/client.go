@@ -137,6 +137,7 @@ type Refs struct {
 
 type gitRefCache interface {
 	SetGitReferences(repo string, references []*plumbing.Reference) error
+	GetGitReferences(repo string, references *[]*plumbing.Reference) (string, error)
 	GetOrLockGitReferences(repo string, lockId string, references *[]*plumbing.Reference) (string, error)
 	UnlockGitReferences(repo string, lockId string) error
 }
@@ -1628,17 +1629,18 @@ func (m *nativeGitClient) CommitSHA(ctx context.Context) (string, error) {
 
 // RevisionMetadata returns the meta-data for the commit
 func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string) (*RevisionMetadata, error) {
-	out, err := m.runCmd(ctx, "show", "-s", "--format=%an <%ae>%n%at%n%B", revision)
+	out, err := m.runCmd(ctx, "show", "-s", "--format=%H%n%an <%ae>%n%at%n%B", revision)
 	if err != nil {
 		return nil, err
 	}
-	segments := strings.SplitN(out, "\n", 3)
-	if len(segments) != 3 {
-		return nil, fmt.Errorf("expected 3 segments, got %v", segments)
+	segments := strings.SplitN(out, "\n", 4)
+	if len(segments) != 4 {
+		return nil, fmt.Errorf("expected 4 segments, got %v", segments)
 	}
-	author := segments[0]
-	authorDateUnixTimestamp, _ := strconv.ParseInt(segments[1], 10, 64)
-	message := strings.TrimSpace(segments[2])
+	commitSHA := segments[0]
+	author := segments[1]
+	authorDateUnixTimestamp, _ := strconv.ParseInt(segments[2], 10, 64)
+	message := strings.TrimSpace(segments[3])
 
 	cmd := exec.CommandContext(ctx, "git", "interpret-trailers", "--parse")
 	cmd.Stdin = strings.NewReader(message)
@@ -1648,11 +1650,17 @@ func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string)
 	}
 	relatedCommits, _ := GetReferences(log.WithFields(log.Fields{"repo": m.repoURL, "revision": revision}), out)
 
-	out, err = m.runCmd(ctx, "tag", "--points-at", revision)
+	tags, err := m.remoteTagsPointingAt(commitSHA)
 	if err != nil {
-		return nil, err
+		// Shallow and partial clones have no local tag refs, so the remote ref list is
+		// preferred. Without it, fall back to the tags present in the local clone.
+		log.Debugf("Failed to list remote tags for revision %q in repo %q, falling back to local tags: %v", revision, SanitizeRepoURL(m.repoURL), err)
+		out, err = m.runCmd(ctx, "tag", "--points-at", revision)
+		if err != nil {
+			return nil, err
+		}
+		tags = strings.Fields(out)
 	}
-	tags := strings.Fields(out)
 
 	return &RevisionMetadata{
 		Author:     author,
@@ -1661,6 +1669,52 @@ func (m *nativeGitClient) RevisionMetadata(ctx context.Context, revision string)
 		Message:    message,
 		References: relatedCommits,
 	}, nil
+}
+
+// remoteTagsPointingAt returns the sorted names of the remote tags that point at commitSHA. It
+// reads the remote ref list, in which annotated tags are already peeled to their commit, so it
+// needs no tag refs or objects in the local clone.
+func (m *nativeGitClient) remoteTagsPointingAt(commitSHA string) ([]string, error) {
+	refs, err := m.getTagRefs()
+	if err != nil {
+		return nil, err
+	}
+
+	tags := []string{}
+	for _, ref := range refs {
+		if ref.Type() == plumbing.HashReference && ref.Name().IsTag() && ref.Hash().String() == commitSHA {
+			tags = append(tags, ref.Name().Short())
+		}
+	}
+	sort.Strings(tags)
+	return tags, nil
+}
+
+// getTagRefs returns a remote ref list that includes all tags. With optimized ls-remote enabled it
+// reuses the ref list that revision resolution cached, and on a cache miss lists only tags, so it
+// never starts the HEAD fetch that getOptimizedLsRemoteRefs runs.
+func (m *nativeGitClient) getTagRefs() ([]*plumbing.Reference, error) {
+	if !m.optimizedLsRemoteEnabled {
+		return m.getRefs()
+	}
+	if m.gitRefCache != nil && m.loadRefFromCache {
+		var refs []*plumbing.Reference
+		if _, err := m.gitRefCache.GetGitReferences(m.optimizedLsRemoteCacheKey(), &refs); err == nil && len(refs) > 0 {
+			return refs, nil
+		}
+	}
+	refs, err := func() ([]*plumbing.Reference, error) {
+		if m.OnLsRemote != nil {
+			done := m.OnLsRemote(m.repoURL)
+			defer done()
+		}
+		return m.runLsRemote("ls-remote", "--tags", "--", m.repoURL)
+	}()
+	if err != nil {
+		log.Debugf("ls-remote --tags failed while listing tags, falling back to default ref list: %v", err)
+		return m.getRefs()
+	}
+	return refs, nil
 }
 
 func truncate(str string) string {
