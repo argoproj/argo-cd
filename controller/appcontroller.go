@@ -429,9 +429,9 @@ func (ctrl *ApplicationController) getAppProj(app *appv1.Application) (*appv1.Ap
 }
 
 func (ctrl *ApplicationController) handleObjectUpdated(managedByApp map[string]bool, ref corev1.ObjectReference) {
-	// if namespaced resource is not managed by any app it might be orphaned resource of some other apps
-	if len(managedByApp) == 0 && ref.Namespace != "" {
-		// retrieve applications which monitor orphaned resources in the same namespace and refresh them unless resource is denied in app project
+	orphanedResourceUpdate := len(managedByApp) == 0 && ref.Namespace != ""
+	if orphanedResourceUpdate {
+		// Only the resource tree can change for applications monitoring this orphan.
 		if objs, err := ctrl.appInformer.GetIndexer().ByIndex(orphanedIndex, ref.Namespace); err == nil {
 			for i := range objs {
 				app, ok := objs[i].(*appv1.Application)
@@ -439,7 +439,7 @@ func (ctrl *ApplicationController) handleObjectUpdated(managedByApp map[string]b
 					continue
 				}
 
-				managedByApp[app.InstanceName(ctrl.namespace)] = true
+				managedByApp[app.InstanceName(ctrl.namespace)] = false
 			}
 		}
 	}
@@ -461,9 +461,12 @@ func (ctrl *ApplicationController) handleObjectUpdated(managedByApp map[string]b
 
 		logCtx := log.WithFields(applog.GetAppLogFields(app))
 		// Enforce application's permission for the source namespace
-		_, err = ctrl.getAppProj(app)
+		proj, err := ctrl.getAppProj(app)
 		if err != nil {
 			logCtx.WithError(err).Errorf("Unable to determine project for app")
+			continue
+		}
+		if orphanedResourceUpdate && (proj.Spec.OrphanedResources == nil || !proj.IsGroupKindNamePermitted(ref.GroupVersionKind().GroupKind(), ref.Name, true)) {
 			continue
 		}
 

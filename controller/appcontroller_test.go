@@ -2357,18 +2357,23 @@ func TestHandleOrphanedResourceUpdated(t *testing.T) {
 
 	proj := defaultProj.DeepCopy()
 	proj.Spec.OrphanedResources = &v1alpha1.OrphanedResourcesMonitorSettings{}
+	proj.Spec.NamespaceResourceWhitelist = []metav1.GroupKind{{Group: "apps", Kind: kube.DeploymentKind}}
 
 	ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app1, app2, proj}}, nil)
 
-	ctrl.handleObjectUpdated(map[string]bool{}, corev1.ObjectReference{UID: "test", Kind: kube.DeploymentKind, Name: "test", Namespace: test.FakeArgoCDNamespace})
+	ctrl.handleObjectUpdated(map[string]bool{}, corev1.ObjectReference{APIVersion: "v1", Kind: "Event", Name: "test", Namespace: test.FakeArgoCDNamespace})
+	for _, app := range []*v1alpha1.Application{app1, app2} {
+		isRequested, _ := ctrl.isRefreshRequested(app.QualifiedName())
+		assert.False(t, isRequested, "a resource outside the project allowlist must not trigger an orphan refresh")
+	}
 
-	isRequested, level := ctrl.isRefreshRequested(app1.QualifiedName())
-	assert.True(t, isRequested)
-	assert.Equal(t, CompareWithRecent, level)
+	ctrl.handleObjectUpdated(map[string]bool{}, corev1.ObjectReference{APIVersion: "apps/v1", Kind: kube.DeploymentKind, Name: "test", Namespace: test.FakeArgoCDNamespace})
 
-	isRequested, level = ctrl.isRefreshRequested(app2.QualifiedName())
-	assert.True(t, isRequested)
-	assert.Equal(t, CompareWithRecent, level)
+	for _, app := range []*v1alpha1.Application{app1, app2} {
+		isRequested, level := ctrl.isRefreshRequested(app.QualifiedName())
+		assert.True(t, isRequested)
+		assert.Equal(t, ComparisonWithNothing, level, "an orphan update only needs to refresh the resource tree")
+	}
 }
 
 func TestGetResourceTree_HasOrphanedResources(t *testing.T) {
