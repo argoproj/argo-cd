@@ -18,6 +18,7 @@ argocd-application-controller [flags]
       --app-hard-resync int                                         Time period in seconds for application hard resync.
       --app-resync-jitter int                                       Maximum time period in seconds to add as a delay jitter for application resync. (default 60)
       --app-state-cache-expiration duration                         Cache expiration for app state (default 1h0m0s)
+      --application-label-selector string                           Only reconcile applications matching this label selector (e.g. shard=a). Empty means all applications
       --application-namespaces strings                              List of additional namespaces that applications are allowed to be reconciled from
       --as string                                                   Username to impersonate for the operation
       --as-group stringArray                                        Group to impersonate for the operation, this flag can be repeated to specify multiple groups.
