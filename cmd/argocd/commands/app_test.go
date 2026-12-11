@@ -795,6 +795,87 @@ Health Status:      Progressing
 	assert.Equalf(t, expectation, output, "Incorrect print app summary output %q, should be %q", output, expectation)
 }
 
+func TestPrintAppSummaryTable_AutoSyncPausedByRollback(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+	const code = "k3v9x2m7q4t8w1zp"
+	newApp := func() *v1alpha1.Application {
+		return &v1alpha1.Application{
+			Name: "test", Namespace: "argocd",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy:  &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{RollbackAware: new(true)}},
+				Project:     "default",
+				Destination: v1alpha1.ApplicationDestination{Server: "local", Namespace: "argocd"},
+				Source:      &v1alpha1.ApplicationSource{RepoURL: "test", TargetRevision: "master", Path: "/test"},
+			},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:               v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: rolledBack},
+				Health:             v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				RolledBackRevision: rolledBack,
+				AutoSyncResumeCode: code,
+				Conditions:         []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionAutoSyncPausedWarning}},
+			},
+		}
+	}
+	summary := func(app *v1alpha1.Application) string {
+		output, _ := captureOutput(func() error {
+			printAppSummaryTable(app, "url", nil)
+			return nil
+		})
+		return output
+	}
+
+	t.Run("shows the pause and the trailer", func(t *testing.T) {
+		output := summary(newApp())
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.Contains(t, output, "Resume Trailer:     Argocd-Resume: "+code+"\n")
+	})
+
+	t.Run("shows every rolled back revision of a multi-source application", func(t *testing.T) {
+		app := newApp()
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = []string{rolledBack, "1.0.1"}
+		assert.Contains(t, summary(app), "Auto Sync:          Paused after rollback from 9f3c1ab, 1.0.1\n")
+	})
+
+	t.Run("shows no trailer without a resume code", func(t *testing.T) {
+		app := newApp()
+		app.Status.AutoSyncResumeCode = ""
+		output := summary(app)
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+
+	t.Run("shows nothing once automated sync is no longer paused", func(t *testing.T) {
+		app := newApp()
+		app.Status.Conditions = nil
+		output := summary(app)
+		assert.NotContains(t, output, "Auto Sync:")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+}
+
+func TestPrintRollbackPause(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+
+	t.Run("prints the trailer to put in the fixing commit", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack, AutoSyncResumeCode: "k3v9x2m7q4t8w1zp"}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab.\nIt resumes on a commit that carries this trailer in its message:\n\n  Argocd-Resume: k3v9x2m7q4t8w1zp\n", out.String())
+	})
+
+	t.Run("prints no trailer without a resume code", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevisions: []string{"1.0.1", "1.2.0"}}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 1.0.1, 1.2.0 until a new revision is available.\n", out.String())
+	})
+
+	t.Run("prints nothing when the rollback recorded no revision", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{})
+		assert.Empty(t, out.String())
+	})
+}
+
 func TestPrintAppSummaryTable_MultipleSources(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		app := &v1alpha1.Application{

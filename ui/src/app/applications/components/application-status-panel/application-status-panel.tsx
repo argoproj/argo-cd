@@ -1,6 +1,6 @@
 import {HelpIcon} from 'argo-ui';
 import * as React from 'react';
-import {ARGO_GRAY6_COLOR, DataLoader} from '../../../shared/components';
+import {ARGO_GRAY6_COLOR, ClipboardText, DataLoader} from '../../../shared/components';
 import {Revision} from '../../../shared/components/revision';
 import {revisionUrl} from '../../../shared/components/urls';
 import {Timestamp} from '../../../shared/components/timestamp';
@@ -254,6 +254,12 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
     // Only show Progressive Sync if the application has an ApplicationSet parent
     // The actual strategy validation will be done inside ProgressiveSyncStatus component
     const showProgressiveSync = !!getApplicationSetOwnerRef(visibleApplication);
+    const rolledBackRevisions = utils.isAutoSyncPausedByRollback(application)
+        ? application.status.rolledBackRevisions?.length
+            ? application.status.rolledBackRevisions
+            : [application.status.rolledBackRevision]
+        : [];
+    const resumeTrailer = application.status.autoSyncResumeCode ? `${utils.AUTO_SYNC_RESUME_TRAILER_KEY}: ${application.status.autoSyncResumeCode}` : '';
 
     const today = new Date();
 
@@ -426,6 +432,17 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                                 ? 'Auto sync is enabled.'
                                 : 'Auto sync is not enabled.'}
                         </div>
+                        {rolledBackRevisions.length > 0 && (
+                            <div className='application-status-panel__item-name' style={{marginBottom: '0.5em'}} title={rolledBackRevisions.join(', ')}>
+                                <i className='fa fa-pause-circle' /> Auto sync skips rolled back revision {rolledBackRevisions.map(r => r.substring(0, 7)).join(', ')} until{' '}
+                                {resumeTrailer ? 'a commit carries this trailer in its message:' : 'a new revision is available.'}
+                            </div>
+                        )}
+                        {rolledBackRevisions.length > 0 && resumeTrailer && (
+                            <div className='application-status-panel__resume-trailer'>
+                                <ClipboardText text={resumeTrailer} />
+                            </div>
+                        )}
                         {visibleApplication.status &&
                             visibleApplication.status.sync &&
                             (visibleHasMultipleSources

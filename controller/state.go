@@ -50,12 +50,15 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/git"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
+	"github.com/argoproj/argo-cd/v3/util/rand"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	"github.com/argoproj/argo-cd/v3/util/stats"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
 )
 
 var ErrCompareStateRepo = errors.New("failed to get repo objects")
+
+const autoSyncResumeCodeCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 var tracer = otel.Tracer("github.com/argoproj/argo-cd/v3/controller")
 
@@ -1364,9 +1367,10 @@ func (m *appStateManager) persistRevisionHistory(
 	revisions []string,
 	sources []v1alpha1.ApplicationSource,
 	hasMultipleSources bool,
-	startedAt metav1.Time,
-	initiatedBy v1alpha1.OperationInitiator,
+	state *v1alpha1.OperationState,
 ) error {
+	startedAt := state.StartedAt
+	initiatedBy := state.Operation.InitiatedBy
 	var nextID int64
 	if len(app.Status.History) > 0 {
 		nextID = app.Status.History.LastRevisionHistory().ID + 1
@@ -1394,16 +1398,53 @@ func (m *appStateManager) persistRevisionHistory(
 
 	app.Status.History = app.Status.History.Trunc(app.Spec.GetRevisionHistoryLimit())
 
-	patch, err := json.Marshal(map[string]map[string][]v1alpha1.RevisionHistory{
-		"status": {
-			"history": app.Status.History,
-		},
-	})
+	statusPatch := map[string]any{
+		"history": app.Status.History,
+	}
+	if state.Operation.Sync.IsRollback() {
+		app.Status.RolledBackRevision = state.Operation.Sync.RolledBackFromRevision
+		app.Status.RolledBackRevisions = state.Operation.Sync.RolledBackFromRevisions
+		code, err := autoSyncResumeCode(app)
+		if err != nil {
+			return err
+		}
+		app.Status.AutoSyncResumeCode = code
+	} else {
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = nil
+		app.Status.AutoSyncResumeCode = ""
+	}
+	statusPatch["rolledBackRevision"] = nilIfEmpty(app.Status.RolledBackRevision)
+	statusPatch["rolledBackRevisions"] = nilIfEmpty(app.Status.RolledBackRevisions)
+	statusPatch["autoSyncResumeCode"] = nilIfEmpty(app.Status.AutoSyncResumeCode)
+
+	patch, err := json.Marshal(map[string]any{"status": statusPatch})
 	if err != nil {
 		return fmt.Errorf("error marshaling revision history patch: %w", err)
 	}
 	_, err = m.appclientset.ArgoprojV1alpha1().Applications(app.Namespace).Patch(context.Background(), app.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	return err
+}
+
+func autoSyncResumeCode(app *v1alpha1.Application) (string, error) {
+	if !app.Spec.AutoSyncResumesWithTrailer() {
+		return "", nil
+	}
+	if app.Status.AutoSyncResumeCode != "" {
+		return app.Status.AutoSyncResumeCode, nil
+	}
+	code, err := rand.StringFromCharset(v1alpha1.AutoSyncResumeCodeLength, autoSyncResumeCodeCharset)
+	if err != nil {
+		return "", fmt.Errorf("error generating the auto-sync resume code: %w", err)
+	}
+	return code, nil
+}
+
+func nilIfEmpty[T string | []string](v T) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
 }
 
 // NewAppStateManager creates new instance of AppStateManager

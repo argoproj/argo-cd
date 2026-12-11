@@ -2396,7 +2396,16 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 	if a.DeletionTimestamp != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
 	}
-	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() {
+	rollbackAwareDefault, err := s.settingsMgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		automatedSyncEnabled := a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled()
+		if automatedSyncEnabled && !a.Spec.SyncPolicy.HasExplicitRollbackAware() {
+			return nil, fmt.Errorf("error getting application.rollbackAwareAutoSyncEnabled config: %w", err)
+		}
+		rollbackAwareDefault = false
+	}
+	rollbackAware := a.Spec.SyncPolicy.IsRollbackAwareAutoSync(rollbackAwareDefault)
+	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !rollbackAware {
 		return nil, status.Errorf(codes.FailedPrecondition, "rollback cannot be initiated when auto-sync is enabled")
 	}
 
@@ -2435,6 +2444,30 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 			Sources:      deploymentInfo.Sources,
 		},
 		InitiatedBy: v1alpha1.OperationInitiator{Username: session.Username(ctx)},
+	}
+	if rollbackAware {
+		// Record the revision that is currently deployed so that, once the rollback succeeds, automated sync
+		// skips it until a commit carries the resume trailer. The deployed revision is the most
+		// recent history entry, not status.sync.revision: the latter is the revision the comparison was performed
+		// against, which may already be a newer revision that has never been deployed. The rollback moves away
+		// from the deployed revision, and the search for the resume trailer starts after it. Rolling back to
+		// the revision that is already deployed is not a rollback away from anything, so there is nothing new to
+		// record, and any existing record is carried forward rather than dropped: dropping it would let the next
+		// automated sync deploy the revision the earlier rollback was escaping.
+		deployed := a.Status.History.LastRevisionHistory()
+		switch {
+		case a.Spec.HasMultipleSources():
+			switch {
+			case len(deployed.Revisions) > 0 && !slices.Equal(deployed.Revisions, deploymentInfo.Revisions):
+				op.Sync.RolledBackFromRevisions = deployed.Revisions
+			case len(a.Status.RolledBackRevisions) > 0:
+				op.Sync.RolledBackFromRevisions = a.Status.RolledBackRevisions
+			}
+		case deployed.Revision != "" && deployed.Revision != deploymentInfo.Revision:
+			op.Sync.RolledBackFromRevision = deployed.Revision
+		case a.Status.RolledBackRevision != "":
+			op.Sync.RolledBackFromRevision = a.Status.RolledBackRevision
+		}
 	}
 	appName := rollbackReq.GetName()
 	appNs := s.appNamespaceOrDefault(rollbackReq.GetAppNamespace())
