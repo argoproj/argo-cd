@@ -3,6 +3,7 @@ package sourceintegrity
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -42,16 +43,28 @@ func Test_IsGPGEnabled(t *testing.T) {
 	})
 }
 
-func Test_GPGDisabledLogging(t *testing.T) {
-	t.Setenv("ARGOCD_GPG_ENABLED", "false")
+// resetGPGDisabledWarning makes the next lookup with GPG turned off log its warning again.
+func resetGPGDisabledWarning(t *testing.T) {
+	t.Helper()
+	gpgDisabledWarned.Store(false)
+	t.Cleanup(func() { gpgDisabledWarned.Store(false) })
+}
 
-	si := &v1alpha1.SourceIntegrity{Git: &v1alpha1.SourceIntegrityGit{Policies: []*v1alpha1.SourceIntegrityGitPolicy{{
+func gpgPolicySourceIntegrity(mode v1alpha1.SourceIntegrityGitPolicyGPGMode) *v1alpha1.SourceIntegrity {
+	return &v1alpha1.SourceIntegrity{Git: &v1alpha1.SourceIntegrityGit{Policies: []*v1alpha1.SourceIntegrityGitPolicy{{
 		Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: "*"}},
 		GPG: &v1alpha1.SourceIntegrityGitPolicyGPG{
-			Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeStrict,
+			Mode: mode,
 			Keys: []string{"SOME_KEY_ID"},
 		},
 	}}}}
+}
+
+func Test_GPGDisabledLogging(t *testing.T) {
+	t.Setenv("ARGOCD_GPG_ENABLED", "false")
+	resetGPGDisabledWarning(t)
+
+	si := gpgPolicySourceIntegrity(v1alpha1.SourceIntegrityGitPolicyGPGModeStrict)
 
 	logger := utilTest.LogHook{}
 	logrus.AddHook(&logger)
@@ -61,11 +74,86 @@ func Test_GPGDisabledLogging(t *testing.T) {
 	assert.Equal(t, []string{"SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED"}, logger.GetEntries())
 	assert.Nil(t, fun)
 
-	// No logs on the second call
+	// No logs on the second call, and still no check
 	logger.Entries = []logrus.Entry{}
-	lookupGit(si, "https://github.com/argoproj/argo-cd-ext.git")
+	fun = lookupGit(si, "https://github.com/argoproj/argo-cd-ext.git")
 	assert.Equal(t, []string{}, logger.GetEntries())
 	assert.Nil(t, fun)
+}
+
+func Test_GPGDisabledSkipsEveryLookup(t *testing.T) {
+	t.Setenv("ARGOCD_GPG_ENABLED", "false")
+	resetGPGDisabledWarning(t)
+
+	repoURL := "https://github.com/argoproj/argo-cd.git"
+	source := v1alpha1.ApplicationSource{RepoURL: repoURL}
+
+	for _, mode := range []v1alpha1.SourceIntegrityGitPolicyGPGMode{
+		v1alpha1.SourceIntegrityGitPolicyGPGModeHead,
+		v1alpha1.SourceIntegrityGitPolicyGPGModeStrict,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			si := gpgPolicySourceIntegrity(mode)
+			for i := range 3 {
+				assert.Nil(t, lookupGit(si, repoURL), "lookup %d", i)
+				assert.False(t, HasCriteria(si, source), "lookup %d", i)
+
+				gitClient := gitmocks.NewClient(t)
+				gitClient.EXPECT().RepoURL().Return(repoURL)
+				result, legacy, err := VerifyGit(t.Context(), si, gitClient, "abc123")
+				require.NoError(t, err, "lookup %d", i)
+				assert.Nil(t, result, "lookup %d", i)
+				assert.Empty(t, legacy, "lookup %d", i)
+			}
+		})
+	}
+}
+
+func Test_GPGDisabledSkipsLegacySignatureKeys(t *testing.T) {
+	t.Setenv("ARGOCD_GPG_ENABLED", "false")
+	resetGPGDisabledWarning(t)
+
+	proj := &v1alpha1.AppProject{Spec: v1alpha1.AppProjectSpec{
+		SignatureKeys: []v1alpha1.SignatureKey{{KeyID: "SOME_KEY_ID"}}, // nolint:staticcheck
+	}}
+	source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argo-cd.git"}
+
+	for i := range 3 {
+		si := proj.EffectiveSourceIntegrity()
+		assert.Nil(t, lookupGit(si, source.RepoURL), "lookup %d", i)
+		assert.False(t, HasCriteria(si, source), "lookup %d", i)
+	}
+}
+
+func Test_GPGDisabledConcurrentLookups(t *testing.T) {
+	t.Setenv("ARGOCD_GPG_ENABLED", "false")
+	resetGPGDisabledWarning(t)
+
+	si := gpgPolicySourceIntegrity(v1alpha1.SourceIntegrityGitPolicyGPGModeHead)
+
+	const workers = 16
+	results := make([]gitFunc, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			results[i] = lookupGit(si, fmt.Sprintf("https://github.com/argoproj/repo-%d.git", i))
+		})
+	}
+	wg.Wait()
+
+	for i, fun := range results {
+		assert.Nil(t, fun, "lookup %d", i)
+	}
+}
+
+func Test_GPGEnabledReturnsCheck(t *testing.T) {
+	t.Setenv("ARGOCD_GPG_ENABLED", "true")
+	resetGPGDisabledWarning(t)
+
+	si := gpgPolicySourceIntegrity(v1alpha1.SourceIntegrityGitPolicyGPGModeHead)
+	for i := range 3 {
+		assert.NotNil(t, lookupGit(si, "https://github.com/argoproj/argo-cd.git"), "lookup %d", i)
+	}
 }
 
 func TestGPGUnknownMode(t *testing.T) {
