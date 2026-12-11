@@ -59,6 +59,8 @@ Argo CD performs [background cascading deletion](https://kubernetes.io/docs/conc
 When you invoke `argocd app delete` with `--cascade`, the finalizer is added automatically.
 You can set the propagation policy with `--propagation-policy <foreground|background>`.
 
+The main cascading deletion pass does not delete `CustomResourceDefinition` resources, so CRDs that are part of the Application stay in the cluster, and custom resources of those kinds that are not part of the Application are kept unless they live in a Namespace the Application deletes or Kubernetes garbage collection removes them with their owners. Hook cleanup and garbage collection can still remove a CRD in two cases. A CRD that is itself a `PreDelete` or `PostDelete` hook is deleted when its `hook-delete-policy` matches the outcome, for example `HookSucceeded` after the hooks succeed; with no policy the default is `BeforeHookCreation` (see [Hook lifecycle and cleanup](sync-waves.md#hook-lifecycle-and-cleanup)), so the CRD stays. A CRD owned by cluster-scoped resources is removed once the cascade has deleted all of its owners. Pruning has no CRD exception: if a CRD is removed from the Application's manifests and the Application is then synced with pruning enabled, Argo CD deletes the CRD, and Kubernetes deletes every custom resource of that kind with it. To protect a CRD from pruning, annotate it with `argocd.argoproj.io/sync-options: Prune=false` (see [No Prune Resources](sync-options.md#no-prune-resources)).
+
 ## Deleting Applications in the UI
 
 Argo CD provides a consistent deletion experience across different views in the UI. When deleting applications, you can access the delete functionality from:
