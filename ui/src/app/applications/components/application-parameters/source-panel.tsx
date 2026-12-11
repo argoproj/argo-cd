@@ -63,7 +63,16 @@ export const SourcePanel = (props: {
     onSubmitFailure: (error: string) => any;
     updateApp: (app: models.Application) => any;
     getFormApi: (api: FormApi) => any;
+    onValidationChange?: (valid: boolean) => void;
 }) => {
+    const parametersValid = React.useRef(true);
+    const onValidationChange = React.useCallback(
+        (valid: boolean) => {
+            parametersValid.current = valid;
+            props.onValidationChange?.(valid);
+        },
+        [props.onValidationChange]
+    );
     const [explicitPathType, setExplicitPathType] = React.useState<{path: string; type: models.AppSourceType}>(null);
     // The new source belongs to the existing app, so its project scopes the repository lookups (revisions, tags, charts).
     const appInEdit = deepMerge(DEFAULT_APP, {spec: {project: props.appCurrent.spec.project}});
@@ -120,7 +129,8 @@ export const SourcePanel = (props: {
                                     // eslint-disable-next-line no-prototype-builtins
                                     'spec.source.targetRevision': !a.spec?.source?.targetRevision && a.spec?.source?.hasOwnProperty('chart') && 'Version is required',
                                     'spec.source.path': pathError,
-                                    'spec.source.chart': chartError
+                                    'spec.source.chart': chartError,
+                                    'spec.source.parameters': parametersValid.current ? null : 'Correct the source parameter errors before saving'
                                 };
                             }}
                             defaultValues={appInEdit}
@@ -377,6 +387,7 @@ export const SourcePanel = (props: {
                                                     />
                                                     <ApplicationParameters
                                                         noReadonlyMode={true}
+                                                        onValidationChange={onValidationChange}
                                                         application={api.getFormState().values as models.Application}
                                                         details={details}
                                                         tempSource={appInEdit.spec.source}
