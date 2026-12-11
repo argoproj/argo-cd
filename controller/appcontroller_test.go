@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	dbmocks "github.com/argoproj/argo-cd/v3/util/db/mocks"
+	"github.com/argoproj/argo-cd/v3/util/security"
 
 	mockcommitclient "github.com/argoproj/argo-cd/v3/commitserver/apiclient/mocks"
 	mockstatecache "github.com/argoproj/argo-cd/v3/controller/cache/mocks"
@@ -360,6 +361,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		testEnableEventList,
 		false,
 		statecache.ClusterCacheConfigFromEnv(),
+		false,
 	)
 	db := &dbmocks.ArgoDB{}
 	db.EXPECT().GetApplicationControllerReplicas().Return(1).Maybe()
@@ -4089,7 +4091,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
-		statecache.ClusterCacheConfigFromEnv(),
+		statecache.ClusterCacheConfigFromEnv(), false,
 	)
 	require.NoError(t, err)
 
@@ -4154,7 +4156,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
-		statecache.ClusterCacheConfigFromEnv(),
+		statecache.ClusterCacheConfigFromEnv(), false,
 	)
 	require.NoError(t, err)
 
@@ -5232,7 +5234,7 @@ func TestToAppKey(t *testing.T) {
 func Test_canProcessApp(t *testing.T) {
 	app := newFakeApp()
 	ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
-	ctrl.applicationNamespaces = []string{"good"}
+	ctrl.applicationNamespaces = security.NewApplicationNamespaceSet([]string{"good"})
 	t.Run("without cluster filter, good namespace", func(t *testing.T) {
 		app.Namespace = "good"
 		canProcess := ctrl.canProcessApp(app)
@@ -7018,7 +7020,7 @@ func TestNewApplicationController_InvalidClusterCacheConfig(t *testing.T) {
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
-		statecache.ClusterCacheConfig{},
+		statecache.ClusterCacheConfig{}, false,
 	)
 
 	require.ErrorContains(t, err, "invalid cluster cache configuration")
