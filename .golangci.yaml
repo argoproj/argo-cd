@@ -17,6 +17,7 @@ linters:
   enable:
     - errorlint
     - exptostd
+    - forbidigo
     - gocritic
     - gomodguard_v2
     - govet
@@ -43,6 +44,10 @@ linters:
           - unparam
         path: (.+)_test\.go
 
+      - linters:
+          - forbidigo
+        path: (^(cmd|hack|tools|test|util/cli)/|_test\.go$)
+
     presets:
       - comments
       - common-false-positives
@@ -52,6 +57,15 @@ linters:
     warn-unused: true
 
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print.*$
+          msg: Use logrus (github.com/sirupsen/logrus), or write to an explicit io.Writer.
+        - pattern: ^log\.(Print|Fatal|Panic).*$
+          pkg: ^log$
+          msg: Use logrus (github.com/sirupsen/logrus) instead of the standard log package.
+
     gocritic:
       enable-all: true
       # Most of these should probably be enabled one-by-one.

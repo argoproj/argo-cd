@@ -137,7 +137,7 @@ func (creds AzureWorkloadIdentityCreds) GetAccessToken() (string, error) {
 	// Check cache for GitHub transport which helps fetch an API token
 	t, found := azureTokenCache.Get(key)
 	if found {
-		fmt.Println("access token found token in cache")
+		log.Debug("access token found in cache")
 		return t.(string), nil
 	}
 

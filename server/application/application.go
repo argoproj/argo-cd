@@ -1550,7 +1550,7 @@ func (s *Server) getAppResources(ctx context.Context, a *v1alpha1.Application) (
 	})
 	if err != nil {
 		if errors.Is(err, ErrCacheMiss) {
-			fmt.Println("Cache Key is missing.\nEnsure that the Redis compression setting on the Application controller and CLI is same. See --redis-compress.")
+			log.Warn("Cache Key is missing.\nEnsure that the Redis compression setting on the Application controller and CLI is same. See --redis-compress.")
 		}
 		return &tree, fmt.Errorf("error getting cached app resource tree: %w", err)
 	}

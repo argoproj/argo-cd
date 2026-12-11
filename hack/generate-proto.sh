@@ -15,8 +15,14 @@ PROJECT_ROOT=$(
     pwd
 )
 PATH="${PROJECT_ROOT}/dist:${PATH}"
-GOPATH=$(go env GOPATH)
-GOPATH_PROJECT_ROOT="${GOPATH}/src/github.com/argoproj/argo-cd"
+# The generators write to <output-dir>/github.com/argoproj/argo-cd/... Point them at a private tree that links
+# back to this checkout, so output lands here even when the checkout is not at
+# $(go env GOPATH)/src/github.com/argoproj/argo-cd (for example, a git worktree), and nothing in GOPATH is touched.
+PROTOGEN_TMP=$(mktemp -d)
+trap 'rm -rf "${PROTOGEN_TMP}"' EXIT
+GEN_SRC=${PROTOGEN_TMP}/src
+mkdir -p "${GEN_SRC}/github.com/argoproj"
+ln -s "${PROJECT_ROOT}" "${GEN_SRC}/github.com/argoproj/argo-cd"
 
 # output tool versions
 go version
@@ -45,7 +51,6 @@ APIMACHINERY_PKGS=(
 
 export GO111MODULE=on
 [ -e ./v3 ] || ln -s . v3
-[ -e "${GOPATH_PROJECT_ROOT}" ] || (mkdir -p "$(dirname "${GOPATH_PROJECT_ROOT}")" && ln -s "${PROJECT_ROOT}" "${GOPATH_PROJECT_ROOT}")
 
 # protoc_include is the include directory containing the .proto files distributed with protoc binary
 if [ -d /dist/protoc-include ]; then
@@ -56,23 +61,19 @@ else
     protoc_include=${PROJECT_ROOT}/dist/protoc-include
 fi
 
-# go-to-protobuf expects dependency proto files to be in $GOPATH/src. Copy them there from the module cache,
+# go-to-protobuf expects dependency proto files under its output dir. Copy them there from the module cache,
 # made writable: go-to-protobuf rewrites generated.proto in the directory it loads each package from.
 DEP_MODULES=(github.com/gogo/protobuf k8s.io/apimachinery k8s.io/api k8s.io/apiextensions-apiserver)
 go mod download "${DEP_MODULES[@]}"
 # Load the k8s packages from those copies rather than the read-only module cache.
-PROTOGEN_TMP=$(mktemp -d)
-trap 'rm -rf "${PROTOGEN_TMP}"' EXIT
 PROTOGEN_MODFILE=${PROTOGEN_TMP}/go.mod
 cp "${PROJECT_ROOT}/go.mod" "${PROTOGEN_MODFILE}"
 cp "${PROJECT_ROOT}/go.sum" "${PROTOGEN_MODFILE%.mod}.sum"
 for mod in "${DEP_MODULES[@]}"; do
-    # An interrupted run can leave the copy read-only.
-    [ ! -e "${GOPATH}/src/${mod}" ] || chmod -R u+w "${GOPATH}/src/${mod}"
-    rm -rf "${GOPATH:?}/src/${mod}" && mkdir -p "$(dirname "${GOPATH}/src/${mod}")"
-    cp -r "$(go list -mod=mod -m -f '{{.Dir}}' "${mod}")" "${GOPATH}/src/${mod}"
-    chmod -R u+w "${GOPATH}/src/${mod}"
-    go mod edit -modfile="${PROTOGEN_MODFILE}" -replace="${mod}=${GOPATH}/src/${mod}"
+    mkdir -p "$(dirname "${GEN_SRC}/${mod}")"
+    cp -r "$(go list -mod=mod -m -f '{{.Dir}}' "${mod}")" "${GEN_SRC}/${mod}"
+    chmod -R u+w "${GEN_SRC}/${mod}"
+    go mod edit -modfile="${PROTOGEN_MODFILE}" -replace="${mod}=${GEN_SRC}/${mod}"
 done
 
 GOFLAGS="${GOFLAGS:-} -mod=mod -modfile=${PROTOGEN_MODFILE}" go-to-protobuf \
@@ -87,7 +88,7 @@ GOFLAGS="${GOFLAGS:-} -mod=mod -modfile=${PROTOGEN_MODFILE}" go-to-protobuf \
         echo "${APIMACHINERY_PKGS[*]}"
     )" \
     --proto-import="${protoc_include}" \
-    --output-dir="${GOPATH}/src/"
+    --output-dir="${GEN_SRC}/"
 
 # Either protoc-gen-go, protoc-gen-gofast, or protoc-gen-gogofast can be used to build
 # server/*/<service>.pb.go from .proto files. golang/protobuf and gogo/protobuf can be used
@@ -101,20 +102,20 @@ GOFLAGS="${GOFLAGS:-} -mod=mod -modfile=${PROTOGEN_MODFILE}" go-to-protobuf \
 GOPROTOBINARY=gogofast
 
 # Generate server/<service>/(<service>.pb.go|<service>.pb.gw.go)
-MOD_ROOT=${GOPATH}/pkg/mod
+MOD_ROOT=$(go env GOMODCACHE)
 grpc_gateway_version=$(go list -mod=mod -m github.com/grpc-ecosystem/grpc-gateway | awk '{print $NF}' | head -1)
 GOOGLE_PROTO_API_PATH=${MOD_ROOT}/github.com/grpc-ecosystem/grpc-gateway@${grpc_gateway_version}/third_party/googleapis
-GOGO_PROTOBUF_PATH=${GOPATH}/src/github.com/gogo/protobuf
+GOGO_PROTOBUF_PATH=${GEN_SRC}/github.com/gogo/protobuf
 PROTO_FILES=$(find "$PROJECT_ROOT" \( -name "*.proto" -and -path '*/server/*' -or -path '*/reposerver/*' -and -name "*.proto" -or -path '*/cmpserver/*' -and -name "*.proto" -or -path '*/commitserver/*' -and -name "*.proto" -or -path '*/util/askpass/*' -and -name "*.proto" \) | sort)
 for i in ${PROTO_FILES}; do
     protoc \
         -I"${PROJECT_ROOT}" \
         -I"${protoc_include}" \
-        -I"$GOPATH"/src \
+        -I"${GEN_SRC}" \
         -I"${GOOGLE_PROTO_API_PATH}" \
         -I"${GOGO_PROTOBUF_PATH}" \
-        --${GOPROTOBINARY}_out=plugins=grpc:"$GOPATH"/src \
-        --grpc-gateway_out=logtostderr=true:"$GOPATH"/src \
+        --${GOPROTOBINARY}_out=plugins=grpc:"${GEN_SRC}" \
+        --grpc-gateway_out=logtostderr=true:"${GEN_SRC}" \
         --swagger_out=logtostderr=true:. \
         "$i"
 done
@@ -122,7 +123,6 @@ done
 # This file is generated but should not be checked in.
 rm util/askpass/askpass.swagger.json
 
-[ -L "${GOPATH_PROJECT_ROOT}" ] && rm -rf "${GOPATH_PROJECT_ROOT}"
 [ -L ./v3 ] && rm -rf v3
 
 # collect_swagger gathers swagger files into a subdirectory
