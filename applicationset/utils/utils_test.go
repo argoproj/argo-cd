@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1290,6 +1291,46 @@ func TestSlugify(t *testing.T) {
 		result := SlugifyName(c.length, c.smartTruncate, c.branch)
 		assert.Equal(t, c.expectedBasePath, result, c.branch)
 	}
+}
+
+// Expected values were produced by gosimple/slug v1.15.0, which Slugify replaced.
+func TestSlugifyMatchesGosimple(t *testing.T) {
+	for _, c := range []struct {
+		in            string
+		maxLength     int
+		smartTruncate bool
+		expected      string
+	}{
+		{"feature/Foo_Bar", 50, true, "feature-foo_bar"},
+		{"fix: a & b @ c", 50, true, "fix-a-and-b-at-c"},
+		{" Ünïcödé–branch—x ", 50, true, "unicode-branch-x"},
+		{`it's "quoted" ’x’`, 50, true, "its-quoted-x"},
+		{"日本語 тест", 50, true, "ri-ben-yu-test"},
+		{"_-a..b__-_c-_", 50, true, "a-b__-_c"},
+		{"feat/a-really-long-pull-request-name", 20, true, "feat-a-really-long"},
+		{"areallylongsingleword", 10, true, "areallylon"},
+		{"feat/a-really-long-pull-request-name", 20, false, "feat-a-really-long-p"},
+		// Hard truncation happens before cleanup, so the result can be shorter than maxLength.
+		{"--abc", 3, false, "a"},
+		{"abc", 0, false, ""},
+		{"abc", 0, true, "abc"},
+	} {
+		assert.Equal(t, c.expected, Slugify(c.in, c.maxLength, c.smartTruncate), "%q %d %v", c.in, c.maxLength, c.smartTruncate)
+	}
+}
+
+func TestSlugifyNameConcurrentOptions(t *testing.T) {
+	const name = "feat/a-really-long-pull-request-name"
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			assert.Equal(t, "feat-a-really-long", SlugifyName(20, true, name))
+		})
+		wg.Go(func() {
+			assert.Equal(t, "feat-a-really-long-p", SlugifyName(20, false, name))
+		})
+	}
+	wg.Wait()
 }
 
 func TestGetTLSConfig(t *testing.T) {

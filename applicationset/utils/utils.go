@@ -18,7 +18,7 @@ import (
 	"unsafe"
 
 	"github.com/Masterminds/sprig/v3"
-	"github.com/gosimple/slug"
+	"github.com/gosimple/unidecode"
 	"github.com/valyala/fasttemplate"
 	"sigs.k8s.io/yaml"
 
@@ -580,16 +580,43 @@ func SlugifyName(args ...any) string {
 		}
 	}
 
-	sanitizedName := SanitizeName(name)
+	return Slugify(SanitizeName(name), maxSize, EnableSmartTruncate)
+}
 
-	// Configure slug generation options
-	slug.EnableSmartTruncate = EnableSmartTruncate
-	slug.MaxLength = maxSize
+var (
+	slugSubstitutions  = map[rune]string{'&': "and", '@': "at", '"': "", '\'': "", '’': "", '‒': "-", '–': "-", '—': "-", '―': "-"}
+	slugInvalidChars   = regexp.MustCompile("[^a-zA-Z0-9-_]")
+	slugMultipleDashes = regexp.MustCompile("-+")
+)
 
-	// Generate the slug from the input name
-	urlSlug := slug.Make(sanitizedName)
-
-	return urlSlug
+// Slugify reproduces gosimple/slug's Make (v1.15.0, "en") without its package
+// globals, which raced between concurrent ApplicationSet reconciles. Output must
+// stay byte-identical: slugs end up in generated Application names.
+func Slugify(s string, maxLength int, smartTruncate bool) string {
+	// Ranging over runes (not strings.Replacer) also turns each invalid UTF-8 byte into U+FFFD, as gosimple does.
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if sub, ok := slugSubstitutions[r]; ok {
+			b.WriteString(sub)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	s = strings.ToLower(unidecode.Unidecode(b.String()))
+	// gosimple truncates before cleanup when smart truncation is off.
+	if !smartTruncate && len(s) >= maxLength {
+		s = s[:maxLength]
+	}
+	s = slugInvalidChars.ReplaceAllString(s, "-")
+	s = slugMultipleDashes.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-_")
+	if smartTruncate && maxLength > 0 && len(s) > maxLength {
+		if i := strings.LastIndexByte(s[:maxLength+1], '-'); i >= 0 {
+			return s[:i]
+		}
+		return s[:maxLength]
+	}
+	return s
 }
 
 func getTLSConfigWithCACert(scmRootCAPath string, caCerts []byte) *tls.Config {
