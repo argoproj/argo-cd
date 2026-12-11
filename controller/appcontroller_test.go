@@ -1027,6 +1027,7 @@ func TestAutoSyncSelfHealResourceScope(t *testing.T) {
 		{
 			name: "defaults to selective sync",
 			assertScope: func(t *testing.T, resources []v1alpha1.SyncOperationResource) {
+				t.Helper()
 				assert.Equal(t, []v1alpha1.SyncOperationResource{{
 					Group: "apps",
 					Kind:  kube.DeploymentKind,
@@ -1038,6 +1039,7 @@ func TestAutoSyncSelfHealResourceScope(t *testing.T) {
 			name:        "uses full sync when SelfHealFullSync sync option is enabled",
 			syncOptions: v1alpha1.SyncOptions{synccommon.SyncOptionSelfHealFullSync},
 			assertScope: func(t *testing.T, resources []v1alpha1.SyncOperationResource) {
+				t.Helper()
 				assert.Empty(t, resources)
 			},
 		},
