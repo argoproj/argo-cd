@@ -59,6 +59,7 @@ jest.mock('./resources-filter', () => ({
 jest.mock('./resources-summary', () => ({ResourcesSummary: (): null => null}));
 jest.mock('./resources-status-bar', () => ({ResourcesStatusBar: (): null => null}));
 jest.mock('./resources-details-panel', () => ({ResourcesDetailsPanel: (): null => null}));
+jest.mock('./resources-sync-panel', () => ({ResourcesSyncPanel: (): null => null}));
 
 import {ResourcesList} from './resources-list';
 
