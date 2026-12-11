@@ -2375,7 +2375,7 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 	res := &apiclient.RepoAppDetailsResponse{}
 
 	cacheFn := s.createGetAppDetailsCacheHandler(res, q)
-	operation := func(repoRoot, commitSHA, revision, _ string, ctxSrc operationContextSrc, refSourceCommitSHAs cache.ResolvedRevisions) error {
+	operation := func(repoRoot, commitSHA, revision, tag string, ctxSrc operationContextSrc, refSourceCommitSHAs cache.ResolvedRevisions) error {
 		opContext, err := ctxSrc()
 		if err != nil {
 			return err
@@ -2392,7 +2392,7 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 
 		switch appSourceType {
 		case v1alpha1.ApplicationSourceTypeHelm:
-			if err := s.populateHelmAppDetails(ctx, res, opContext.appPath, repoRoot, commitSHA, revision, q, s.gitRepoPaths, refSourceCommitSHAs); err != nil {
+			if err := s.populateHelmAppDetails(ctx, res, opContext.appPath, repoRoot, commitSHA, revision, tag, q, s.gitRepoPaths, refSourceCommitSHAs); err != nil {
 				return err
 			}
 		case v1alpha1.ApplicationSourceTypeKustomize:
@@ -2406,11 +2406,14 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 		}
 		// Key the entry by the resolved ref revisions (as the manifest cache does) so that moving a
 		// referenced tag or changing a ref revision cannot return stale parameters from the cache.
-		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
+		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths, tag)
 		return nil
 	}
 
-	settings := operationSettings{allowConcurrent: q.Source.AllowsConcurrentProcessing(), noCache: q.NoCache, noRevisionCache: q.NoCache || q.NoRevisionCache}
+	settings := operationSettings{
+		allowConcurrent: q.Source.AllowsConcurrentProcessing(), noCache: q.NoCache, noRevisionCache: q.NoCache || q.NoRevisionCache,
+		trackGitTag: q.Source.UsesGitTagBuildEnv(),
+	}
 	err := s.runRepoOperation(ctx, q.Source.TargetRevision, q.Repo, q.Source, nil, cacheFn, operation, settings, len(q.RefSources) > 0, q.RefSources)
 
 	return res, toUserInputStatusError(err)
@@ -2433,9 +2436,9 @@ func toUserInputStatusError(err error) error {
 	return err
 }
 
-func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsResponse, q *apiclient.RepoServerAppDetailsQuery) func(revision, _ string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
-	return func(revision, _ string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
-		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
+func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsResponse, q *apiclient.RepoServerAppDetailsQuery) func(revision, tag string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
+	return func(revision, tag string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
+		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths, tag)
 		if err == nil {
 			log.Infof("app details cache hit: %s/%s", revision, q.Source.Path)
 			return true, nil
@@ -2450,7 +2453,7 @@ func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsR
 	}
 }
 
-func (s *Service) populateHelmAppDetails(ctx context.Context, res *apiclient.RepoAppDetailsResponse, appPath, repoRoot, commitSHA, revision string, q *apiclient.RepoServerAppDetailsQuery, gitRepoPaths utilio.TempPaths, refSourceCommitSHAs cache.ResolvedRevisions) error {
+func (s *Service) populateHelmAppDetails(ctx context.Context, res *apiclient.RepoAppDetailsResponse, appPath, repoRoot, commitSHA, revision, gitTag string, q *apiclient.RepoServerAppDetailsQuery, gitRepoPaths utilio.TempPaths, refSourceCommitSHAs cache.ResolvedRevisions) error {
 	var selectedValueFiles []string
 	var availableValueFiles []string
 
@@ -2535,10 +2538,14 @@ func (s *Service) populateHelmAppDetails(ctx context.Context, res *apiclient.Rep
 	if q.Source.Helm != nil {
 		ignoreMissingValueFiles = q.Source.Helm.IgnoreMissingValueFiles
 	}
+	env := &v1alpha1.Env{}
+	if gitTag != "" {
+		env = &v1alpha1.Env{&v1alpha1.EnvEntry{Name: v1alpha1.GitTagBuildEnv, Value: gitTag}}
+	}
 	resolver := &valueFileResolver{
 		appPath:                  appPath,
 		repoRoot:                 repoRoot,
-		env:                      &v1alpha1.Env{},
+		env:                      env,
 		allowedValueFilesSchemas: q.GetValuesFileSchemes(),
 		refSources:               q.RefSources,
 		gitRepoPaths:             gitRepoPaths,

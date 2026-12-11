@@ -1376,6 +1376,7 @@ func TestSyncApplication(t *testing.T) {
 		input     v1alpha1.Application
 		opts      progressiveSyncOptions
 		revisions []string
+		gitTags   []string
 		expected  v1alpha1.Application
 	}{
 		{
@@ -1565,12 +1566,86 @@ func TestSyncApplication(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "single-source application pins the selected Git tag with its revision",
+			input: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo.git"},
+				},
+			},
+			revisions: []string{"abc123"},
+			gitTags:   []string{"v1.1.0"},
+			expected: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo.git"},
+				},
+				Operation: &v1alpha1.Operation{
+					InitiatedBy: v1alpha1.OperationInitiator{
+						Username:  "applicationset-controller",
+						Automated: true,
+					},
+					Info: []*v1alpha1.Info{
+						{
+							Name:  "Reason",
+							Value: "ApplicationSet RollingSync triggered a sync of this Application resource",
+						},
+					},
+					Sync: &v1alpha1.SyncOperation{
+						Revision:        "abc123",
+						ResolvedGitTags: []string{"v1.1.0"},
+					},
+					Retry: v1alpha1.RetryStrategy{
+						Limit: 5,
+					},
+				},
+			},
+		},
+		{
+			name: "multi-source application pins the selected Git tags with its revisions",
+			input: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					Sources: v1alpha1.ApplicationSources{
+						{RepoURL: "https://example.com/repo1.git"},
+						{RepoURL: "https://example.com/repo2.git"},
+					},
+				},
+			},
+			revisions: []string{"abc123", "def456"},
+			gitTags:   []string{"", "v2.0.0"},
+			expected: v1alpha1.Application{
+				Spec: v1alpha1.ApplicationSpec{
+					Sources: v1alpha1.ApplicationSources{
+						{RepoURL: "https://example.com/repo1.git"},
+						{RepoURL: "https://example.com/repo2.git"},
+					},
+				},
+				Operation: &v1alpha1.Operation{
+					InitiatedBy: v1alpha1.OperationInitiator{
+						Username:  "applicationset-controller",
+						Automated: true,
+					},
+					Info: []*v1alpha1.Info{
+						{
+							Name:  "Reason",
+							Value: "ApplicationSet RollingSync triggered a sync of this Application resource",
+						},
+					},
+					Sync: &v1alpha1.SyncOperation{
+						Revisions:       []string{"abc123", "def456"},
+						ResolvedGitTags: []string{"", "v2.0.0"},
+					},
+					Retry: v1alpha1.RetryStrategy{
+						Limit: 5,
+					},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			result := syncApplication(tt.input, tt.opts, tt.revisions)
+			result := syncApplication(tt.input, tt.opts, tt.revisions, tt.gitTags)
 			assert.Equal(t, tt.expected, result)
 		})
 	}
@@ -2686,4 +2761,51 @@ func TestResolveMaxUpdateEdgeCases(t *testing.T) {
 		assert.False(t, gotOK)
 		assert.Empty(t, m.validationIssues.InvalidMaxUpdates)
 	})
+}
+
+func TestUpdateApplicationSetApplicationStatus_GitTagChangeResetsStatus(t *testing.T) {
+	t.Parallel()
+
+	appSet := regressionAppSet(nil)
+	appSet.Status.ApplicationStatus[0].TargetGitTags = []string{"v1.0.0"}
+	app := regressionApp("HEAD", new(false))
+	app.Status.Sync.ResolvedGitTags = []string{"v1.1.0"}
+
+	m := regressionManager(t, &appSet)
+	statuses, err := m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+		&appSet, []v1alpha1.Application{app}, []v1alpha1.Application{app}, map[string]int{"storm-a": 0})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+
+	assert.Equal(t, v1alpha1.ProgressiveSyncWaiting, statuses[0].Status)
+	assert.Equal(t, revisionChangedMsg, statuses[0].Message)
+	assert.Equal(t, []string{"abc123"}, statuses[0].TargetRevisions)
+	assert.Equal(t, []string{"v1.1.0"}, statuses[0].TargetGitTags)
+}
+
+func TestSyncDesiredApplications_PinsTargetGitTags(t *testing.T) {
+	t.Parallel()
+	m := &Manager{dependencies: testDeps{}}
+
+	appSet := &v1alpha1.ApplicationSet{
+		Status: v1alpha1.ApplicationSetStatus{
+			ApplicationStatus: []v1alpha1.ApplicationSetApplicationStatus{{
+				Application:     "app",
+				Status:          v1alpha1.ProgressiveSyncPending,
+				TargetRevisions: []string{"abc123"},
+				TargetGitTags:   []string{"v1.1.0"},
+			}},
+		},
+	}
+	desired := []v1alpha1.Application{{
+		Name: "app",
+		Spec: v1alpha1.ApplicationSpec{Source: &v1alpha1.ApplicationSource{RepoURL: "https://example.com/repo.git"}},
+	}}
+
+	result := m.SyncDesiredApplications(log.NewEntry(log.New()), appSet, map[string]bool{"app": true}, desired)
+	require.Len(t, result, 1)
+	require.NotNil(t, result[0].Operation)
+	require.NotNil(t, result[0].Operation.Sync)
+	assert.Equal(t, "abc123", result[0].Operation.Sync.Revision)
+	assert.Equal(t, []string{"v1.1.0"}, result[0].Operation.Sync.ResolvedGitTags)
 }

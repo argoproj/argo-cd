@@ -440,6 +440,11 @@ func (in *ApplicationSetApplicationStatus) DeepCopyInto(out *ApplicationSetAppli
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.TargetGitTags != nil {
+		in, out := &in.TargetGitTags, &out.TargetGitTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

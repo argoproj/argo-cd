@@ -3538,7 +3538,7 @@ func Test_LsSignatures_AnnotatedTagFullRef(t *testing.T) {
 			signatures, _, err := client.LsSignatures(ctx, revision, false)
 			require.NoError(t, err)
 			require.Len(t, signatures, 1)
-			assert.Equal(t, revision, signatures[0].Revision)
+			assert.Equal(t, "v1.0.0", signatures[0].Revision)
 			assert.Equal(t, GPGVerificationResultUnsigned, signatures[0].VerificationResult)
 			assert.Equal(t, `Tagging user "<tagger@argo.io>"`, signatures[0].AuthorIdentity)
 		})

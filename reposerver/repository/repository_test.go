@@ -4493,7 +4493,7 @@ func Test_populateHelmAppDetails(t *testing.T) {
 	}
 	appPath, err := filepath.Abs("./testdata/values-files/")
 	require.NoError(t, err)
-	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &q, emptyTempPaths, nil)
+	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", "", &q, emptyTempPaths, nil)
 	require.NoError(t, err)
 	assert.Len(t, res.Helm.Parameters, 3)
 	assert.Len(t, res.Helm.ValueFiles, 5)
@@ -4954,7 +4954,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			appPath, err = filepath.Abs(repoRoot)
 			require.NoError(t, err)
 			res = apiclient.RepoAppDetailsResponse{}
-			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &query, service.gitRepoPaths, tc.refSourceCommitSHAs)
+			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", "", &query, service.gitRepoPaths, tc.refSourceCommitSHAs)
 			tc.testResults(t)
 		})
 	}
@@ -5001,7 +5001,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		assert.Equal(t, []*v1alpha1.HelmParameter{{Name: "from", Value: "oci"}}, res.Helm.Parameters)
 	})
 
@@ -5018,7 +5018,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		assert.True(t, closed, "the OCI closer must run before populateHelmAppDetails returns")
 	})
 
@@ -5033,7 +5033,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v1.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -5049,7 +5049,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef(digest)}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -5063,7 +5063,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v2.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "cannot reference multiple revisions for the same repository")
 	})
 
@@ -5075,7 +5075,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "failed to extract OCI image")
 		// The underlying cause must not leak to the client.
 		assert.NotContains(t, err.Error(), "layer digest mismatch")
@@ -5092,7 +5092,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "failed to read value file")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -5107,7 +5107,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/*.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "error resolving symlink for glob match")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -5119,7 +5119,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "my-chart-values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 	})
 }
 
@@ -5240,7 +5240,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("inbound", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", "", &q, emptyTempPaths, nil)
 		require.NoError(t, err)
 		assert.NotEmpty(t, res.Helm.Values)
 		assert.NotEmpty(t, res.Helm.Parameters)
@@ -5249,7 +5249,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("out of bounds", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", "", &q, emptyTempPaths, nil)
 		require.NoError(t, err)
 		assert.Empty(t, res.Helm.Values)
 		assert.Empty(t, res.Helm.Parameters)
@@ -7726,4 +7726,54 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 		}}}},
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
+}
+
+func TestGetAppDetailsResolvesGitTagValueFiles(t *testing.T) {
+	const constraint = ">=0.1.0 <0.2.0"
+
+	repoPath := t.TempDir()
+	repoURL := "file://" + repoPath
+	initGitRepo(t, newGitRepoOptions{path: repoPath})
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+	}
+	runGit("config", "user.name", "Argo CD Test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "commit.gpgSign", "false")
+	runGit("config", "tag.gpgSign", "false")
+	require.NoError(t, os.CopyFS(repoPath, os.DirFS("../../test/e2e/testdata/helm-git-tag")))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "values-v0.1.0.yaml"), []byte("replicas: 2\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "values-v0.1.1.yaml"), []byte("replicas: 3\n"), 0o644))
+	runGit("add", ".")
+	runGit("commit", "-m", "Helm chart")
+	runGit("tag", "v0.1.0")
+
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	service := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{}, &git.NoopCredsStore{}, t.TempDir())
+	service.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+	query := &apiclient.RepoServerAppDetailsQuery{
+		Repo:            &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+		AppName:         "helm-git-tag",
+		NoRevisionCache: true,
+		Source: &v1alpha1.ApplicationSource{
+			RepoURL: repoURL, TargetRevision: constraint, Path: ".",
+			Helm: &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"values-$ARGOCD_APP_GIT_TAG.yaml"}},
+		},
+	}
+	assertReplicas := func(expected string) {
+		t.Helper()
+		res, err := service.GetAppDetails(t.Context(), query)
+		require.NoError(t, err)
+		require.NotNil(t, res.Helm)
+		assert.Contains(t, res.Helm.Parameters, &v1alpha1.HelmParameter{Name: "replicas", Value: expected})
+	}
+
+	assertReplicas("2")
+	runGit("tag", "v0.1.1")
+	assertReplicas("3")
 }

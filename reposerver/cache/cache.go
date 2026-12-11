@@ -486,7 +486,7 @@ func (c *Cache) DeleteManifests(manifestKey manifestKey) error {
 		&cacheutil.CacheActionOpts{Delete: true})
 }
 
-func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) string {
+func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string, gitTag string) string {
 	if trackingMethod == "" {
 		trackingMethod = appv1.TrackingMethodLabel
 	}
@@ -494,16 +494,19 @@ func appDetailsCacheKey(revision string, appSrc *appv1.ApplicationSource, srcRef
 	if pathsSHA := git.ComputePathHash(sparsePaths); pathsSHA != "" {
 		key = fmt.Sprintf("%s|sparse:%s", key, pathsSHA)
 	}
+	if gitTag != "" {
+		key = fmt.Sprintf("%s|git-tag:%q", key, gitTag)
+	}
 	return key
 }
 
-func (c *Cache) GetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) error {
-	return c.cache.GetItem(appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths), res)
+func (c *Cache) GetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string, gitTag string) error {
+	return c.cache.GetItem(appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths, gitTag), res)
 }
 
-func (c *Cache) SetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string) error {
+func (c *Cache) SetAppDetails(revision string, appSrc *appv1.ApplicationSource, srcRefs appv1.RefTargetRevisionMapping, res *apiclient.RepoAppDetailsResponse, trackingMethod appv1.TrackingMethod, refSourceCommitSHAs ResolvedRevisions, sparsePaths []string, gitTag string) error {
 	return c.cache.SetItem(
-		appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths),
+		appDetailsCacheKey(revision, appSrc, srcRefs, trackingMethod, refSourceCommitSHAs, sparsePaths, gitTag),
 		res,
 		&cacheutil.CacheActionOpts{
 			Expiration: c.repoCacheExpiration,

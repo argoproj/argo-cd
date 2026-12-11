@@ -26505,6 +26505,10 @@ spec:
                       type: string
                     step:
                       type: string
+                    targetGitTags:
+                      items:
+                        type: string
+                      type: array
                     targetRevisions:
                       items:
                         type: string

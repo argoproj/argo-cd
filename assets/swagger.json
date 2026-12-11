@@ -7331,6 +7331,13 @@
           "type": "string",
           "title": "Step tracks which step this Application should be updated in"
         },
+        "targetGitTags": {
+          "description": "TargetGitTags tracks the Git tags selected for TargetRevisions, so a pinned sync renders the same tag.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "targetrevisions": {
           "description": "TargetRevision tracks the desired revisions the Application should be synced to.",
           "type": "array",

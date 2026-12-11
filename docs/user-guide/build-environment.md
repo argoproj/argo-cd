@@ -53,7 +53,8 @@ spec:
 > The `-0` suffix opts into prereleases such as `v0.1.902-dev`. Matching stable tags also qualify,
 > and Argo CD selects the highest version in the range.
 
-If a newer tag wins on the same commit, Argo CD renders the new value during reconciliation.
+If a newer tag wins on the same commit, Argo CD renders the new value during reconciliation. An ApplicationSet
+RollingSync step syncs with the tag that was selected when the step's revision was recorded.
 
 > [!WARNING]
 > Reference `$ARGOCD_APP_GIT_TAG` inline in the Application's `spec.source.helm` (or `spec.sources[*].helm`)
