@@ -27,8 +27,26 @@ Kubernetes), then the user effectively has the same privileges as that ServiceAc
 
 2. Restart Argo CD
 
+### Permissions for Kubernetes 1.35 and later
+Starting with Kubernetes 1.35, WebSocket requests to the `pods/exec`, `pods/attach`, and `pods/portforward` subresources also require the `create` permission. This behavior is controlled by the 
+[`AuthorizePodWebsocketUpgradeCreatePermission`](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/#authorizepodwebsocketupgradecreatepermission) feature gate, which is enabled by default in Kubernetes 1.35 and later.
+
+Grant the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) permission to allow `pods/exec` sessions:
+
+```yaml
+- apiGroups:
+    - ""
+  resources:
+    - pods/exec
+  verbs:
+    - create
+```
+
+### Permissions for Kubernetes 1.31 through 1.34
+Kubernetes 1.31 through 1.34 authorize WebSocket-based pods/exec requests using the get permission. No additional Kubernetes RBAC configuration is required if the argocd-server Role or ClusterRole already grants get permission on pods/exec.
+
 ### Permissions for Kubernetes <1.31
-Starting in Kubernetes 1.31, the `get` privilege is enough to exec into a container, so no additional permissions are required. Enabling web terminal before Kubernetes 1.31 requires adding additional RBAC permissions.
+Enabling web terminal before Kubernetes 1.31 requires adding additional RBAC permissions.
 
 1. Patch the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) to allow `argocd-server`
 to `exec` into pods
