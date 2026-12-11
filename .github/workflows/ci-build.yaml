@@ -707,13 +707,13 @@ jobs:
         # latest: true means that this version must upload the coverage report to codecov.io
         # We designate the latest version because we only collect code coverage for that version.
         k3s:
-          - version: v1.37.0
+          - version: v1.37.3
             latest: true
-          - version: v1.36.4
+          - version: v1.36.7
             latest: false
-          - version: v1.35.8
+          - version: v1.35.11
             latest: false
-          - version: v1.34.11
+          - version: v1.34.13
             latest: false
         # The e2e suite is one serial package; splitting it across jobs is the only way to
         # cut its wall-clock time. Legs and count both come from the changes job.
