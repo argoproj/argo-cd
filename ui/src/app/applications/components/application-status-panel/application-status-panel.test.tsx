@@ -80,8 +80,18 @@ describe('ApplicationStatusPanel', () => {
         expect(messageEl?.querySelectorAll('wbr').length).toBe(1);
         expect(messageEl).toHaveAttribute('tabindex', '0');
 
+        (messageEl as HTMLElement).focus();
+        const tippyInstance = (messageEl as unknown as {_tippy?: {popper?: HTMLElement; state?: {isVisible?: boolean}}})._tippy;
+        expect(tippyInstance?.popper).toHaveTextContent(message);
+        expect(tippyInstance?.state?.isVisible).toBe(true);
+
+        fireEvent.keyDown(messageEl as HTMLElement, {key: 'Escape'});
+        expect(tippyInstance?.state?.isVisible).toBe(false);
+        expect(document.activeElement).toBe(messageEl);
+
+        fireEvent.blur(messageEl as HTMLElement);
         fireEvent.focus(messageEl as HTMLElement);
-        expect((messageEl as unknown as {_tippy?: {popper?: HTMLElement}})._tippy?.popper).toHaveTextContent(message);
+        expect(tippyInstance?.state?.isVisible).toBe(true);
     });
 
     it('renders plain health messages without extra break elements', () => {

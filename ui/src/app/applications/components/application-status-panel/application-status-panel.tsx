@@ -135,19 +135,34 @@ const renderBreakableMessage = (message: string): React.ReactNode => {
     ));
 };
 
-const StatusPanelMessage = ({message}: {message: string}) => (
-    <Tooltip
-        content={
-            <span aria-hidden='true' style={{overflowWrap: 'anywhere'}}>
-                {message}
-            </span>
-        }
-        placement='bottom'>
-        <div className='application-status-panel__item-name' tabIndex={0}>
-            {renderBreakableMessage(message)}
-        </div>
-    </Tooltip>
-);
+const StatusPanelMessage = ({message}: {message: string}) => {
+    const [dismissed, setDismissed] = React.useState(false);
+
+    return (
+        <Tooltip
+            content={
+                <span aria-hidden='true' style={{overflowWrap: 'anywhere'}}>
+                    {message}
+                </span>
+            }
+            placement='bottom'
+            visible={dismissed ? false : undefined}>
+            <div
+                className='application-status-panel__item-name'
+                tabIndex={0}
+                onKeyDown={e => {
+                    if (e.key === 'Escape' && !dismissed) {
+                        e.stopPropagation();
+                        setDismissed(true);
+                    }
+                }}
+                onBlur={() => setDismissed(false)}
+                onMouseLeave={() => setDismissed(false)}>
+                {renderBreakableMessage(message)}
+            </div>
+        </Tooltip>
+    );
+};
 
 const ProgressiveSyncStatus = ({application, collapsed}: {application: models.Application; collapsed?: boolean}) => {
     const appSetRef = getApplicationSetOwnerRef(application);
