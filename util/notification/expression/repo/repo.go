@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -69,6 +70,18 @@ func getCommitMetadata(commitSHA string, app *unstructured.Unstructured, argocdS
 	return meta, nil
 }
 
+func getOCIMetadata(revision string, sourceIndex int, app *v1alpha1.Application, argocdService service.Service) (*v1alpha1.OCIMetadata, error) {
+	sources := app.Spec.GetSources()
+	if len(sources) == 0 {
+		return nil, errors.New("application has no sources")
+	}
+	if sourceIndex < 0 || sourceIndex >= len(sources) {
+		return nil, fmt.Errorf("sourceIndex %d is out of range (application has %d source(s))", sourceIndex, len(sources))
+	}
+	src := sources[sourceIndex]
+	return argocdService.GetOCIMetadata(context.Background(), src.RepoURL, revision, app.Spec.Project)
+}
+
 func FullNameByRepoURL(rawURL string) string {
 	parsed, err := giturls.Parse(rawURL)
 	if err != nil {
@@ -113,6 +126,27 @@ func NewExprs(argocdService service.Service, app *unstructured.Unstructured) map
 			}
 
 			return *appDetails
+		},
+		"GetOCIMetadata": func(revision string, sourceIndexArg ...int) any {
+			if revision == "" {
+				panic(errors.New("revision must not be empty"))
+			}
+			if len(sourceIndexArg) > 1 {
+				panic(fmt.Errorf("GetOCIMetadata accepts at most one optional sourceIndex argument, got %d", len(sourceIndexArg)))
+			}
+			sourceIndex := 0
+			if len(sourceIndexArg) == 1 {
+				sourceIndex = sourceIndexArg[0]
+			}
+			typedApp, err := getApplication(app)
+			if err != nil {
+				panic(err)
+			}
+			meta, err := getOCIMetadata(revision, sourceIndex, typedApp, argocdService)
+			if err != nil {
+				panic(err)
+			}
+			return *meta
 		},
 	}
 }
