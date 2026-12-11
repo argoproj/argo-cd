@@ -3,7 +3,7 @@ set -eux -o pipefail
 
 . "$(dirname "$0")"/../tool-versions.sh
 
-INSTALL_SUDO=${INSTALL_SUDO:-sudo}
+INSTALL_SUDO=${INSTALL_SUDO-sudo}
 
 export TARGET_FILE=helm-v${HELM_VERSION}-${INSTALL_OS}-${ARCHITECTURE}.tar.gz
 
