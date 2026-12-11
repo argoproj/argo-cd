@@ -1269,10 +1269,12 @@ func TestNewLiveStateCache_UsesClusterCacheConfig(t *testing.T) {
 	cfg := defaultClusterCacheConfig()
 	cfg.ListPageSize = 42
 	cfg.AttemptLimit = 3
+	opts := normalizers.IgnoreNormalizerOpts{JQExecutionTimeout: 7 * time.Second}
 
-	c := NewLiveStateCache(nil, nil, nil, nil, nil, nil, nil, cfg)
+	c := NewLiveStateCache(nil, nil, nil, nil, nil, nil, nil, cfg, opts)
 
 	assert.Equal(t, cfg, c.(*liveStateCache).clusterCacheConfig)
+	assert.Equal(t, opts, c.(*liveStateCache).ignoreNormalizerOpts)
 }
 
 func engineField(t *testing.T, clusterCache any, path ...string) reflect.Value {

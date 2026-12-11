@@ -270,18 +270,20 @@ func NewLiveStateCache(
 	clusterSharding sharding.ClusterShardingCache,
 	resourceTracking argo.ResourceTracking,
 	clusterCacheConfig ClusterCacheConfig,
+	ignoreNormalizerOpts normalizers.IgnoreNormalizerOpts,
 ) LiveStateCache {
 	return &liveStateCache{
-		appInformer:        appInformer,
-		db:                 db,
-		clusters:           make(map[string]clustercache.ClusterCache),
-		hosts:              make(map[string]*clusterHostsEntry),
-		onObjectUpdated:    onObjectUpdated,
-		settingsMgr:        settingsMgr,
-		metricsServer:      metricsServer,
-		clusterSharding:    clusterSharding,
-		resourceTracking:   resourceTracking,
-		clusterCacheConfig: clusterCacheConfig,
+		appInformer:          appInformer,
+		db:                   db,
+		clusters:             make(map[string]clustercache.ClusterCache),
+		hosts:                make(map[string]*clusterHostsEntry),
+		onObjectUpdated:      onObjectUpdated,
+		settingsMgr:          settingsMgr,
+		metricsServer:        metricsServer,
+		clusterSharding:      clusterSharding,
+		resourceTracking:     resourceTracking,
+		clusterCacheConfig:   clusterCacheConfig,
+		ignoreNormalizerOpts: ignoreNormalizerOpts,
 	}
 }
 
