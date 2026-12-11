@@ -672,9 +672,8 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 				}
 			}
 
-			// edge case. we do not label CRDs, so they miss the tracking label we inject. But we still
-			// want the full resource to be available in our cache (to diff), so we store all CRDs
-			shouldCacheManifest := res.AppName != "" || gvk.Kind == kube.CustomResourceDefinitionKind
+			// CRDs don't get tracking info, so keep in full only those that applications list as managed.
+			shouldCacheManifest := res.AppName != "" || (kube.IsCRDGroupVersionKind(gvk) && len(c.appsManagingCRD(cluster.Server, un.GetName())) > 0)
 			return res, shouldCacheManifest
 		}),
 		clustercache.SetLogr(logutils.NewLogrusLogger(log.WithField("server", cluster.Server))),
