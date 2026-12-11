@@ -30,7 +30,7 @@ func (ctrl *ApplicationController) GetProcessableAppProj(app *appv1.Application)
 // GetProcessableApps returns a list of applications that are processable by the controller.
 func (ctrl *ApplicationController) GetProcessableApps() (*appv1.ApplicationList, error) {
 	// getAppList already filters out applications that are not processable by the controller.
-	return ctrl.getAppList(metav1.ListOptions{})
+	return ctrl.getAppList(metav1.ListOptions{LabelSelector: ctrl.applicationLabelSelector})
 }
 
 // GetAppsByHydrationDestination returns the processable applications indexed under the given

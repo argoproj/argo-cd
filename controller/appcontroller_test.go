@@ -75,14 +75,15 @@ type namespacedResource struct {
 }
 
 type fakeData struct {
-	apps                   []runtime.Object
-	manifestResponse       *apiclient.ManifestResponse
-	manifestResponses      []*apiclient.ManifestResponse
-	managedLiveObjs        map[kube.ResourceKey]*unstructured.Unstructured
-	namespacedResources    map[kube.ResourceKey]namespacedResource
-	configMapData          map[string]string
-	metricsCacheExpiration time.Duration
-	applicationNamespaces  []string
+	apps                     []runtime.Object
+	manifestResponse         *apiclient.ManifestResponse
+	manifestResponses        []*apiclient.ManifestResponse
+	managedLiveObjs          map[kube.ResourceKey]*unstructured.Unstructured
+	namespacedResources      map[kube.ResourceKey]namespacedResource
+	configMapData            map[string]string
+	metricsCacheExpiration   time.Duration
+	applicationNamespaces    []string
+	applicationLabelSelector string
 	// wrapProjectRefreshQueue, when set, replaces the controller's project refresh queue before the
 	// informers start, so tests can observe enqueues without racing the informer event handlers.
 	wrapProjectRefreshQueue         func(workqueue.TypedRateLimitingInterface[string]) workqueue.TypedRateLimitingInterface[string]
@@ -353,6 +354,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		persistResourceHealth,
 		nil,
 		data.applicationNamespaces,
+		data.applicationLabelSelector,
 		nil,
 		false,
 		false,
@@ -4087,7 +4089,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		time.Minute, time.Hour, time.Second, 0, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, false, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, "", nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 		statecache.ClusterCacheConfigFromEnv(),
 	)
@@ -4152,7 +4154,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		time.Minute, time.Hour, time.Second, 0, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, false, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, "", nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 		statecache.ClusterCacheConfigFromEnv(),
 	)
@@ -6821,6 +6823,26 @@ func TestFinalizeProjectDeletion(t *testing.T) {
 		assert.False(t, wasPatched())
 	})
 
+	t.Run("keeps the finalizer while an application outside the label selector references the project", func(t *testing.T) {
+		app := newFakeApp()
+		app.Labels = map[string]string{"shard": "b"}
+		proj := newTerminatingProj(v1alpha1.AppProjectSpec{})
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, proj}, applicationLabelSelector: "shard=a"}, nil)
+		wasPatched := projectFinalizerPatched(t, ctrl)
+
+		require.NoError(t, ctrl.finalizeProjectDeletion(t.Context(), proj))
+		assert.False(t, wasPatched())
+	})
+
+	t.Run("removes the finalizer with a label selector when nothing references the project", func(t *testing.T) {
+		proj := newTerminatingProj(v1alpha1.AppProjectSpec{})
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{proj}, applicationLabelSelector: "shard=a"}, nil)
+		wasPatched := projectFinalizerPatched(t, ctrl)
+
+		require.NoError(t, ctrl.finalizeProjectDeletion(t.Context(), proj))
+		assert.True(t, wasPatched())
+	})
+
 	t.Run("keeps the finalizer for a live application in a permitted source namespace", func(t *testing.T) {
 		app := newFakeApp()
 		app.Namespace = "team-a"
@@ -7016,11 +7038,71 @@ func TestNewApplicationController_InvalidClusterCacheConfig(t *testing.T) {
 		time.Minute, time.Hour, time.Second, 0, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, false, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, "", nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 		statecache.ClusterCacheConfig{},
 	)
 
 	require.ErrorContains(t, err, "invalid cluster cache configuration")
 	assert.Nil(t, ctrl)
+}
+
+func TestNewApplicationController_InvalidApplicationLabelSelector(t *testing.T) {
+	ctrl, err := NewApplicationController(
+		test.FakeArgoCDNamespace, nil, nil, nil, nil, nil, nil, nil, nil,
+		time.Minute, time.Hour, time.Second, 0, time.Minute, nil, 0, 10*time.Second,
+		common.DefaultPortArgoCDMetrics, 0,
+		[]string{}, []string{}, false, []string{},
+		0, true, nil, nil, "shard in (", nil, false, false,
+		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
+		statecache.ClusterCacheConfigFromEnv(),
+	)
+
+	require.ErrorContains(t, err, "invalid application label selector")
+	assert.Nil(t, ctrl)
+}
+
+func TestApplicationLabelSelectorFiltersInformer(t *testing.T) {
+	matching := newFakeApp()
+	matching.Name = "matching"
+	matching.Labels = map[string]string{"shard": "a"}
+	other := newFakeApp()
+	other.Name = "other"
+	other.Labels = map[string]string{"shard": "b"}
+	unlabeled := newFakeApp()
+	unlabeled.Name = "unlabeled"
+	apps := []runtime.Object{matching, other, unlabeled, &defaultProj}
+
+	ctrl := newFakeController(t.Context(), &fakeData{apps: apps, applicationLabelSelector: "shard=a"}, nil)
+	listed, err := ctrl.appLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "matching", listed[0].Name)
+
+	// The fake clientset filters lists by label but not watches, so check what the controller asked for.
+	verbs := map[string]bool{}
+	for _, action := range ctrl.applicationClientset.(*appclientset.Clientset).Actions() {
+		if action.GetResource().Resource != "applications" {
+			continue
+		}
+		switch a := action.(type) {
+		case kubetesting.ListAction:
+			assert.Equal(t, "shard=a", a.GetListRestrictions().Labels.String())
+			verbs["list"] = true
+		case kubetesting.WatchAction:
+			assert.Equal(t, "shard=a", a.GetWatchRestrictions().Labels.String())
+			verbs["watch"] = true
+		}
+	}
+	assert.Equal(t, map[string]bool{"list": true, "watch": true}, verbs)
+
+	processable, err := ctrl.GetProcessableApps()
+	require.NoError(t, err)
+	require.Len(t, processable.Items, 1, "the hydrator and sharding must see the same applications as the informer")
+	assert.Equal(t, "matching", processable.Items[0].Name)
+
+	ctrl = newFakeController(t.Context(), &fakeData{apps: apps}, nil)
+	listed, err = ctrl.appLister.List(labels.Everything())
+	require.NoError(t, err)
+	assert.Len(t, listed, 3, "an empty selector must keep watching every application")
 }

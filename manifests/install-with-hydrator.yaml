@@ -37628,6 +37628,12 @@ spec:
               key: application.namespaces
               name: argocd-cmd-params-cm
               optional: true
+        - name: ARGOCD_APPLICATION_CONTROLLER_APPLICATION_LABEL_SELECTOR
+          valueFrom:
+            configMapKeyRef:
+              key: controller.application.label.selector
+              name: argocd-cmd-params-cm
+              optional: true
         - name: ARGOCD_CONTROLLER_SHARDING_ALGORITHM
           valueFrom:
             configMapKeyRef:
