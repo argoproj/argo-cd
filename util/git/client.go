@@ -792,19 +792,7 @@ func (m *nativeGitClient) Fetch(ctx context.Context, revision string, depth int6
 		return err
 	}
 
-	// When we have LFS support enabled, check for large files and fetch them too.
-	// Note: LFS and partial clone don't work well together, so we skip LFS fetch when using partial clone
-	if m.IsLFSEnabled() && !usePartialClone {
-		largeFiles, err := m.lsLargeFiles(ctx)
-		if err == nil && len(largeFiles) > 0 {
-			err = m.runCredentialedCmd(ctx, "lfs", "fetch", "--all")
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	return err
+	return nil
 }
 
 // ConfigureSparseCheckout configures git sparse-checkout with the given paths
@@ -1026,14 +1014,23 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 	return files, nil
 }
 
-// LsLargeFiles lists all files that have references to LFS storage
+// lsLargeFiles lists all files that have references to LFS storage
 func (m *nativeGitClient) lsLargeFiles(ctx context.Context) ([]string, error) {
 	out, err := m.runCmd(ctx, "lfs", "ls-files", "-n")
 	if err != nil {
 		return nil, err
 	}
-	ss := strings.Split(out, "\n")
-	return ss, nil
+	if out == "" {
+		return nil, nil
+	}
+	var files []string
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line != "" {
+			files = append(files, line)
+		}
+	}
+	return files, nil
 }
 
 // Submodule embed other repositories into this repository
@@ -1082,6 +1079,9 @@ func (m *nativeGitClient) Checkout(ctx context.Context, revision string, submodu
 			return "", fmt.Errorf("failed to list LFS files: %w", err)
 		}
 		if len(largeFiles) > 0 {
+			if err := m.runCredentialedCmd(ctx, "lfs", "fetch", "--include=", "--exclude=", "origin", "HEAD"); err != nil {
+				return "", fmt.Errorf("failed to fetch LFS files: %w", err)
+			}
 			if out, err := m.runCmd(ctx, "lfs", "checkout"); err != nil {
 				return out, fmt.Errorf("failed to checkout LFS files: %w", err)
 			}
