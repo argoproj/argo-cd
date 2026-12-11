@@ -2623,15 +2623,15 @@ func TestResolveMaxUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := &Manager{validationIssues: &ValidationIssues{}}
-			gotVal, gotOK := m.resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount)
+			issues := &ValidationIssues{}
+			gotVal, gotOK := resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount, issues)
 			assert.Equal(t, tc.wantOK, gotOK)
 			assert.Equal(t, tc.wantVal, gotVal)
 			if tc.wantInvalid {
-				require.Len(t, m.validationIssues.InvalidMaxUpdates, 1, "an invalid maxUpdate must be reported")
-				assert.Equal(t, 0, m.validationIssues.InvalidMaxUpdates[0].StepIndex)
+				require.Len(t, issues.InvalidMaxUpdates, 1, "an invalid maxUpdate must be reported")
+				assert.Equal(t, 0, issues.InvalidMaxUpdates[0].StepIndex)
 			} else {
-				assert.Empty(t, m.validationIssues.InvalidMaxUpdates, "a valid maxUpdate must not be reported")
+				assert.Empty(t, issues.InvalidMaxUpdates, "a valid maxUpdate must not be reported")
 			}
 		})
 	}
@@ -2661,29 +2661,28 @@ func TestResolveMaxUpdateEdgeCases(t *testing.T) {
 
 	t.Run("records an invalid value once per step", func(t *testing.T) {
 		t.Parallel()
-		m := &Manager{validationIssues: &ValidationIssues{}}
+		issues := &ValidationIssues{}
 		for range 3 {
-			gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+			gotVal, gotOK := resolveMaxUpdate(logCtx, appSet, 0, 10, issues)
 			assert.Equal(t, 1, gotVal)
 			assert.True(t, gotOK)
 		}
-		require.Len(t, m.validationIssues.InvalidMaxUpdates, 1)
+		require.Len(t, issues.InvalidMaxUpdates, 1)
 	})
 
 	t.Run("admits one without a validation issue collector", func(t *testing.T) {
 		t.Parallel()
-		m := &Manager{}
-		gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+		gotVal, gotOK := resolveMaxUpdate(logCtx, appSet, 0, 10, nil)
 		assert.Equal(t, 1, gotVal)
 		assert.True(t, gotOK)
 	})
 
 	t.Run("disables admission without a RollingSync strategy", func(t *testing.T) {
 		t.Parallel()
-		m := &Manager{validationIssues: &ValidationIssues{}}
-		gotVal, gotOK := m.resolveMaxUpdate(logCtx, &v1alpha1.ApplicationSet{}, 0, 10)
+		issues := &ValidationIssues{}
+		gotVal, gotOK := resolveMaxUpdate(logCtx, &v1alpha1.ApplicationSet{}, 0, 10, issues)
 		assert.Equal(t, 0, gotVal)
 		assert.False(t, gotOK)
-		assert.Empty(t, m.validationIssues.InvalidMaxUpdates)
+		assert.Empty(t, issues.InvalidMaxUpdates)
 	})
 }
