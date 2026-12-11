@@ -954,6 +954,8 @@ type ApplicationSetApplicationStatus struct {
 	Step string `json:"step" protobuf:"bytes,5,opt,name=step"`
 	// TargetRevision tracks the desired revisions the Application should be synced to.
 	TargetRevisions []string `json:"targetRevisions" protobuf:"bytes,6,opt,name=targetrevisions"`
+	// TargetGitTags tracks the Git tags selected for TargetRevisions, so a pinned sync renders the same tag.
+	TargetGitTags []string `json:"targetGitTags,omitempty" protobuf:"bytes,7,rep,name=targetGitTags"`
 }
 
 // ApplicationSetList contains a list of ApplicationSet

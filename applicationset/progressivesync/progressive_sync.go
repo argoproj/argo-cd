@@ -543,6 +543,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			currentAppStatus = argov1alpha1.ApplicationSetApplicationStatus{
 				Application:        app.Name,
 				TargetRevisions:    app.Status.GetRevisions(),
+				TargetGitTags:      app.Status.Sync.ResolvedGitTags,
 				LastTransitionTime: &now,
 				Message:            "No Application status found, defaulting status to Waiting",
 				Status:             argov1alpha1.ProgressiveSyncWaiting,
@@ -566,7 +567,8 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 		newAppStatus := currentAppStatus.DeepCopy()
 		newAppStatus.Step = strconv.Itoa(getAppStep(newAppStatus.Application, appStepMap))
 
-		revisionsChanged := !reflect.DeepEqual(currentAppStatus.TargetRevisions, app.Status.GetRevisions())
+		revisionsChanged := !reflect.DeepEqual(currentAppStatus.TargetRevisions, app.Status.GetRevisions()) ||
+			!slices.Equal(currentAppStatus.TargetGitTags, app.Status.Sync.ResolvedGitTags)
 
 		// Check if the desired Application spec differs from the current Application spec
 		specChanged := false
@@ -591,6 +593,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 
 		if revisionsChanged || specChanged {
 			newAppStatus.TargetRevisions = app.Status.GetRevisions()
+			newAppStatus.TargetGitTags = app.Status.Sync.ResolvedGitTags
 
 			switch {
 			case revisionsChanged && specChanged:
@@ -1180,7 +1183,7 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 		disableAutomatedSync(&desiredApplications[i])
 
 		appSetStatusPending := false
-		var pinnedRevisions []string
+		var pinnedRevisions, pinnedGitTags []string
 		idx := utils.FindApplicationStatusIndex(applicationSet.Status.ApplicationStatus, desiredApplications[i].Name)
 		if idx > -1 && applicationSet.Status.ApplicationStatus[idx].Status == argov1alpha1.ProgressiveSyncPending {
 			// only trigger a sync for Applications that are in Pending status, since this is governed by maxUpdate
@@ -1190,6 +1193,7 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 			// UpdateApplicationSetApplicationStatus for how TargetRevisions is kept in sync with
 			// app.Status.Sync.Revision(s) independent of RollingSync gating.
 			pinnedRevisions = applicationSet.Status.ApplicationStatus[idx].TargetRevisions
+			pinnedGitTags = applicationSet.Status.ApplicationStatus[idx].TargetGitTags
 		}
 
 		// check appsToSync to determine which Applications are ready to be updated and which should be skipped
@@ -1197,7 +1201,7 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 			logCtx.Infof("triggering sync for application: %v, prune=%v force=%v",
 				desiredApplications[i].Name, syncOpts.prune, syncOpts.strategy != nil && syncOpts.strategy.Force())
 
-			desiredApplications[i] = syncApplication(desiredApplications[i], syncOpts, pinnedRevisions)
+			desiredApplications[i] = syncApplication(desiredApplications[i], syncOpts, pinnedRevisions, pinnedGitTags)
 			m.dependencies.RecordProgressiveSyncTriggered(applicationSet, applicationSet.Status.ApplicationStatus[idx].Step)
 		}
 
@@ -1209,8 +1213,9 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 // used by the RollingSync Progressive Sync strategy to trigger a sync of a particular Application resource
 // revisions pins the sync to the revision(s) recorded on the appset's ApplicationStatus at the time this
 // step was unblocked, so a commit landing while this step is queued or in flight cannot cause it to sync
-// against a newer, unvalidated revision than the one the rollout is progressing.
-func syncApplication(application argov1alpha1.Application, opts progressiveSyncOptions, revisions []string) argov1alpha1.Application {
+// against a newer, unvalidated revision than the one the rollout is progressing. gitTags pins the Git tags
+// selected for those revisions, which a commit SHA alone cannot reproduce.
+func syncApplication(application argov1alpha1.Application, opts progressiveSyncOptions, revisions, gitTags []string) argov1alpha1.Application {
 	operation := argov1alpha1.Operation{
 		InitiatedBy: argov1alpha1.OperationInitiator{
 			Username:  "applicationset-controller",
@@ -1236,6 +1241,9 @@ func syncApplication(application argov1alpha1.Application, opts progressiveSyncO
 		operation.Sync.Revisions = revisions
 	} else if len(revisions) > 0 {
 		operation.Sync.Revision = revisions[0]
+	}
+	if len(revisions) > 0 {
+		operation.Sync.ResolvedGitTags = gitTags
 	}
 
 	if application.Spec.SyncPolicy != nil {

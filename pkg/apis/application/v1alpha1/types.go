@@ -198,6 +198,20 @@ func (e Env) Envsubst(s string) string {
 	})
 }
 
+const GitTagBuildEnv = "ARGOCD_APP_GIT_TAG"
+
+func ReferencesGitTagBuildEnv(value string) bool {
+	if !strings.Contains(value, GitTagBuildEnv) {
+		return false
+	}
+	found := false
+	os.Expand(value, func(name string) string {
+		found = found || name == GitTagBuildEnv
+		return ""
+	})
+	return found
+}
+
 // ApplicationSource contains all required information about the source of an application
 type ApplicationSource struct {
 	// RepoURL is the URL to the repository (Git or Helm) that contains the application manifests
@@ -329,6 +343,24 @@ func (spec *ApplicationSpec) GetSourcePtrByIndex(sourceIndex int) *ApplicationSo
 		return &spec.Sources[0]
 	}
 	return spec.Source
+}
+
+func (source *ApplicationSource) UsesGitTagBuildEnv() bool {
+	if source == nil || source.Helm == nil || source.IsHelm() || source.IsOCI() {
+		return false
+	}
+
+	for _, parameter := range source.Helm.Parameters {
+		if ReferencesGitTagBuildEnv(parameter.Value) {
+			return true
+		}
+	}
+	for _, parameter := range source.Helm.FileParameters {
+		if ReferencesGitTagBuildEnv(parameter.Path) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(source.Helm.ValueFiles, ReferencesGitTagBuildEnv)
 }
 
 // AllowsConcurrentProcessing returns true if given application source can be processed concurrently
@@ -1478,7 +1510,8 @@ type SyncOperation struct {
 	// If omitted, will use the revision specified in app spec.
 	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,11,opt,name=revisions"`
 	// SelfHealAttemptsCount contains the number of auto-heal attempts
-	SelfHealAttemptsCount int64 `json:"autoHealAttemptsCount,omitempty" protobuf:"bytes,12,opt,name=autoHealAttemptsCount"`
+	SelfHealAttemptsCount int64    `json:"autoHealAttemptsCount,omitempty" protobuf:"bytes,12,opt,name=autoHealAttemptsCount"`
+	ResolvedGitTags       []string `json:"resolvedGitTags,omitempty" protobuf:"bytes,13,rep,name=resolvedGitTags"`
 }
 
 // IsApplyStrategy returns true if the sync strategy is "apply"
@@ -1920,6 +1953,7 @@ type SyncOperationResult struct {
 	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,5,opt,name=revisions"`
 	// ManagedNamespaceMetadata contains the current sync state of managed namespace metadata
 	ManagedNamespaceMetadata *ManagedNamespaceMetadata `json:"managedNamespaceMetadata,omitempty" protobuf:"bytes,6,opt,name=managedNamespaceMetadata"`
+	ResolvedGitTags          []string                  `json:"resolvedGitTags,omitempty" protobuf:"bytes,7,rep,name=resolvedGitTags"`
 }
 
 // ResourceResult holds the operation result details of a specific resource
@@ -1999,7 +2033,8 @@ type RevisionHistory struct {
 	// Revisions holds the revision of each source in sources field the sync was performed against
 	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,9,opt,name=revisions"`
 	// InitiatedBy contains information about who initiated the operations
-	InitiatedBy OperationInitiator `json:"initiatedBy,omitempty" protobuf:"bytes,10,opt,name=initiatedBy"`
+	InitiatedBy     OperationInitiator `json:"initiatedBy,omitempty" protobuf:"bytes,10,opt,name=initiatedBy"`
+	ResolvedGitTags []string           `json:"resolvedGitTags,omitempty" protobuf:"bytes,11,rep,name=resolvedGitTags"`
 }
 
 // ApplicationWatchEvent contains information about application change.
@@ -2100,7 +2135,8 @@ type SyncStatus struct {
 	// Revision contains information about the revision the comparison has been performed to
 	Revision string `json:"revision,omitempty" protobuf:"bytes,3,opt,name=revision"`
 	// Revisions contains information about the revisions of multiple sources the comparison has been performed to
-	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,4,opt,name=revisions"`
+	Revisions       []string `json:"revisions,omitempty" protobuf:"bytes,4,opt,name=revisions"`
+	ResolvedGitTags []string `json:"resolvedGitTags,omitempty" protobuf:"bytes,5,rep,name=resolvedGitTags"`
 }
 
 // AppHealthStatus contains information about the currently observed health state of an application

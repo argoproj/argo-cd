@@ -162,6 +162,8 @@ type Client interface {
 	Checkout(ctx context.Context, revision string, submoduleEnabled bool, cleanState bool) (string, error)
 	LsRefs() (*Refs, error)
 	LsRemote(revision string) (string, error)
+	LsRemoteWithTag(revision string) (ResolvedRevision, error)
+	ResolveLocalTag(ctx context.Context, tag string) (string, error)
 	LsFiles(ctx context.Context, path string, enableNewGitFileGlobbing bool) ([]string, error)
 	CommitSHA(ctx context.Context) (string, error)
 	RevisionMetadata(ctx context.Context, revision string) (*RevisionMetadata, error)
@@ -203,6 +205,11 @@ type Client interface {
 	AddAndPushNote(ctx context.Context, sha string, namespace string, note string) error
 	// HasFileChanged returns the output of git diff considering whether it is tracked or un-tracked
 	HasFileChanged(ctx context.Context, filePath string) (bool, error)
+}
+
+type ResolvedRevision struct {
+	SHA string
+	Tag string
 }
 
 type EventHandlers struct {
@@ -1225,7 +1232,12 @@ func (m *nativeGitClient) LsRefs() (*Refs, error) {
 // it will return the revision string. Otherwise, it returns an error indicating that the revision could
 // not be resolved. This method runs with in-memory storage and is safe to run concurrently,
 // or to be run without a git repository locally cloned.
-func (m *nativeGitClient) LsRemote(revision string) (res string, err error) {
+func (m *nativeGitClient) LsRemote(revision string) (string, error) {
+	res, err := m.LsRemoteWithTag(revision)
+	return res.SHA, err
+}
+
+func (m *nativeGitClient) LsRemoteWithTag(revision string) (res ResolvedRevision, err error) {
 	for attempt := range maxAttemptsCount {
 		res, err = m.lsRemote(revision)
 		if err == nil {
@@ -1296,14 +1308,14 @@ func (m *nativeGitClient) getOptimizedLsRemoteRefs() ([]*plumbing.Reference, err
 	})
 }
 
-func (m *nativeGitClient) lsRemoteOptimized(revision string) (string, bool, error) {
+func (m *nativeGitClient) lsRemoteOptimized(revision string) (ResolvedRevision, bool, error) {
 	if !m.optimizedLsRemoteEnabled {
-		return "", false, nil
+		return ResolvedRevision{}, false, nil
 	}
 	// The default resolver must see the complete advertisement before treating a
 	// hexadecimal name as a truncated SHA, because it may instead name a ref.
 	if IsTruncatedCommitSHA(revision) {
-		return "", false, nil
+		return ResolvedRevision{}, false, nil
 	}
 
 	isHeadRevision := revision == "" || revision == headRevision
@@ -1311,7 +1323,7 @@ func (m *nativeGitClient) lsRemoteOptimized(revision string) (string, bool, erro
 	if strings.HasPrefix(revision, "refs/") {
 		refName := plumbing.ReferenceName(revision)
 		if !refName.IsBranch() && !refName.IsTag() {
-			return "", false, nil
+			return ResolvedRevision{}, false, nil
 		}
 		isCoveredFullRef = true
 	}
@@ -1322,21 +1334,21 @@ func (m *nativeGitClient) lsRemoteOptimized(revision string) (string, bool, erro
 			if revision == "" {
 				revision = headRevision
 			}
-			return "", true, fmt.Errorf("unable to resolve '%s' to a commit SHA: %w", revision, ErrRevisionNotFound)
+			return ResolvedRevision{}, true, fmt.Errorf("unable to resolve '%s' to a commit SHA: %w", revision, ErrRevisionNotFound)
 		}
-		return "", false, err
+		return ResolvedRevision{}, false, err
 	}
-	res, err := m.resolveRevisionWithoutTruncatedSHAFallback(revision, refs)
+	res, err := m.resolveRevisionWithOptions(revision, refs, false)
 	if err != nil {
 		if isHeadRevision {
-			return "", true, err
+			return ResolvedRevision{}, true, err
 		}
 		// Short names can refer to refs outside the narrowed namespaces. Preserve
 		// the full resolver for those cases.
 		if !strings.HasPrefix(revision, "refs/") {
-			return "", false, nil
+			return ResolvedRevision{}, false, nil
 		}
-		return "", true, err
+		return ResolvedRevision{}, true, err
 	}
 	return res, true, nil
 }
@@ -1512,9 +1524,9 @@ func repoURLRedactor(repoURL string) func(string) string {
 	}
 }
 
-func (m *nativeGitClient) lsRemote(revision string) (string, error) {
+func (m *nativeGitClient) lsRemote(revision string) (ResolvedRevision, error) {
 	if IsCommitSHA(revision) {
-		return revision, nil
+		return ResolvedRevision{SHA: revision}, nil
 	}
 
 	if res, handled, err := m.lsRemoteOptimized(revision); handled {
@@ -1525,27 +1537,24 @@ func (m *nativeGitClient) lsRemote(revision string) (string, error) {
 
 	refs, err := m.getRefs()
 	if err != nil {
-		return "", fmt.Errorf("failed to list refs: %w", err)
+		return ResolvedRevision{}, fmt.Errorf("failed to list refs: %w", err)
 	}
 
-	return m.resolveRevision(revision, refs)
-}
-
-func (m *nativeGitClient) resolveRevision(revision string, refs []*plumbing.Reference) (string, error) {
 	return m.resolveRevisionWithOptions(revision, refs, true)
 }
 
-func (m *nativeGitClient) resolveRevisionWithoutTruncatedSHAFallback(revision string, refs []*plumbing.Reference) (string, error) {
-	return m.resolveRevisionWithOptions(revision, refs, false)
-}
-
-func (m *nativeGitClient) resolveRevisionWithOptions(revision string, refs []*plumbing.Reference, allowTruncatedSHAFallback bool) (string, error) {
+func (m *nativeGitClient) resolveRevisionWithOptions(revision string, refs []*plumbing.Reference, allowTruncatedSHAFallback bool) (ResolvedRevision, error) {
 	if revision == "" {
 		revision = headRevision
 	}
 
+	var selectedTag string
 	maxV, err := versions.MaxVersion(revision, getGitTags(refs), m.tagPrefix)
 	if err == nil {
+		if versions.IsConstraint(revision) {
+			selectedTag = maxV
+			maxV = plumbing.NewTagReferenceName(maxV).String()
+		}
 		revision = maxV
 	}
 
@@ -1580,7 +1589,7 @@ func (m *nativeGitClient) resolveRevisionWithOptions(revision string, refs []*pl
 				// it - not even a symbolic reference, which would have to be this very ref.
 				if refName == revision || !mayShadowHead {
 					log.Debugf("revision '%s' resolved to '%s'", revision, hash)
-					return hash, nil
+					return ResolvedRevision{SHA: hash, Tag: selectedTag}, nil
 				}
 				if shortMatch == "" {
 					shortMatch = hash
@@ -1597,24 +1606,32 @@ func (m *nativeGitClient) resolveRevisionWithOptions(revision string, refs []*pl
 		// It should exist in our refToHash map
 		if hash, ok := refToHash[refToResolve]; ok {
 			log.Debugf("symbolic reference '%s' (%s) resolved to '%s'", revision, refToResolve, hash)
-			return hash, nil
+			return ResolvedRevision{SHA: hash, Tag: selectedTag}, nil
 		}
 	}
 
 	if shortMatch != "" {
 		log.Debugf("revision '%s' resolved to '%s'", revision, shortMatch)
-		return shortMatch, nil
+		return ResolvedRevision{SHA: shortMatch}, nil
 	}
 
 	// We support the ability to use a truncated commit-SHA (e.g. first 7 characters of a SHA)
 	if allowTruncatedSHAFallback && IsTruncatedCommitSHA(revision) {
 		log.Debugf("revision '%s' assumed to be commit sha", revision)
-		return revision, nil
+		return ResolvedRevision{SHA: revision}, nil
 	}
 
 	// If we get here, revision string had non hexadecimal characters (indicating its a branch, tag,
 	// or symbolic ref) and we were unable to resolve it to a commit SHA.
-	return "", fmt.Errorf("unable to resolve '%s' to a commit SHA: %w", revision, ErrRevisionNotFound)
+	return ResolvedRevision{}, fmt.Errorf("unable to resolve '%s' to a commit SHA: %w", revision, ErrRevisionNotFound)
+}
+
+func (m *nativeGitClient) ResolveLocalTag(ctx context.Context, tag string) (string, error) {
+	ref, err := TagRef(tag)
+	if err != nil {
+		return "", err
+	}
+	return m.runCmd(ctx, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 }
 
 // CommitSHA returns current commit sha from `git rev-parse HEAD`
@@ -2031,7 +2048,7 @@ func (m *nativeGitClient) resolveSemverRevisionForSignature(ctx context.Context,
 		return versions.MaxVersion(constraint, getGitTags(refs), m.tagPrefix)
 	}
 	validate := func(resolvedRevision string, refs []*plumbing.Reference) (string, error) {
-		resolvedSHA, err := m.resolveRevisionWithoutTruncatedSHAFallback(resolvedRevision, refs)
+		resolved, err := m.resolveRevisionWithOptions(plumbing.NewTagReferenceName(resolvedRevision).String(), refs, false)
 		if err != nil {
 			return "", err
 		}
@@ -2039,8 +2056,8 @@ func (m *nativeGitClient) resolveSemverRevisionForSignature(ctx context.Context,
 		if err != nil {
 			return "", fmt.Errorf("failed to read checked out commit while verifying semantic version constraint %q: %w", constraint, err)
 		}
-		if resolvedSHA != checkedOutSHA {
-			return "", fmt.Errorf("semantic version constraint %q resolved to tag %q at %s, but the checked out commit is %s", constraint, resolvedRevision, resolvedSHA, checkedOutSHA)
+		if resolved.SHA != checkedOutSHA {
+			return "", fmt.Errorf("semantic version constraint %q resolved to tag %q at %s, but the checked out commit is %s", constraint, resolvedRevision, resolved.SHA, checkedOutSHA)
 		}
 		return resolvedRevision, nil
 	}

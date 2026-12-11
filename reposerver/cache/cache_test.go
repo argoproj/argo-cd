@@ -215,19 +215,19 @@ func TestCache_GetAppDetails(t *testing.T) {
 	// cache miss
 	value := &apiclient.RepoAppDetailsResponse{}
 	emptyRefSources := map[string]*v1alpha1.RefTarget{}
-	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
+	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil, "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	res := &apiclient.RepoAppDetailsResponse{Type: "my-type"}
-	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil, nil)
+	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil, nil, "")
 	require.NoError(t, err)
 	// cache miss
-	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
+	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil, "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache miss
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil, nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil, nil, "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache hit
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, &apiclient.RepoAppDetailsResponse{Type: "my-type"}, value)
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 4})
@@ -966,9 +966,9 @@ func TestAppDetailsCacheKey_IncludesResolvedRefRevisions(t *testing.T) {
 		"$values": {Repo: v1alpha1.Repository{Repo: repoURL}, TargetRevision: "1.0.0"},
 	}
 
-	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"}, nil)
-	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"}, nil)
-	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil, nil)
+	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"}, nil, "")
+	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"}, nil, "")
+	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil, nil, "")
 
 	assert.NotEqual(t, keyA, keyB, "different resolved ref digests must produce different app-details cache keys")
 	assert.NotEqual(t, keyA, keyNil)
@@ -986,9 +986,9 @@ func TestAppSourceKey_IncludesRefSourceSparsePaths(t *testing.T) {
 
 func TestAppDetailsCacheKey_IncludesSparsePaths(t *testing.T) {
 	appSrc := &v1alpha1.ApplicationSource{Path: "."}
-	keyNone := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil)
-	keyA := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps"})
-	keyB := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps", "charts"})
+	keyNone := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil, "")
+	keyA := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps"}, "")
+	keyB := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps", "charts"}, "")
 
 	assert.NotContains(t, keyNone, "sparse:", "non-sparse repos keep the legacy key shape")
 	assert.NotEqual(t, keyNone, keyA)
@@ -1102,4 +1102,14 @@ func TestGetOciFiles(t *testing.T) {
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
+}
+
+func TestAppDetailsCacheKey_IncludesGitTag(t *testing.T) {
+	appSrc := &v1alpha1.ApplicationSource{Path: "."}
+	keyNone := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil, "")
+	keyA := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil, "v1.0.0")
+	keyB := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil, "v1.1.0")
+
+	assert.NotContains(t, keyNone, "git-tag:", "sources without a selected tag keep the legacy key shape")
+	assert.NotEqual(t, keyA, keyB, "different tags at one commit must not share app details")
 }

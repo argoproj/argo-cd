@@ -847,6 +847,72 @@ func TestHelmChartReferencingSameRepoAndRevision_ResolvesRevisionOnce(t *testing
 	gitClient.AssertExpectations(t)
 }
 
+func TestHelmChartReferencingSameRepoWithVerifiedGitTag_DoesNotDeadlock(t *testing.T) {
+	const (
+		repoURL    = "https://git.example.com/test/repo"
+		sha        = "2222222222222222222222222222222222222222"
+		constraint = ">=1.0.0"
+		tag        = "v1.0.0"
+	)
+	root, err := filepath.Abs(".")
+	require.NoError(t, err)
+	service, gitClient, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+		gitClient.EXPECT().LsRemote(constraint).Return(sha, nil)
+		gitClient.EXPECT().ResolveLocalTag(mock.Anything, tag).Return(sha, nil)
+		gitClient.EXPECT().Root().Return(root)
+		gitClient.EXPECT().RepoURL().Return(repoURL)
+		gitClient.EXPECT().IsAnnotatedTag(mock.Anything, mock.Anything).Return(false)
+		gitClient.EXPECT().LsSignatures(mock.Anything, "refs/tags/"+tag, true).RunAndReturn(LsSignaturesMockOk)
+		gitClient.EXPECT().VerifyCommitSignature(mock.Anything, mock.Anything).Return("", nil)
+
+		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
+		paths.EXPECT().GetPaths().Return(map[string]string{"fake-nonce": root})
+	}, root)
+
+	spec := v1alpha1.ApplicationSpec{
+		Sources: []v1alpha1.ApplicationSource{
+			{RepoURL: repoURL, Path: "testdata/my-chart", TargetRevision: constraint, Helm: &v1alpha1.ApplicationSourceHelm{
+				ValueFiles: []string{"$ref/testdata/my-chart/my-chart-values.yaml"},
+				Parameters: []v1alpha1.HelmParameter{{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true}},
+			}},
+			{Ref: "ref", RepoURL: repoURL, TargetRevision: constraint},
+		},
+	}
+	refSources, err := argo.GetRefSources(t.Context(), spec.Sources, spec.Project, func(_ context.Context, _ string, _ string) (*v1alpha1.Repository, error) {
+		return &v1alpha1.Repository{Repo: repoURL}, nil
+	}, []string{})
+	require.NoError(t, err)
+	request := &apiclient.ManifestRequest{
+		Repo: &v1alpha1.Repository{Repo: repoURL}, ApplicationSource: &spec.Sources[0], Revision: sha, ResolvedGitTag: tag,
+		NoCache: true, RefSources: refSources, HasMultipleSources: true, SourceIntegrity: sourceIntegrityReqStrict,
+		ProjectName: "something", ProjectSourceRepos: []string{"*"},
+	}
+
+	type result struct {
+		response *apiclient.ManifestResponse
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := service.GenerateManifest(t.Context(), request)
+		done <- result{response, err}
+	}()
+	select {
+	case res := <-done:
+		require.NoError(t, res.err)
+		assert.Equal(t, tag, res.response.ResolvedGitTag)
+		assert.True(t, res.response.SourceIntegrityResult.IsValid())
+	case <-time.After(10 * time.Second):
+		t.Fatal("GenerateManifest did not complete; the same-repository ref source waits on the primary source's lock")
+	}
+	gitClient.AssertExpectations(t)
+}
+
 func TestHelmChartReferencingExternalValues_OutOfBounds_Symlink(t *testing.T) {
 	service := newService(t, ".")
 	err := os.Mkdir("testdata/oob-symlink", 0o755)
@@ -1010,7 +1076,7 @@ func TestRunManifestGenAsync_NoRefSourcesSendsOneError(t *testing.T) {
 	ch := &generateManifestCh{responseCh: make(chan *apiclient.ManifestResponse), tarDoneCh: make(chan bool), errCh: errCh}
 	opContextSrc := func() (*operationContext, error) { return &operationContext{appPath: "."}, nil }
 
-	go service.runManifestGenAsync(t.Context(), ".", "sha", "HEAD", opContextSrc, q, nil, ch)
+	go service.runManifestGenAsync(t.Context(), ".", "sha", "HEAD", "", opContextSrc, q, nil, ch)
 
 	err := <-errCh
 	require.ErrorContains(t, err, "but no source has a 'ref' field defined")
@@ -1740,6 +1806,131 @@ func TestGenerateHelmWithEnvVars(t *testing.T) {
 		}
 	}
 	assert.True(t, replicasVerified)
+}
+
+func TestGenerateHelmWithResolvedGitTag(t *testing.T) {
+	const constraint = ">=0.1.0-0 <0.2.0"
+	const firstTag = "v0.1.902-dev"
+	const nextTag = "v0.1.903-dev"
+
+	repoPath := t.TempDir()
+	repoURL := "file://" + repoPath
+	initGitRepo(t, newGitRepoOptions{path: repoPath})
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return strings.TrimSpace(string(output))
+	}
+	runGit("config", "user.name", "Argo CD Test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "commit.gpgSign", "false")
+	runGit("config", "tag.gpgSign", "false")
+	require.NoError(t, os.CopyFS(repoPath, os.DirFS("../../test/e2e/testdata/helm-git-tag")))
+	runGit("add", ".")
+	runGit("commit", "-m", "Helm chart")
+	sha := runGit("rev-parse", "HEAD")
+	runGit("branch", "deploy/dev")
+	runGit("tag", firstTag)
+	runGit("tag", "v0.2.1")
+
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	service := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{}, &git.NoopCredsStore{}, t.TempDir())
+	service.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+	req := &apiclient.ManifestRequest{
+		Repo:            &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+		AppName:         "helm-git-tag",
+		NoRevisionCache: true,
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL: repoURL, TargetRevision: constraint, Path: ".",
+			Helm: &v1alpha1.ApplicationSourceHelm{Parameters: []v1alpha1.HelmParameter{
+				{Name: "image.tag", Value: "$ARGOCD_APP_GIT_TAG", ForceString: true},
+				{Name: "revision", Value: "$ARGOCD_APP_REVISION", ForceString: true},
+				{Name: "targetRevision", Value: "$ARGOCD_APP_SOURCE_TARGET_REVISION", ForceString: true},
+			}},
+		},
+	}
+	assertRender := func(request *apiclient.ManifestRequest, tag, imageTag string) {
+		t.Helper()
+		result, err := service.GenerateManifest(t.Context(), request)
+		require.NoError(t, err)
+		assert.Equal(t, sha, result.Revision)
+		assert.Equal(t, tag, result.ResolvedGitTag)
+		require.Len(t, result.Manifests, 1)
+		var deployment appsv1.Deployment
+		require.NoError(t, json.Unmarshal([]byte(result.Manifests[0]), &deployment))
+		require.Len(t, deployment.Spec.Template.Spec.Containers, 1)
+		assert.Equal(t, "example.invalid/app:"+imageTag, deployment.Spec.Template.Spec.Containers[0].Image)
+		assert.Equal(t, sha, deployment.Annotations["revision"])
+		assert.Equal(t, request.ApplicationSource.TargetRevision, deployment.Annotations["target-revision"])
+	}
+	assertRender(req, firstTag, firstTag)
+	resolved, err := service.ResolveRevision(t.Context(), &apiclient.ResolveRevisionRequest{
+		Repo: req.Repo, AmbiguousRevision: constraint, NoRevisionCache: true,
+		App: &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Source: req.ApplicationSource}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, sha, resolved.Revision)
+	assert.Equal(t, firstTag, resolved.ResolvedGitTag)
+
+	runGit("tag", "-a", nextTag, "-m", nextTag)
+	pathReq := &apiclient.UpdateRevisionForPathsRequest{
+		Repo: req.Repo, ApplicationSource: req.ApplicationSource, AppName: req.AppName,
+		Revision: constraint, SyncedRevision: sha, SyncedGitTag: firstTag,
+		Paths: []string{"templates"}, NoRevisionCache: true,
+	}
+	updated, err := service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.True(t, updated.Changes)
+	assert.Equal(t, sha, updated.Revision)
+	assert.Equal(t, nextTag, updated.ResolvedGitTag)
+
+	client, err := service.newClient(req.Repo)
+	require.NoError(t, err)
+	ref, err := ensureSelectedTag(t.Context(), client, nextTag, sha, 0, false)
+	require.NoError(t, err)
+	assert.Equal(t, "refs/tags/"+nextTag, ref)
+	_, err = ensureSelectedTag(t.Context(), client, nextTag, strings.Repeat("a", 40), 0, false)
+	require.ErrorContains(t, err, "resolves to "+sha)
+
+	pinned := *req
+	pinned.Revision, pinned.ResolvedGitTag = updated.Revision, updated.ResolvedGitTag
+	assertRender(&pinned, nextTag, nextTag)
+	assertRender(req, nextTag, nextTag)
+	pinned.ResolvedGitTag = resolved.ResolvedGitTag
+	pinned.NoCache = true
+	assertRender(&pinned, firstTag, firstTag)
+	pinned.NoCache = false
+	pinned.ResolvedGitTag = ""
+	assertRender(&pinned, "", "")
+	pinned.Revision = "deploy/dev"
+	assertRender(&pinned, "", "")
+	pinned.ApplicationSource = req.ApplicationSource.DeepCopy()
+	pinned.ApplicationSource.TargetRevision = "deploy/dev"
+	assertRender(&pinned, "", "")
+
+	pathReq.SyncedGitTag = nextTag
+	updated, err = service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.False(t, updated.Changes)
+	assert.Equal(t, nextTag, updated.ResolvedGitTag)
+
+	escaped := *req
+	escaped.ApplicationSource = req.ApplicationSource.DeepCopy()
+	escaped.ApplicationSource.Helm.Parameters[0].Value = "$$ARGOCD_APP_GIT_TAG"
+	pathReq.ApplicationSource = escaped.ApplicationSource
+	pathReq.SyncedGitTag = ""
+	updated, err = service.UpdateRevisionForPaths(t.Context(), pathReq)
+	require.NoError(t, err)
+	assert.False(t, updated.Changes)
+	assert.Empty(t, updated.ResolvedGitTag)
+	assertRender(&escaped, "", "$ARGOCD_APP_GIT_TAG")
+
+	runGit("tag", "v0.1.903")
+	assertRender(req, "v0.1.903", "v0.1.903")
 }
 
 // The requested value file (`../minio/values.yaml`) is outside the app path (`./util/helm/testdata/redis`), however
@@ -4302,7 +4493,7 @@ func Test_populateHelmAppDetails(t *testing.T) {
 	}
 	appPath, err := filepath.Abs("./testdata/values-files/")
 	require.NoError(t, err)
-	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &q, emptyTempPaths, nil)
+	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", "", &q, emptyTempPaths, nil)
 	require.NoError(t, err)
 	assert.Len(t, res.Helm.Parameters, 3)
 	assert.Len(t, res.Helm.ValueFiles, 5)
@@ -4763,7 +4954,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			appPath, err = filepath.Abs(repoRoot)
 			require.NoError(t, err)
 			res = apiclient.RepoAppDetailsResponse{}
-			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &query, service.gitRepoPaths, tc.refSourceCommitSHAs)
+			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", "", &query, service.gitRepoPaths, tc.refSourceCommitSHAs)
 			tc.testResults(t)
 		})
 	}
@@ -4810,7 +5001,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		assert.Equal(t, []*v1alpha1.HelmParameter{{Name: "from", Value: "oci"}}, res.Helm.Parameters)
 	})
 
@@ -4827,7 +5018,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		assert.True(t, closed, "the OCI closer must run before populateHelmAppDetails returns")
 	})
 
@@ -4842,7 +5033,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v1.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -4858,7 +5049,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef(digest)}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -4872,7 +5063,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v2.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "cannot reference multiple revisions for the same repository")
 	})
 
@@ -4884,7 +5075,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "failed to extract OCI image")
 		// The underlying cause must not leak to the client.
 		assert.NotContains(t, err.Error(), "layer digest mismatch")
@@ -4901,7 +5092,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "failed to read value file")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -4916,7 +5107,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/*.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil)
 		require.ErrorContains(t, err, "error resolving symlink for glob match")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -4928,7 +5119,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "my-chart-values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", "", &q, emptyTempPaths, nil))
 	})
 }
 
@@ -5049,7 +5240,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("inbound", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", "", &q, emptyTempPaths, nil)
 		require.NoError(t, err)
 		assert.NotEmpty(t, res.Helm.Values)
 		assert.NotEmpty(t, res.Helm.Parameters)
@@ -5058,7 +5249,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("out of bounds", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", "", &q, emptyTempPaths, nil)
 		require.NoError(t, err)
 		assert.Empty(t, res.Helm.Values)
 		assert.Empty(t, res.Helm.Parameters)
@@ -7535,4 +7726,54 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 		}}}},
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
+}
+
+func TestGetAppDetailsResolvesGitTagValueFiles(t *testing.T) {
+	const constraint = ">=0.1.0 <0.2.0"
+
+	repoPath := t.TempDir()
+	repoURL := "file://" + repoPath
+	initGitRepo(t, newGitRepoOptions{path: repoPath})
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+	}
+	runGit("config", "user.name", "Argo CD Test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "commit.gpgSign", "false")
+	runGit("config", "tag.gpgSign", "false")
+	require.NoError(t, os.CopyFS(repoPath, os.DirFS("../../test/e2e/testdata/helm-git-tag")))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "values-v0.1.0.yaml"), []byte("replicas: 2\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "values-v0.1.1.yaml"), []byte("replicas: 3\n"), 0o644))
+	runGit("add", ".")
+	runGit("commit", "-m", "Helm chart")
+	runGit("tag", "v0.1.0")
+
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	service := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{}, &git.NoopCredsStore{}, t.TempDir())
+	service.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+	query := &apiclient.RepoServerAppDetailsQuery{
+		Repo:            &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+		AppName:         "helm-git-tag",
+		NoRevisionCache: true,
+		Source: &v1alpha1.ApplicationSource{
+			RepoURL: repoURL, TargetRevision: constraint, Path: ".",
+			Helm: &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"values-$ARGOCD_APP_GIT_TAG.yaml"}},
+		},
+	}
+	assertReplicas := func(expected string) {
+		t.Helper()
+		res, err := service.GetAppDetails(t.Context(), query)
+		require.NoError(t, err)
+		require.NotNil(t, res.Helm)
+		assert.Contains(t, res.Helm.Parameters, &v1alpha1.HelmParameter{Name: "replicas", Value: expected})
+	}
+
+	assertReplicas("2")
+	runGit("tag", "v0.1.1")
+	assertReplicas("3")
 }

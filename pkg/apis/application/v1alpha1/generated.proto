@@ -240,6 +240,9 @@ message ApplicationSetApplicationStatus {
 
   // TargetRevision tracks the desired revisions the Application should be synced to.
   repeated string targetrevisions = 6;
+
+  // TargetGitTags tracks the Git tags selected for TargetRevisions, so a pinned sync renders the same tag.
+  repeated string targetGitTags = 7;
 }
 
 // ApplicationSetCondition contains details about an applicationset condition, which is usually an error or warning
@@ -2484,6 +2487,8 @@ message RevisionHistory {
 
   // InitiatedBy contains information about who initiated the operations
   optional OperationInitiator initiatedBy = 10;
+
+  repeated string resolvedGitTags = 11;
 }
 
 // RevisionMetadata contains metadata for a specific revision in a Git repository. This field is used by the
@@ -2897,6 +2902,8 @@ message SyncOperation {
 
   // SelfHealAttemptsCount contains the number of auto-heal attempts
   optional int64 autoHealAttemptsCount = 12;
+
+  repeated string resolvedGitTags = 13;
 }
 
 // SyncOperationResource contains resources to sync.
@@ -2929,6 +2936,8 @@ message SyncOperationResult {
 
   // ManagedNamespaceMetadata contains the current sync state of managed namespace metadata
   optional ManagedNamespaceMetadata managedNamespaceMetadata = 6;
+
+  repeated string resolvedGitTags = 7;
 }
 
 // SyncPolicy controls when a sync will be performed in response to updates in git
@@ -3013,6 +3022,8 @@ message SyncStatus {
 
   // Revisions contains information about the revisions of multiple sources the comparison has been performed to
   repeated string revisions = 4;
+
+  repeated string resolvedGitTags = 5;
 }
 
 // SyncStrategy controls the manner in which a sync is performed

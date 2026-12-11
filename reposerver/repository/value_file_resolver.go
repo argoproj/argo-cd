@@ -311,6 +311,9 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 
 		refSourceMapping, ok := refSources[refVar]
 		if !ok {
+			if v1alpha1.ReferencesGitTagBuildEnv(refVar) {
+				continue
+			}
 			if len(refSources) == 0 {
 				return nil, fmt.Errorf("source referenced %q, but no source has a 'ref' field defined", refVar)
 			}
@@ -400,6 +403,8 @@ type refSourceResolveRequest struct {
 	appRepoURL  string
 	appRevision string
 	commitSHA   string
+	// repoRoot is the primary source's checkout root, whose lock the caller already holds.
+	repoRoot string
 	// Always false when the primary source is not Git, since commitSHA is then not a Git commit.
 	sameRepoAndRevisionAsApp bool
 	ociRefPaths              utilio.TempPaths
@@ -503,16 +508,21 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 		return repoRef{}, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", req.refVar, refSourceMapping.TargetRevision, referencedCommitSHA, req.appRevision, req.commitSHA)
 	}
 
-	closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
-		// Use the referenced source's own depth instead of the primary source's depth.
-		// For multi-source Applications where the primary source is a Helm/OCI artifact,
-		// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
-		// referenced git repository regardless of its configured depth.
-		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, refSourceMapping.Repo.SparsePaths, clean)
-	})
-	if err != nil {
-		log.Errorf("failed to acquire lock for referenced source %s", req.normalizedRepoURL)
-		return repoRef{}, nil, fmt.Errorf("failed to acquire lock for referenced repo %q: %w", refSourceMapping.Repo.Repo, err)
+	// The caller already holds this repository's lock at the same commit, possibly exclusively, so
+	// acquiring it again would wait on ourselves.
+	closer := goio.Closer(utilio.NopCloser)
+	if gitClient.Root() != req.repoRoot {
+		closer, err = s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
+			// Use the referenced source's own depth instead of the primary source's depth.
+			// For multi-source Applications where the primary source is a Helm/OCI artifact,
+			// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
+			// referenced git repository regardless of its configured depth.
+			return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, refSourceMapping.Repo.SparsePaths, clean)
+		})
+		if err != nil {
+			log.Errorf("failed to acquire lock for referenced source %s", req.normalizedRepoURL)
+			return repoRef{}, nil, fmt.Errorf("failed to acquire lock for referenced repo %q: %w", refSourceMapping.Repo.Repo, err)
+		}
 	}
 
 	// Symlink check must happen after acquiring lock.

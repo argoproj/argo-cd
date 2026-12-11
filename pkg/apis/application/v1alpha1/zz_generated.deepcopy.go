@@ -440,6 +440,11 @@ func (in *ApplicationSetApplicationStatus) DeepCopyInto(out *ApplicationSetAppli
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.TargetGitTags != nil {
+		in, out := &in.TargetGitTags, &out.TargetGitTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 
@@ -4204,6 +4209,11 @@ func (in *RevisionHistory) DeepCopyInto(out *RevisionHistory) {
 		copy(*out, *in)
 	}
 	out.InitiatedBy = in.InitiatedBy
+	if in.ResolvedGitTags != nil {
+		in, out := &in.ResolvedGitTags, &out.ResolvedGitTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 
@@ -4948,6 +4958,11 @@ func (in *SyncOperation) DeepCopyInto(out *SyncOperation) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.ResolvedGitTags != nil {
+		in, out := &in.ResolvedGitTags, &out.ResolvedGitTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 
@@ -5008,6 +5023,11 @@ func (in *SyncOperationResult) DeepCopyInto(out *SyncOperationResult) {
 		in, out := &in.ManagedNamespaceMetadata, &out.ManagedNamespaceMetadata
 		*out = new(ManagedNamespaceMetadata)
 		(*in).DeepCopyInto(*out)
+	}
+	if in.ResolvedGitTags != nil {
+		in, out := &in.ResolvedGitTags, &out.ResolvedGitTags
+		*out = make([]string, len(*in))
+		copy(*out, *in)
 	}
 	return
 }
@@ -5177,6 +5197,11 @@ func (in *SyncStatus) DeepCopyInto(out *SyncStatus) {
 	in.ComparedTo.DeepCopyInto(&out.ComparedTo)
 	if in.Revisions != nil {
 		in, out := &in.Revisions, &out.Revisions
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.ResolvedGitTags != nil {
+		in, out := &in.ResolvedGitTags, &out.ResolvedGitTags
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}

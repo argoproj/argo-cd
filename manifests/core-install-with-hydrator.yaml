@@ -138,6 +138,10 @@ spec:
                     description: Prune specifies to delete resources from the cluster
                       that are no longer tracked in git
                     type: boolean
+                  resolvedGitTags:
+                    items:
+                      type: string
+                    type: array
                   resources:
                     description: Resources describes which resources shall be part
                       of the sync
@@ -2484,6 +2488,10 @@ spec:
                             operation
                           type: string
                       type: object
+                    resolvedGitTags:
+                      items:
+                        type: string
+                      type: array
                     revision:
                       description: Revision holds the revision the sync was performed
                         against
@@ -3417,6 +3425,10 @@ spec:
                             description: Prune specifies to delete resources from
                               the cluster that are no longer tracked in git
                             type: boolean
+                          resolvedGitTags:
+                            items:
+                              type: string
+                            type: array
                           resources:
                             description: Resources describes which resources shall
                               be part of the sync
@@ -4364,6 +4376,10 @@ spec:
                               type: string
                             type: object
                         type: object
+                      resolvedGitTags:
+                        items:
+                          type: string
+                        type: array
                       resources:
                         description: Resources contains a list of sync result items
                           for each individual resource in a sync operation
@@ -7226,6 +7242,10 @@ spec:
                     required:
                     - destination
                     type: object
+                  resolvedGitTags:
+                    items:
+                      type: string
+                    type: array
                   revision:
                     description: Revision contains information about the revision
                       the comparison has been performed to
@@ -33758,6 +33778,10 @@ spec:
                       type: string
                     step:
                       type: string
+                    targetGitTags:
+                      items:
+                        type: string
+                      type: array
                     targetRevisions:
                       items:
                         type: string
