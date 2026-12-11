@@ -408,8 +408,8 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                             },
                             () => showMetadataInfo && showMetadataInfo(application.status.sync ? 'SYNC_STATUS_REVISION' : null)
                         )}
-                        <div
-                            className={`application-status-panel__item-value${appOperationState?.phase ? ` application-status-panel__item-value--${appOperationState.phase}` : ''}`}>
+                        {/* No operation phase modifier here: it colors links by the last sync result, which belongs to LAST SYNC, not the sync status. */}
+                        <div className='application-status-panel__item-value'>
                             <div>
                                 {application.status.sync.status === models.SyncStatuses.OutOfSync ? (
                                     <a onClick={() => showDiff && showDiff()}>
