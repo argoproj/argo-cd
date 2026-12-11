@@ -146,7 +146,7 @@ const StatusPanelMessage = ({message}: {message: string}) => {
                 </span>
             }
             placement='bottom'
-            visible={dismissed ? false : undefined}>
+            enabled={!dismissed}>
             <div
                 className='application-status-panel__item-name'
                 tabIndex={0}

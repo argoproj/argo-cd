@@ -89,6 +89,15 @@ describe('ApplicationStatusPanel', () => {
         expect(tippyInstance?.state?.isVisible).toBe(false);
         expect(document.activeElement).toBe(messageEl);
 
+        // Hovering onto the focused element after Escape should keep it dismissed
+        fireEvent.mouseEnter(messageEl as HTMLElement);
+        expect(tippyInstance?.state?.isVisible).toBe(false);
+
+        // Starting a fresh hover or focus interaction after leave/blur shows it again
+        fireEvent.mouseLeave(messageEl as HTMLElement);
+        fireEvent.mouseEnter(messageEl as HTMLElement);
+        expect(tippyInstance?.state?.isVisible).toBe(true);
+
         fireEvent.blur(messageEl as HTMLElement);
         fireEvent.focus(messageEl as HTMLElement);
         expect(tippyInstance?.state?.isVisible).toBe(true);
