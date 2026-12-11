@@ -566,6 +566,9 @@ func (sc *syncContext) Sync(ctx context.Context) {
 			if err != nil {
 				sc.setResourceResult(task, task.syncStatus, common.OperationError, fmt.Sprintf("failed to get resource health: %v", err))
 			} else {
+				if operationState != common.OperationFailed {
+					message = preserveSyncWarnings(task.message, message)
+				}
 				sc.setResourceResult(task, task.syncStatus, operationState, message)
 			}
 		} else if task.skipHealthCheck() {
@@ -582,7 +585,7 @@ func (sc *syncContext) Sync(ctx context.Context) {
 				} else {
 					switch healthStatus.Status {
 					case health.HealthStatusHealthy:
-						sc.setResourceResult(task, task.syncStatus, common.OperationSucceeded, healthStatus.Message)
+						sc.setResourceResult(task, task.syncStatus, common.OperationSucceeded, preserveSyncWarnings(task.message, healthStatus.Message))
 					case health.HealthStatusDegraded:
 						sc.setResourceResult(task, task.syncStatus, common.OperationFailed, healthStatus.Message)
 					}
@@ -1795,6 +1798,26 @@ func (sc *syncContext) processCreateTasks(ctx context.Context, state runState, t
 		})
 	}
 	return ss.Wait()
+}
+
+// syncWarningPrefix identifies API server warnings formatted by client-go's WarningWriter.
+const syncWarningPrefix = "Warning: "
+
+// preserveSyncWarnings retains any API server warnings already recorded in existing when a
+// subsequent health update provides a new message.
+func preserveSyncWarnings(existing, next string) string {
+	if next == "" {
+		return ""
+	}
+	idx := strings.Index(existing, syncWarningPrefix)
+	if idx < 0 {
+		return next
+	}
+	warnings := existing[idx:]
+	if strings.Contains(next, warnings) {
+		return next
+	}
+	return next + ". " + warnings
 }
 
 // setResourceResult sets a resource details in the SyncResult.Resources list
