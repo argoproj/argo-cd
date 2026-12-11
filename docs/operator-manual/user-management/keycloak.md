@@ -62,6 +62,7 @@ metadata:
   name: argocd-cm
 data:
   url: https://argocd.example.com
+  disableOfflineAccessScopeInjection: "true"
   oidc.config: |
     name: Keycloak
     issuer: https://keycloak.example.com/realms/master
@@ -78,6 +79,7 @@ Make sure that:
 - __clientID__ is set to the Client ID you configured in Keycloak
 - __clientSecret__ points to the right key you created in the _argocd-secret_ Secret
 - __requestedScopes__ contains the _groups_ claim if you didn't add it to the Default scopes
+- Set `disableOfflineAccessScopeInjection: "true"` as a top-level key in the `argocd-cm` ConfigMap data to disable automatic `offline_access` scope injection. This example explicitly includes `offline_access` in `requestedScopes`. To prevent Argo CD from requesting this scope altogether, remove it from `requestedScopes` as well.
 - __refreshTokenThreshold__ is less than the client token lifetime.  If this setting is not less than the token lifetime, a new token will be obtained for every request.  Keycloak sets the client token lifetime to 5 minutes by default.
 
 ## Keycloak and Argo CD with PKCE
@@ -136,6 +138,7 @@ metadata:
   name: argocd-cm
 data:
   url: https://argocd.example.com
+  disableOfflineAccessScopeInjection: "true"
   oidc.config: |
     name: Keycloak
     issuer: https://keycloak.example.com/realms/master
@@ -151,6 +154,7 @@ Make sure that:
 - __issuer__ on Keycloak releases older than version 17 the URL must include /auth (in this example /auth/realms/master)
 - __clientID__ is set to the Client ID you configured in Keycloak
 - __enablePKCEAuthentication__ must be set to true to enable correct Argo CD behaviour with PKCE
+- Set `disableOfflineAccessScopeInjection: "true"` as a top-level key in the `argocd-cm` ConfigMap data to disable automatic `offline_access` scope injection. This example explicitly includes `offline_access` in `requestedScopes`. To prevent Argo CD from requesting this scope altogether, remove it from `requestedScopes` as well.
 - __requestedScopes__ contains the _groups_ claim if you didn't add it to the Default scopes
 - __refreshTokenThreshold__ is less than the client token lifetime.  If this setting is not less than the token lifetime, a new token will be obtained for every request.  Keycloak sets the client token lifetime to 5 minutes by default.
 

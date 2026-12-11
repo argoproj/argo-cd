@@ -422,6 +422,10 @@ configuration to the `argocd-cm` ConfigMap under the `oidc.config` key:
 ```yaml
 data:
   url: https://argocd.example.com
+  # Optional. Disables automatic offline_access scope injection by the Argo CD CLI.
+  # Does not remove offline_access if it is explicitly included in requestedScopes.
+  # Default is false.
+  disableOfflineAccessScopeInjection: "true"
 
   oidc.config: |
     name: Okta

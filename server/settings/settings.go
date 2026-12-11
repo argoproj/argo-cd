@@ -161,10 +161,12 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 			DeviceURL:                oidcConfig.DeviceURL,
 			TokenURL:                 oidcConfig.TokenURL,
 		}
+
 		if len(argoCDSettings.OIDCConfig().RequestedIDTokenClaims) > 0 {
 			set.OIDCConfig.IDTokenClaims = argoCDSettings.OIDCConfig().RequestedIDTokenClaims
 		}
 	}
+	set.DisableOfflineAccessScopeInjection = argoCDSettings.DisableOfflineAccessScopeInjection
 	return &set, nil
 }
 
