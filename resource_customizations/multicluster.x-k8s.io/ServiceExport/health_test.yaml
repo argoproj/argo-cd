@@ -1,0 +1,49 @@
+tests:
+  - inputPath: testdata/ready.yaml
+    healthStatus:
+      status: Healthy
+      message: ServiceExport is ready
+  - inputPath: testdata/conflict.yaml
+    healthStatus:
+      status: Degraded
+      message: "IPFamilies conflict. Cluster 'cluster2' has no IPFamilies in common."
+  - inputPath: testdata/invalid.yaml
+    healthStatus:
+      status: Degraded
+      message: Service doesn't exist
+  - inputPath: testdata/pending.yaml
+    healthStatus:
+      status: Progressing
+      message: ServiceExport is not valid
+  - inputPath: testdata/failed.yaml
+    healthStatus:
+      status: Degraded
+      message: Export failed
+  - inputPath: testdata/unknown.yaml
+    healthStatus:
+      status: Progressing
+      message: Waiting for other clusters
+  - inputPath: testdata/no_status.yaml
+    healthStatus:
+      status: Progressing
+      message: Waiting for ServiceExport status
+  - inputPath: testdata/no_ready.yaml
+    healthStatus:
+      status: Progressing
+      message: Waiting for ServiceExport status
+  - inputPath: testdata/empty_failed_message.yaml
+    healthStatus:
+      status: Degraded
+      message: The Service export failed
+  - inputPath: testdata/stale.yaml
+    healthStatus:
+      status: Progressing
+      message: Waiting for ServiceExport reconciliation
+  - inputPath: testdata/stale_ready_conflict.yaml
+    healthStatus:
+      status: Degraded
+      message: "IPFamilies conflict. Cluster 'cluster2' has no IPFamilies in common."
+  - inputPath: testdata/legacy_valid_only.yaml
+    healthStatus:
+      status: Healthy
+      message: The Service and its ServiceExport is valid
