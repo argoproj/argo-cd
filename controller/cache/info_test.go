@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"os"
 	"sort"
 	"testing"
 
@@ -2074,32 +2075,18 @@ func TestManifestHash(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// defaultResourceUpdatesOverrides mirrors what SettingsManager.GetIgnoreResourceUpdatesOverrides
-// returns for the ignoreResourceUpdates defaults of manifests/base/config/argocd-cm.yaml.
-func defaultResourceUpdatesOverrides() map[string]v1alpha1.ResourceOverride {
-	annotations := func(names ...string) []string {
-		expressions := make([]string, 0, len(names))
-		for _, name := range names {
-			expressions = append(expressions, `.metadata.annotations."`+name+`"`)
-		}
-		return expressions
-	}
-	return map[string]v1alpha1.ResourceOverride{
-		"*/*": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/status", "/metadata/resourceVersion", "/metadata/generation", "/metadata/managedFields"}}},
-		"argoproj.io/Application": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: append(annotations(
-			"notified.notifications.argoproj.io", "argocd.argoproj.io/refresh", "argocd.argoproj.io/refresh-timestamp",
-			"argocd.argoproj.io/hydrate", "argocd.argoproj.io/hydrate-timestamp"), ".operation")}},
-		"argoproj.io/Rollout": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations("notified.notifications.argoproj.io")}},
-		"autoscaling/HorizontalPodAutoscaler": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
-			"autoscaling.alpha.kubernetes.io/behavior", "autoscaling.alpha.kubernetes.io/conditions",
-			"autoscaling.alpha.kubernetes.io/metrics", "autoscaling.alpha.kubernetes.io/current-metrics")}},
-		"/ConfigMap": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
-			"cluster-autoscaler.kubernetes.io/last-updated", "control-plane.alpha.kubernetes.io/leader")}},
-		"apps/ReplicaSet": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JQPathExpressions: annotations(
-			"deployment.kubernetes.io/desired-replicas", "deployment.kubernetes.io/max-replicas", "rollout.argoproj.io/desired-replicas")}},
-		"discovery.k8s.io/EndpointSlice": {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/metadata", "/endpoints", "/ports"}}},
-		"/Endpoints":                     {IgnoreDifferences: v1alpha1.OverrideIgnoreDiff{JSONPointers: []string{"/metadata", "/subsets"}}},
-	}
+// defaultResourceUpdatesOverrides returns the ignoreResourceUpdates rules that the default
+// argocd-cm in manifests/base/config/argocd-cm.yaml produces.
+func defaultResourceUpdatesOverrides(tb testing.TB) map[string]v1alpha1.ResourceOverride {
+	tb.Helper()
+	data, err := os.ReadFile("../../manifests/base/config/argocd-cm.yaml")
+	require.NoError(tb, err)
+	var cm corev1.ConfigMap
+	require.NoError(tb, yaml.Unmarshal(data, &cm))
+	_, settingsMgr := fixtures(tb.Context(), cm.Data)
+	overrides, err := settingsMgr.GetIgnoreResourceUpdatesOverrides()
+	require.NoError(tb, err)
+	return overrides
 }
 
 // BenchmarkGenerateManifestHash measures hashing a tracked Deployment with the default
@@ -2132,7 +2119,7 @@ func BenchmarkGenerateManifestHash(b *testing.B) {
 		},
 	})
 	require.NoError(b, err)
-	normalizer, err := normalizers.NewIgnoreNormalizer(nil, defaultResourceUpdatesOverrides(), normalizers.IgnoreNormalizerOpts{})
+	normalizer, err := normalizers.NewIgnoreNormalizer(nil, defaultResourceUpdatesOverrides(b), normalizers.IgnoreNormalizerOpts{})
 	require.NoError(b, err)
 
 	b.ReportAllocs()
