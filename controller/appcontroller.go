@@ -94,6 +94,11 @@ const (
 	appOperationMaxRequeueInterval = 30 * time.Second
 )
 
+// treeRefreshDelay batches resource-tree-only refreshes per app: churn in an
+// app's unmanaged children (e.g. pods) otherwise refreshes it on nearly every
+// cluster event batch. Managed resource changes are not delayed. 0 disables it.
+var treeRefreshDelay = env.ParseDurationFromEnv("ARGOCD_APPLICATION_TREE_REFRESH_DELAY_DURATION", time.Second, 0, time.Minute)
+
 type CompareWith int
 
 const (
@@ -496,7 +501,11 @@ func (ctrl *ApplicationController) handleObjectUpdated(managedByApp map[string]b
 			refreshLogCtx.Debug("Requesting app refresh caused by object update")
 		}
 
-		ctrl.requestAppRefresh(app.QualifiedName(), &level, nil)
+		var after *time.Duration
+		if !isManagedResource && treeRefreshDelay > 0 {
+			after = &treeRefreshDelay
+		}
+		ctrl.requestAppRefresh(app.QualifiedName(), &level, after)
 
 		if isManagedResource && ctrl.shouldProcessOperation(app) {
 			// When a managed object is updated, we re-evaluate the ongoing sync operation for progress.
