@@ -322,6 +322,8 @@ spec:
 * `allBranches`: By default (false) the template will only be evaluated for the main branch of each repo. If this is true, every branch of every repository will be passed to the filters. If using this flag, you likely want to use a `branchMatch` filter.
 * `appPasswordRef`: A `Secret` name and key containing the bitbucket app password to use for requests.
 
+The app password is stored in the Kubernetes `Secret` as usual. If you define the Secret with `data`, encode the password value with base64. If you use `stringData`, provide the password in plain text and Kubernetes encodes it. `kubectl create secret generic` also handles the encoding for you. Base64 is the encoding used by Secret `data`, not an additional encoding required by Bitbucket or ApplicationSet.
+
 This SCM provider does not yet support label filtering
 
 Available clone protocols are `ssh` and `https`.
