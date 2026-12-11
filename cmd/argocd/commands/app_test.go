@@ -2764,6 +2764,10 @@ func (c *fakeAppServiceClient) ServerSideDiff(_ context.Context, _ *applicationp
 	return nil, nil
 }
 
+func (c *fakeAppServiceClient) InspectGitSourceIntegrity(_ context.Context, _ *applicationpkg.InspectGitSourceIntegrityQuery, _ ...grpc.CallOption) (*applicationpkg.InspectGitSourceIntegrityListResponse, error) {
+	return nil, nil
+}
+
 type fakeAcdClient struct {
 	simulateTimeout uint
 }
