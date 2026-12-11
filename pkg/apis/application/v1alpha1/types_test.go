@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -7948,4 +7950,62 @@ func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	assert.Equal(t, c.DefaultCABundle, clone.DefaultCABundle)
 	clone.DefaultCABundle[0] = 'X'
 	assert.NotEqual(t, c.DefaultCABundle, clone.DefaultCABundle, "DeepCopy must not share the underlying bundle")
+}
+
+func TestClusterRawRestConfigFakeInClusterKubeconfig(t *testing.T) {
+	writeKubeconfig := func(t *testing.T, dir, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	// Only the second file sets current-context, so its server is used only if the files are merged.
+	otherCluster := `apiVersion: v1
+kind: Config
+clusters:
+- name: other
+  cluster:
+    server: https://other.example:6443
+contexts:
+- name: other
+  context:
+    cluster: other
+users: []
+`
+	localCluster := `apiVersion: v1
+kind: Config
+clusters:
+- name: local
+  cluster:
+    server: https://local.example:6443
+contexts:
+- name: local
+  context:
+    cluster: local
+current-context: local
+users: []
+`
+	tests := []struct {
+		name  string
+		files []string
+	}{
+		{name: "single file", files: []string{localCluster}},
+		{name: "multiple files", files: []string{otherCluster, localCluster}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := make([]string, 0, len(tt.files))
+			for i, content := range tt.files {
+				paths = append(paths, writeKubeconfig(t, dir, fmt.Sprintf("config-%d", i), content))
+			}
+			t.Setenv(EnvVarFakeInClusterConfig, "true")
+			t.Setenv("KUBECONFIG", strings.Join(paths, string(os.PathListSeparator)))
+
+			cluster := &Cluster{Server: KubernetesInternalAPIServerAddr}
+			config, err := cluster.RawRestConfig()
+			require.NoError(t, err)
+			assert.Equal(t, "https://local.example:6443", config.Host)
+		})
+	}
 }
