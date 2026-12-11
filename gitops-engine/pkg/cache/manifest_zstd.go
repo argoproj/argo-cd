@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -21,10 +22,6 @@ const (
 	// zstdWindowSize bounds the encoder history buffer. zstd's default (8 MiB) costs that much
 	// memory per encoder with no measurable gain on Kubernetes manifests.
 	zstdWindowSize = 1 << 20
-	// zstdConcurrency bounds how many encoders and decoders are kept. EncodeAll and DecodeAll wait
-	// for a free one, so this also caps parallelism; at tens of microseconds per manifest, four
-	// handle on the order of 100,000 manifests per second.
-	zstdConcurrency = 4
 
 	// Raw dictionaries still need an ID in the frame header. These are in the range zstd leaves to
 	// applications (>= 32768). Frames never leave the process, so they only need to be distinct.
@@ -55,10 +52,14 @@ func (c *zstdCompressor) build(source []byte) error {
 	if err != nil {
 		return err
 	}
+	// EncodeAll and DecodeAll wait for a free encoder or decoder, and every cluster cache shares
+	// them, sometimes while holding its lock. Keep one per CPU so they never limit parallelism
+	// below what the CPUs allow. Together they retain about 1.7 MiB per CPU.
+	concurrency := runtime.GOMAXPROCS(0)
 	encoderOptions := func(id uint32, dict []byte) []zstd.EOption {
 		return []zstd.EOption{
 			zstd.WithEncoderLevel(zstd.SpeedFastest),
-			zstd.WithEncoderConcurrency(zstdConcurrency),
+			zstd.WithEncoderConcurrency(concurrency),
 			zstd.WithWindowSize(zstdWindowSize),
 			// Manifests are only held in memory, so a checksum per frame adds bytes without value.
 			zstd.WithEncoderCRC(false),
@@ -73,7 +74,7 @@ func (c *zstdCompressor) build(source []byte) error {
 		return fmt.Errorf("failed to create zstd encoder: %w", err)
 	}
 	c.dec, err = zstd.NewReader(nil,
-		zstd.WithDecoderConcurrency(zstdConcurrency),
+		zstd.WithDecoderConcurrency(concurrency),
 		zstd.WithDecoderLowmem(true),
 		zstd.WithDecoderDictRaw(zstdDictIDJSON, jsonDict),
 		zstd.WithDecoderDictRaw(zstdDictIDMsgPack, msgpackDict),
