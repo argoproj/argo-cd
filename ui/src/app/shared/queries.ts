@@ -19,6 +19,8 @@ export const projectQueries = {
     events: (name: string) => queryOptions({queryKey: [...projectQueries.byName(name), 'events'], queryFn: () => services.projects.events(name)})
 };
 
+const SWITCHER_FIELDS = ['items.metadata.name', 'items.metadata.namespace', 'items.metadata.ownerReferences', 'items.metadata.annotations', 'items.metadata.labels'];
+
 export const applicationQueries = {
     list: (projects: string[], objectListKind: string) =>
         queryOptions({queryKey: ['applications', 'list', projects, objectListKind], queryFn: () => services.applications.list(projects, objectListKind)}),
@@ -27,17 +29,12 @@ export const applicationQueries = {
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],
             queryFn: () => services.applications.list(projects, objectListKind, {fields: ['items.metadata.name']}).then(list => list.items)
         }),
-    // Every application (or ApplicationSet) the user can open, for the app switcher on the details page.
+    // Every application (or ApplicationSet) the user can open, for the app switcher on the details page. The parent
+    // fields let the switcher group an application's siblings without access to the ApplicationSet.
     switcher: (objectListKind: string) =>
         queryOptions({
             queryKey: ['applications', 'list', [], objectListKind, 'switcher'],
-            queryFn: () => services.applications.list([], objectListKind, {fields: ['items.metadata.name', 'items.metadata.namespace']})
-        }),
-    // Best-effort: a user without `applicationsets, get` gets null instead of an error notification.
-    appSet: (name: string, namespace: string) =>
-        queryOptions({
-            queryKey: ['applications', 'appset', namespace, name],
-            queryFn: () => services.applications.getApplicationSet(name, namespace).catch((): models.ApplicationSet => null)
+            queryFn: () => services.applications.list([], objectListKind, {fields: SWITCHER_FIELDS})
         })
 };
 

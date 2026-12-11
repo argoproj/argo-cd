@@ -15,19 +15,9 @@ jest.mock('../../../shared/services', () => ({
                     items: [
                         {kind: 'Application', metadata: {name: 'guestbook', namespace: 'argocd'}},
                         {kind: 'Application', metadata: {name: 'guestbook-2', namespace: 'argocd'}},
-						{kind: 'Application', metadata: {name: 'guestbook-set-a', namespace: 'argocd'}},
-                        {kind: 'Application', metadata: {name: 'guestbook-set-b', namespace: 'argocd'}}
+                        {kind: 'Application', metadata: {name: 'guestbook-set-a', namespace: 'argocd', ownerReferences: [{kind: 'ApplicationSet', name: 'guestbook-set'}]}},
+                        {kind: 'Application', metadata: {name: 'guestbook-set-b', namespace: 'argocd', ownerReferences: [{kind: 'ApplicationSet', name: 'guestbook-set'}]}}
                     ]
-                })
-            ),
-            getApplicationSet: jest.fn(() =>
-                Promise.resolve({
-                    status: {
-                        resources: [
-                            {kind: 'Application', name: 'guestbook-set-a', namespace: 'argocd'},
-                            {kind: 'Application', name: 'guestbook-set-b', namespace: 'argocd'}
-                        ]
-                    }
                 })
             )
         }
