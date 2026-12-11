@@ -131,6 +131,10 @@ func Test_GPGDisabledConcurrentLookups(t *testing.T) {
 
 	si := gpgPolicySourceIntegrity(v1alpha1.SourceIntegrityGitPolicyGPGModeHead)
 
+	logger := utilTest.LogHook{}
+	logrus.AddHook(&logger)
+	t.Cleanup(logger.CleanupHook)
+
 	const workers = 16
 	results := make([]gitFunc, workers)
 	var wg sync.WaitGroup
@@ -144,6 +148,7 @@ func Test_GPGDisabledConcurrentLookups(t *testing.T) {
 	for i, fun := range results {
 		assert.Nil(t, fun, "lookup %d", i)
 	}
+	assert.Equal(t, []string{"SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED"}, logger.GetEntries())
 }
 
 func Test_GPGEnabledReturnsCheck(t *testing.T) {
