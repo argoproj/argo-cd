@@ -1,13 +1,16 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
@@ -704,10 +707,12 @@ func TestHydratorHydratesAutomatically_NewCommit_WithChanges(t *testing.T) {
 
 func TestHydratorHydratesAutomatically_NewCommit_WithoutChanges(t *testing.T) {
 	// Test that when a new commit is made to the dry source with manifest-generate-paths annotation,
-	// but the commit does NOT affect the watched path, hydration is NOT re-triggered.
+	// but the commit does NOT affect the watched path, hydration is NOT re-triggered. The git note on the
+	// existing hydrated commit advances to the new dry SHA instead (#28556).
 	var firstDrySHA string
 	var firstHydratedSHA string
 	var firstStartedAt time.Time
+	var unrelatedDrySHA string
 
 	ctx := Given(t)
 	ctx.Path("guestbook").
@@ -749,21 +754,134 @@ func TestHydratorHydratesAutomatically_NewCommit_WithoutChanges(t *testing.T) {
 		// Use fixture.AddFile directly to write outside the context path.
 		AndAction(func() {
 			fixture.AddFile(t, "unrelated-file.md", "# This change is outside the manifest-generate-paths")
+			sha, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "rev-parse", "HEAD")
+			require.NoError(t, err)
+			unrelatedDrySHA = strings.TrimSpace(sha)
 		}).
+		When().
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(HydrationDrySHAIs(unrelatedDrySHA)).
 		When().
 		Refresh(RefreshTypeNormal).
 		Then().
 		ExpectConsistently(HydrationPhaseIs(HydrateOperationPhaseHydrated), 1*time.Second, 5*time.Second).
 		And(func(app *Application) {
-			require.Equal(t, firstDrySHA, app.Status.SourceHydrator.CurrentOperation.DrySHA,
-				"Dry SHA should not change — no new hydration operation should have been triggered")
+			require.Equal(t, unrelatedDrySHA, app.Status.SourceHydrator.CurrentOperation.DrySHA,
+				"Dry SHA should advance to the commit outside the watched path")
+			require.Equal(t, unrelatedDrySHA, app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA)
 			require.Equal(t, firstHydratedSHA, app.Status.SourceHydrator.CurrentOperation.HydratedSHA,
 				"Hydrated SHA should not change when the commit is outside the watched path")
 			require.Equal(t, firstStartedAt, app.Status.SourceHydrator.CurrentOperation.StartedAt.Time,
 				"StartedAt should not change — no new hydration operation should have been triggered")
+			note, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "notes", "--ref=hydrator.metadata", "show", firstHydratedSHA)
+			require.NoError(t, err)
+			require.Contains(t, note, unrelatedDrySHA, "git note on the existing hydrated commit should advance")
 			t.Logf("After change outside watched path - drySHA: %s, hydratedSHA: %s",
 				app.Status.SourceHydrator.CurrentOperation.DrySHA,
 				app.Status.SourceHydrator.CurrentOperation.HydratedSHA)
+		})
+}
+
+func TestHydratorHydratesGroupWhenAppJoinsAfterNoteAdvance(t *testing.T) {
+	// After the git note is advanced for an app alone on its hydrated branch, its status records the new dry SHA
+	// although no hydration ran for it. A second app joining that branch must still cause a real hydration of the
+	// whole group at that dry SHA, not another note advance.
+	var firstHydratedSHA, unrelatedDrySHA string
+	var first *Application
+
+	ctx := Given(t)
+	ctx.Path("guestbook").
+		When().
+		CreateFromFile(func(app *Application) {
+			app.Spec.Source = nil
+			app.Annotations = map[string]string{AnnotationKeyManifestGeneratePaths: "."}
+			app.Spec.SourceHydrator = &SourceHydrator{
+				DrySource:  DrySource{RepoURL: fixture.RepoURL(fixture.RepoURLTypeFile), Path: "guestbook", TargetRevision: "HEAD"},
+				SyncSource: SyncSource{TargetBranch: "env/test", Path: "guestbook"},
+			}
+		}).
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(HydrationPhaseIs(HydrateOperationPhaseHydrated)).
+		And(func(app *Application) {
+			firstHydratedSHA = app.Status.SourceHydrator.CurrentOperation.HydratedSHA
+		}).
+		// A change outside the watched path advances the note instead of hydrating.
+		AndAction(func() {
+			fixture.AddFile(t, "unrelated-file.md", "# This change is outside the manifest-generate-paths")
+			sha, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "rev-parse", "HEAD")
+			require.NoError(t, err)
+			unrelatedDrySHA = strings.TrimSpace(sha)
+		}).
+		When().
+		Refresh(RefreshTypeNormal).
+		Then().
+		Expect(HydrationDrySHAIs(unrelatedDrySHA)).
+		And(func(app *Application) {
+			require.Equal(t, firstHydratedSHA, app.Status.SourceHydrator.CurrentOperation.HydratedSHA, "advancing the note should not create a commit")
+			first = app
+		})
+
+	// A second app with the same dry source joins the hydrated branch, writing to a different path.
+	apps := fixture.AppClientset.ArgoprojV1alpha1().Applications(first.Namespace)
+	sibling := &Application{Spec: *first.Spec.DeepCopy()}
+	sibling.Name = first.Name + "-sibling"
+	sibling.Namespace = first.Namespace
+	sibling.Spec.SourceHydrator.SyncSource.Path = "guestbook-sibling"
+	_, err := apps.Create(context.Background(), sibling, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	getHydratorStatus := func(name string) SourceHydratorStatus {
+		app, err := apps.Get(context.Background(), name, metav1.GetOptions{})
+		require.NoError(t, err)
+		return app.Status.SourceHydrator
+	}
+	require.Eventually(t, func() bool {
+		status := getHydratorStatus(sibling.Name)
+		return status.LastSuccessfulOperation != nil && status.LastSuccessfulOperation.DrySHA == unrelatedDrySHA
+	}, 60*time.Second, time.Second, "the new app was never hydrated at the advanced dry SHA")
+
+	hydratedSHA := getHydratorStatus(sibling.Name).LastSuccessfulOperation.HydratedSHA
+	require.NotEqual(t, firstHydratedSHA, hydratedSHA, "the new app's manifests need a new hydrated commit")
+	firstStatus := getHydratorStatus(first.Name)
+	require.Equal(t, unrelatedDrySHA, firstStatus.LastSuccessfulOperation.DrySHA)
+	require.Equal(t, hydratedSHA, firstStatus.LastSuccessfulOperation.HydratedSHA, "the apps should be hydrated together")
+
+	tree, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "ls-tree", "--name-only", hydratedSHA)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"guestbook", "guestbook-sibling"}, slices.DeleteFunc(strings.Fields(tree), func(name string) bool {
+		return !strings.HasPrefix(name, "guestbook")
+	}))
+	note, err := fixture.Run(fixture.TmpDir()+"/testdata.git", "git", "notes", "--ref=hydrator.metadata", "show", hydratedSHA)
+	require.NoError(t, err)
+	require.Contains(t, note, unrelatedDrySHA)
+}
+
+func TestHydratorEmptyListInSpec(t *testing.T) {
+	// An Application applied with kubectl keeps empty lists in its spec (here, helm.valueFiles: []). The copy of
+	// spec.sourceHydrator stored in the status does not. That difference must not be taken for a config change, or
+	// the hydrator starts a new hydrate operation every time it writes the status.
+	var firstStartedAt metav1.Time
+
+	Given(t).
+		Path("hydrator-helm").
+		When().
+		Declarative("declarative-apps/hydrator-empty-value-files.yaml").
+		Refresh(RefreshTypeNormal).
+		Wait("--hydrated").
+		Then().
+		Expect(HydrationPhaseIs(HydrateOperationPhaseHydrated)).
+		And(func(app *Application) {
+			require.Empty(t, app.Spec.SourceHydrator.DrySource.Helm.ValueFiles)
+			require.NotNil(t, app.Spec.SourceHydrator.DrySource.Helm.ValueFiles, "the empty list should be stored in the spec")
+			firstStartedAt = app.Status.SourceHydrator.CurrentOperation.StartedAt
+		}).
+		ExpectConsistently(HydrationPhaseIs(HydrateOperationPhaseHydrated), 1*time.Second, 5*time.Second).
+		And(func(app *Application) {
+			require.Equal(t, firstStartedAt, app.Status.SourceHydrator.CurrentOperation.StartedAt,
+				"StartedAt should not change: nothing changed, so no new hydrate operation should have started")
 		})
 }
 

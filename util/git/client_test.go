@@ -442,7 +442,7 @@ func Test_nativeGitClient_Fetch_cleansOrphanedTempPacksOnError(t *testing.T) {
 
 	client := &nativeGitClient{root: root, repoURL: "file://" + badRemote, creds: NopCreds{}}
 
-	err := client.Fetch(t.Context(), "", 0)
+	err := client.Fetch(ctx, "", 0, false)
 	require.Error(t, err, "fetch against a missing remote must fail")
 	assert.NoFileExists(t, orphanPack, "orphaned temp pack should be cleaned up after a failed fetch")
 	assert.NoFileExists(t, orphanIdx, "orphaned temp index should be cleaned up after a failed fetch")
@@ -458,7 +458,7 @@ func Test_nativeGitClient_Fetch(t *testing.T) {
 	err = client.Init()
 	require.NoError(t, err)
 
-	err = client.Fetch(t.Context(), "", 0)
+	err = client.Fetch(t.Context(), "", 0, false)
 	require.NoError(t, err)
 }
 
@@ -476,7 +476,7 @@ func Test_nativeGitClient_Fetch_Prune(t *testing.T) {
 	err = runCmd(ctx, tempDir, "git", "branch", "test/foo")
 	require.NoError(t, err)
 
-	err = client.Fetch(t.Context(), "", 0)
+	err = client.Fetch(t.Context(), "", 0, false)
 	require.NoError(t, err)
 
 	err = runCmd(ctx, tempDir, "git", "branch", "-d", "test/foo")
@@ -484,7 +484,7 @@ func Test_nativeGitClient_Fetch_Prune(t *testing.T) {
 	err = runCmd(ctx, tempDir, "git", "branch", "test/foo/bar")
 	require.NoError(t, err)
 
-	err = client.Fetch(t.Context(), "", 0)
+	err = client.Fetch(t.Context(), "", 0, false)
 	require.NoError(t, err)
 }
 
@@ -626,7 +626,7 @@ func Test_nativeGitClient_Fetch_completesAfterCancellation(t *testing.T) {
 	defer cancel()
 	fetchErr := make(chan error, 1)
 	go func() {
-		fetchErr <- client.Fetch(ctx, "", 0)
+		fetchErr <- client.Fetch(ctx, "", 0, false)
 	}()
 
 	require.Eventually(t, func() bool {
@@ -666,7 +666,7 @@ func Test_nativeGitClient_Fetch_cancelledFetchIsBoundedByExecTimeout(t *testing.
 	defer cancel()
 	fetchErr := make(chan error, 1)
 	go func() {
-		fetchErr <- client.Fetch(ctx, "", 0)
+		fetchErr <- client.Fetch(ctx, "", 0, false)
 	}()
 
 	require.Eventually(t, func() bool {
@@ -714,7 +714,7 @@ func Test_nativeGitClient_cancelledContextIsIgnoredByWrites(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	require.NoError(t, client.Fetch(ctx, "", 0))
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
 	_, err := client.Checkout(ctx, revision, false, true)
 	require.NoError(t, err)
 
@@ -839,6 +839,42 @@ func Test_ChangedFiles(t *testing.T) {
 	changedFiles, err = client.ChangedFiles(t.Context(), previousSHA, commitSHA)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"README"}, changedFiles)
+}
+
+// Rename detection reads blobs; on a partial clone that lazily fetches from the
+// promisor remote, which fails when it is unreachable (or needs credentials).
+func Test_ChangedFiles_PartialCloneRenameNoLazyFetch(t *testing.T) {
+	ctx := t.Context()
+	srcDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+
+	content := strings.Repeat("line\n", 20)
+	require.NoError(t, os.WriteFile(path.Join(srcDir, "old.yaml"), []byte(content), 0o644))
+	require.NoError(t, runCmd(ctx, srcDir, "git", "add", "."))
+	require.NoError(t, runCmd(ctx, srcDir, "git", "commit", "-m", "add"))
+	out, err := outputCmd(ctx, srcDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	before := strings.TrimSpace(string(out))
+
+	// Inexact rename: an exact one is detected by OID without reading blobs.
+	require.NoError(t, runCmd(ctx, srcDir, "git", "mv", "old.yaml", "new.yaml"))
+	require.NoError(t, os.WriteFile(path.Join(srcDir, "new.yaml"), []byte(content+"extra\n"), 0o644))
+	require.NoError(t, runCmd(ctx, srcDir, "git", "commit", "-am", "rename"))
+	out, err = outputCmd(ctx, srcDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	after := strings.TrimSpace(string(out))
+
+	client, err := NewClientExt("file://"+srcDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, after, 0, false))
+	simulatePartialClone(ctx, t, client.Root(), after)
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "remote", "set-url", "origin", "file://"+path.Join(t.TempDir(), "gone")))
+
+	changedFiles, err := client.ChangedFiles(ctx, before, after)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"old.yaml", "new.yaml"}, changedFiles)
 }
 
 // Test_LsRemoteHeadBranch verifies that a remote branch literally named "HEAD" does not shadow the
@@ -2184,7 +2220,7 @@ func Test_nativeGitClient_Submodule(t *testing.T) {
 	err = client.Init()
 	require.NoError(t, err)
 
-	err = client.Fetch(t.Context(), "", 0)
+	err = client.Fetch(t.Context(), "", 0, false)
 	require.NoError(t, err)
 
 	commitSHA, err := client.LsRemote("HEAD")
@@ -2264,6 +2300,46 @@ func Test_IsRevisionPresent(t *testing.T) {
 	// Ensure invalid revision is not returned.
 	revisionPresent = client.IsRevisionPresent(t.Context(), "invalid-revision")
 	assert.False(t, revisionPresent)
+}
+
+func Test_IsRevisionPresent_NoLazyFetch(t *testing.T) {
+	ctx := t.Context()
+
+	// Create a source repo with a file
+	tempDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path.Join(tempDir, "file.txt"), []byte("hello"), 0o644))
+	require.NoError(t, runCmd(ctx, tempDir, "git", "add", "."))
+	require.NoError(t, runCmd(ctx, tempDir, "git", "commit", "-m", "add file"))
+
+	commitSHA, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	revision := strings.TrimSpace(string(commitSHA))
+
+	// Get a blob SHA to test against
+	blobSHABytes, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD:file.txt")
+	require.NoError(t, err)
+	blobSHA := strings.TrimSpace(string(blobSHABytes))
+
+	// Clone and simulate partial clone (blobs removed, promisor remote configured)
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, revision, 0, false))
+
+	simulatePartialClone(ctx, t, client.Root(), revision)
+
+	// Commit objects are kept locally in partial clones, so this should be true
+	// without triggering any network request.
+	assert.True(t, client.IsRevisionPresent(ctx, revision))
+
+	// Blob objects are removed in partial clones. Without GIT_NO_LAZY_FETCH=1,
+	// git cat-file would attempt a lazy-fetch from the promisor remote (which
+	// could hang without credentials). With the env var set, it returns immediately.
+	assert.False(t, client.IsRevisionPresent(ctx, blobSHA))
 }
 
 func Test_nativeGitClient_RevisionMetadata(t *testing.T) {
@@ -2452,7 +2528,7 @@ func Test_nativeGitClient_CheckoutOrOrphan(t *testing.T) {
 		out, err := client.SetAuthor(t.Context(), "test", "test@example.com")
 		require.NoError(t, err, "error output: %s", out)
 
-		err = client.Fetch(t.Context(), "", 0)
+		err = client.Fetch(t.Context(), "", 0, false)
 		require.NoError(t, err)
 
 		// checkout to origin base branch
@@ -2630,7 +2706,7 @@ func Test_nativeGitClient_Commit_Push(t *testing.T) {
 	out, err := client.SetAuthor(t.Context(), "test", "test@example.com")
 	require.NoError(t, err, "error output: ", out)
 
-	err = client.Fetch(t.Context(), branch, 0)
+	err = client.Fetch(t.Context(), branch, 0, false)
 	require.NoError(t, err)
 
 	out, err = client.Checkout(t.Context(), branch, false, true)
@@ -3001,11 +3077,13 @@ func Test_LsFiles_RaceCondition(t *testing.T) {
 }
 
 type mockCreds struct {
-	environ    []string
-	environErr bool
+	environ      []string
+	environErr   bool
+	environCalls int
 }
 
 func (m *mockCreds) Environ() (io.Closer, []string, error) {
+	m.environCalls++
 	if m.environErr {
 		return nil, nil, errors.New("error getting environment")
 	}
@@ -3199,7 +3277,7 @@ func Test_nativeGitClient_GetCommitNote(t *testing.T) {
 	out, err := client.SetAuthor(t.Context(), "test", "test@example.com")
 	require.NoError(t, err, "error output: ", out)
 
-	err = client.Fetch(t.Context(), branch, 0)
+	err = client.Fetch(t.Context(), branch, 0, false)
 	require.NoError(t, err)
 
 	out, err = client.Checkout(t.Context(), branch, false, true)
@@ -3259,7 +3337,7 @@ func Test_nativeGitClient_AddAndPushNote(t *testing.T) {
 	out, err := client.SetAuthor(t.Context(), "test", "test@example.com")
 	require.NoError(t, err, "error output: ", out)
 
-	err = client.Fetch(t.Context(), branch, 0)
+	err = client.Fetch(t.Context(), branch, 0, false)
 	require.NoError(t, err)
 
 	out, err = client.Checkout(t.Context(), branch, false, true)
@@ -3404,7 +3482,7 @@ func Test_nativeGitClient_HasFileChanged(t *testing.T) {
 	out, err := client.SetAuthor(t.Context(), "test", "test@example.com")
 	require.NoError(t, err, "error output: ", out)
 
-	err = client.Fetch(t.Context(), branch, 0)
+	err = client.Fetch(t.Context(), branch, 0, false)
 	require.NoError(t, err)
 
 	out, err = client.Checkout(t.Context(), branch, false, true)
@@ -3541,12 +3619,678 @@ func Test_fetch_authPromptRewrite(t *testing.T) {
 	// NopCreds => no credentials injected, exactly like a repo URL that matched no secret.
 	client := &nativeGitClient{repoURL: srv.URL, root: tmp, creds: NopCreds{}}
 
-	err := client.fetch(ctx, "", 0)
+	err := client.fetch(ctx, "", 0, false)
 	require.Error(t, err)
 	// The raw git failure really happened (reproduction) ...
 	assert.Contains(t, err.Error(), "terminal prompts disabled", "expected to reproduce the raw git auth-prompt failure")
 	// ... and the fix surfaces it as an actionable authentication error (the fix).
 	assert.Contains(t, err.Error(), "failed to authenticate to git repository", "expected the humanized authentication error")
+}
+
+// checkoutCredsTestRepo builds a small file:// source repo and a client pointing
+// at it, returning the client, the commit SHA to check out, and the mock creds.
+// Shared by the two Checkout-credential tests below.
+func checkoutCredsTestRepo(t *testing.T) (Client, string, *mockCreds) {
+	t.Helper()
+	ctx := t.Context()
+	tempDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path.Join(tempDir, "testfile"), []byte("content"), 0o644))
+	require.NoError(t, runCmd(ctx, tempDir, "git", "add", "testfile"))
+	require.NoError(t, runCmd(ctx, tempDir, "git", "commit", "-m", "add testfile"))
+
+	out, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	revision := strings.TrimSpace(string(out))
+
+	creds := &mockCreds{
+		environ: []string{forceBasicAuthHeaderEnv + "=Basic dGVzdDp0ZXN0"},
+	}
+
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), creds, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, revision, 0, false))
+
+	return client, revision, creds
+}
+
+// Test_nativeGitClient_Checkout_NonPartialClone_SkipsCredentials verifies the
+// rate-limit-saving gate: when the workdir is not a partial clone, Checkout
+// must NOT call creds.Environ(). Minting an OAuth/JWT token (GitHub App, GCP,
+// Azure WorkloadIdentity) on every checkout would consume provider rate limits
+// for no benefit, since a non-partial clone never triggers lazy blob fetches.
+func Test_nativeGitClient_Checkout_NonPartialClone_SkipsCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+
+	// Reset after Init/Fetch so we measure only Checkout.
+	creds.environCalls = 0
+
+	_, err := client.Checkout(t.Context(), revision, false, true)
+	require.NoError(t, err)
+
+	assert.Zero(t, creds.environCalls, "non-partial-clone Checkout must not invoke creds.Environ()")
+}
+
+// Test_nativeGitClient_Checkout_PartialClone_UsesCredentials covers the other
+// half of the gate: once the workdir is a partial clone (promisor pack present),
+// Checkout must run through the credentialed path so that lazy blob fetches
+// triggered by `git checkout` can authenticate against the promisor remote.
+func Test_nativeGitClient_Checkout_PartialClone_UsesCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+
+	// Convert the on-disk repo into a partial-clone-shaped state so that
+	// isPartialClone() returns true.
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+
+	creds.environCalls = 0
+
+	_, err := client.Checkout(t.Context(), revision, false, true)
+	require.NoError(t, err)
+
+	assert.Positive(t, creds.environCalls, "partial-clone Checkout must call creds.Environ() so lazy blob fetches can authenticate")
+}
+
+// Changing the cone of a checked-out partial clone lazily fetches the blobs newly in it, so it must authenticate.
+func Test_nativeGitClient_ConfigureSparseCheckout_PartialClone_UsesCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+
+	creds.environCalls = 0
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"sub"}))
+	assert.Positive(t, creds.environCalls)
+}
+
+// Disabling sparse mode on a partial clone lazily fetches the blobs outside the cone, so it must authenticate.
+func Test_nativeGitClient_DisableSparseCheckout_PartialClone_UsesCredentials(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"sub"}))
+
+	creds.environCalls = 0
+	require.NoError(t, client.DisableSparseCheckout())
+	assert.Positive(t, creds.environCalls)
+}
+
+// Sparse fetches are SHA-only, so a branch name has no local ref on a partial clone; LsSignatures
+// must not attempt a credentialed refs/tags/<branch> fetch for it.
+func Test_nativeGitClient_LsSignatures_PartialCloneBranchSkipsTagFetch(t *testing.T) {
+	client, revision, creds := checkoutCredsTestRepo(t)
+	simulatePartialClone(t.Context(), t, client.Root(), revision)
+
+	refs, err := client.LsRefs()
+	require.NoError(t, err)
+	require.NotEmpty(t, refs.Branches)
+	branch := refs.Branches[0]
+
+	creds.environCalls = 0
+	_, _, _ = client.LsSignatures(t.Context(), branch, false)
+	assert.Zero(t, creds.environCalls, "branch revision must not trigger a credentialed tag fetch")
+}
+
+// A fully qualified tag must still be faulted in, or head mode verifies the commit instead of the tag.
+// A tag named after its own commit's SHA must be checked as a tag; the short name resolves to the commit.
+func Test_nativeGitClient_LsSignatures_TagNamedAfterCommitSHA(t *testing.T) {
+	ctx := t.Context()
+	client, revision, _ := checkoutCredsTestRepo(t)
+	require.NoError(t, runCmd(ctx, client.Root(), "git", "-c", "user.name=Tagger", "-c", "user.email=tagger@example.com", "tag", "-a", revision, "-m", "tag", revision))
+
+	sigs, _, err := client.LsSignatures(ctx, "refs/tags/"+revision, false)
+	require.NoError(t, err)
+	require.Len(t, sigs, 1)
+	assert.Equal(t, GPGVerificationResultUnsigned, sigs[0].VerificationResult)
+	assert.Contains(t, sigs[0].AuthorIdentity, "Tagger", "expected the tag's signature info, not the commit's")
+}
+
+func Test_nativeGitClient_LsSignatures_PartialCloneQualifiedTagFetchesTag(t *testing.T) {
+	ctx := t.Context()
+	client, revision, _ := checkoutCredsTestRepo(t)
+	simulatePartialClone(ctx, t, client.Root(), revision)
+
+	remote, err := outputCmd(ctx, client.Root(), "git", "config", "remote.origin.url")
+	require.NoError(t, err)
+	remoteDir := strings.TrimPrefix(strings.TrimSpace(string(remote)), "file://")
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "-a", "v1", "-m", "v1"))
+
+	_, _, _ = client.LsSignatures(ctx, "refs/tags/v1", false)
+	_, err = outputCmd(ctx, client.Root(), "git", "show-ref", "--verify", "refs/tags/v1")
+	require.NoError(t, err, "refs/tags/v1 must be fetched before signature verification")
+}
+
+// Explicit-SHA partial fetches leave no refs; the next fetch must still negotiate from HEAD.
+func Test_nativeGitClient_Fetch_PartialCloneExplicitRevisionNegotiatesFromHEAD(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "config", "uploadpack.allowFilter", "true"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "config", "uploadpack.allowAnySHA1InWant", "true"))
+	commit := func(i int) string {
+		name := fmt.Sprintf("f%d", i)
+		require.NoError(t, os.WriteFile(filepath.Join(remoteDir, name), []byte(name), 0o644))
+		require.NoError(t, runCmd(ctx, remoteDir, "git", "add", name))
+		require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", name))
+		out, err := outputCmd(ctx, remoteDir, "git", "rev-parse", "HEAD")
+		require.NoError(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	for i := range 30 {
+		commit(i)
+	}
+	first := commit(30)
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, first, 0, true))
+	_, err = client.Checkout(ctx, first, false, true)
+	require.NoError(t, err)
+
+	countObjects := func() int {
+		out, err := outputCmd(ctx, localDir, "git", "count-objects", "-v")
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if n, ok := strings.CutPrefix(line, "in-pack: "); ok {
+				v, err := strconv.Atoi(n)
+				require.NoError(t, err)
+				return v
+			}
+		}
+		t.Fatal("no in-pack line")
+		return 0
+	}
+	before := countObjects()
+	require.NoError(t, client.Fetch(ctx, commit(31), 0, true))
+	assert.Less(t, countObjects()-before, 10, "explicit fetch must only transfer the new commit, not the whole history")
+
+	commit(32)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "-a", "v1", "-m", "v1"))
+	before = countObjects()
+	require.NoError(t, client.(*nativeGitClient).ensureLocalTagRef(ctx, "v1"))
+	assert.Less(t, countObjects()-before, 10, "tag fetch must only transfer the new commit, not the whole history")
+
+	commit(33)
+	before = countObjects()
+	require.NoError(t, client.Fetch(ctx, "", 0, true))
+	assert.Less(t, countObjects()-before, 10, "default-refspec fetch must only transfer the new commit, not the whole history")
+}
+
+// A failed git exec must not be mistaken for a corrupt repository and wipe the clone.
+func Test_nativeGitClient_Init_ProbeExecFailureKeepsRepo(t *testing.T) {
+	localDir := t.TempDir()
+	client, err := NewClientExt("file:///nonexistent", localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	marker := filepath.Join(localDir, "keep")
+	require.NoError(t, os.WriteFile(marker, nil, 0o644))
+
+	t.Setenv("PATH", "")
+	require.Error(t, client.Init())
+	assert.FileExists(t, marker)
+}
+
+func Test_nativeGitClient_FetchSparseBlobs(t *testing.T) {
+	ctx := t.Context()
+
+	// Create a source repo with files in a subdirectory
+	tempDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+
+	err = os.MkdirAll(path.Join(tempDir, "subdir"), 0o755)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path.Join(tempDir, "subdir", "file1.txt"), []byte("content1"), 0o644))
+	require.NoError(t, os.WriteFile(path.Join(tempDir, "subdir", "file2.txt"), []byte("content2"), 0o644))
+	require.NoError(t, os.WriteFile(path.Join(tempDir, "root.txt"), []byte("root"), 0o644))
+	err = runCmd(ctx, tempDir, "git", "add", ".")
+	require.NoError(t, err)
+	err = runCmd(ctx, tempDir, "git", "commit", "-m", "add files")
+	require.NoError(t, err)
+
+	commitSHA, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	revision := strings.TrimSpace(string(commitSHA))
+
+	// Create a client pointing to the source repo and do a normal fetch
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+
+	err = client.Init()
+	require.NoError(t, err)
+	err = client.Fetch(t.Context(), revision, 0, false)
+	require.NoError(t, err)
+
+	// Simulate a partial clone (--filter=blob:none) state on disk.
+	// The local file:// protocol doesn't support --filter, so we:
+	// 1. Identify non-blob object SHAs (commits, trees)
+	// 2. Pack only those into a promisor pack
+	// 3. Remove the original pack that contains blobs
+	// 4. Configure the remote as a promisor remote
+	// This mirrors what a real --filter=blob:none clone looks like.
+	clientRoot := client.Root()
+	simulatePartialClone(ctx, t, clientRoot, revision)
+
+	// Verify blobs are actually missing now
+	missingCheck, err := outputCmd(ctx, clientRoot, "git", "rev-list", "--objects", "--no-object-names", "--missing=print", revision, "--", "subdir")
+	require.NoError(t, err)
+	missingCount := 0
+	for line := range strings.SplitSeq(string(missingCheck), "\n") {
+		if strings.HasPrefix(line, "?") {
+			missingCount++
+		}
+	}
+	require.Equal(t, 2, missingCount, "should have 2 missing blobs (file1.txt and file2.txt)")
+
+	// FetchSparseBlobs should detect and fetch the missing blobs; the leading slash must be normalized.
+	err = client.FetchSparseBlobs(revision, []string{"/subdir"})
+	require.NoError(t, err)
+
+	// The checkout fallback checks out FETCH_HEAD right after the pre-fetch, so it must not be overwritten.
+	fetchHead, err := outputCmd(ctx, clientRoot, "git", "rev-parse", "FETCH_HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, revision, strings.TrimSpace(string(fetchHead)), "blob pre-fetch must not overwrite FETCH_HEAD")
+
+	// Verify blobs are now present
+	missingAfter, err := outputCmd(ctx, clientRoot, "git", "rev-list", "--objects", "--no-object-names", "--missing=print", revision, "--", "subdir")
+	require.NoError(t, err)
+	for line := range strings.SplitSeq(string(missingAfter), "\n") {
+		assert.False(t, strings.HasPrefix(line, "?"), "blob should no longer be missing: %s", line)
+	}
+
+	// Checkout should work without needing lazy fetches
+	_, err = client.Checkout(ctx, revision, false, true)
+	require.NoError(t, err)
+
+	// Verify the files exist in the working directory
+	content, err := os.ReadFile(path.Join(clientRoot, "subdir", "file1.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "content1", string(content))
+}
+
+// FetchSparseBlobs must fetch only the blobs in the tree at the revision, not
+// every historical version of the files under the sparse paths.
+func Test_nativeGitClient_FetchSparseBlobs_SkipsHistoricalBlobs(t *testing.T) {
+	ctx := t.Context()
+	tempDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(path.Join(tempDir, "subdir"), 0o755))
+
+	var oldBlobs []string
+	for i := range 5 {
+		require.NoError(t, os.WriteFile(path.Join(tempDir, "subdir", "file.txt"), []byte(fmt.Sprintf("v%d", i)), 0o644))
+		require.NoError(t, runCmd(ctx, tempDir, "git", "add", "."))
+		require.NoError(t, runCmd(ctx, tempDir, "git", "commit", "-m", fmt.Sprintf("v%d", i)))
+		out, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD:subdir/file.txt")
+		require.NoError(t, err)
+		oldBlobs = append(oldBlobs, strings.TrimSpace(string(out)))
+	}
+	currentBlob := oldBlobs[len(oldBlobs)-1]
+	oldBlobs = oldBlobs[:len(oldBlobs)-1]
+
+	out, err := outputCmd(ctx, tempDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	revision := strings.TrimSpace(string(out))
+
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, revision, 0, false))
+	simulatePartialClone(ctx, t, client.Root(), revision)
+
+	require.NoError(t, client.FetchSparseBlobs(revision, []string{"subdir"}))
+
+	present := func(sha string) bool {
+		cmd := exec.CommandContext(ctx, "git", "cat-file", "-e", sha)
+		cmd.Dir = client.Root()
+		cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+		return cmd.Run() == nil
+	}
+	assert.True(t, present(currentBlob), "blob at the revision should be fetched")
+	for _, sha := range oldBlobs {
+		assert.False(t, present(sha), "historical blob %s should not be fetched", sha)
+	}
+}
+
+func Test_nativeGitClient_ConfigureSparseCheckout_RejectsFlagInjection(t *testing.T) {
+	// A SparsePaths entry that begins with "-" would be interpreted by
+	// `git sparse-checkout set` as a flag (e.g. --stdin reads patterns from
+	// stdin and silently configures zero paths, producing an empty working
+	// tree). The client must reject such entries before invoking git.
+	tempDir := t.TempDir()
+	client, err := NewClientExt("file://"+tempDir, t.TempDir(), NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(client.Root()) })
+
+	badPaths := []string{
+		"--stdin",
+		"--no-cone",
+		"--skip-checks",
+		"--help",
+		"-x",
+	}
+	for _, bp := range badPaths {
+		t.Run(bp, func(t *testing.T) {
+			err := client.ConfigureSparseCheckout([]string{bp})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must not start with '-'")
+		})
+	}
+
+	t.Run("rejects when only one entry in a list is flag-like", func(t *testing.T) {
+		err := client.ConfigureSparseCheckout([]string{"charts", "--no-cone", "manifests"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must not start with '-'")
+	})
+}
+
+// simulatePartialClone transforms a fully-fetched repo into a state that looks like
+// a --filter=blob:none partial clone. It packs all non-blob objects into a promisor
+// pack, removes any existing packs, and deletes loose blob objects. This is needed
+// because the local file:// git protocol does not support --filter.
+func simulatePartialClone(ctx context.Context, t *testing.T, repoDir string, revision string) {
+	t.Helper()
+
+	// Categorize all objects into blobs and non-blobs
+	allOutput, err := outputCmd(ctx, repoDir, "git", "rev-list", "--objects", "--no-object-names", revision)
+	require.NoError(t, err)
+	var nonBlobSHAs []string
+	var blobSHAs []string
+	for sha := range strings.SplitSeq(strings.TrimSpace(string(allOutput)), "\n") {
+		if sha == "" {
+			continue
+		}
+		objType, err := outputCmd(ctx, repoDir, "git", "cat-file", "-t", sha)
+		require.NoError(t, err)
+		if strings.TrimSpace(string(objType)) == "blob" {
+			blobSHAs = append(blobSHAs, sha)
+		} else {
+			nonBlobSHAs = append(nonBlobSHAs, sha)
+		}
+	}
+	require.NotEmpty(t, nonBlobSHAs, "should have non-blob objects")
+	require.NotEmpty(t, blobSHAs, "should have blob objects")
+
+	// Pack all non-blob objects into a promisor pack
+	packDir := filepath.Join(repoDir, ".git", "objects", "pack")
+	packCmd := exec.CommandContext(ctx, "git", "pack-objects", filepath.Join(packDir, "promisor"))
+	packCmd.Dir = repoDir
+	packCmd.Stdin = strings.NewReader(strings.Join(nonBlobSHAs, "\n"))
+	packOutput, err := packCmd.Output()
+	require.NoError(t, err)
+	packHash := strings.TrimSpace(string(packOutput))
+
+	// Mark the new pack as a promisor pack
+	require.NoError(t, os.WriteFile(filepath.Join(packDir, "promisor-"+packHash+".promisor"), []byte(""), 0o644))
+
+	// Remove any original packs (if objects came in as packfiles)
+	entries, err := os.ReadDir(packDir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "pack-") {
+			require.NoError(t, os.Remove(filepath.Join(packDir, entry.Name())))
+		}
+	}
+
+	// Remove loose blob objects
+	objectsDir := filepath.Join(repoDir, ".git", "objects")
+	for _, sha := range blobSHAs {
+		loosePath := filepath.Join(objectsDir, sha[:2], sha[2:])
+		if err := os.Remove(loosePath); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("failed to remove loose blob %s: %v", sha, err)
+		}
+	}
+
+	// Configure the remote as a promisor remote
+	require.NoError(t, runCmd(ctx, repoDir, "git", "config", "remote.origin.promisor", "true"))
+	require.NoError(t, runCmd(ctx, repoDir, "git", "config", "remote.origin.partialclonefilter", "blob:none"))
+}
+
+// After `git sparse-checkout init --cone` writes extensions.worktreeConfig=true
+// at repositoryformatversion=0, go-git's PlainOpen rejects the repo. Init() must
+// remain idempotent in that state — without this, the very next sync fails with
+// "Failed to initialize git repo: core.repositoryformatversion does not support
+// extension: worktreeconfig".
+func Test_nativeGitClient_Init_IdempotentAfterSparseCheckoutInit(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(remoteDir, "subdir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(remoteDir, "subdir", "f.txt"), []byte("x"), 0o644))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "add", "-A"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", "with subdir"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
+
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"subdir"}))
+
+	cfg, err := os.ReadFile(filepath.Join(localDir, ".git", "config"))
+	require.NoError(t, err)
+	require.Contains(t, string(cfg), "worktreeConfig = true",
+		"precondition: sparse-checkout init must have written the extension that trips go-git")
+
+	require.NoError(t, client.Init(),
+		"Init must remain idempotent after sparse-checkout init writes extensions.worktreeConfig=true")
+}
+
+// A partial-clone default-refspec fetch must prune stale remote-tracking refs.
+// Without --prune, a branch hierarchy replaced on the remote ("feature" deleted,
+// "feature/sub" created) produces a directory/file ref conflict that permanently
+// wedges every subsequent default fetch for the workdir.
+func Test_nativeGitClient_Fetch_PartialClone_PrunesStaleRefs(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "branch", "feature"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, true))
+
+	// Replace the branch with a conflicting hierarchy on the remote.
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "branch", "-D", "feature"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "branch", "feature/sub"))
+
+	require.NoError(t, client.Fetch(ctx, "", 0, true),
+		"default-refspec partial fetch must prune the stale ref instead of wedging on the directory/file conflict")
+}
+
+// A corrupt or half-created .git directory (e.g. a repo-server pod killed
+// mid-init) must self-heal via RemoveAll+re-init. A bare .git existence probe
+// would return nil here and permanently wedge the workdir: every subsequent
+// fetch/checkout fails with "not a git repository" and no code path ever
+// re-initializes an existing .git dir.
+func Test_nativeGitClient_Init_SelfHealsCorruptRepo(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	// Simulate the pod dying mid-init: .git exists but HEAD is missing.
+	require.NoError(t, os.Remove(filepath.Join(localDir, ".git", "HEAD")))
+
+	require.NoError(t, client.Init(), "Init must re-initialize a corrupt workdir")
+	require.NoError(t, client.Fetch(ctx, "", 0, false), "workdir must be usable after self-heal")
+}
+
+// DisableSparseCheckout is called unconditionally by checkoutRevision for
+// non-sparse repos to reconcile stale on-disk sparse state, so it must be a
+// safe no-op on never-sparse workdirs and must actually restore the full
+// working tree on sparse ones.
+func Test_nativeGitClient_DisableSparseCheckout(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(remoteDir, "subdir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(remoteDir, "subdir", "f.txt"), []byte("x"), 0o644))
+	// Out-of-cone marker must live in a directory: cone mode always includes
+	// files at the repository root, so a top-level file would not be excluded.
+	require.NoError(t, os.MkdirAll(filepath.Join(remoteDir, "other"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(remoteDir, "other", "o.txt"), []byte("y"), 0o644))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "add", "-A"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", "with subdir"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
+
+	// No-op on a never-sparse workdir: must not error and must not enable
+	// sparse-checkout as a side effect.
+	require.NoError(t, client.DisableSparseCheckout())
+	cfg, err := os.ReadFile(filepath.Join(localDir, ".git", "config"))
+	require.NoError(t, err)
+	require.NotContains(t, string(cfg), "sparseCheckout")
+
+	// Make the workdir sparse and verify the cone actually excludes other/.
+	// The exclusion check doubles as a regression test for the missing
+	// core.repositoryformatversion key: without it git silently ignores the
+	// worktree config where sparse-checkout state lives, and the checkout
+	// produces a full working tree.
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"subdir"}))
+	commitSHA, err := client.LsRemote("HEAD")
+	require.NoError(t, err)
+	_, err = client.Checkout(ctx, commitSHA, false, true)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(localDir, "other", "o.txt"))
+
+	// Disabling must restore the full working tree.
+	require.NoError(t, client.DisableSparseCheckout())
+	require.FileExists(t, filepath.Join(localDir, "other", "o.txt"))
+	require.FileExists(t, filepath.Join(localDir, "subdir", "f.txt"))
+
+	// Idempotent: git leaves .git/info/sparse-checkout on disk after disable, so a
+	// second call exercises the core.sparseCheckout=false guard path.
+	require.NoError(t, client.DisableSparseCheckout())
+}
+
+// Re-applying the same paths must not run sparse-checkout init/set, which rewrite the index.
+func Test_nativeGitClient_ConfigureSparseCheckout_SkipsUnchangedPaths(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	for _, d := range []string{"a", "b"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(remoteDir, d), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(remoteDir, d, "f"), []byte(d), 0o644))
+	}
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "add", "a", "b"))
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "commit", "-m", "dirs"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"a"}))
+	sha, err := client.LsRemote("HEAD")
+	require.NoError(t, err)
+	_, err = client.Checkout(ctx, sha, false, true)
+	require.NoError(t, err)
+
+	index := filepath.Join(localDir, ".git", "index")
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(index, old, old))
+
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"a/"}))
+	fi, err := os.Stat(index)
+	require.NoError(t, err)
+	assert.True(t, fi.ModTime().Equal(old), "unchanged paths must not rewrite the index")
+
+	require.NoError(t, client.ConfigureSparseCheckout([]string{"b"}))
+	require.FileExists(t, filepath.Join(localDir, "b", "f"))
+	require.NoFileExists(t, filepath.Join(localDir, "a", "f"))
+}
+
+func Test_nativeGitClient_HasLocalRef(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "v1.0.0"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false))
+
+	native := client.(*nativeGitClient)
+	assert.True(t, native.hasLocalRef(ctx, "refs/tags/v1.0.0"), "tag fetched with --tags should be locally present")
+	assert.False(t, native.hasLocalRef(ctx, "refs/tags/does-not-exist"), "missing tag should report false")
+	assert.False(t, native.hasLocalRef(ctx, "refs/heads/never-existed"), "missing branch should report false")
+}
+
+func Test_nativeGitClient_EnsureLocalTagRef_FaultsInMissingTag(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "v1.0.0"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	// Simulate a partial-clone-style fetch that intentionally omits --tags:
+	// fetch only the default refspec without pulling refs/tags/* in.
+	require.NoError(t, runCmd(ctx, localDir, "git", "fetch", "--no-tags", "origin"))
+
+	native := client.(*nativeGitClient)
+	require.False(t, native.hasLocalRef(ctx, "refs/tags/v1.0.0"), "precondition: tag must be absent before fault-in")
+
+	require.NoError(t, native.ensureLocalTagRef(ctx, "v1.0.0"))
+	assert.True(t, native.hasLocalRef(ctx, "refs/tags/v1.0.0"), "tag should be materialized after ensureLocalTagRef")
+}
+
+func Test_nativeGitClient_EnsureLocalTagRef_NoopWhenPresent(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, remoteDir, "git", "tag", "v1.0.0"))
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, client.Fetch(ctx, "", 0, false)) // brings the tag in
+
+	native := client.(*nativeGitClient)
+	require.True(t, native.hasLocalRef(ctx, "refs/tags/v1.0.0"), "precondition: tag must be present")
+
+	// Break the remote so any actual fetch would fail. The call must still
+	// succeed because the ref is already local.
+	require.NoError(t, runCmd(ctx, localDir, "git", "remote", "set-url", "origin", "file:///nonexistent-remote-path"))
+	require.NoError(t, native.ensureLocalTagRef(ctx, "v1.0.0"))
+}
+
+func Test_nativeGitClient_EnsureLocalTagRef_PropagatesFetchError(t *testing.T) {
+	ctx := t.Context()
+	remoteDir, err := _createEmptyGitRepo(ctx)
+	require.NoError(t, err)
+	// Note: deliberately no tag created on remote.
+
+	localDir := t.TempDir()
+	client, err := NewClientExt("file://"+remoteDir, localDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, runCmd(ctx, localDir, "git", "fetch", "--no-tags", "origin"))
+
+	native := client.(*nativeGitClient)
+	err = native.ensureLocalTagRef(ctx, "does-not-exist")
+	require.Error(t, err, "ensureLocalTagRef should surface fetch errors for unknown tags")
 }
 
 // Test_LsRemote_htmlLoginPageReproducesInvalidPktLen reproduces go-git's
