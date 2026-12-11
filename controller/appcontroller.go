@@ -156,6 +156,7 @@ type ApplicationController struct {
 	clusterSharding               sharding.ClusterShardingCache
 	projByNameCache               sync.Map
 	applicationNamespaces         []string
+	applicationLabelSelector      string
 	ignoreNormalizerOpts          normalizers.IgnoreNormalizerOpts
 	lastReconciledAt              map[string]time.Time
 	lastReconciledAtMutex         sync.RWMutex
@@ -199,6 +200,7 @@ func NewApplicationController(
 	persistResourceHealth bool,
 	clusterSharding sharding.ClusterShardingCache,
 	applicationNamespaces []string,
+	applicationLabelSelector string,
 	rateLimiterConfig *ratelimiter.AppControllerRateLimiterConfig,
 	serverSideDiff bool,
 	dynamicClusterDistributionEnabled bool,
@@ -210,6 +212,9 @@ func NewApplicationController(
 	log.Infof("appResyncPeriod=%v, appHardResyncPeriod=%v, appResyncJitter=%v", appResyncPeriod, appHardResyncPeriod, appResyncJitter)
 	if err := clusterCacheConfig.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid cluster cache configuration: %w", err)
+	}
+	if _, err := labels.Parse(applicationLabelSelector); err != nil {
+		return nil, fmt.Errorf("invalid application label selector %q: %w", applicationLabelSelector, err)
 	}
 	db := db.NewDB(namespace, settingsMgr, kubeClientset)
 	if reconciledAtCache == nil {
@@ -249,6 +254,7 @@ func NewApplicationController(
 		clusterSharding:                   clusterSharding,
 		projByNameCache:                   sync.Map{},
 		applicationNamespaces:             applicationNamespaces,
+		applicationLabelSelector:          applicationLabelSelector,
 		dynamicClusterDistributionEnabled: dynamicClusterDistributionEnabled,
 		ignoreNormalizerOpts:              ignoreNormalizerOpts,
 		metricsClusterLabels:              metricsClusterLabels,
@@ -960,7 +966,7 @@ func (ctrl *ApplicationController) Run(ctx context.Context, statusProcessors int
 	if err != nil {
 		log.WithError(err).Warn("Cannot init sharding. Error while querying clusters list from database")
 	} else {
-		appItems, err := ctrl.getAppList(metav1.ListOptions{})
+		appItems, err := ctrl.getAppList(metav1.ListOptions{LabelSelector: ctrl.applicationLabelSelector})
 
 		if err != nil {
 			log.WithError(err).Warn("Cannot init sharding. Error while querying application list from database")
@@ -1242,7 +1248,7 @@ func (ctrl *ApplicationController) finalizeProjectDeletion(ctx context.Context, 
 			cached = append(cached, app)
 		}
 	}
-	if len(cached) == 0 {
+	if len(cached) == 0 && ctrl.applicationLabelSelector == "" {
 		return ctrl.removeProjectFinalizer(ctx, proj)
 	}
 	// A cached Application can outlive the real one (see writeBackToInformer), so confirm the references
@@ -1254,6 +1260,16 @@ func (ctrl *ApplicationController) finalizeProjectDeletion(ctx context.Context, 
 		// Fail closed: the finalizer stays and the caller requeues.
 		return fmt.Errorf("cannot confirm the %d applications referencing project %q: %w", len(cached), proj.Name, err)
 	}
+	if live == nil && ctrl.applicationLabelSelector != "" {
+		// Applications outside the label selector are not cached, so ask the API server for all of them.
+		live, err = ctrl.firstAppReferencingProject(proj)
+		if err != nil {
+			return fmt.Errorf("cannot confirm that no application outside the label selector references project %q: %w", proj.Name, err)
+		}
+	}
+	if live == nil && len(cached) == 0 {
+		return ctrl.removeProjectFinalizer(ctx, proj)
+	}
 	if live == nil {
 		log.Warnf("Removing project '%s' finalizer: none of its %d cached references exist on the API server", proj.Name, len(cached))
 		return ctrl.removeProjectFinalizer(ctx, proj)
@@ -1262,8 +1278,8 @@ func (ctrl *ApplicationController) finalizeProjectDeletion(ctx context.Context, 
 	return nil
 }
 
-// liveAppLookupTimeout bounds firstLiveApp, which runs on the single project worker. It does not cover the
-// finalizer patch that may follow, which runs on the worker's own context.
+// liveAppLookupTimeout bounds the API server lookups in finalizeProjectDeletion, which run on the single
+// project worker. It does not cover the finalizer patch that may follow, which runs on the worker's own context.
 const liveAppLookupTimeout = 30 * time.Second
 
 // projectFinalizeRetryDelay is how long processProjectQueueItem waits before retrying a project whose
@@ -1285,6 +1301,21 @@ func (ctrl *ApplicationController) firstLiveApp(ctx context.Context, proj *appv1
 			return nil, fmt.Errorf("error getting application %q: %w", app.QualifiedName(), err)
 		case ctrl.appReferencesProject(live, proj):
 			return live, nil
+		}
+	}
+	return nil, nil
+}
+
+// firstAppReferencingProject returns the first application on the API server that references proj, ignoring
+// the label selector, or nil when none do.
+func (ctrl *ApplicationController) firstAppReferencingProject(proj *appv1.AppProject) (*appv1.Application, error) {
+	apps, err := ctrl.getAppList(metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("error listing applications: %w", err)
+	}
+	for i := range apps.Items {
+		if ctrl.appReferencesProject(&apps.Items[i], proj) {
+			return &apps.Items[i], nil
 		}
 	}
 	return nil, nil
@@ -3314,6 +3345,7 @@ func (ctrl *ApplicationController) newApplicationInformerAndLister() (cache.Shar
 	informer := cache.NewSharedIndexInformer(
 		&cache.ListWatch{
 			ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (apiruntime.Object, error) {
+				options.LabelSelector = ctrl.applicationLabelSelector
 				// We are only interested in apps that exist in namespaces the
 				// user wants to be enabled.
 				appList, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(watchNamespace).List(ctx, options)
@@ -3330,6 +3362,7 @@ func (ctrl *ApplicationController) newApplicationInformerAndLister() (cache.Shar
 				return appList, nil
 			},
 			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+				options.LabelSelector = ctrl.applicationLabelSelector
 				return ctrl.applicationClientset.ArgoprojV1alpha1().Applications(watchNamespace).Watch(ctx, options)
 			},
 		},
@@ -3556,6 +3589,7 @@ func (ctrl *ApplicationController) projectErrorToCondition(err error, app *appv1
 
 func (ctrl *ApplicationController) RegisterClusterSecretUpdater(ctx context.Context) {
 	updater := NewClusterInfoUpdater(ctrl.stateCache, ctrl.db, ctrl.appLister.Applications(""), ctrl.cache, ctrl.clusterSharding.IsManagedCluster, ctrl.getAppProj, ctrl.namespace)
+	updater.skipClustersWithoutApps = ctrl.applicationLabelSelector != ""
 	go updater.Run(ctx)
 }
 

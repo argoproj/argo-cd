@@ -242,6 +242,37 @@ stringData:
     }
 ```
 
+* `controller.application.label.selector` - `argocd-cmd-params-cm` key (`--application-label-selector` flag,
+  `ARGOCD_APPLICATION_CONTROLLER_APPLICATION_LABEL_SELECTOR` environment variable) that limits the controller to
+  Applications matching a [label selector](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#label-selectors),
+  e.g. `shard=a` or `team in (payments,search)`. The controller only lists, watches, and reconciles the matching
+  Applications. To split the load, run several application controller workloads, each with its own selector. The
+  default is empty, which reconciles all Applications.
+
+> [!WARNING]
+> No controller reconciles an Application that matches none of the configured selectors, and no controller removes
+> its finalizers, so deleting it hangs. Make sure every Application matches exactly one selector. If you change an
+> Application's labels so it no longer matches, its controller stops reconciling it.
+
+Selectors work best when all Applications that target a cluster match the same selector, for example by labelling
+each Application with its destination cluster. When the Applications of one cluster are split across several
+workloads:
+
+* Each of those workloads caches the cluster, so total memory use goes up. A workload only caches clusters that its
+  own Applications target.
+* The Applications count of the cluster shown by `argocd cluster list` comes from whichever workload wrote it last.
+* A controller can't see Applications outside its selector. If an AppProject enables `orphanedResources`, resources
+  owned by those Applications are reported as orphaned.
+
+Applications that hydrate to the same branch with the [Source Hydrator](../user-guide/source-hydrator.md) should
+match the same selector, so only one controller pushes to that branch.
+
+Cluster sharding distributes clusters between the replicas of one workload. Each workload shards its own clusters
+independently. Dynamic cluster distribution (`--dynamic-cluster-distribution-enabled`) stores shard assignments in
+the `argocd-app-controller-shard-cm` ConfigMap, which all workloads in the namespace share. When it is enabled, run at
+most one workload with more than one replica, and set `ARGOCD_APPLICATION_CONTROLLER_NAME` on each workload to the
+name of its own Deployment so it reads its own replica count.
+
 * `ARGOCD_ENABLE_GRPC_TIME_HISTOGRAM` - environment variable that enables collecting RPC performance metrics. Enable it
   if you need to troubleshoot performance issues. Note: This metric is expensive to both query and store!
 
