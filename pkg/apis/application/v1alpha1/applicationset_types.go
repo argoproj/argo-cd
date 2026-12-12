@@ -819,8 +819,10 @@ type PullRequestGeneratorFilter struct {
 	BranchMatch       *string `json:"branchMatch,omitempty" protobuf:"bytes,1,opt,name=branchMatch"`
 	TargetBranchMatch *string `json:"targetBranchMatch,omitempty" protobuf:"bytes,2,opt,name=targetBranchMatch"`
 	TitleMatch        *string `json:"titleMatch,omitempty" protobuf:"bytes,3,op,name=titleMatch"`
-	CreatedWithin     *string `json:"createdWithin,omitempty" protobuf:"bytes,4,opt,name=createdWithin"`
-	UpdatedWithin     *string `json:"updatedWithin,omitempty" protobuf:"bytes,5,opt,name=updatedWithin"`
+	// CreatedWithin matches pull requests created within this duration, e.g. "168h".
+	CreatedWithin *string `json:"createdWithin,omitempty" protobuf:"bytes,4,opt,name=createdWithin"`
+	// UpdatedWithin matches pull requests updated within this duration, e.g. "72h".
+	UpdatedWithin *string `json:"updatedWithin,omitempty" protobuf:"bytes,5,opt,name=updatedWithin"`
 }
 
 type PluginConfigMapRef struct {

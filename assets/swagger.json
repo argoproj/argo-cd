@@ -9723,6 +9723,7 @@
           "type": "string"
         },
         "createdWithin": {
+          "description": "CreatedWithin matches pull requests created within this duration, e.g. \"168h\".",
           "type": "string"
         },
         "targetBranchMatch": {
@@ -9732,6 +9733,7 @@
           "type": "string"
         },
         "updatedWithin": {
+          "description": "UpdatedWithin matches pull requests updated within this duration, e.g. \"72h\".",
           "type": "string"
         }
       }

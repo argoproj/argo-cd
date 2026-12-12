@@ -1868,8 +1868,10 @@ message PullRequestGeneratorFilter {
 
   optional string titleMatch = 3;
 
+  // CreatedWithin matches pull requests created within this duration, e.g. "168h".
   optional string createdWithin = 4;
 
+  // UpdatedWithin matches pull requests updated within this duration, e.g. "72h".
   optional string updatedWithin = 5;
 }
 

@@ -28,12 +28,21 @@ type PullRequest struct {
 	UpdatedAt time.Time
 }
 
-func (p PullRequest) IsCreatedBefore(t *time.Duration) bool {
-	return t != nil && p.CreatedAt.Before(time.Now().UTC().Add(-*t))
+// IsCreatedBefore reports whether the PR was created before now-within.
+func (p PullRequest) IsCreatedBefore(now time.Time, within *time.Duration) bool {
+	return within != nil && p.CreatedAt.Before(now.Add(-*within))
 }
 
-func (p PullRequest) IsUpdatedBefore(t *time.Duration) bool {
-	return t != nil && p.UpdatedAt.Before(time.Now().UTC().Add(-*t))
+// IsUpdatedBefore reports whether the PR was updated before now-within.
+func (p PullRequest) IsUpdatedBefore(now time.Time, within *time.Duration) bool {
+	return within != nil && p.UpdatedAt.Before(now.Add(-*within))
+}
+
+func utcOrZero(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
 type PullRequestService interface {

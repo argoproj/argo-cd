@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ktrysmt/go-bitbucket"
+	log "github.com/sirupsen/logrus"
 )
 
 type BitbucketCloudService struct {
@@ -52,11 +53,6 @@ type BitbucketCloudPullRequestSourceCommit struct {
 // Also have display_name and uuid, but don't plan to use them.
 type BitbucketCloudPullRequestAuthor struct {
 	Nickname string `json:"nickname"`
-}
-
-type BitbucketCloudPullRequestTime struct {
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
 }
 
 type PullRequestResponse struct {
@@ -163,14 +159,6 @@ func (b *BitbucketCloudService) List(_ context.Context) ([]*PullRequest, error) 
 	}
 
 	for _, pull := range pulls {
-		createdAt, err := time.Parse(time.RFC3339, pull.CreatedOn)
-		if err != nil {
-			return nil, fmt.Errorf("error parsing CreatedOn field for PR %s %w", pull.CreatedOn, err)
-		}
-		updatedAt, err := time.Parse(time.RFC3339, pull.UpdatedOn)
-		if err != nil {
-			return nil, fmt.Errorf("error parsing UpdatedOn field for PR %s %w", pull.UpdatedOn, err)
-		}
 		pullRequests = append(pullRequests, &PullRequest{
 			Number:       int64(pull.ID),
 			Title:        pull.Title,
@@ -178,10 +166,20 @@ func (b *BitbucketCloudService) List(_ context.Context) ([]*PullRequest, error) 
 			TargetBranch: pull.Destination.Branch.Name,
 			HeadSHA:      pull.Source.Commit.Hash,
 			Author:       pull.Author.Nickname,
-			CreatedAt:    createdAt.UTC(),
-			UpdatedAt:    updatedAt.UTC(),
+			CreatedAt:    parseBitbucketCloudTime(pull.CreatedOn),
+			UpdatedAt:    parseBitbucketCloudTime(pull.UpdatedOn),
 		})
 	}
 
 	return pullRequests, nil
+}
+
+// parseBitbucketCloudTime returns the zero time if value cannot be parsed.
+func parseBitbucketCloudTime(value string) time.Time {
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		log.Warnf("failed to parse Bitbucket Cloud pull request time %q: %v", value, err)
+		return time.Time{}
+	}
+	return t.UTC()
 }

@@ -387,7 +387,9 @@ spec:
 * `updatedWithin`: A duration filtering PRs that are updated within the specified time range.
 
 > [!NOTE]
-> For time based conditions `createdWithin` and `updatedWithin` if PR creation or update time exactly matches time specified in the conditions, PRs will be excluded. Time duration in conditions cannot be zero or negative. Time duration must be in format of [Go time.Duration](https://pkg.go.dev/time#ParseDuration)
+> `createdWithin` and `updatedWithin` use the [Go duration format](https://pkg.go.dev/time#ParseDuration), for example `72h`. Days are not supported, so use `168h` for 7 days. The duration must be greater than zero.
+> A PR created or updated exactly at the threshold is included. A PR whose time the SCM provider does not return is excluded.
+> Azure DevOps does not return a last updated time for pull requests. `updatedWithin` uses the time of the last push to the PR's source branch if Azure DevOps returns it, and the creation time otherwise.
 
 [GitHub](#github), [GitLab](#gitlab), [Gitea](#gitea) and [Azure DevOps](#azure-devops) also support `labels` and `excludedLabels` filters.
 
