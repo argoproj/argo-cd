@@ -2333,8 +2333,8 @@ func TestProcessAppHydrateQueueItem_NoteAdvance_StatusUpdatedCorrectly(t *testin
 	assert.Equal(t, "dry-v2", noteAdvanceStatus.LastComparedDryRevision)
 }
 
-// expectNoteAdvanceGuard mocks canAdvanceHydratorNote's comparison against the last hydrated revision
-// and its hydrated-branch lookup.
+// expectNoteAdvanceGuard mocks the comparison against the last hydrated revision
+// and the branch lookup when the manifests are unchanged.
 func expectNoteAdvanceGuard(d *mocks.Dependencies, app *v1alpha1.Application, proj *v1alpha1.AppProject, resolved string, hasChanges bool) {
 	hydrated := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
 	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.MatchedBy(func(a *v1alpha1.Application) bool {
@@ -2373,18 +2373,26 @@ func expectNoChangesSinceLastCompared(d *mocks.Dependencies, app *v1alpha1.Appli
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 }
 
-// A reconcile between queueing a hydration and running it sees "no changes" against
-// LastComparedDryRevision; the note must not attest the old commit for the changed revision.
-func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenHydrationPending(t *testing.T) {
+// A restart during manifest resolution loses the in-memory key. The evaluator has
+// already recorded the new revision, but the operation still describes the old one.
+func TestProcessAppHydrateQueueItem_RequeuesPendingHydrationAfterRestart(t *testing.T) {
 	t.Parallel()
 	d := mocks.NewDependencies(t)
 	proj := newTestProject()
 	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
-	expectNoChangesSinceLastCompared(d, app, proj, 2)
+	before := app.DeepCopy()
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Twice()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "new-dry-sha", nil).Once()
 	expectNoteAdvanceGuard(d, app, proj, "new-dry-sha", true)
+	d.EXPECT().AddHydrationQueueItem(getHydrationQueueKey(app)).Return().Once()
 
 	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
 	h.ProcessAppHydrateQueueItem(app)
+
+	assert.Equal(t, before, app)
+	d.AssertNotCalled(t, "RemoveHydrationAnnotations", mock.Anything)
 }
 
 func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenLastHydrationFailed(t *testing.T) {
@@ -2456,7 +2464,11 @@ func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenSourceIntegrityRequired(t 
 	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
 	expectNoChangesSinceLastCompared(d, app, proj, 2)
 
-	// No baseline comparison, branch lookup, or AdvanceHydratorNote call is expected.
+	// The baseline comparison can recover pending work, but an unchanged revision
+	// must not reach the branch lookup or note update without verification.
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.MatchedBy(func(a *v1alpha1.Application) bool {
+		return a.Status.SourceHydrator.LastComparedDryRevision == "hydrated-dry-sha"
+	}), app.Spec.SourceHydrator.GetDrySource(), "new-dry-sha", proj, false).Return(false, "new-dry-sha", nil).Once()
 	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
 	h.ProcessAppHydrateQueueItem(app)
 }
