@@ -19,7 +19,7 @@ if obj.status ~= nil then
         message = condition.reason
       elseif condition.type == "Reconciling" and condition.status == "True" then
         numProgressing = numProgressing + 1
-      elseif condition.type == "Released" or condition.type == "TestSuccess" then
+      elseif condition.type == "Released" then
         if condition.status == "True" then
           numSucceeded = numSucceeded + 1
         end
