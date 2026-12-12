@@ -1,13 +1,21 @@
 import * as React from 'react';
 
-export class ErrorBoundary extends React.Component<{message?: string; children?: React.ReactNode}, {hasError: boolean}> {
-    constructor(props: any) {
+type ErrorBoundaryProps = React.PropsWithChildren<{message?: string; resetKey?: string}>;
+
+export class ErrorBoundary extends React.Component<ErrorBoundaryProps, {hasError: boolean}> {
+    constructor(props: ErrorBoundaryProps) {
         super(props);
         this.state = {hasError: false};
     }
 
     static getDerivedStateFromError() {
         return {hasError: true};
+    }
+
+    componentDidUpdate(prevProps: ErrorBoundaryProps, prevState: {hasError: boolean}) {
+        if (prevState.hasError && prevProps.resetKey !== this.props.resetKey) {
+            this.setState({hasError: false});
+        }
     }
 
     render() {

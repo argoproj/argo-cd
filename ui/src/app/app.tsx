@@ -324,6 +324,25 @@ export class App extends React.Component<
         const paths = Object.keys(this.routes);
         const noLayoutPaths = paths.filter(path => this.routes[path].noLayout);
         const layoutPaths = paths.filter(path => !this.routes[path].noLayout);
+        const renderPageRoute = (path: string) => {
+            const {component: Component, noLayout} = this.routes[path];
+            return (
+                <Route
+                    key={path}
+                    path={path}
+                    render={routeProps => {
+                        const page = (
+                            <ErrorBoundary message='Failed to load this page. Please reload and try again.' resetKey={routeProps.location.key}>
+                                <PageSuspense>
+                                    <Component {...routeProps} />
+                                </PageSuspense>
+                            </ErrorBoundary>
+                        );
+                        return noLayout ? <div>{page}</div> : page;
+                    }}
+                />
+            );
+        };
 
         return (
             <React.Fragment>
@@ -344,52 +363,20 @@ export class App extends React.Component<
                                 <AppPopup popupProps={this.state.popupProps} />
                                 <AuthSettingsCtx.Provider value={this.state.authSettings}>
                                     <Router history={history}>
-                                        <ErrorBoundary message='Failed to load this page. Please reload and try again.'>
-                                            <Switch>
-                                                <Redirect exact={true} path='/' to='/applications' />
-                                                {noLayoutPaths.map(path => {
-                                                    const Component = this.routes[path].component;
-                                                    return (
-                                                        <Route
-                                                            key={path}
-                                                            path={path}
-                                                            render={routeProps => (
-                                                                <div>
-                                                                    <PageSuspense>
-                                                                        <Component {...routeProps} />
-                                                                    </PageSuspense>
-                                                                </div>
-                                                            )}
-                                                        />
-                                                    );
-                                                })}
-                                                {/* One Route for every page with the layout, so the sidebar and banner stay mounted
-                                                    across sections instead of refetching on each change. */}
-                                                <Route
-                                                    path={layoutPaths}
-                                                    render={() => (
-                                                        <AppLayout navItems={this.navItems} onVersionClick={() => this.setState({showVersionPanel: true})}>
-                                                            <Switch>
-                                                                {layoutPaths.map(path => {
-                                                                    const Component = this.routes[path].component;
-                                                                    return (
-                                                                        <Route
-                                                                            key={path}
-                                                                            path={path}
-                                                                            render={routeProps => (
-                                                                                <PageSuspense>
-                                                                                    <Component {...routeProps} />
-                                                                                </PageSuspense>
-                                                                            )}
-                                                                        />
-                                                                    );
-                                                                })}
-                                                            </Switch>
-                                                        </AppLayout>
-                                                    )}
-                                                />
-                                            </Switch>
-                                        </ErrorBoundary>
+                                        <Switch>
+                                            <Redirect exact={true} path='/' to='/applications' />
+                                            {noLayoutPaths.map(renderPageRoute)}
+                                            {/* One Route for every page with the layout, so the sidebar and banner stay mounted
+                                                across sections instead of refetching on each change. */}
+                                            <Route
+                                                path={layoutPaths}
+                                                render={() => (
+                                                    <AppLayout navItems={this.navItems} onVersionClick={() => this.setState({showVersionPanel: true})}>
+                                                        <Switch>{layoutPaths.map(renderPageRoute)}</Switch>
+                                                    </AppLayout>
+                                                )}
+                                            />
+                                        </Switch>
                                     </Router>
                                 </AuthSettingsCtx.Provider>
                             </AppContextReact.Provider>
