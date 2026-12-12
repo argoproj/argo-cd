@@ -143,9 +143,290 @@ func TestSameURL(t *testing.T) {
 		"\thttps://github.com/argoproj/test\n":             "https://github.com/argoproj/test.git",
 		"https://1234.visualstudio.com/myproj/_git/myrepo": "https://1234.visualstudio.com/myproj/_git/myrepo",
 		"https://dev.azure.com/1234/myproj/_git/myrepo":    "https://dev.azure.com/1234/myproj/_git/myrepo",
+		"git.example.com:org/repo.git":                     "git.example.com:org/repo",
 	}
 	for k, v := range data {
 		assert.True(t, SameURL(k, v))
+	}
+}
+
+func TestNormalizeGitURL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "ssh with port 22 and .git suffix",
+			in:   "ssh://git@github.com:22/org/repo.git",
+			want: "ssh://git@github.com:22/org/repo",
+		},
+		{
+			name: "ssh with custom port 2222",
+			in:   "ssh://git@github.com:2222/org/repo.git",
+			want: "ssh://git@github.com:2222/org/repo",
+		},
+		{
+			name: "ssh without port keeps normalized ssh-less form",
+			in:   "ssh://git@github.com/org/repo.git",
+			want: "git@github.com/org/repo",
+		},
+		{
+			name: "scp-style ssh normalizes to same form as ssh without port",
+			in:   "git@github.com:org/repo.git",
+			want: "git@github.com/org/repo",
+		},
+		{
+			name: "scp-style ssh with numeric path prefix",
+			in:   "git@github.com:22/org/repo.git",
+			want: "git@github.com/22/org/repo",
+		},
+		{
+			name: "ssh with IPv6 host and port",
+			in:   "ssh://git@[::1]:2222/org/repo.git",
+			want: "ssh://git@[::1]:2222/org/repo",
+		},
+		{
+			name: "ssh with IPv6 host without port",
+			in:   "ssh://git@[::1]/org/repo.git",
+			want: "ssh://git@[::1]/org/repo",
+		},
+		{
+			name: "ssh with password in userinfo",
+			in:   "ssh://user:pass@github.com/org/repo.git",
+			want: "ssh://user:pass@github.com/org/repo",
+		},
+		{
+			name: "ssh with colon in path",
+			in:   "ssh://git@github.com/org:sub/repo.git",
+			want: "git@github.com/org:sub/repo",
+		},
+		{
+			name: "ssh with colon in query",
+			in:   "git@github.com?x=a:b",
+			want: "git@github.com?x=a:b",
+		},
+		{
+			name: "ssh with authority-only host ending in .git retains scheme for idempotence",
+			in:   "ssh://alias.git",
+			want: "ssh://alias.git",
+		},
+		{
+			name: "ssh with authority-only host ending in .git and query retains scheme",
+			in:   "ssh://alias.git?x=1",
+			want: "ssh://alias.git?x=1",
+		},
+		{
+			name: "scp pattern with ? wildcard in hostname rewrites colon",
+			in:   "git@git-?.example.com:org/**",
+			want: "git@git-?.example.com/org/**",
+		},
+		{
+			name: "repeated .git suffix",
+			in:   "https://github.com/org/repo.git.git",
+			want: "https://github.com/org/repo",
+		},
+		{
+			name: ".git in query is preserved while path suffix is trimmed",
+			in:   "https://github.com/org/repo.git?query=.git",
+			want: "https://github.com/org/repo?query=.git",
+		},
+		{
+			name: ".git in fragment is preserved while path suffix is trimmed",
+			in:   "https://github.com/org/repo.git#frag.git",
+			want: "https://github.com/org/repo#frag.git",
+		},
+		{
+			name: "trailing slash after .git is preserved",
+			in:   "https://github.com/org/repo.git/",
+			want: "https://github.com/org/repo.git/",
+		},
+		{
+			name: "encoded slash in path preserves %2f when trimming .git",
+			in:   "https://github.com/org/a%2Fb.git",
+			want: "https://github.com/org/a%2fb",
+		},
+		{
+			name: "percent-encoded .git suffix is trimmed",
+			in:   "https://github.com/org/repo%2egit",
+			want: "https://github.com/org/repo",
+		},
+		{
+			name: "mixed encoded path and repeated .git suffixes",
+			in:   "https://github.com/org/a%2Fb%2Egit.git",
+			want: "https://github.com/org/a%2fb",
+		},
+		{
+			name: "non-ASCII UTF-8 path",
+			in:   "https://github.com/org/café.git",
+			want: "https://github.com/org/caf%c3%a9",
+		},
+		{
+			name: "scp style without user trims .git suffix",
+			in:   "git.example.com:org/repo.git",
+			want: "git.example.com:org/repo",
+		},
+		{
+			name: "scp style without user trims repeated .git and preserves query and fragment",
+			in:   "git.example.com:org/repo.git.git?query=.git#frag.git",
+			want: "git.example.com:org/repo?query=.git#frag.git",
+		},
+		{
+			name: "scp style without user preserves trailing slash",
+			in:   "git.example.com:org/repo.git/",
+			want: "git.example.com:org/repo.git/",
+		},
+		{
+			name: "invalid URL returns empty string",
+			in:   "://invalid",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			normalized := NormalizeGitURL(tt.in)
+			assert.Equal(t, tt.want, normalized)
+			// Fixed-point idempotence: normalizing an already-normalized URL must not change it.
+			assert.Equal(t, normalized, NormalizeGitURL(normalized), "NormalizeGitURL is not idempotent for %q", tt.in)
+			if normalized != "" {
+				assert.True(t, SameURL(tt.in, normalized), "SameURL(%q, %q) should be true", tt.in, normalized)
+			}
+		})
+	}
+}
+
+func TestNormalizeGitURLForMatching(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "explicit SSH port strips scheme while preserving port separator",
+			in:   "ssh://git@git.example.com:2222/org/repo.git",
+			want: "git@git.example.com:2222/org/repo",
+		},
+		{
+			name: "wildcard SSH host pattern normalizes consistently with explicit port URL",
+			in:   "ssh://git@git.example.com*/**",
+			want: "git@git.example.com*/**",
+		},
+		{
+			name: "SCP numeric path keeps slash distinct from explicit port",
+			in:   "git@git.example.com:2222/org/repo.git",
+			want: "git@git.example.com/2222/org/repo",
+		},
+		{
+			name: "IPv6 SSH URL strips scheme",
+			in:   "ssh://git@[2001:db8::1]/org/repo.git",
+			want: "git@[2001:db8::1]/org/repo",
+		},
+		{
+			name: "SSH URL with userinfo password strips scheme",
+			in:   "ssh://user:pass@git.example.com/org/repo.git",
+			want: "user:pass@git.example.com/org/repo",
+		},
+		{
+			name: "HTTPS URL retains scheme",
+			in:   "https://github.com/org/repo.git",
+			want: "https://github.com/org/repo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NormalizeGitURLForMatching(tt.in))
+		})
+	}
+}
+
+func TestNormalizeGitURLPatternForMatching(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "HTTPS pattern with ? wildcard trims .git suffix",
+			in:   "https://github.com/org/repo-?.git",
+			want: "https://github.com/org/repo-?",
+		},
+		{
+			name: "SCP pattern with ? in host and path rewrites colon and trims .git",
+			in:   "git@git-?.example.com:org/repo-?.git",
+			want: "git@git-?.example.com/org/repo-?",
+		},
+		{
+			name: "SSH explicit port pattern with ? in host and path preserves port",
+			in:   "ssh://git@git-?.example.com:2222/org/repo-?.git",
+			want: "git@git-?.example.com:2222/org/repo-?",
+		},
+		{
+			name: "userless SCP pattern with ? wildcard trims .git",
+			in:   "git.example.com:org/repo-?.git",
+			want: "git.example.com:org/repo-?",
+		},
+		{
+			name: "percent-encoded path with ? wildcard trims .git consistently",
+			in:   "https://github.com/org/a%2Fb-?.git",
+			want: "https://github.com/org/a%2fb-?",
+		},
+		{
+			name: "pattern containing default placeholder avoids collision",
+			in:   "https://github.com/org/xqmark0z-?.git",
+			want: "https://github.com/org/xqmark0z-?",
+		},
+		{
+			name: "query-bearing HTTPS pattern trims .git before query",
+			in:   "https://git.example.com/org/repo.git?ref=main",
+			want: "https://git.example.com/org/repo?ref=main",
+		},
+		{
+			name: "host ? wildcard combined with query trims .git before query",
+			in:   "https://git-?.example.com/org/repo.git?ref=main",
+			want: "https://git-?.example.com/org/repo?ref=main",
+		},
+		{
+			name: "path ? wildcard combined with query trims .git before query",
+			in:   "https://github.com/org/repo-?.git?ref=main",
+			want: "https://github.com/org/repo-??ref=main",
+		},
+		{
+			name: "query value containing ? wildcard trims path .git",
+			in:   "https://git.example.com/org/repo.git?ref=v?",
+			want: "https://git.example.com/org/repo?ref=v?",
+		},
+		{
+			name: "path ? wildcard followed by = trims .git suffix",
+			in:   "https://git.example.com/org/repo-?=prod.git",
+			want: "https://git.example.com/org/repo-?=prod",
+		},
+		{
+			name: "host character class after ? wildcard is still rejected",
+			in:   "https://git-?[abc].example.com/**",
+			want: "",
+		},
+		{
+			name: "invalid percent-escape with ? wildcard returns empty string",
+			in:   "https://github.com/%zz/repo-?.git",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NormalizeGitURLPatternForMatching(tt.in))
+		})
 	}
 }
 

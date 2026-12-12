@@ -545,6 +545,42 @@ func TestAppProject_IsSourcePermitted(t *testing.T) {
 			isPermitted: true,
 		},
 		{
+			name:        "SSH host wildcard pattern matches SSH URL with explicit port",
+			projSources: []string{"ssh://git@git.example.com*/**"},
+			appSource:   "ssh://git@git.example.com:2222/org/repo.git",
+			isPermitted: true,
+		},
+		{
+			name:        "explicit SSH port pattern does not match SCP path segment with same number",
+			projSources: []string{"ssh://git@git.example.com:2222/**"},
+			appSource:   "git@git.example.com:2222/org/repo.git",
+			isPermitted: false,
+		},
+		{
+			name:        "allow pattern with ? wildcard and .git suffix matches source with .git",
+			projSources: []string{"https://github.com/org/repo-?.git"},
+			appSource:   "https://github.com/org/repo-a.git",
+			isPermitted: true,
+		},
+		{
+			name:        "allow pattern with ? wildcard followed by = and .git suffix matches source",
+			projSources: []string{"https://git.example.com/org/repo-?=prod.git"},
+			appSource:   "https://git.example.com/org/repo-a=prod.git",
+			isPermitted: true,
+		},
+		{
+			name:        "SCP allow pattern with ? in host matches SCP source",
+			projSources: []string{"git@git-?.example.com:org/**"},
+			appSource:   "git@git-a.example.com:org/repo.git",
+			isPermitted: true,
+		},
+		{
+			name:        "host character class after ? wildcard still rejects invalid host pattern",
+			projSources: []string{"https://git-?[abc].example.com/**"},
+			appSource:   "https://git-a.example.com/org/repo",
+			isPermitted: false,
+		},
+		{
 			name:        "an unparseable SSH entry does not permit a normal HTTPS repository",
 			projSources: []string{"ssh://git@github.com:argoproj/argo-cd"},
 			appSource:   "https://github.com/argoproj/argo-cd",
@@ -603,6 +639,24 @@ func TestAppProject_IsNegatedSourcePermitted(t *testing.T) {
 		projSources: []string{"https://github.com/argoproj/test1.git", "*"}, appSource: "https://github.com/argoproj/test2.git", isPermitted: true,
 	}, {
 		projSources: []string{"!https://github.com/argoproj/*.git", "*"}, appSource: "https://github.com/argoproj1/test2.git", isPermitted: true,
+	}, {
+		projSources: []string{"*", "!ssh://git@git.example.com*/**"}, appSource: "ssh://git@git.example.com:2222/org/repo.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!ssh://git@git.example.com:2222/**"}, appSource: "git@git.example.com:2222/org/repo.git", isPermitted: true,
+	}, {
+		projSources: []string{"*", "!https://github.com/org/repo-?.git"}, appSource: "https://github.com/org/repo-a.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!git@git-?.example.com:org/**"}, appSource: "git@git-a.example.com:org/repo.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git-?[abc].example.com/**"}, appSource: "https://git-aa.example.com/org/repo", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref=main"}, appSource: "https://git.example.com/org/repo.git?ref=main", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref=main"}, appSource: "https://git.example.com/org/other.git?ref=main", isPermitted: true,
+	}, {
+		projSources: []string{"*", "!https://git-?.example.com/org/repo.git?ref=main"}, appSource: "https://git-a.example.com/org/repo.git?ref=main", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo-?=prod.git"}, appSource: "https://git.example.com/org/repo-a=prod.git", isPermitted: false,
 	}}
 
 	for _, data := range testData {
