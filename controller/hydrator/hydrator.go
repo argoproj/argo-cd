@@ -69,8 +69,8 @@ type Dependencies interface {
 	// trigger a refresh after the application has been hydrated and a new commit has been pushed.
 	RequestAppRefresh(appName string, appNamespace string) error
 
-	// PersistHydrationStatus persists the application status for the source hydrator.
-	PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus)
+	// PersistHydrationStatus logs write failures and returns them to callers that need to retry.
+	PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus) error
 
 	// RemoveHydrationAnnotations removes the hydrate and hydrate-timestamp annotations.
 	RemoveHydrationAnnotations(orig *appv1.Application)
@@ -78,6 +78,9 @@ type Dependencies interface {
 	// AddHydrationQueueItem adds a hydration queue item to the queue. This is used to trigger the hydration process for
 	// a group of applications which are hydrating to the same repo and target branch.
 	AddHydrationQueueItem(key types.HydrationQueueKey)
+
+	// RetryHydrationQueueItem schedules a delayed retry for the group after a failed status write.
+	RetryHydrationQueueItem(key types.HydrationQueueKey)
 
 	// GetHydratorCommitMessageTemplate gets the configured template for rendering commit messages.
 	GetHydratorCommitMessageTemplate() (string, error)
@@ -149,7 +152,7 @@ func (h *Hydrator) ProcessAppHydrateQueueItem(origApp *appv1.Application) {
 		app.Status.SourceHydrator.LastComparedDryRevision = resolvedDryRevision
 		logCtx.WithField("lastComparedDryRevision", resolvedDryRevision).Debug("Updated last compared dry revision")
 		// Persist the only status change we might do here
-		h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+		_ = h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 	}
 
 	// needsRefresh re-enqueues the hydration key for an app that was marked Hydrating on an earlier
@@ -242,8 +245,7 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 	ctx := context.Background()
 
 	// If every app in the group is already hydrated at the same dry SHA, resolve the dry commit
-	// before marking apps Hydrating. If the dry commit has not changed, leave the existing
-	// hydration status untouched and skip requesting another refresh.
+	// before marking apps Hydrating. An unchanged commit only needs a possible baseline repair.
 	var (
 		projects            map[string]*appv1.AppProject
 		validationErrors    map[string]error
@@ -257,14 +259,7 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 			resolvedDryRevision, firstAppPathDetails, firstAppManifestErr = h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
 			if firstAppManifestErr == nil && resolvedDryRevision == commonDrySHA {
 				logCtx.WithField("drySha", resolvedDryRevision).Debug("Skipping hydration since the DRY commit was already hydrated")
-				for _, app := range apps {
-					if app.Status.SourceHydrator.LastComparedDryRevision != resolvedDryRevision {
-						origApp := app.DeepCopy()
-						app.Status.SourceHydrator.LastComparedDryRevision = resolvedDryRevision
-						h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
-					}
-					h.dependencies.RemoveHydrationAnnotations(app)
-				}
+				h.finishSkippedHydration(hydrationKey, apps, resolvedDryRevision)
 				return
 			}
 		}
@@ -365,7 +360,7 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 			HydratedSHA:    hydratedSHA,
 			SourceHydrator: app.Status.SourceHydrator.CurrentOperation.SourceHydrator,
 		}
-		h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+		_ = h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 		h.dependencies.RemoveHydrationAnnotations(origApp)
 
 		// Request a refresh since we pushed a new commit.
@@ -401,7 +396,7 @@ func (h *Hydrator) markAppsHydrating(apps []*appv1.Application) {
 			Phase:          appv1.HydrateOperationPhaseHydrating,
 			SourceHydrator: *app.Spec.SourceHydrator,
 		}
-		h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+		_ = h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 	}
 }
 
@@ -414,7 +409,7 @@ func (h *Hydrator) setAppHydratorError(app *appv1.Application, err error) {
 	failedAt := metav1.Now()
 	app.Status.SourceHydrator.CurrentOperation.FinishedAt = &failedAt
 	app.Status.SourceHydrator.CurrentOperation.Message = fmt.Sprintf("Failed to hydrate: %v", err.Error())
-	h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+	_ = h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 }
 
 // getAppsForHydrationKey returns the applications matching the hydration key.
@@ -497,6 +492,27 @@ func (h *Hydrator) validateApplications(apps []*appv1.Application) (map[string]*
 	}
 
 	return projects, errors
+}
+
+// A stale baseline can hide the next change if the dry ref moves back to that revision.
+// Keep failed requests pending and retry the whole key once, even if several writes failed.
+func (h *Hydrator) finishSkippedHydration(key types.HydrationQueueKey, apps []*appv1.Application, drySHA string) {
+	retry := false
+	for _, app := range apps {
+		status := app.Status.SourceHydrator
+		if status.LastComparedDryRevision != drySHA {
+			status.LastComparedDryRevision = drySHA
+			if err := h.dependencies.PersistHydrationStatus(app, &status); err != nil {
+				log.WithFields(applog.GetAppLogFields(app)).WithError(err).Warn("Failed to save hydration baseline, scheduling retry")
+				retry = true
+				continue
+			}
+		}
+		h.dependencies.RemoveHydrationAnnotations(app)
+	}
+	if retry {
+		h.dependencies.RetryHydrationQueueItem(key)
+	}
 }
 
 // alreadyHydratedDrySHA reports whether every app in the group is already in the Hydrated phase
@@ -905,7 +921,7 @@ func (h *Hydrator) advanceHydratorNote(ctx context.Context, logCtx *log.Entry, a
 
 	// Persist the updated status. Do NOT call RequestAppRefresh because no new hydrated commit was
 	// created – the existing hydrated branch HEAD is unchanged.
-	h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
+	_ = h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 	logCtx.Debug("Persisted hydration status after advancing git note")
 }
 

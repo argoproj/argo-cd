@@ -3565,7 +3565,8 @@ func TestFailedHydrationStatusWriteKeepsReconciled(t *testing.T) {
 	})
 	ctrl.noteReconciled(app.QualifiedName(), time.Now())
 
-	ctrl.PersistHydrationStatus(app, &v1alpha1.SourceHydratorStatus{CurrentOperation: &v1alpha1.HydrateOperation{Message: "hydrating"}})
+	err := ctrl.PersistHydrationStatus(app, &v1alpha1.SourceHydratorStatus{CurrentOperation: &v1alpha1.HydrateOperation{Message: "hydrating"}})
+	require.EqualError(t, err, "api unavailable")
 
 	ctrl.lastReconciledAtMutex.RLock()
 	_, noted := ctrl.lastReconciledAt[app.QualifiedName()]
@@ -4949,7 +4950,8 @@ func TestApplicationController_PersistAppStatus_FallbackOnSizeLimit(t *testing.T
 		{Name: "bloat-1", Kind: "ConfigMap", Status: v1alpha1.SyncStatusCodeOutOfSync},
 	}
 
-	ctrl.persistAppStatus(t.Context(), app, newStatus)
+	_, err := ctrl.persistAppStatus(t.Context(), app, newStatus)
+	require.True(t, apierrors.IsRequestEntityTooLargeError(err))
 
 	require.Equal(t, 2, patchCalls, "expected initial patch + fallback patch")
 
@@ -4996,7 +4998,8 @@ func TestApplicationController_PersistAppStatus_NonSizeLimitErrorNoFallback(t *t
 	newStatus := app.Status.DeepCopy()
 	newStatus.Sync.Status = v1alpha1.SyncStatusCodeOutOfSync
 
-	ctrl.persistAppStatus(t.Context(), app, newStatus)
+	_, err := ctrl.persistAppStatus(t.Context(), app, newStatus)
+	require.EqualError(t, err, "boom")
 
 	assert.Equal(t, 1, patchCalls, "non-size-limit errors should NOT trigger fallback patch")
 
@@ -5039,7 +5042,8 @@ func TestApplicationController_PersistAppStatus_FallbackMessageContainsUserGuida
 		{Name: "bloat-1", Kind: "ConfigMap", Status: v1alpha1.SyncStatusCodeOutOfSync},
 	}
 
-	ctrl.persistAppStatus(t.Context(), app, newStatus)
+	_, err := ctrl.persistAppStatus(t.Context(), app, newStatus)
+	require.True(t, apierrors.IsRequestEntityTooLargeError(err))
 
 	require.Equal(t, 2, patchCalls, "expected initial patch + fallback patch")
 
@@ -5096,7 +5100,8 @@ func TestApplicationController_PersistAppStatus_FallbackPatchAlsoFails(t *testin
 	// Must not panic or block when the fallback patch also fails — the error
 	// should be logged and persistAppStatus should return normally.
 	assert.NotPanics(t, func() {
-		ctrl.persistAppStatus(t.Context(), app, newStatus)
+		_, err := ctrl.persistAppStatus(t.Context(), app, newStatus)
+		assert.True(t, apierrors.IsRequestEntityTooLargeError(err))
 	})
 
 	assert.Equal(t, 2, patchCalls, "fallback patch should be attempted exactly once after initial size-limit failure")
@@ -6765,7 +6770,8 @@ func TestApplicationController_PersistAppStatus_EvictsWhenFallbackPatchFindsAppG
 
 	newStatus := app.Status.DeepCopy()
 	newStatus.Sync.Status = v1alpha1.SyncStatusCodeOutOfSync
-	ctrl.persistAppStatus(t.Context(), app, newStatus)
+	_, patchErr := ctrl.persistAppStatus(t.Context(), app, newStatus)
+	require.True(t, apierrors.IsRequestEntityTooLargeError(patchErr))
 
 	require.Equal(t, 2, patchCalls)
 	_, exists, err := ctrl.appInformer.GetStore().Get(app)

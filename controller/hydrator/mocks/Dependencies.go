@@ -746,9 +746,20 @@ func (_c *Dependencies_GetWriteCredentials_Call) RunAndReturn(run func(ctx conte
 }
 
 // PersistHydrationStatus provides a mock function for the type Dependencies
-func (_mock *Dependencies) PersistHydrationStatus(orig *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus) {
-	_mock.Called(orig, newStatus)
-	return
+func (_mock *Dependencies) PersistHydrationStatus(orig *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus) error {
+	ret := _mock.Called(orig, newStatus)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PersistHydrationStatus")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*v1alpha1.Application, *v1alpha1.SourceHydratorStatus) error); ok {
+		r0 = returnFunc(orig, newStatus)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
 }
 
 // Dependencies_PersistHydrationStatus_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PersistHydrationStatus'
@@ -781,13 +792,13 @@ func (_c *Dependencies_PersistHydrationStatus_Call) Run(run func(orig *v1alpha1.
 	return _c
 }
 
-func (_c *Dependencies_PersistHydrationStatus_Call) Return() *Dependencies_PersistHydrationStatus_Call {
-	_c.Call.Return()
+func (_c *Dependencies_PersistHydrationStatus_Call) Return(err error) *Dependencies_PersistHydrationStatus_Call {
+	_c.Call.Return(err)
 	return _c
 }
 
-func (_c *Dependencies_PersistHydrationStatus_Call) RunAndReturn(run func(orig *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus)) *Dependencies_PersistHydrationStatus_Call {
-	_c.Run(run)
+func (_c *Dependencies_PersistHydrationStatus_Call) RunAndReturn(run func(orig *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus) error) *Dependencies_PersistHydrationStatus_Call {
+	_c.Call.Return(run)
 	return _c
 }
 
@@ -885,5 +896,45 @@ func (_c *Dependencies_RequestAppRefresh_Call) Return(err error) *Dependencies_R
 
 func (_c *Dependencies_RequestAppRefresh_Call) RunAndReturn(run func(appName string, appNamespace string) error) *Dependencies_RequestAppRefresh_Call {
 	_c.Call.Return(run)
+	return _c
+}
+
+// RetryHydrationQueueItem provides a mock function for the type Dependencies
+func (_mock *Dependencies) RetryHydrationQueueItem(key types.HydrationQueueKey) {
+	_mock.Called(key)
+	return
+}
+
+// Dependencies_RetryHydrationQueueItem_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RetryHydrationQueueItem'
+type Dependencies_RetryHydrationQueueItem_Call struct {
+	*mock.Call
+}
+
+// RetryHydrationQueueItem is a helper method to define mock.On call
+//   - key types.HydrationQueueKey
+func (_e *Dependencies_Expecter) RetryHydrationQueueItem(key any) *Dependencies_RetryHydrationQueueItem_Call {
+	return &Dependencies_RetryHydrationQueueItem_Call{Call: _e.mock.On("RetryHydrationQueueItem", key)}
+}
+
+func (_c *Dependencies_RetryHydrationQueueItem_Call) Run(run func(key types.HydrationQueueKey)) *Dependencies_RetryHydrationQueueItem_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 types.HydrationQueueKey
+		if args[0] != nil {
+			arg0 = args[0].(types.HydrationQueueKey)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Dependencies_RetryHydrationQueueItem_Call) Return() *Dependencies_RetryHydrationQueueItem_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *Dependencies_RetryHydrationQueueItem_Call) RunAndReturn(run func(key types.HydrationQueueKey)) *Dependencies_RetryHydrationQueueItem_Call {
+	_c.Run(run)
 	return _c
 }

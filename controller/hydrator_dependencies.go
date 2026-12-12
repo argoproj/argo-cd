@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/argoproj/argo-cd/v3/controller/hydrator"
 	"github.com/argoproj/argo-cd/v3/controller/hydrator/types"
@@ -126,14 +127,20 @@ func (ctrl *ApplicationController) RequestAppRefresh(appName string, appNamespac
 	return nil
 }
 
-func (ctrl *ApplicationController) PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus) {
+func (ctrl *ApplicationController) PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus) error {
 	status := orig.Status.DeepCopy()
 	status.SourceHydrator = *newStatus
-	ctrl.persistAppStatus(context.Background(), orig, status)
+	_, err := ctrl.persistAppStatus(context.Background(), orig, status)
+	return err
 }
 
 func (ctrl *ApplicationController) AddHydrationQueueItem(key types.HydrationQueueKey) {
 	ctrl.hydrationQueue.AddRateLimited(key)
+}
+
+func (ctrl *ApplicationController) RetryHydrationQueueItem(key types.HydrationQueueKey) {
+	// Per-item backoff is disabled by default. Avoid a tight loop while the API is unavailable.
+	ctrl.hydrationQueue.AddAfter(key, 10*time.Second)
 }
 
 func (ctrl *ApplicationController) GetHydratorCommitMessageTemplate() (string, error) {
