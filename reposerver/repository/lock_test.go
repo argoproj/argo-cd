@@ -31,6 +31,27 @@ func lockQuickly(action func() (io.Closer, error)) (io.Closer, bool) {
 	}
 }
 
+// initSignalingRelease returns an init that closes released when the lock it initialized is released.
+func initSignalingRelease(released chan struct{}) func(bool) (io.Closer, error) {
+	var once sync.Once
+	return func(_ bool) (io.Closer, error) {
+		return utilio.NewCloser(func() error {
+			once.Do(func() { close(released) })
+			return nil
+		}), nil
+	}
+}
+
+// waitReleased fails the test if released is not closed within a second.
+func waitReleased(t *testing.T, released chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-released:
+	case <-time.After(1 * time.Second):
+		t.Fatal(msg)
+	}
+}
+
 func numberOfInits(initializedTimes *int) func(_ bool) (io.Closer, error) {
 	return func(_ bool) (io.Closer, error) {
 		*initializedTimes++
@@ -374,8 +395,12 @@ func TestLockAll_MergesRequestsForSameRevision(t *testing.T) {
 	assert.Equal(t, 1, initializedTimes)
 
 	// One of the merged requests did not allow concurrent processing, so neither does the merged lock.
-	_, done = lockQuickly(func() (io.Closer, error) { return lock.Lock("a", "1", true, nopInit) })
-	assert.False(t, done)
+	probe, acquired, err := lock.state("a").tryLock("1", true, nopInit)
+	require.NoError(t, err)
+	if acquired {
+		utilio.Close(probe)
+	}
+	assert.False(t, acquired, "the merged lock allowed concurrent processing")
 	utilio.Close(closer)
 }
 
@@ -467,15 +492,17 @@ func TestLockAll_DoesNotHoldLocksWhileWaiting(t *testing.T) {
 		closer io.Closer
 		err    error
 	}
+	releasedA := make(chan struct{})
 	lockedAll := make(chan result, 1)
 	go func() {
 		closer, err := lock.LockAll([]lockRequest{
-			{path: "a", revision: "1", allowConcurrent: true, init: nopInit},
+			{path: "a", revision: "1", allowConcurrent: true, init: initSignalingRelease(releasedA)},
 			{path: "b", revision: "1", allowConcurrent: true, init: nopInit},
 		})
 		lockedAll <- result{closer, err}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	// LockAll takes "a", finds "b" taken, and releases "a" before waiting for "b".
+	waitReleased(t, releasedA, "LockAll did not release \"a\" when it found \"b\" taken")
 
 	// LockAll is waiting for "b", so "a" is free to lock at another revision.
 	closer, done := lockQuickly(func() (io.Closer, error) { return lock.Lock("a", "2", true, nopInit) })
@@ -501,10 +528,15 @@ func TestLockAll_TakesTheLockItWaitedForFirst(t *testing.T) {
 	require.NoError(t, err)
 
 	var order []string
+	releasedA := make(chan struct{})
+	initA := initSignalingRelease(releasedA)
 	initFor := func(path string) func(bool) (io.Closer, error) {
-		return func(_ bool) (io.Closer, error) {
+		return func(clean bool) (io.Closer, error) {
 			order = append(order, path)
-			return utilio.NopCloser, nil
+			if path != "a" {
+				return utilio.NopCloser, nil
+			}
+			return initA(clean)
 		}
 	}
 	type result struct {
@@ -519,7 +551,8 @@ func TestLockAll_TakesTheLockItWaitedForFirst(t *testing.T) {
 		})
 		lockedAll <- result{closer, err}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	// Release "b" only once the first attempt has taken "a", found "b" taken and released "a".
+	waitReleased(t, releasedA, "LockAll did not release \"a\" when it found \"b\" taken")
 	utilio.Close(holdB)
 
 	select {
@@ -583,4 +616,23 @@ func TestLockAll_BoundsRetriesUnderContention(t *testing.T) {
 	// lockAllAttempts failed attempts take one lock each, then the fall back takes both. (Fewer if an attempt wins a
 	// race against the other operations, e.g. on a slow machine.)
 	assert.LessOrEqual(t, n, lockAllAttempts+2, "LockAll kept retrying")
+}
+
+// If initializing a repository fails, what init set up is released: the lock is not taken, so nothing else would.
+func TestLock_ReleasesInitOnFailure(t *testing.T) {
+	t.Parallel()
+	lock := NewRepositoryLock()
+	released := make(chan struct{})
+	_, err := lock.Lock("a", "1", true, func(_ bool) (io.Closer, error) {
+		return utilio.NewCloser(func() error {
+			close(released)
+			return nil
+		}), errors.New("checkout failed")
+	})
+	require.ErrorContains(t, err, "checkout failed")
+	select {
+	case <-released:
+	default:
+		t.Fatal("init was not released after it failed")
+	}
 }
