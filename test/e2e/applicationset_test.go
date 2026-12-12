@@ -1881,6 +1881,10 @@ func TestSimplePullRequestGeneratorGoTemplate(t *testing.T) {
 		Namespace:  fixture.TestNamespace(),
 		Finalizers: []string{v1alpha1.ResourcesFinalizerName},
 		Labels:     map[string]string{"app": "preview"},
+		Annotations: map[string]string{
+			"created-at": "2025-12-28T10:00:00Z",
+			"updated-at": "2025-12-28T17:42:11Z",
+		},
 		Spec: v1alpha1.ApplicationSpec{
 			Project: "default",
 			Source: &v1alpha1.ApplicationSource{
@@ -1907,6 +1911,10 @@ func TestSimplePullRequestGeneratorGoTemplate(t *testing.T) {
 				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{
 					Name:   "guestbook-{{ .number }}",
 					Labels: map[string]string{"app": "{{index .labels 0}}"},
+					Annotations: map[string]string{
+						"created-at": "{{ .created_at }}",
+						"updated-at": "{{ .updated_at }}",
+					},
 				},
 				Spec: v1alpha1.ApplicationSpec{
 					Project: "default",
@@ -2020,6 +2028,89 @@ func TestPullRequestGeneratorExcludedLabels(t *testing.T) {
 		When().
 		Update(func(appset *v1alpha1.ApplicationSet) {
 			appset.Spec.Generators[0].PullRequest.Github.ExcludedLabels = nil
+		}).Then().Expect(ApplicationsExist([]v1alpha1.Application{expectedApp}))
+}
+
+func TestPullRequestGeneratorTimeFilters(t *testing.T) {
+	expectedConditions := GenerateSuccessfulApplicationSetConditions(Params{ObservedGeneration: 1})
+
+	ts := testServerWithPort(t, 8343, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		githubPullMockHandler(t)(w, r)
+	}))
+
+	ts.Start()
+	defer ts.Close()
+
+	expectedApp := v1alpha1.Application{
+		Kind:       application.ApplicationKind,
+		APIVersion: "argoproj.io/v1alpha1",
+		Name:       "guestbook-1",
+		Namespace:  fixture.TestNamespace(),
+		Finalizers: []string{v1alpha1.ResourcesFinalizerName},
+		Spec: v1alpha1.ApplicationSpec{
+			Project: "default",
+			Source: &v1alpha1.ApplicationSource{
+				RepoURL:        "git@github.com:applicationset-test-org/argocd-example-apps.git",
+				TargetRevision: "824a5c987fdfb2b0629e9dbf5f31636c69ba4772",
+				Path:           "kustomize-guestbook",
+				Kustomize: &v1alpha1.ApplicationSourceKustomize{
+					NamePrefix: "guestbook-1",
+				},
+			},
+			Destination: v1alpha1.ApplicationDestination{
+				Server:    "https://kubernetes.default.svc",
+				Namespace: "guestbook-pull-request",
+			},
+		},
+	}
+
+	Given(t).
+		// The mocked PR was last updated in 2025, so a 1h window filters it out
+		When().Create(v1alpha1.ApplicationSet{
+		Spec: v1alpha1.ApplicationSetSpec{
+			Template: v1alpha1.ApplicationSetTemplate{
+				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "guestbook-{{ number }}"},
+				Spec: v1alpha1.ApplicationSpec{
+					Project: "default",
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "git@github.com:applicationset-test-org/argocd-example-apps.git",
+						TargetRevision: "{{ head_sha }}",
+						Path:           "kustomize-guestbook",
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							NamePrefix: "guestbook-{{ number }}",
+						},
+					},
+					Destination: v1alpha1.ApplicationDestination{
+						Server:    "https://kubernetes.default.svc",
+						Namespace: "guestbook-{{ branch }}",
+					},
+				},
+			},
+			Generators: []v1alpha1.ApplicationSetGenerator{
+				{
+					PullRequest: &v1alpha1.PullRequestGenerator{
+						Github: &v1alpha1.PullRequestGeneratorGithub{
+							API:   ts.URL,
+							Owner: "applicationset-test-org",
+							Repo:  "argocd-example-apps",
+						},
+						Filters: []v1alpha1.PullRequestGeneratorFilter{
+							{UpdatedWithin: new("1h")},
+						},
+					},
+				},
+			},
+		},
+	}).Then().
+		Expect(ApplicationSetHasConditions(expectedConditions)).
+		Expect(ApplicationsDoNotExist([]v1alpha1.Application{expectedApp})).
+
+		// Widen the windows to 100 years, and verify the Application is generated
+		When().
+		Update(func(appset *v1alpha1.ApplicationSet) {
+			appset.Spec.Generators[0].PullRequest.Filters = []v1alpha1.PullRequestGeneratorFilter{
+				{CreatedWithin: new("876000h"), UpdatedWithin: new("876000h")},
+			}
 		}).Then().Expect(ApplicationsExist([]v1alpha1.Application{expectedApp}))
 }
 
