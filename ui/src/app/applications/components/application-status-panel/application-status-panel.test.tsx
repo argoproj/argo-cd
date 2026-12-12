@@ -67,6 +67,47 @@ describe('ApplicationStatusPanel', () => {
         expect(screen.getByTitle('App Health')).not.toHaveStyle({color: COLORS.health.unknown});
     });
 
+    it('renders long health messages with break opportunities after colons and shows tooltip only when truncated', () => {
+        const message = 'Caused by apiextensions.k8s.io/CustomResourceDefinition:applicationsets.argoproj.io';
+        const makeApp = (msg: string) =>
+            ({
+                ...application,
+                status: {...application.status, health: {status: 'Unknown', message: msg}}
+            } as unknown as models.Application);
+        const {container, rerender} = render(<ApplicationStatusPanel application={makeApp(message)} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name--message') as HTMLElement;
+        expect(messageEl).not.toBeNull();
+        expect(messageEl).toHaveClass('application-status-panel__item-name');
+        expect(messageEl).toHaveTextContent(message);
+        expect(messageEl.querySelectorAll('wbr').length).toBe(1);
+        expect(messageEl).not.toHaveAttribute('tabindex');
+
+        const tippyInstance = (messageEl as unknown as {_tippy?: {popper?: HTMLElement; state?: {isVisible?: boolean}}})._tippy;
+        fireEvent.mouseEnter(messageEl);
+        expect(tippyInstance?.state?.isVisible).toBe(false);
+
+        Object.defineProperty(messageEl, 'scrollHeight', {value: 80, configurable: true});
+        Object.defineProperty(messageEl, 'clientHeight', {value: 48, configurable: true});
+        const truncatedMessage = `${message}:longer`;
+        rerender(<ApplicationStatusPanel application={makeApp(truncatedMessage)} />);
+
+        fireEvent.mouseEnter(messageEl);
+        expect(tippyInstance?.popper).toHaveTextContent(truncatedMessage);
+        expect(tippyInstance?.state?.isVisible).toBe(true);
+    });
+
+    it('renders plain health messages without extra break elements', () => {
+        const message = 'Waiting for healthy deployment';
+        const progressing = {
+            ...application,
+            status: {...application.status, health: {status: 'Progressing', message}}
+        } as unknown as models.Application;
+        const {container} = render(<ApplicationStatusPanel application={progressing} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name');
+        expect(messageEl).toHaveTextContent(message);
+        expect(messageEl?.querySelectorAll('wbr').length).toBe(0);
+    });
+
     it('spaces the expanded condition counters with sync-condition-details', () => {
         const {container} = render(<ApplicationStatusPanel application={application} />);
         expect(container.querySelectorAll('.application-status-panel__item .sync-condition-details').length).toBeGreaterThan(0);

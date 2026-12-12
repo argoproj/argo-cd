@@ -305,15 +305,20 @@
         display: -webkit-box;
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
+        overflow: hidden;
+        text-overflow: ellipsis;
         i {
             position: relative;
             top: -2px;
         }
         @include responsive-widths();
-    }
-    &__item-name {
-        overflow: hidden;
-        text-overflow: ellipsis;
+
+        &--message {
+            margin: 0;
+            -webkit-line-clamp: 4;
+            line-clamp: 4;
+            overflow-wrap: anywhere;
+        }
     }
 
     // Clip only horizontally: the .status-button ring is an inline border + padding,
