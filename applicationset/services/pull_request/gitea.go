@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"os"
-	"time"
 
 	"code.gitea.io/sdk/gitea"
 
@@ -84,8 +83,8 @@ func (g *GiteaService) List(ctx context.Context) ([]*PullRequest, error) {
 			HeadSHA:      pr.Head.Sha,
 			Labels:       labelNames,
 			Author:       pr.Poster.UserName,
-			CreatedAt:    pr.Created.In(time.UTC),
-			UpdatedAt:    pr.Updated.In(time.UTC),
+			CreatedAt:    utcOrZero(pr.Created),
+			UpdatedAt:    utcOrZero(pr.Updated),
 		})
 	}
 	return list, nil

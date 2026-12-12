@@ -578,3 +578,9 @@ func TestBitbucketCloudListReturnsRepositoryNotFoundError(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, IsRepositoryNotFoundError(err), "Expected RepositoryNotFoundError but got: %v", err)
 }
+
+func TestParseBitbucketCloudTime(t *testing.T) {
+	assert.Equal(t, time.Date(2015, 10, 15, 16, 38, 55, 491628000, time.UTC), parseBitbucketCloudTime("2015-10-15T16:38:55.491628+00:00"))
+	assert.True(t, parseBitbucketCloudTime("").IsZero())
+	assert.True(t, parseBitbucketCloudTime("not a time").IsZero())
+}
