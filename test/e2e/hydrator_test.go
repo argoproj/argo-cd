@@ -15,6 +15,7 @@ import (
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 	. "github.com/argoproj/argo-cd/v3/test/e2e/fixture/app"
+	"github.com/argoproj/argo-cd/v3/util/hydrator"
 
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 )
@@ -48,7 +49,27 @@ func TestSimpleHydrator(t *testing.T) {
 		Sync().
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
-		Expect(SyncStatusIs(SyncStatusCodeSynced))
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			operation := app.Status.SourceHydrator.LastSuccessfulOperation
+			require.NotNil(t, operation)
+			repo := fixture.TmpDir() + "/testdata.git"
+			read := func(path string) hydrator.HydratorCommitMetadata {
+				t.Helper()
+				raw, err := fixture.Run(repo, "git", "show", operation.HydratedSHA+":"+path)
+				require.NoError(t, err)
+				var metadata hydrator.HydratorCommitMetadata
+				require.NoError(t, json.Unmarshal([]byte(raw), &metadata))
+				return metadata
+			}
+			root := read("hydrator.metadata")
+			path := read("guestbook/hydrator.metadata")
+			require.Equal(t, operation.DrySHA, path.DrySHA)
+			require.NotEmpty(t, root.Author)
+			require.NotEmpty(t, root.Subject)
+			require.Equal(t, root.Author, path.Author)
+			require.Equal(t, root.Subject, path.Subject)
+		})
 }
 
 func TestHydrateTo(t *testing.T) {
