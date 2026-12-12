@@ -73,6 +73,10 @@ func (state *repositoryState) tryLock(revision string, allowConcurrent bool, ini
 		needsClean := !state.allowConcurrent || revisionChanged
 		initCloser, err := init(needsClean)
 		if err != nil {
+			// The lock is not taken, so nothing else will release what init set up before it failed.
+			if initCloser != nil {
+				err = errors.Join(err, initCloser.Close())
+			}
 			return nil, false, fmt.Errorf("failed to initialize repository resources: %w", err)
 		}
 		state.initCloser = initCloser

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	goio "io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -383,6 +384,9 @@ type operationSettings struct {
 	allowConcurrent bool
 	// appDetails is set for GetAppDetails, which resolves fewer referenced sources than manifest generation.
 	appDetails bool
+	// lockValueFiles, if set, are the Helm value files to lock the referenced sources of, instead of the source's
+	// own. GetAppDetails sets them to the value files of the source with its .argocd-source.yaml overrides applied.
+	lockValueFiles []string
 }
 
 // acquireParallelismSlot acquires a slot from the parallelism-limit semaphore, returning a release
@@ -492,7 +496,7 @@ func (s *Service) runRepoOperation(
 		return err
 	}
 
-	repoRefs, err := resolveReferencedSources(ctx, refSourceResolver{
+	refResolver := refSourceResolver{
 		hasMultipleSources:          hasMultipleSources,
 		helmSource:                  source.Helm,
 		refSources:                  refSources,
@@ -507,7 +511,8 @@ func (s *Service) runRepoOperation(
 		sourceRepoURL:   gitRepoURL,
 		sourceRevision:  unresolvedRevision,
 		sourceCommitSHA: revision,
-	})
+	}
+	repoRefs, err := resolveReferencedSources(ctx, refResolver)
 	if err != nil {
 		return err
 	}
@@ -527,10 +532,26 @@ func (s *Service) runRepoOperation(
 	// locks while it waits for another (except after repeated failed attempts, or while another operation is checking
 	// out a repository it tries, see LockAll), so an operation queued behind another revision of its source does not
 	// block other operations on the repositories it references.
+	lockHelmSource, lockRepoRefs := source.Helm, repoRefs
+	if settings.lockValueFiles != nil {
+		// The referenced sources to lock differ from those of the cache key, which stays that of the source.
+		lockHelmSource = &v1alpha1.ApplicationSourceHelm{}
+		if source.Helm != nil {
+			lockHelmSource = source.Helm.DeepCopy()
+		}
+		lockHelmSource.ValueFiles = settings.lockValueFiles
+		refResolver.helmSource = lockHelmSource
+		lockRepoRefs, err = resolveReferencedSources(ctx, refResolver)
+		if err != nil {
+			return err
+		}
+		// Use the revisions of the cache key for the sources that it has, which may have moved since.
+		maps.Copy(lockRepoRefs, repoRefs)
+	}
 	refLocks, lockedRefs, err := s.refSourceLocks(ctx, refSourceLocksRequest{
-		helmSource:      source.Helm,
+		helmSource:      lockHelmSource,
 		refSources:      refSources,
-		repoRefs:        repoRefs,
+		repoRefs:        lockRepoRefs,
 		gitClientOpts:   gitClientOpts,
 		sourceClient:    gitClient,
 		sourceRepoURL:   gitRepoURL,
@@ -2457,6 +2478,8 @@ func generateManifestsCMP(ctx context.Context, appPath, rootPath string, env []s
 
 func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppDetailsQuery) (*apiclient.RepoAppDetailsResponse, error) {
 	res := &apiclient.RepoAppDetailsResponse{}
+	// The request's source, before the operation applies its .argocd-source.yaml overrides to q.Source.
+	source := q.Source.DeepCopy()
 
 	cacheFn := s.createGetAppDetailsCacheHandler(res, q)
 	operation := func(repoRoot, commitSHA, revision string, ctxSrc operationContextSrc, refSourceCommitSHAs cache.ResolvedRevisions) error {
@@ -2496,6 +2519,20 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 
 	settings := operationSettings{allowConcurrent: q.Source.AllowsConcurrentProcessing(), noCache: q.NoCache, noRevisionCache: q.NoCache || q.NoRevisionCache, appDetails: true}
 	err := s.runRepoOperation(ctx, q.Source.TargetRevision, q.Repo, q.Source, nil, cacheFn, operation, settings, len(q.RefSources) > 0, q.RefSources)
+	if notLocked, ok := errors.AsType[*refSourcesNotLockedError](err); ok {
+		// The source's parameter overrides (.argocd-source.yaml), which are only known once it is checked out,
+		// reference sources that the source does not. Locking them while holding the source's lock could deadlock, so
+		// the operation released its locks and runs again with them locked too. This is done on every cache miss for
+		// such a source, including every NoCache request.
+		q.Source = source.DeepCopy()
+		*res = apiclient.RepoAppDetailsResponse{}
+		settings.lockValueFiles = notLocked.valueFiles
+		err = s.runRepoOperation(ctx, q.Source.TargetRevision, q.Repo, q.Source, nil, cacheFn, operation, settings, len(q.RefSources) > 0, q.RefSources)
+		if _, ok := errors.AsType[*refSourcesNotLockedError](err); ok {
+			// The source moved between the two runs, to a revision whose overrides reference yet other sources.
+			err = fmt.Errorf("the source's parameter overrides changed while its details were loaded, try again: %w", err)
+		}
+	}
 
 	return res, toUserInputStatusError(err)
 }
@@ -2532,6 +2569,19 @@ func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsR
 		}
 		return false, nil
 	}
+}
+
+// refSourcesNotLockedError is returned by GetAppDetails' operation when the value files it reads, with the
+// source's .argocd-source.yaml overrides applied, reference git sources that were not locked with the source.
+type refSourcesNotLockedError struct {
+	// repos are the referenced repositories that were not locked.
+	repos []string
+	// valueFiles are the value files to lock the referenced sources of.
+	valueFiles []string
+}
+
+func (e *refSourcesNotLockedError) Error() string {
+	return fmt.Sprintf("referenced sources %s were not locked together with the source repository", strings.Join(e.repos, ", "))
 }
 
 // populateHelmAppDetails fills in the Helm details of an app. lockedRefSources are the referenced git sources already
@@ -2586,6 +2636,32 @@ func (s *Service) populateHelmAppDetails(ctx context.Context, res *apiclient.Rep
 			refNames = append(refNames, refName)
 		}
 		sort.Strings(refNames)
+		if lockedRefSources != nil {
+			var notLocked []string
+			seen := map[string]bool{}
+			for _, refName := range refNames {
+				refSource := q.RefSources[refName]
+				if refSource.Repo.IsOCI() || refSource.Repo.Type != "git" {
+					continue
+				}
+				normalizedRepoURL := refSource.Repo.NormalizeRepoURL()
+				if _, ok := lockedRefSources[normalizedRepoURL]; !ok && !seen[normalizedRepoURL] {
+					seen[normalizedRepoURL] = true
+					notLocked = append(notLocked, refSource.Repo.Repo)
+				}
+			}
+			if len(notLocked) > 0 {
+				// Value files of unknown refs are ignored here, so they must not fail locking either.
+				var valueFiles []string
+				for _, valueFile := range selectedValueFiles {
+					refVar, _, _ := strings.Cut(valueFile, "/")
+					if _, ok := q.RefSources[refVar]; ok || !strings.HasPrefix(valueFile, "$") {
+						valueFiles = append(valueFiles, valueFile)
+					}
+				}
+				return &refSourcesNotLockedError{repos: notLocked, valueFiles: valueFiles}
+			}
+		}
 		for _, refName := range refNames {
 			refSource := q.RefSources[refName]
 			if !refSource.Repo.IsOCI() && refSource.Repo.Type != "git" {
