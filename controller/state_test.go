@@ -2689,7 +2689,8 @@ func TestGetRepoObjs_CallUpdateRevisionForPaths_ForShallowClone(t *testing.T) {
 
 	repo, err := ctrl.db.GetRepository(t.Context(), app.Spec.GetSource().RepoURL, defaultProj.Name)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), repo.Depth)
+	require.NotNil(t, repo.Depth)
+	require.Equal(t, int64(1), *repo.Depth)
 
 	sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
 

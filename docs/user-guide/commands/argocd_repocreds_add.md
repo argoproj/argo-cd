@@ -48,6 +48,7 @@ argocd repocreds add REPOURL [flags]
       --azure-service-principal-client-secret string   client secret of the Azure Service Principal
       --azure-service-principal-tenant-id string       tenant id of the Azure Service Principal
       --bearer-token string                            bearer token to the Git repository
+      --depth int                                      git clone depth. 0 or omitted does not override a credential template (full clone when the template does not set one). A positive value is a shallow clone and overrides the template. -1 forces a full clone
       --enable-oci[=true|false]                        Specifies whether helm-oci support should be enabled for this repo
       --force-http-basic-auth[=true|false]             whether to force basic auth when connecting via HTTP
       --gcp-service-account-key-path string            service account key for the Google Cloud Platform

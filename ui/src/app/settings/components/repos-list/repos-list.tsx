@@ -363,7 +363,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                 const sshValues = params as NewSSHRepoParams;
                 return {
                     url: !sshValues.url && 'Repository URL is required',
-                    depth: sshValues.depth != undefined && sshValues.depth < 0 && 'Depth must be a non-negative number'
+                    depth: sshValues.depth != undefined && sshValues.depth < -1 && 'Depth must be -1 (full clone), 0 (inherit), or a positive number'
                 };
             }
             case ConnectionMethod.HTTPS: {
@@ -386,7 +386,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                     bearerToken:
                         (validURLValues.password && validURLValues.bearerToken && 'Either the password or the bearer token must be set, but not both.') ||
                         (validURLValues.bearerToken && validURLValues.type != 'git' && 'Bearer token is only supported for Git BitBucket Data Center repositories.'),
-                    depth: validURLValues.depth != undefined && validURLValues.depth < 0 && 'Depth must be a non-negative number'
+                    depth: validURLValues.depth != undefined && validURLValues.depth < -1 && 'Depth must be -1 (full clone), 0 (inherit), or a positive number'
                 };
             }
             case ConnectionMethod.GITHUBAPP: {
@@ -395,7 +395,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                     url: (!githubAppValues.url && 'Repository URL is required') || (credsTemplate && !isHTTPOrHTTPSUrl(githubAppValues.url) && 'Not a valid HTTP/HTTPS URL'),
                     githubAppId: !githubAppValues.githubAppId && 'GitHub App ID is required',
                     githubAppPrivateKey: !githubAppValues.githubAppPrivateKey && 'GitHub App private Key is required',
-                    depth: githubAppValues.depth != undefined && githubAppValues.depth < 0 && 'Depth must be a non-negative number'
+                    depth: githubAppValues.depth != undefined && githubAppValues.depth < -1 && 'Depth must be -1 (full clone), 0 (inherit), or a positive number'
                 };
             }
             case ConnectionMethod.GOOGLECLOUD: {
@@ -403,7 +403,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                 return {
                     url: (!googleCloudValues.url && 'Repo URL is required') || (credsTemplate && !isHTTPOrHTTPSUrl(googleCloudValues.url) && 'Not a valid HTTP/HTTPS URL'),
                     gcpServiceAccountKey: !googleCloudValues.gcpServiceAccountKey && 'GCP service account key is required',
-                    depth: googleCloudValues.depth != undefined && googleCloudValues.depth < 0 && 'Depth must be a non-negative number'
+                    depth: googleCloudValues.depth != undefined && googleCloudValues.depth < -1 && 'Depth must be -1 (full clone), 0 (inherit), or a positive number'
                 };
             }
             case ConnectionMethod.AZURESERVICEPRINCIPAL: {
@@ -1083,7 +1083,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                             {formApi.getFormState().values.write === false && (
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
-                                                    <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                                                    <HelpIcon title='Depth for shallow clones. 0 or empty inherits a credential template depth (full clone if the template does not set one). A positive number overrides the template. -1 forces a full clone.' />
                                                 </div>
                                             )}
                                             {formApi.getFormState().values.write === false && (
@@ -1187,7 +1187,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                             {formApi.getFormState().values.type === 'git' && formApi.getFormState().values.write === false && (
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
-                                                    <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                                                    <HelpIcon title='Depth for shallow clones. 0 or empty inherits a credential template depth (full clone if the template does not set one). A positive number overrides the template. -1 forces a full clone.' />
                                                 </div>
                                             )}
                                             {formApi.getFormState().values.type === 'git' && formApi.getFormState().values.write === false && (
@@ -1262,7 +1262,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                             {formApi.getFormState().values.write === false && (
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
-                                                    <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                                                    <HelpIcon title='Depth for shallow clones. 0 or empty inherits a credential template depth (full clone if the template does not set one). A positive number overrides the template. -1 forces a full clone.' />
                                                 </div>
                                             )}
                                             {formApi.getFormState().values.write === false && (
@@ -1294,7 +1294,7 @@ export const ReposList = ({match, location}: RouteComponentProps) => {
                                             {formApi.getFormState().values.write === false && (
                                                 <div className='argo-form-row'>
                                                     <FormField formApi={formApi} label='Depth (optional)' field='depth' component={NumberField} />
-                                                    <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
+                                                    <HelpIcon title='Depth for shallow clones. 0 or empty inherits a credential template depth (full clone if the template does not set one). A positive number overrides the template. -1 forces a full clone.' />
                                                 </div>
                                             )}
                                         </div>
