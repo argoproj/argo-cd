@@ -300,25 +300,25 @@
     }
 
     &__item-name {
-        margin: 0;
+        margin: auto 0;
         max-width: $row-width;
         display: -webkit-box;
-        -webkit-line-clamp: 4;
-        line-clamp: 4;
+        -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
         overflow: hidden;
         text-overflow: ellipsis;
-        overflow-wrap: anywhere;
-        &:focus-visible {
-            outline: 2px solid $argo-color-teal-6;
-            outline-offset: 2px;
-            border-radius: 2px;
-        }
         i {
             position: relative;
             top: -2px;
         }
         @include responsive-widths();
+
+        &--message {
+            margin: 0;
+            -webkit-line-clamp: 4;
+            line-clamp: 4;
+            overflow-wrap: anywhere;
+        }
     }
 
     // Clip only horizontally: the .status-button ring is an inline border + padding,

@@ -136,28 +136,35 @@ const renderBreakableMessage = (message: string): React.ReactNode => {
 };
 
 const StatusPanelMessage = ({message}: {message: string}) => {
-    const [dismissed, setDismissed] = React.useState(false);
+    const ref = React.useRef<HTMLDivElement>(null);
+    const [isTruncated, setIsTruncated] = React.useState(false);
+
+    const updateTruncation = React.useCallback(() => {
+        const el = ref.current;
+        if (!el) {
+            setIsTruncated(false);
+            return;
+        }
+        setIsTruncated(el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
+    }, []);
+
+    React.useLayoutEffect(() => {
+        updateTruncation();
+    }, [message, updateTruncation]);
+
+    React.useEffect(() => {
+        const el = ref.current;
+        if (!el || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        const observer = new ResizeObserver(() => updateTruncation());
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [updateTruncation]);
 
     return (
-        <Tooltip
-            content={
-                <span aria-hidden='true' style={{overflowWrap: 'anywhere'}}>
-                    {message}
-                </span>
-            }
-            placement='bottom'
-            enabled={!dismissed}>
-            <div
-                className='application-status-panel__item-name'
-                tabIndex={0}
-                onKeyDown={e => {
-                    if (e.key === 'Escape' && !dismissed) {
-                        e.stopPropagation();
-                        setDismissed(true);
-                    }
-                }}
-                onBlur={() => setDismissed(false)}
-                onMouseLeave={() => setDismissed(false)}>
+        <Tooltip content={<span style={{overflowWrap: 'anywhere'}}>{message}</span>} placement='bottom' enabled={isTruncated}>
+            <div ref={ref} className='application-status-panel__item-name application-status-panel__item-name--message'>
                 {renderBreakableMessage(message)}
             </div>
         </Tooltip>

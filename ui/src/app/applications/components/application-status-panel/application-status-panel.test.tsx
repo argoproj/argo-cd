@@ -67,39 +67,32 @@ describe('ApplicationStatusPanel', () => {
         expect(screen.getByTitle('App Health')).not.toHaveStyle({color: COLORS.health.unknown});
     });
 
-    it('renders long health messages with break opportunities after colons while preserving full text', () => {
+    it('renders long health messages with break opportunities after colons and shows tooltip only when truncated', () => {
         const message = 'Caused by apiextensions.k8s.io/CustomResourceDefinition:applicationsets.argoproj.io';
-        const unknown = {
-            ...application,
-            status: {...application.status, health: {status: 'Unknown', message}}
-        } as unknown as models.Application;
-        const {container} = render(<ApplicationStatusPanel application={unknown} />);
-        const messageEl = container.querySelector('.application-status-panel__item-name');
+        const makeApp = (msg: string) =>
+            ({
+                ...application,
+                status: {...application.status, health: {status: 'Unknown', message: msg}}
+            } as unknown as models.Application);
+        const {container, rerender} = render(<ApplicationStatusPanel application={makeApp(message)} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name--message') as HTMLElement;
         expect(messageEl).not.toBeNull();
+        expect(messageEl).toHaveClass('application-status-panel__item-name');
         expect(messageEl).toHaveTextContent(message);
-        expect(messageEl?.querySelectorAll('wbr').length).toBe(1);
-        expect(messageEl).toHaveAttribute('tabindex', '0');
+        expect(messageEl.querySelectorAll('wbr').length).toBe(1);
+        expect(messageEl).not.toHaveAttribute('tabindex');
 
-        (messageEl as HTMLElement).focus();
         const tippyInstance = (messageEl as unknown as {_tippy?: {popper?: HTMLElement; state?: {isVisible?: boolean}}})._tippy;
-        expect(tippyInstance?.popper).toHaveTextContent(message);
-        expect(tippyInstance?.state?.isVisible).toBe(true);
-
-        fireEvent.keyDown(messageEl as HTMLElement, {key: 'Escape'});
-        expect(tippyInstance?.state?.isVisible).toBe(false);
-        expect(document.activeElement).toBe(messageEl);
-
-        // Hovering onto the focused element after Escape should keep it dismissed
-        fireEvent.mouseEnter(messageEl as HTMLElement);
+        fireEvent.mouseEnter(messageEl);
         expect(tippyInstance?.state?.isVisible).toBe(false);
 
-        // Starting a fresh hover or focus interaction after leave/blur shows it again
-        fireEvent.mouseLeave(messageEl as HTMLElement);
-        fireEvent.mouseEnter(messageEl as HTMLElement);
-        expect(tippyInstance?.state?.isVisible).toBe(true);
+        Object.defineProperty(messageEl, 'scrollHeight', {value: 80, configurable: true});
+        Object.defineProperty(messageEl, 'clientHeight', {value: 48, configurable: true});
+        const truncatedMessage = `${message}:longer`;
+        rerender(<ApplicationStatusPanel application={makeApp(truncatedMessage)} />);
 
-        fireEvent.blur(messageEl as HTMLElement);
-        fireEvent.focus(messageEl as HTMLElement);
+        fireEvent.mouseEnter(messageEl);
+        expect(tippyInstance?.popper).toHaveTextContent(truncatedMessage);
         expect(tippyInstance?.state?.isVisible).toBe(true);
     });
 
