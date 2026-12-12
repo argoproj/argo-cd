@@ -72,12 +72,18 @@ type Dependencies interface {
 	// PersistHydrationStatus persists the application status for the source hydrator.
 	PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus)
 
+	// PersistHydrationBaseline updates only the dry revision used for the next comparison.
+	PersistHydrationBaseline(app *appv1.Application, drySHA string) error
+
 	// RemoveHydrationAnnotations removes the hydrate and hydrate-timestamp annotations.
 	RemoveHydrationAnnotations(orig *appv1.Application)
 
 	// AddHydrationQueueItem adds a hydration queue item to the queue. This is used to trigger the hydration process for
 	// a group of applications which are hydrating to the same repo and target branch.
 	AddHydrationQueueItem(key types.HydrationQueueKey)
+
+	// RetryHydrationQueueItem schedules a delayed retry for a group that could not be processed.
+	RetryHydrationQueueItem(key types.HydrationQueueKey)
 
 	// GetHydratorCommitMessageTemplate gets the configured template for rendering commit messages.
 	GetHydratorCommitMessageTemplate() (string, error)
@@ -159,24 +165,24 @@ func (h *Hydrator) ProcessAppHydrateQueueItem(origApp *appv1.Application) {
 	needsRefresh := app.Status.SourceHydrator.CurrentOperation != nil &&
 		app.Status.SourceHydrator.CurrentOperation.Phase == appv1.HydrateOperationPhaseHydrating &&
 		metav1.Now().Sub(app.Status.SourceHydrator.CurrentOperation.StartedAt.Time) > h.statusRefreshTimeout
-	if needsHydration || needsRefresh {
-		logCtx.WithField("reason", reason).Info("Hydrating app")
+	action, why := queueHydration, reason
+	if !needsHydration && !needsRefresh {
+		action, why = h.actionForComparedRevision(ctx, app, resolvedDryRevision)
+	}
+	switch action {
+	case queueHydration:
+		logCtx.WithField("reason", why).Info("Hydrating app")
 		h.dependencies.AddHydrationQueueItem(getHydrationQueueKey(app))
-	} else {
-		logCtx.WithField("reason", reason).Debug("Skipping hydration")
-		// If manifest-generate-paths found no relevant changes but the dry revision moved past the last
-		// successful hydration, advance the git note so the existing hydrated commit is associated with
-		// the new dry SHA without a redundant full hydration.
-		if ok, why := h.canAdvanceHydratorNote(ctx, app, resolvedDryRevision); ok {
-			h.advanceHydratorNote(ctx, logCtx, app, origApp, resolvedDryRevision)
-		} else {
-			logCtx.WithField("reason", why).Debug("Not advancing hydrator git note")
-		}
-		// Consume the hydrate annotation when hydration is not needed.
-		if reason != reasonHydrationOperationAlreadyInProgress {
-			// annotations are removed at the end of the running hydration
-			h.dependencies.RemoveHydrationAnnotations(origApp)
-		}
+		return
+	case advanceNote:
+		h.advanceHydratorNote(ctx, logCtx, app, origApp, resolvedDryRevision)
+	case skipHydration:
+		logCtx.WithField("reason", why).Debug("Skipping hydration")
+	}
+
+	// A queued or running hydration consumes its own annotations.
+	if reason != reasonHydrationOperationAlreadyInProgress {
+		h.dependencies.RemoveHydrationAnnotations(origApp)
 	}
 
 	logCtx.Debug("Successfully processed app hydrate queue item")
@@ -226,13 +232,41 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 	// Get all applications sharing the same hydration key
 	apps, err := h.getAppsForHydrationKey(hydrationKey)
 	if err != nil {
-		// If we get an error here, we cannot proceed with hydration and we do not know
-		// which apps to update with the failure. The best we can do is log an error in
-		// the controller and wait for statusRefreshTimeout to retry
-		logCtx.WithError(err).Error("failed to get apps for hydration")
+		// A pending baseline repair leaves apps Hydrated, so the Hydrating timeout
+		// cannot recover a failed lookup. Retry the key without changing any app.
+		logCtx.WithError(err).Error("Failed to get apps for hydration, scheduling retry")
+		h.dependencies.RetryHydrationQueueItem(hydrationKey)
 		return
 	}
-	logCtx.WithField("appCount", len(apps))
+	if len(apps) == 0 {
+		return
+	}
+	logCtx = logCtx.WithField("appCount", len(apps))
+
+	// ProcessHydrationQueueItem is a workqueue entry point with no inbound request context, so
+	// context.Background() is the root of this operation's context tree.
+	ctx := context.Background()
+
+	// If every app in the group is already hydrated at the same dry SHA, resolve the dry commit
+	// before marking apps Hydrating. An unchanged commit only needs a possible baseline repair.
+	var (
+		projects            map[string]*appv1.AppProject
+		validationErrors    map[string]error
+		resolvedDryRevision string
+		firstAppPathDetails *commitclient.PathDetails
+		firstAppManifestErr error
+	)
+	if commonDrySHA, ok := alreadyHydratedDrySHA(apps); ok {
+		projects, validationErrors = h.validateApplications(apps)
+		if len(validationErrors) == 0 {
+			resolvedDryRevision, firstAppPathDetails, firstAppManifestErr = h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
+			if firstAppManifestErr == nil && resolvedDryRevision == commonDrySHA {
+				logCtx.WithField("drySha", resolvedDryRevision).Debug("Skipping hydration since the DRY commit was already hydrated")
+				h.finishSkippedHydration(hydrationKey, apps, resolvedDryRevision)
+				return
+			}
+		}
+	}
 
 	// Atomically mark every app in this group as Hydrating before doing any work. The workqueue's
 	// per-key dedup means no other worker can be touching this group concurrently, so it is safe to
@@ -242,7 +276,9 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 
 	// validate all the applications to make sure they are all correctly configured.
 	// All applications sharing the same hydration key must succeed for the hydration to be processed.
-	projects, validationErrors := h.validateApplications(apps)
+	if projects == nil && len(validationErrors) == 0 {
+		projects, validationErrors = h.validateApplications(apps)
+	}
 	if len(validationErrors) > 0 {
 		// For the applications that have an error, set the specific error in their status.
 		// Applications without error will still fail with a generic error since the hydration cannot be partial
@@ -260,10 +296,22 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 		return
 	}
 
-	// Hydrate all the apps. ProcessHydrationQueueItem is a workqueue entry point with no inbound
-	// request context, so context.Background() is the root of this operation's context tree.
-	ctx := context.Background()
-	drySHA, hydratedSHA, appErrors, err := h.hydrate(ctx, logCtx, apps, projects)
+	// Hydrate all the apps.
+	var (
+		drySHA      string
+		hydratedSHA string
+		appErrors   map[string]error
+	)
+	switch {
+	case firstAppManifestErr != nil:
+		appErrors = map[string]error{
+			apps[0].QualifiedName(): fmt.Errorf("failed to get manifests: %w", firstAppManifestErr),
+		}
+	case resolvedDryRevision != "":
+		drySHA, hydratedSHA, appErrors, err = h.hydrateFromResolved(ctx, logCtx, apps, projects, resolvedDryRevision, firstAppPathDetails)
+	default:
+		drySHA, hydratedSHA, appErrors, err = h.hydrate(ctx, logCtx, apps, projects)
+	}
 	if err != nil {
 		// If there is a single error, it affects each applications
 		for i := range apps {
@@ -449,7 +497,73 @@ func (h *Hydrator) validateApplications(apps []*appv1.Application) (map[string]*
 	return projects, errors
 }
 
+// A stale baseline can hide the next change if the dry ref moves back to that revision.
+// Keep failed requests pending and retry the whole key once, even if several writes failed.
+func (h *Hydrator) finishSkippedHydration(key types.HydrationQueueKey, apps []*appv1.Application, drySHA string) {
+	retry := false
+	for _, app := range apps {
+		if app.Status.SourceHydrator.LastComparedDryRevision != drySHA {
+			if err := h.dependencies.PersistHydrationBaseline(app, drySHA); err != nil {
+				log.WithFields(applog.GetAppLogFields(app)).WithError(err).Warn("Failed to save hydration baseline, scheduling retry")
+				retry = true
+				continue
+			}
+		}
+		h.dependencies.RemoveHydrationAnnotations(app)
+	}
+	if retry {
+		h.dependencies.RetryHydrationQueueItem(key)
+	}
+}
+
+// alreadyHydratedDrySHA reports whether every app in the group is already in the Hydrated phase
+// for the same LastSuccessfulOperation.DrySHA with an unchanged SourceHydrator spec (and no hard
+// hydrate request). When true, it returns that common dry SHA.
+func alreadyHydratedDrySHA(apps []*appv1.Application) (string, bool) {
+	if len(apps) == 0 {
+		return "", false
+	}
+	var commonDrySHA string
+	for _, app := range apps {
+		if requested, hydrateType := app.IsHydrateRequested(); requested && hydrateType == appv1.HydrateTypeHard {
+			return "", false
+		}
+		curOp := app.Status.SourceHydrator.CurrentOperation
+		lastOp := app.Status.SourceHydrator.LastSuccessfulOperation
+		if curOp == nil || curOp.Phase != appv1.HydrateOperationPhaseHydrated {
+			return "", false
+		}
+		if lastOp == nil || lastOp.DrySHA == "" || curOp.DrySHA != lastOp.DrySHA {
+			return "", false
+		}
+		if !app.Spec.SourceHydrator.DeepEquals(lastOp.SourceHydrator) {
+			return "", false
+		}
+		if commonDrySHA == "" {
+			commonDrySHA = lastOp.DrySHA
+		} else if lastOp.DrySHA != commonDrySHA {
+			return "", false
+		}
+	}
+	return commonDrySHA, true
+}
+
 func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1.Application, projects map[string]*appv1.AppProject) (string, string, map[string]error, error) {
+	if len(apps) == 0 {
+		return "", "", nil, nil
+	}
+
+	// Get a static SHA revision from the first app so that all apps are hydrated from the same revision.
+	targetRevision, pathDetails, err := h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
+	if err != nil {
+		return "", "", map[string]error{
+			apps[0].QualifiedName(): fmt.Errorf("failed to get manifests: %w", err),
+		}, nil
+	}
+	return h.hydrateFromResolved(ctx, logCtx, apps, projects, targetRevision, pathDetails)
+}
+
+func (h *Hydrator) hydrateFromResolved(ctx context.Context, logCtx *log.Entry, apps []*appv1.Application, projects map[string]*appv1.AppProject, targetRevision string, pathDetails *commitclient.PathDetails) (string, string, map[string]error, error) {
 	errors := make(map[string]error)
 	if len(apps) == 0 {
 		return "", "", nil, nil
@@ -466,12 +580,6 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 	syncBranch := apps[0].Spec.SourceHydrator.SyncSource.TargetBranch
 	drySourceRepoURL := apps[0].Spec.SourceHydrator.DrySource.RepoURL
 
-	// Get a static SHA revision from the first app so that all apps are hydrated from the same revision.
-	targetRevision, pathDetails, err := h.getManifests(ctx, apps[0], "", projects[apps[0].Spec.Project])
-	if err != nil {
-		errors[apps[0].QualifiedName()] = fmt.Errorf("failed to get manifests: %w", err)
-		return "", "", errors, nil
-	}
 	paths := []*commitclient.PathDetails{pathDetails}
 	logCtx = logCtx.WithFields(log.Fields{"drySha": targetRevision})
 
@@ -669,19 +777,27 @@ func (h *Hydrator) getRevisionMetadata(ctx context.Context, repoURL, project, re
 	return resp, nil
 }
 
-// canAdvanceHydratorNote reports whether the commit from the last successful hydration still
-// represents resolvedDryRevision, so its git note can move forward without hydrating.
-func (h *Hydrator) canAdvanceHydratorNote(ctx context.Context, app *appv1.Application, resolvedDryRevision string) (bool, string) {
+type hydrationAction int
+
+const (
+	skipHydration hydrationAction = iota
+	queueHydration
+	advanceNote
+)
+
+// actionForComparedRevision distinguishes a lost hydration request from a revision
+// that can reuse the last hydrated commit without changing its manifests.
+func (h *Hydrator) actionForComparedRevision(ctx context.Context, app *appv1.Application, resolvedDryRevision string) (hydrationAction, string) {
 	status := app.Status.SourceHydrator
 	switch {
 	case resolvedDryRevision == "":
-		return false, "dry revision not resolved"
+		return skipHydration, "dry revision not resolved"
 	case status.LastSuccessfulOperation == nil:
-		return false, "no successful hydration to attest"
+		return skipHydration, "no successful hydration to attest"
 	case resolvedDryRevision == status.LastSuccessfulOperation.DrySHA:
-		return false, "note already at the resolved revision"
+		return skipHydration, "note already at the resolved revision"
 	case status.CurrentOperation == nil || status.CurrentOperation.Phase != appv1.HydrateOperationPhaseHydrated:
-		return false, "last hydrate operation did not succeed"
+		return skipHydration, "last hydrate operation did not succeed"
 	}
 
 	// LastComparedDryRevision already points at resolvedDryRevision while a hydration is queued, so
@@ -689,33 +805,36 @@ func (h *Hydrator) canAdvanceHydratorNote(ctx context.Context, app *appv1.Applic
 	// Apply the same project checks as a full hydration, since advancing the note pushes to the destination repo.
 	projects, validationErrors := h.validateApplications([]*appv1.Application{app})
 	if err := validationErrors[app.QualifiedName()]; err != nil {
-		return false, fmt.Sprintf("application failed validation: %v", err)
+		return skipHydration, fmt.Sprintf("application failed validation: %v", err)
 	}
 	project := projects[app.Spec.Project]
-	// Only a full hydration verifies the dry revision (see getManifests); never attest an unverified one.
-	if sourceintegrity.HasCriteria(project.EffectiveSourceIntegrity(), app.Spec.SourceHydrator.GetDrySource()) {
-		return false, "dry source requires source integrity verification"
-	}
 	baseline := app.DeepCopy()
 	baseline.Status.SourceHydrator.LastComparedDryRevision = status.LastSuccessfulOperation.DrySHA
 	hasChanges, _, err := h.dependencies.EvaluateAppRevisionsChanges(ctx, baseline, app.Spec.SourceHydrator.GetDrySource(), resolvedDryRevision, project, false)
 	if err != nil {
-		return false, fmt.Sprintf("failed to compare with the hydrated revision: %v", err)
+		return skipHydration, fmt.Sprintf("failed to compare with the hydrated revision: %v", err)
 	}
 	if hasChanges {
-		return false, "manifests changed since the last successful hydration"
+		// A restart during manifest resolution can lose the queued key before
+		// Hydrating is persisted. The workqueue deduplicates a still-pending key.
+		return queueHydration, "manifests changed since the last successful hydration"
+	}
+
+	// Only a full hydration verifies the dry revision (see getManifests); never attest an unverified one.
+	if sourceintegrity.HasCriteria(project.EffectiveSourceIntegrity(), app.Spec.SourceHydrator.GetDrySource()) {
+		return skipHydration, "dry source requires source integrity verification"
 	}
 
 	// A sibling app that needs hydration would leave the note attesting content it does not include.
 	// Compare destinations only: apps with different dry sources can still share a hydrated branch.
 	shared, err := h.isHydratedBranchShared(app)
 	if err != nil {
-		return false, fmt.Sprintf("failed to list apps for the hydrated branch: %v", err)
+		return skipHydration, fmt.Sprintf("failed to list apps for the hydrated branch: %v", err)
 	}
 	if shared {
-		return false, "hydrated branch is shared with other applications"
+		return skipHydration, "hydrated branch is shared with other applications"
 	}
-	return true, ""
+	return advanceNote, ""
 }
 
 func (h *Hydrator) isHydratedBranchShared(app *appv1.Application) (bool, error) {
