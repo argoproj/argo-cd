@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4346,7 +4347,7 @@ func Test_populateHelmAppDetails(t *testing.T) {
 	}
 	appPath, err := filepath.Abs("./testdata/values-files/")
 	require.NoError(t, err)
-	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &q, emptyTempPaths, nil)
+	err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &q, emptyTempPaths, nil, nil)
 	require.NoError(t, err)
 	assert.Len(t, res.Helm.Parameters, 3)
 	assert.Len(t, res.Helm.ValueFiles, 5)
@@ -4807,7 +4808,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 			appPath, err = filepath.Abs(repoRoot)
 			require.NoError(t, err)
 			res = apiclient.RepoAppDetailsResponse{}
-			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &query, service.gitRepoPaths, tc.refSourceCommitSHAs)
+			err = service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, sha, "main", &query, service.gitRepoPaths, tc.refSourceCommitSHAs, nil)
 			tc.testResults(t)
 		})
 	}
@@ -4854,7 +4855,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil))
 		assert.Equal(t, []*v1alpha1.HelmParameter{{Name: "from", Value: "oci"}}, res.Helm.Parameters)
 	})
 
@@ -4871,7 +4872,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil))
 		assert.True(t, closed, "the OCI closer must run before populateHelmAppDetails returns")
 	})
 
@@ -4886,7 +4887,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v1.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -4902,7 +4903,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef(digest)}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil))
 		ociClient.AssertNumberOfCalls(t, "Extract", 1)
 	})
 
@@ -4916,7 +4917,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$a": ociRef("v1.0.0"), "$b": ociRef("v2.0.0")}, "$a/values.yaml", "$b/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil)
 		require.ErrorContains(t, err, "cannot reference multiple revisions for the same repository")
 	})
 
@@ -4928,7 +4929,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil)
 		require.ErrorContains(t, err, "failed to extract OCI image")
 		// The underlying cause must not leak to the client.
 		assert.NotContains(t, err.Error(), "layer digest mismatch")
@@ -4945,7 +4946,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil)
 		require.ErrorContains(t, err, "failed to read value file")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -4960,7 +4961,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "$values/*.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil)
 		require.ErrorContains(t, err, "error resolving symlink for glob match")
 		assert.NotContains(t, err.Error(), ociDir)
 	})
@@ -4972,7 +4973,7 @@ func Test_populateHelmAppDetailsWithOCIRef(t *testing.T) {
 
 		q := newQuery(map[string]*v1alpha1.RefTarget{"$values": ociRef("v1.0.0")}, "my-chart-values.yaml")
 		res := apiclient.RepoAppDetailsResponse{}
-		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil))
+		require.NoError(t, service.populateHelmAppDetails(t.Context(), &res, appPath, appPath, "sha", "main", &q, emptyTempPaths, nil, nil))
 	})
 }
 
@@ -5093,7 +5094,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("inbound", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/in-bounds-values-file-link/", "./testdata/in-bounds-values-file-link/", "dummy_sha", "main", &q, emptyTempPaths, nil, nil)
 		require.NoError(t, err)
 		assert.NotEmpty(t, res.Helm.Values)
 		assert.NotEmpty(t, res.Helm.Parameters)
@@ -5102,7 +5103,7 @@ func Test_populateHelmAppDetails_values_symlinks(t *testing.T) {
 	t.Run("out of bounds", func(t *testing.T) {
 		res := apiclient.RepoAppDetailsResponse{}
 		q := apiclient.RepoServerAppDetailsQuery{Repo: &v1alpha1.Repository{}, Source: &v1alpha1.ApplicationSource{}}
-		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", &q, emptyTempPaths, nil)
+		err := service.populateHelmAppDetails(t.Context(), &res, "./testdata/out-of-bounds-values-file-link/", "./testdata/out-of-bounds-values-file-link/", sha, "main", &q, emptyTempPaths, nil, nil)
 		require.NoError(t, err)
 		assert.Empty(t, res.Helm.Values)
 		assert.Empty(t, res.Helm.Parameters)
@@ -7579,4 +7580,864 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 		}}}},
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
+}
+
+// crossRefRepo is a git repository used by the cross-referencing multi-source tests below. It holds a Helm chart at
+// "chart" and a values file at "values.yaml".
+type crossRefRepo struct {
+	url  string
+	root string
+	// shas maps the revisions requested for this repo to the commit SHAs they resolve to.
+	shas map[string]string
+	// lsRemote, if set, replaces shas to resolve revisions.
+	lsRemote func(revision string) (string, error)
+	// checkouts records the commit SHAs checked out in this repo.
+	checkouts *[]string
+	// checkoutErr, if set, makes every checkout of this repo fail.
+	checkoutErr error
+	// onCheckout, if set, is called at the start of every checkout of this repo.
+	onCheckout func()
+	// sparsePaths, if set, makes this a sparse checkout of url, which has its own checkout directory.
+	sparsePaths []string
+}
+
+func newCrossRefRepo(t *testing.T, url, name string, shas map[string]string) crossRefRepo {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"chart/Chart.yaml":        "apiVersion: v2\nname: " + name + "\nversion: 0.1.0\n",
+		"chart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\ndata:\n  from: {{ .Values.from | quote }}\n",
+		"chart/values.yaml":       "from: own-chart\n",
+		"values.yaml":             "from: " + name + "-values\n",
+	}
+	for path, content := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(content), 0o644))
+	}
+	return crossRefRepo{url: url, root: root, shas: shas, checkouts: &[]string{}}
+}
+
+// newCrossRefService returns a service for the given repos. Every git client blocks in VerifyCommitSignature, which
+// runs after an operation has locked its source's repo, until all expected operations have reached it or a short
+// timeout passes. This makes operations that take their locks one by one hold their first lock at the same time.
+func newCrossRefService(t *testing.T, operations int, repos ...crossRefRepo) *Service {
+	t.Helper()
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
+	barrier := func(context.Context, string) (string, error) {
+		if arrived.Add(1) == int32(operations) {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived:
+		case <-time.After(2 * time.Second):
+		}
+		return "", nil
+	}
+
+	clients := map[string]*gitmocks.Client{}
+	var checkoutsMu sync.Mutex
+	service, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		allPaths := map[string]string{}
+		for _, repo := range repos {
+			client := &gitmocks.Client{}
+			client.EXPECT().Root().Return(repo.root).Maybe()
+			client.EXPECT().Init().Return(nil).Maybe()
+			client.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true).Maybe()
+			client.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sha string, _ bool, _ bool) (string, error) {
+				if repo.onCheckout != nil {
+					repo.onCheckout()
+				}
+				if repo.checkoutErr != nil {
+					return "", repo.checkoutErr
+				}
+				checkoutsMu.Lock()
+				defer checkoutsMu.Unlock()
+				*repo.checkouts = append(*repo.checkouts, sha)
+				return "", nil
+			}).Maybe()
+			client.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+			client.EXPECT().DisableSparseCheckout().Return(nil).Maybe()
+			client.EXPECT().ConfigureSparseCheckout(mock.Anything).Return(nil).Maybe()
+			client.EXPECT().FetchSparseBlobs(mock.Anything, mock.Anything).Return(nil).Maybe()
+			client.EXPECT().IsAnnotatedTag(mock.Anything, mock.Anything).Return(false).Maybe()
+			client.EXPECT().VerifyCommitSignature(mock.Anything, mock.Anything).RunAndReturn(barrier).Maybe()
+			if repo.lsRemote != nil {
+				client.EXPECT().LsRemote(mock.Anything).RunAndReturn(repo.lsRemote).Maybe()
+			}
+			for revision, sha := range repo.shas {
+				client.EXPECT().LsRemote(revision).Return(sha, nil).Maybe()
+				client.EXPECT().LsRemote(sha).Return(sha, nil).Maybe()
+			}
+			clients[repo.root] = client
+			key := repoPathKey(v1alpha1.Repository{Repo: repo.url, SparsePaths: repo.sparsePaths})
+			allPaths[key] = repo.root
+			paths.EXPECT().GetPath(key).Return(repo.root, nil).Maybe()
+			paths.EXPECT().GetPathIfExists(key).Return(repo.root).Maybe()
+		}
+		paths.EXPECT().GetPaths().Return(allPaths).Maybe()
+		paths.EXPECT().Add(mock.Anything, mock.Anything).Maybe()
+	}, ".")
+	service.newGitClient = func(rawRepoURL string, root string, _ git.Creds, _ bool, _ bool, _ string, _ string, _ ...git.ClientOpts) (git.Client, error) {
+		client, ok := clients[root]
+		if !ok {
+			return nil, fmt.Errorf("unexpected repo %s", rawRepoURL)
+		}
+		return client, nil
+	}
+	// The deadlock needs operations to run concurrently.
+	service.parallelismLimitSemaphore = nil
+	return service
+}
+
+// crossRefManifestRequest renders the chart of repo at revision with the values file of refRepo at refRevision.
+func crossRefManifestRequest(repo crossRefRepo, revision string, refRepo crossRefRepo, refRevision string) *apiclient.ManifestRequest {
+	return &apiclient.ManifestRequest{
+		Repo:    &v1alpha1.Repository{Repo: repo.url, Type: "git"},
+		AppName: "app",
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL:        repo.url,
+			Path:           "chart",
+			TargetRevision: revision,
+			Helm:           &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$ref/values.yaml"}},
+		},
+		RefSources: map[string]*v1alpha1.RefTarget{
+			"$ref": {Repo: v1alpha1.Repository{Repo: refRepo.url, Type: "git"}, TargetRevision: refRevision},
+		},
+		HasMultipleSources: true,
+		NoCache:            true,
+		ProjectName:        "default",
+		ProjectSourceRepos: []string{"*"},
+	}
+}
+
+// waitAll fails the test if any of the operations has not finished within the timeout.
+func waitAll(t *testing.T, timeout time.Duration, operations map[string]func()) {
+	t.Helper()
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for _, op := range operations {
+		wg.Go(op)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		names := make([]string, 0, len(operations))
+		for name := range operations {
+			names = append(names, name)
+		}
+		t.Fatalf("operations %v did not finish within %s: repo locks deadlocked", names, timeout)
+	}
+}
+
+// Regression test for https://github.com/argoproj/argo-cd/issues/24365: two multi-source apps whose sources $ref
+// each other's repos at different revisions must not deadlock the repo-server.
+func TestGenerateManifest_CrossReferencingSourcesDoNotDeadlock(t *testing.T) {
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+		"pr-2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+		"new-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+	})
+	service := newCrossRefService(t, 2, repoA, repoB)
+
+	var chartRes, stackRes *apiclient.ManifestResponse
+	var chartErr, stackErr error
+	waitAll(t, 15*time.Second, map[string]func(){
+		// The app chart from repo A, with values from repo B (locks A, then B)...
+		"chart": func() {
+			chartRes, chartErr = service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoB, "old-head"))
+		},
+		// ...while the shared stack from repo B at a newer HEAD renders with values from repo A (locks B, then A).
+		"stack": func() {
+			stackRes, stackErr = service.GenerateManifest(t.Context(), crossRefManifestRequest(repoB, "new-head", repoA, "pr-2"))
+		},
+	})
+
+	require.NoError(t, chartErr)
+	require.NoError(t, stackErr)
+	require.Len(t, chartRes.Manifests, 1)
+	require.Len(t, stackRes.Manifests, 1)
+	assert.Contains(t, chartRes.Manifests[0], `"from":"repo-b-values"`)
+	assert.Contains(t, stackRes.Manifests[0], `"from":"repo-a-values"`)
+}
+
+// Same as TestGenerateManifest_CrossReferencingSourcesDoNotDeadlock, but with app details (which also locks referenced
+// sources) on one side.
+func TestGetAppDetails_CrossReferencingSourcesDoNotDeadlock(t *testing.T) {
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+		"pr-2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+		"new-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+	})
+	service := newCrossRefService(t, 2, repoA, repoB)
+
+	stackReq := crossRefManifestRequest(repoB, "new-head", repoA, "pr-2")
+	var chartErr, detailsErr error
+	var details *apiclient.RepoAppDetailsResponse
+	waitAll(t, 15*time.Second, map[string]func(){
+		"chart": func() {
+			_, chartErr = service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoB, "old-head"))
+		},
+		"details": func() {
+			details, detailsErr = service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+				Repo:       stackReq.Repo,
+				Source:     stackReq.ApplicationSource,
+				RefSources: stackReq.RefSources,
+				NoCache:    true,
+				AppName:    "app",
+			})
+		},
+	})
+
+	require.NoError(t, chartErr)
+	require.NoError(t, detailsErr)
+	require.NotNil(t, details.Helm)
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-a-values"})
+}
+
+// A referenced source must be resolved once per operation: if its branch moves while the manifests are generated, the
+// commit that is checked out must be the one the cache key records.
+func TestGenerateManifest_ReferencedSourceResolvedOnce(t *testing.T) {
+	const (
+		oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+		newHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+	)
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", nil)
+	var resolutions atomic.Int32
+	// The first resolution of HEAD sees the old commit; a commit lands on repo B right after it.
+	repoB.lsRemote = func(revision string) (string, error) {
+		switch revision {
+		case "HEAD":
+			if resolutions.Add(1) == 1 {
+				return oldHead, nil
+			}
+			return newHead, nil
+		case oldHead, newHead:
+			return revision, nil
+		}
+		return "", fmt.Errorf("unexpected revision %s", revision)
+	}
+	service := newCrossRefService(t, 1, repoA, repoB)
+
+	res, err := service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoB, "HEAD"))
+	require.NoError(t, err)
+	require.Len(t, res.Manifests, 1)
+	assert.Equal(t, int32(1), resolutions.Load(), "referenced source HEAD resolved more than once")
+	assert.Equal(t, []string{oldHead}, *repoB.checkouts)
+}
+
+// A source that $refs its own repository is checked out once: a ref to the same commit shares the source's checkout and
+// lock, and a ref to another commit is rejected before any lock is taken.
+func TestGenerateManifest_SelfReferencingSource(t *testing.T) {
+	const (
+		pr1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+		pr2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+	)
+
+	t.Run("same commit", func(t *testing.T) {
+		repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{"pr-1": pr1})
+		service := newCrossRefService(t, 1, repoA)
+
+		// "pr-1" and its commit SHA are different revisions that resolve to the same commit.
+		res, err := service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoA, pr1))
+		require.NoError(t, err)
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], `"from":"repo-a-values"`)
+		assert.Equal(t, []string{pr1}, *repoA.checkouts)
+	})
+
+	t.Run("different commit", func(t *testing.T) {
+		repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{"pr-1": pr1, "pr-2": pr2})
+		service := newCrossRefService(t, 1, repoA)
+
+		_, err := service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoA, "pr-2"))
+		require.ErrorContains(t, err, "cannot reference a different revision of the same repository")
+		assert.Empty(t, *repoA.checkouts)
+	})
+
+	t.Run("same commit with different sparse paths", func(t *testing.T) {
+		// A sparse checkout of the same repository has its own checkout directory, so it must be checked out and
+		// locked on its own instead of sharing the source's checkout.
+		repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{"pr-1": pr1})
+		sparseA := newCrossRefRepo(t, repoA.url, "repo-a-sparse", map[string]string{"pr-1": pr1})
+		sparseA.sparsePaths = []string{"values"}
+		service := newCrossRefService(t, 1, repoA, sparseA)
+
+		req := crossRefManifestRequest(repoA, "pr-1", repoA, pr1)
+		req.RefSources["$ref"].Repo.SparsePaths = sparseA.sparsePaths
+		res, err := service.GenerateManifest(t.Context(), req)
+		require.NoError(t, err)
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], `"from":"repo-a-sparse-values"`)
+		assert.Equal(t, []string{pr1}, *repoA.checkouts)
+		assert.Equal(t, []string{pr1}, *sparseA.checkouts)
+
+		// Both checkouts are released.
+		for _, repo := range []crossRefRepo{repoA, sparseA} {
+			closer, err := service.repoLock.Lock(repo.root, "other", false, func(bool) (goio.Closer, error) { return utilio.NopCloser, nil })
+			require.NoError(t, err)
+			require.NoError(t, closer.Close())
+		}
+	})
+}
+
+// OCI and Helm chart sources are not locked by repoLock, so only their referenced git source is locked. It must stay
+// locked until the manifests are generated, and be released afterwards.
+func TestGenerateManifest_ChartSourceReferencingGitSource(t *testing.T) {
+	const (
+		digest  = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+		oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+		newHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+	)
+	for _, kind := range []string{"oci", "helm"} {
+		t.Run(kind, func(t *testing.T) {
+			// The OCI artifact or Helm chart is extracted to the chart repo's directory.
+			chart := newCrossRefRepo(t, "oci://registry.example.com/charts/app", "chart-app", nil)
+			if kind == "helm" {
+				chart.url = "https://charts.example.com"
+			}
+			repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+				"old-head": oldHead,
+				"new-head": newHead,
+			})
+			// Once repo B is checked out for the first request, another operation queues for it at another commit.
+			// When it gets the lock, it changes the values file, as checking out that commit would.
+			var service *Service
+			var probeOnce sync.Once
+			probeDone := make(chan struct{})
+			repoB.onCheckout = func() {
+				probeOnce.Do(func() {
+					go func() {
+						defer close(probeDone)
+						closer, err := service.repoLock.Lock(repoB.root, "other-commit", true, func(_ bool) (goio.Closer, error) {
+							return utilio.NopCloser, nil
+						})
+						if assert.NoError(t, err) {
+							assert.NoError(t, os.WriteFile(filepath.Join(repoB.root, "values.yaml"), []byte("from: other-commit\n"), 0o644))
+							utilio.Close(closer)
+						}
+					}()
+				})
+			}
+			service = newCrossRefService(t, 1, repoB)
+			var request func(refRevision string) *apiclient.ManifestRequest
+			switch kind {
+			case "oci":
+				ociClient := &ocimocks.Client{}
+				ociClient.EXPECT().ResolveRevision(mock.Anything, "1.0.0", mock.Anything).Return(digest, nil).Maybe()
+				ociClient.EXPECT().CleanCache(digest).Return(nil).Maybe()
+				ociClient.EXPECT().Extract(mock.Anything, digest).Return(chart.root, utilio.NopCloser, nil).Maybe()
+				service.newOCIClient = func(_ string, _ oci.Creds, _ string, _ string, _ []string, _ ...oci.ClientOpts) (oci.Client, error) {
+					return ociClient, nil
+				}
+				request = func(refRevision string) *apiclient.ManifestRequest {
+					req := crossRefManifestRequest(chart, "1.0.0", repoB, refRevision)
+					req.Repo = &v1alpha1.Repository{Repo: chart.url, Type: "oci"}
+					return req
+				}
+			case "helm":
+				helmClient := &helmmocks.Client{}
+				helmClient.EXPECT().CleanChartCache("app", "1.0.0").Return(nil).Maybe()
+				helmClient.EXPECT().ExtractChart(mock.Anything, "app", "1.0.0", false, mock.Anything, mock.Anything).Return(filepath.Join(chart.root, "chart"), utilio.NopCloser, nil).Maybe()
+				service.newHelmClient = func(_ string, _ helm.Creds, _ bool, _ string, _ string, _ ...helm.ClientOpts) helm.Client {
+					return helmClient
+				}
+				request = func(refRevision string) *apiclient.ManifestRequest {
+					req := crossRefManifestRequest(chart, "1.0.0", repoB, refRevision)
+					req.Repo = &v1alpha1.Repository{Repo: chart.url, Type: "helm"}
+					req.ApplicationSource.Chart = "app"
+					req.ApplicationSource.Path = ""
+					return req
+				}
+			}
+
+			res, err := service.GenerateManifest(t.Context(), request("old-head"))
+			require.NoError(t, err)
+			require.Len(t, res.Manifests, 1)
+			// The values were read while repo B was still locked at the old commit.
+			assert.Contains(t, res.Manifests[0], `"from":"repo-b-values"`)
+			assert.Equal(t, []string{oldHead}, *repoB.checkouts)
+			select {
+			case <-probeDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("repo B was not released after the manifests were generated")
+			}
+
+			// The lock on repo B was released, so it can be checked out at another commit.
+			waitAll(t, 15*time.Second, map[string]func(){
+				"new-head": func() {
+					_, err = service.GenerateManifest(t.Context(), request("new-head"))
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{oldHead, newHead}, *repoB.checkouts)
+		})
+	}
+}
+
+// resolveGitRefSource must not lock a referenced source while the caller holds another repository lock: if the caller
+// passed the referenced sources it locked and this one is not among them, it fails instead.
+func TestResolveGitRefSource_FailsIfReferencedSourceWasNotLocked(t *testing.T) {
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	service := newCrossRefService(t, 1, repoB)
+	refSource := &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoB.url, Type: "git"}, TargetRevision: "old-head"}
+	_, _, err := service.resolveGitRefSource(t.Context(), refSourceResolveRequest{
+		refSourceMapping:  refSource,
+		normalizedRepoURL: refSource.Repo.NormalizeRepoURL(),
+		refVar:            "$ref",
+		lockedRefSources:  map[string]lockedRefSource{},
+	})
+	require.ErrorContains(t, err, "was not locked together with the source repository")
+	assert.Empty(t, *repoB.checkouts)
+}
+
+// When a referenced source cannot be checked out, the error names that repository, and the source's own lock is
+// released.
+func TestGenerateManifest_ReferencedSourceCheckoutFails(t *testing.T) {
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+		"pr-2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	repoB.checkoutErr = errors.New("checkout failed")
+	service := newCrossRefService(t, 1, repoA, repoB)
+
+	_, err := service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-1", repoB, "old-head"))
+	require.ErrorContains(t, err, `failed to acquire lock for referenced repo "https://git.example.com/org/repo-b.git"`)
+	require.ErrorContains(t, err, "checkout failed")
+
+	// Repo A was released, so it can be locked at another revision.
+	closer, done := lockQuickly(func() (goio.Closer, error) {
+		return service.repoLock.Lock(repoA.root, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2", true, func(_ bool) (goio.Closer, error) {
+			return utilio.NopCloser, nil
+		})
+	})
+	require.True(t, done, "repo A was not released after the referenced source failed")
+	utilio.Close(closer)
+}
+
+// A request that $refs repo B and is waiting for its own repo A must not hold B in the meantime: an unrelated request
+// for B at another commit (e.g. a single-source app on B) must not wait behind the queue for A.
+func TestGenerateManifest_WaitingForSourceDoesNotHoldReferencedSource(t *testing.T) {
+	// Create B first so that its root sorts before A's, which is the order that LockAll tries them in.
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+	})
+	require.Less(t, repoB.root, repoA.root)
+	service := newCrossRefService(t, 1, repoA, repoB)
+	nop := func(_ bool) (goio.Closer, error) { return utilio.NopCloser, nil }
+
+	// Another operation is busy with repo A at another commit.
+	holdA, err := service.repoLock.Lock(repoA.root, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", true, nop)
+	require.NoError(t, err)
+
+	// Signal when the request first releases B, which it checks out (and so initializes) before trying A.
+	releasedB := make(chan struct{})
+	var releaseBOnce sync.Once
+	initializer := service.gitRepoInitializer
+	service.gitRepoInitializer = func(root string) goio.Closer {
+		closer := initializer(root)
+		if root != repoB.root {
+			return closer
+		}
+		return utilio.NewCloser(func() error {
+			defer releaseBOnce.Do(func() { close(releasedB) })
+			return closer.Close()
+		})
+	}
+
+	// The chart from A@pr-2 with values from B@old-head has to wait for it.
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.GenerateManifest(t.Context(), crossRefManifestRequest(repoA, "pr-2", repoB, "old-head"))
+		done <- err
+	}()
+	select {
+	case <-releasedB:
+	case <-time.After(2 * time.Second):
+		utilio.Close(holdA)
+		t.Fatal("the request did not release repo B when it found repo A taken")
+	}
+
+	closer, ok, err := service.repoLock.state(repoB.root).tryLock("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", true, nop)
+	require.NoError(t, err)
+	if ok {
+		utilio.Close(closer)
+	}
+	utilio.Close(holdA)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request did not complete once repo A was released")
+	}
+	require.True(t, ok, "repo B at another commit was blocked by a request waiting for repo A")
+}
+
+// GetAppDetails only checks out the referenced sources that it reads: git sources referenced by value files.
+func TestGetAppDetails_OnlyChecksOutReferencedSourcesItReads(t *testing.T) {
+	for name, configure := range map[string]func(t *testing.T, q *apiclient.RepoServerAppDetailsQuery, refRepo crossRefRepo){
+		"file parameter": func(_ *testing.T, q *apiclient.RepoServerAppDetailsQuery, refRepo crossRefRepo) {
+			q.Source.Helm.FileParameters = []v1alpha1.HelmFileParameter{{Name: "extra", Path: "$extra/values.yaml"}}
+			q.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: refRepo.url, Type: "git"}, TargetRevision: "main"}
+		},
+		"value file of a non-git repository": func(t *testing.T, q *apiclient.RepoServerAppDetailsQuery, refRepo crossRefRepo) {
+			t.Helper()
+			// Without a checkout, the value file is not available (and is ignored).
+			require.NoError(t, os.Remove(filepath.Join(refRepo.root, "values.yaml")))
+			q.Source.Helm.ValueFiles = append(q.Source.Helm.ValueFiles, "$extra/values.yaml")
+			q.Source.Helm.IgnoreMissingValueFiles = true
+			q.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: refRepo.url, Type: "helm"}, TargetRevision: "main"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+				"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+			})
+			repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+				"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+			})
+			repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{
+				"main": "ccccccccccccccccccccccccccccccccccccccc1",
+			})
+			service := newCrossRefService(t, 1, repoA, repoB, repoC)
+			req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+			q := &apiclient.RepoServerAppDetailsQuery{
+				Repo:       req.Repo,
+				Source:     req.ApplicationSource,
+				RefSources: req.RefSources,
+				NoCache:    true,
+				AppName:    "app",
+			}
+			configure(t, q, repoC)
+
+			details, err := service.GetAppDetails(t.Context(), q)
+			require.NoError(t, err)
+			require.NotNil(t, details.Helm)
+			assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-b-values"})
+			assert.Equal(t, []string{"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"}, *repoB.checkouts)
+			assert.Empty(t, *repoC.checkouts, "GetAppDetails checked out a referenced source that it does not read")
+		})
+	}
+}
+
+// A source's .argocd-source.yaml can add value files from referenced sources that the source itself does not
+// reference. GetAppDetails only reads it once the source is checked out, and then locks those sources too, together
+// with the source, rather than failing or locking them while it holds the source's lock.
+func TestGetAppDetails_LocksReferencedSourcesOfSourceOverrides(t *testing.T) {
+	for name, tc := range map[string]struct {
+		helm      *v1alpha1.ApplicationSourceHelm
+		overrides string
+	}{
+		"source with value files": {
+			helm:      &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$ref/values.yaml"}},
+			overrides: "helm:\n  valueFiles:\n  - $ref/values.yaml\n  - $extra/values.yaml\n",
+		},
+		"source without helm": {
+			overrides: "helm:\n  valueFiles:\n  - $ref/values.yaml\n  - $extra/values.yaml\n",
+		},
+		"overrides with an unknown ref": {
+			// Value files of unknown refs are ignored, as they are without overrides.
+			helm:      &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$ref/values.yaml"}},
+			overrides: "helm:\n  ignoreMissingValueFiles: true\n  valueFiles:\n  - $ref/values.yaml\n  - $unknown/values.yaml\n  - $extra/values.yaml\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Create C first so that its root sorts before A's: LockAll then checks out C before it takes A, so A is
+			// only held while C is checked out if C is locked while the operation holds A.
+			repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{
+				"main": "ccccccccccccccccccccccccccccccccccccccc1",
+			})
+			repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+				"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+			})
+			repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+				"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+			})
+			require.Less(t, repoC.root, repoA.root)
+			require.NoError(t, os.WriteFile(filepath.Join(repoA.root, "chart", ".argocd-source.yaml"), []byte(tc.overrides), 0o644))
+
+			nop := func(_ bool) (goio.Closer, error) { return utilio.NopCloser, nil }
+			var service *Service
+			var heldAWhileCheckingOutC atomic.Bool
+			repoC.onCheckout = func() {
+				// Probe at another revision. This only forces A's next checkout to clean.
+				closer, ok, err := service.repoLock.state(repoA.root).tryLock("other", true, nop)
+				if err == nil && ok {
+					utilio.Close(closer)
+				} else {
+					heldAWhileCheckingOutC.Store(true)
+				}
+			}
+			service = newCrossRefService(t, 1, repoA, repoB, repoC)
+			req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+			req.ApplicationSource.Helm = tc.helm
+			req.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: "main"}
+			newQuery := func() *apiclient.RepoServerAppDetailsQuery {
+				return &apiclient.RepoServerAppDetailsQuery{
+					Repo:       req.Repo,
+					Source:     req.ApplicationSource.DeepCopy(),
+					RefSources: req.RefSources,
+					AppName:    "app",
+				}
+			}
+
+			details, err := service.GetAppDetails(t.Context(), newQuery())
+			require.NoError(t, err)
+			require.NotNil(t, details.Helm)
+			assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-values"})
+			assert.Equal(t, []string{"ccccccccccccccccccccccccccccccccccccccc1"}, *repoC.checkouts)
+			assert.False(t, heldAWhileCheckingOutC.Load(), "repo C was locked while the operation held repo A")
+
+			// All the locks were released.
+			for _, repo := range []crossRefRepo{repoA, repoB, repoC} {
+				closer, ok, err := service.repoLock.state(repo.root).tryLock("other", true, nop)
+				require.NoError(t, err)
+				require.True(t, ok, "the lock of %s was not released", repo.url)
+				utilio.Close(closer)
+			}
+		})
+	}
+}
+
+// When a ref added by the source's .argocd-source.yaml moves to another commit while the source stays at the same
+// one, GetAppDetails returns the details at the ref's new commit rather than cached ones.
+func TestGetAppDetails_SourceOverrideRefMovesWithCache(t *testing.T) {
+	repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{})
+	var headC atomic.Value
+	headC.Store("ccccccccccccccccccccccccccccccccccccccc1")
+	repoC.lsRemote = func(string) (string, error) { return headC.Load().(string), nil }
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(repoA.root, "chart", ".argocd-source.yaml"),
+		[]byte("helm:\n  valueFiles:\n  - $ref/values.yaml\n  - $extra/values.yaml\n"), 0o644))
+	service := newCrossRefService(t, 1, repoA, repoB, repoC)
+	req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+	req.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: "main"}
+	getDetails := func() *apiclient.RepoAppDetailsResponse {
+		t.Helper()
+		details, err := service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+			Repo:       req.Repo,
+			Source:     req.ApplicationSource.DeepCopy(),
+			RefSources: req.RefSources,
+			AppName:    "app",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, details.Helm)
+		return details
+	}
+
+	details := getDetails()
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-values"})
+
+	// Repo C's main branch moves to a commit with other values.
+	headC.Store("ccccccccccccccccccccccccccccccccccccccc2")
+	require.NoError(t, os.WriteFile(filepath.Join(repoC.root, "values.yaml"), []byte("from: repo-c-moved\n"), 0o644))
+
+	details = getDetails()
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-moved"})
+	assert.Equal(t, []string{"ccccccccccccccccccccccccccccccccccccccc1", "ccccccccccccccccccccccccccccccccccccccc2"}, *repoC.checkouts)
+}
+
+// Manifest generation from uploaded files (GenerateManifestWithFiles) holds no repository lock of its own, but must
+// still lock its referenced sources together: two requests that $ref the same two repositories at different
+// revisions, in opposite orders, must not deadlock.
+func TestGenerateManifestWithFiles_ReferencedSourcesDoNotDeadlock(t *testing.T) {
+	// Every first checkout waits until both requests have started one, so that requests that lock their
+	// referenced sources one by one each hold one of them at the same time.
+	var arrived atomic.Int32
+	bothArrived := make(chan struct{})
+	barrier := func() {
+		if arrived.Add(1) == 2 {
+			close(bothArrived)
+		}
+		select {
+		case <-bothArrived:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"b1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+		"b2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+	})
+	repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{
+		"c1": "ccccccccccccccccccccccccccccccccccccccc1",
+		"c2": "ccccccccccccccccccccccccccccccccccccccc2",
+	})
+	repoB.onCheckout, repoC.onCheckout = barrier, barrier
+	service := newCrossRefService(t, 0, repoB, repoC)
+	// The uploaded files: a chart, as in the referenced repositories.
+	uploaded := newCrossRefRepo(t, "https://git.example.com/org/uploaded.git", "uploaded", nil)
+
+	generate := func(refs [2]string, revisions map[string]string) error {
+		q := &apiclient.ManifestRequest{
+			Repo:    &v1alpha1.Repository{Repo: uploaded.url, Type: "git"},
+			AppName: "app",
+			ApplicationSource: &v1alpha1.ApplicationSource{
+				RepoURL: uploaded.url,
+				Path:    "chart",
+				Helm:    &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{refs[0] + "/values.yaml", refs[1] + "/values.yaml"}},
+			},
+			RefSources: map[string]*v1alpha1.RefTarget{
+				"$b": {Repo: v1alpha1.Repository{Repo: repoB.url, Type: "git"}, TargetRevision: revisions["$b"]},
+				"$c": {Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: revisions["$c"]},
+			},
+			HasMultipleSources: true,
+			NoCache:            true,
+			ProjectName:        "default",
+			ProjectSourceRepos: []string{"*"},
+		}
+		promise := service.runManifestGen(t.Context(), uploaded.root, "streamed", "streamed", func() (*operationContext, error) {
+			return &operationContext{appPath: filepath.Join(uploaded.root, "chart")}, nil
+		}, q, nil)
+		select {
+		case err := <-promise.errCh:
+			return err
+		case <-promise.responseCh:
+			return nil
+		}
+	}
+
+	var err1, err2 error
+	waitAll(t, 15*time.Second, map[string]func(){
+		"b then c": func() {
+			err1 = generate([2]string{"$b", "$c"}, map[string]string{"$b": "b1", "$c": "c1"})
+		},
+		"c then b": func() {
+			err2 = generate([2]string{"$c", "$b"}, map[string]string{"$b": "b2", "$c": "c2"})
+		},
+	})
+	require.NoError(t, err1)
+	require.NoError(t, err2)
+}
+
+// Uploaded files are not a checkout of their repository, so a $ref to that repository is checked out like any other
+// referenced repository instead of being rejected as a different revision of it.
+func TestGenerateManifestWithFiles_ReferencesUploadedSourceRepository(t *testing.T) {
+	const a1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{"a1": a1})
+	service := newCrossRefService(t, 0, repoA)
+	uploaded := newCrossRefRepo(t, repoA.url, "uploaded", nil)
+	q := &apiclient.ManifestRequest{
+		Repo:    &v1alpha1.Repository{Repo: repoA.url, Type: "git"},
+		AppName: "app",
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL: repoA.url,
+			Path:    "chart",
+			Helm:    &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$a/values.yaml"}},
+		},
+		RefSources: map[string]*v1alpha1.RefTarget{
+			"$a": {Repo: v1alpha1.Repository{Repo: repoA.url, Type: "git"}, TargetRevision: "a1"},
+		},
+		HasMultipleSources: true,
+		NoCache:            true,
+		ProjectName:        "default",
+		ProjectSourceRepos: []string{"*"},
+	}
+	promise := service.runManifestGen(t.Context(), uploaded.root, "streamed", "streamed", func() (*operationContext, error) {
+		return &operationContext{appPath: filepath.Join(uploaded.root, "chart")}, nil
+	}, q, nil)
+	select {
+	case err := <-promise.errCh:
+		require.NoError(t, err)
+	case res := <-promise.responseCh:
+		require.Len(t, res.Manifests, 1)
+		// The chart comes from the uploaded files, the values from the checkout of the repository.
+		assert.Contains(t, res.Manifests[0], `"name":"uploaded"`)
+		assert.Contains(t, res.Manifests[0], `"from":"repo-a-values"`)
+	case <-time.After(15 * time.Second):
+		t.Fatal("manifest generation did not finish")
+	}
+	assert.Equal(t, []string{a1}, *repoA.checkouts)
+}
+
+// Manifest generation from uploaded files must hold the locks of its referenced sources until the manifests have been
+// generated, as they are read while rendering.
+func TestGenerateManifestWithFiles_HoldsReferencedSourcesUntilGenerated(t *testing.T) {
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"b1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	var probeAcquired atomic.Bool
+	probeDone := make(chan struct{})
+	var service *Service
+	// Once repo B is checked out for the request, another operation queues for it at another commit.
+	repoB.onCheckout = func() {
+		go func() {
+			defer close(probeDone)
+			closer, err := service.repoLock.Lock(repoB.root, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", true, func(_ bool) (goio.Closer, error) {
+				return utilio.NopCloser, nil
+			})
+			if assert.NoError(t, err) {
+				probeAcquired.Store(true)
+				utilio.Close(closer)
+			}
+		}()
+	}
+	service = newCrossRefService(t, 0, repoB)
+	uploaded := newCrossRefRepo(t, "https://git.example.com/org/uploaded.git", "uploaded", nil)
+	q := &apiclient.ManifestRequest{
+		Repo:    &v1alpha1.Repository{Repo: uploaded.url, Type: "git"},
+		AppName: "app",
+		ApplicationSource: &v1alpha1.ApplicationSource{
+			RepoURL: uploaded.url,
+			Path:    "chart",
+			Helm:    &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$b/values.yaml"}},
+		},
+		RefSources: map[string]*v1alpha1.RefTarget{
+			"$b": {Repo: v1alpha1.Repository{Repo: repoB.url, Type: "git"}, TargetRevision: "b1"},
+		},
+		HasMultipleSources: true,
+		NoCache:            true,
+		ProjectName:        "default",
+		ProjectSourceRepos: []string{"*"},
+	}
+	promise := service.runManifestGen(t.Context(), uploaded.root, "streamed", "streamed", func() (*operationContext, error) {
+		return &operationContext{appPath: filepath.Join(uploaded.root, "chart")}, nil
+	}, q, nil)
+	// Manifest generation sends its result and then releases its locks, so until the result is received, repo B
+	// must stay locked.
+	select {
+	case <-probeDone:
+		t.Fatal("repo B was released before the manifests were generated")
+	case <-time.After(1 * time.Second):
+	}
+	select {
+	case err := <-promise.errCh:
+		require.NoError(t, err)
+	case res := <-promise.responseCh:
+		require.Len(t, res.Manifests, 1)
+		assert.Contains(t, res.Manifests[0], `"from":"repo-b-values"`)
+	case <-time.After(15 * time.Second):
+		t.Fatal("manifest generation did not finish")
+	}
+	select {
+	case <-probeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("repo B was not released after the manifests were generated")
+	}
+	assert.True(t, probeAcquired.Load())
 }
