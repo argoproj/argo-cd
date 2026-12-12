@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -228,7 +229,9 @@ func NewCommand() *cobra.Command {
 			})
 			mux.Handle("/metrics", metricsServer.GetHandler())
 			profile.RegisterProfiler(mux)
-			go func() { errors.CheckError(http.ListenAndServe(fmt.Sprintf("%s:%d", metricsHost, metricsPort), mux)) }()
+			go func() {
+				errors.CheckError(http.ListenAndServe(net.JoinHostPort(metricsHost, strconv.Itoa(metricsPort)), mux))
+			}()
 			go func() { errors.CheckError(askPassServer.Run()) }()
 
 			if sourceintegrity.IsGPGEnabled() {
@@ -274,7 +277,7 @@ func NewCommand() *cobra.Command {
 	command.Flags().Int64Var(&maxConcurrentGRPCRequests, "max-concurrent-grpc-requests", int64(env.ParseNumFromEnv("ARGOCD_REPO_SERVER_MAX_CONCURRENT_GRPC_REQUESTS", 0, 0, math.MaxInt32)), "Maximum number of concurrent gRPC requests the repo server will handle. Requests exceeding this limit are rejected with ResourceExhausted so clients can retry on a different replica, enabling graceful scale-out. Health-check and client-streaming RPCs (including GenerateManifestWithFiles) are exempt and never counted or rejected. 0 means no limit.")
 	command.Flags().StringVar(&listenHost, "address", env.StringFromEnv("ARGOCD_REPO_SERVER_LISTEN_ADDRESS", common.DefaultAddressRepoServer), "Listen on given address for incoming connections")
 	command.Flags().IntVar(&listenPort, "port", common.DefaultPortRepoServer, "Listen on given port for incoming connections")
-	command.Flags().StringVar(&metricsHost, "metrics-address", env.StringFromEnv("ARGOCD_REPO_SERVER_METRICS_LISTEN_ADDRESS", common.DefaultAddressRepoServerMetrics), "Listen on given address for metrics")
+	command.Flags().StringVar(&metricsHost, "metrics-address", env.StringFromEnv("ARGOCD_REPO_SERVER_LISTEN_METRICS_ADDRESS", env.StringFromEnv("ARGOCD_REPO_SERVER_METRICS_LISTEN_ADDRESS", common.DefaultAddressRepoServerMetrics)), "Listen on given address for metrics")
 	command.Flags().IntVar(&metricsPort, "metrics-port", common.DefaultPortRepoServerMetrics, "Start metrics server on given port")
 	command.Flags().StringVar(&otlpAddress, "otlp-address", env.StringFromEnv("ARGOCD_REPO_SERVER_OTLP_ADDRESS", ""), "OpenTelemetry collector address to send traces to")
 	command.Flags().BoolVar(&otlpInsecure, "otlp-insecure", env.ParseBoolFromEnv("ARGOCD_REPO_SERVER_OTLP_INSECURE", true), "OpenTelemetry collector insecure mode")
