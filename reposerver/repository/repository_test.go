@@ -27,7 +27,6 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"oras.land/oras-go/v2/errdef"
 
 	"github.com/argoproj/argo-cd/v3/util/oci"
 
@@ -7595,78 +7594,19 @@ func TestGenerateManifest_OCIProvenanceCachedPerVersion(t *testing.T) {
 	ociClient.AssertNumberOfCalls(t, "Extract", 2)
 }
 
-func TestOCIChartVersion(t *testing.T) {
-	const (
-		current  = "sha256:aaaa"
-		previous = "sha256:bbbb"
-	)
-	source := &v1alpha1.ApplicationSource{RepoURL: "oci://registry.example.com/charts/mychart", TargetRevision: "1.2.0"}
-	resolvesTo := func(digest string, err error) *ocimocks.Client {
-		c := &ocimocks.Client{}
-		c.EXPECT().ResolveRevision(mock.Anything, "1.2.0", false).Return(digest, err)
-		return c
+// Like classic Helm, only an exactly requested version is checked; a digest or a range is verified
+// as resolved, like a Git commit.
+func TestExactChartVersion(t *testing.T) {
+	for requested, want := range map[string]string{
+		"1.1.0":         "1.1.0",
+		"1.1.0_build.1": "1.1.0+build.1",
+		"v1.1.0":        "v1.1.0",
+		"1.1":           "1.1",
+		"1.*":           "",
+		"^1.0":          "",
+		"sha256:aaaa":   "",
+		"":              "",
+	} {
+		assert.Equal(t, want, exactChartVersion(requested), requested)
 	}
-	check := func(t *testing.T, c *ocimocks.Client, src *v1alpha1.ApplicationSource, requested, digest string) string {
-		t.Helper()
-		v, err := ociChartVersion(t.Context(), c, src, requested, digest, false)
-		require.NoError(t, err)
-		return v
-	}
-
-	t.Run("requested version is used as is", func(t *testing.T) {
-		assert.Equal(t, "1.1.0+build.1", check(t, &ocimocks.Client{}, source, "1.1.0_build.1", previous))
-	})
-	t.Run("v-prefixed requested version is exact", func(t *testing.T) {
-		assert.Equal(t, "v1.1.0", check(t, &ocimocks.Client{}, source, "v1.1.0", previous))
-	})
-	t.Run("short requested version is exact", func(t *testing.T) {
-		assert.Equal(t, "1.1", check(t, &ocimocks.Client{}, source, "1.1", previous))
-	})
-	t.Run("digest that targetRevision resolves to is held to targetRevision", func(t *testing.T) {
-		assert.Equal(t, "1.2.0", check(t, resolvesTo(current, nil), source, current, current))
-	})
-	t.Run("digest is held to v-prefixed targetRevision", func(t *testing.T) {
-		c := &ocimocks.Client{}
-		c.EXPECT().ResolveRevision(mock.Anything, "v1.2.0", false).Return(current, nil)
-		vSource := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "v1.2.0"}
-		assert.Equal(t, "v1.2.0", check(t, c, vSource, current, current))
-	})
-	t.Run("digest is held to short targetRevision", func(t *testing.T) {
-		c := &ocimocks.Client{}
-		c.EXPECT().ResolveRevision(mock.Anything, "1.2", false).Return(current, nil)
-		shortSource := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "1.2"}
-		assert.Equal(t, "1.2", check(t, c, shortSource, current, current))
-	})
-	t.Run("another digest is not held to targetRevision", func(t *testing.T) {
-		assert.Empty(t, check(t, resolvesTo(current, nil), source, previous, previous))
-	})
-	t.Run("deleted targetRevision tag is not checked", func(t *testing.T) {
-		assert.Empty(t, check(t, resolvesTo("", fmt.Errorf("cannot get digest for revision 1.2.0: %w", errdef.ErrNotFound)), source, previous, previous))
-	})
-	t.Run("failed targetRevision lookup is an error", func(t *testing.T) {
-		_, err := ociChartVersion(t.Context(), resolvesTo("", errors.New("connection reset")), source, previous, previous, false)
-		require.ErrorContains(t, err, "connection reset")
-	})
-	ranged := &v1alpha1.ApplicationSource{RepoURL: source.RepoURL, TargetRevision: "1.*"}
-	rangeResolvesTo := func(digest string) *ocimocks.Client {
-		c := &ocimocks.Client{}
-		c.EXPECT().GetTags(mock.Anything, false).Return([]string{"1.0.0", "1.9.0", "2.0.0"}, nil)
-		c.EXPECT().ResolveRevision(mock.Anything, "1.9.0", false).Return(digest, nil)
-		return c
-	}
-	t.Run("digest is held to the version a range picks", func(t *testing.T) {
-		assert.Equal(t, "1.9.0", check(t, rangeResolvesTo(current), ranged, current, current))
-	})
-	t.Run("requested range is held to the version it picks", func(t *testing.T) {
-		assert.Equal(t, "1.9.0", check(t, rangeResolvesTo(current), source, "1.*", current))
-	})
-	t.Run("digest a range no longer picks is not held to it", func(t *testing.T) {
-		assert.Empty(t, check(t, rangeResolvesTo(current), ranged, previous, previous))
-	})
-	t.Run("failed tag listing is an error", func(t *testing.T) {
-		c := &ocimocks.Client{}
-		c.EXPECT().GetTags(mock.Anything, false).Return(nil, errors.New("connection reset"))
-		_, err := ociChartVersion(t.Context(), c, ranged, current, current, false)
-		require.ErrorContains(t, err, "connection reset")
-	})
 }

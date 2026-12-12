@@ -51,7 +51,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sversion "k8s.io/apimachinery/pkg/util/version"
 	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"oras.land/oras-go/v2/errdef"
 
 	pluginclient "github.com/argoproj/argo-cd/v3/cmpserver/apiclient"
 	"github.com/argoproj/argo-cd/v3/common"
@@ -466,15 +465,12 @@ func (s *Service) runRepoOperation(
 		return err
 	}
 
-	// A digest does not pin the chart version an oci:// provenance check holds it to (tags can be
-	// moved onto it), so key the cache on that version too.
+	// An oci:// provenance check holds the chart to an exactly requested version, and tags for
+	// different versions can point at one digest, so key the cache on that version too.
 	cacheRevision := revision
 	var chartVersion string
 	if source.IsOCI() && sourceintegrity.HasCriteria(sourceIntegrity, *source) {
-		chartVersion, err = ociChartVersion(ctx, ociClient, source, unresolvedRevision, revision, settings.noCache || settings.noRevisionCache)
-		if err != nil {
-			return err
-		}
+		chartVersion = exactChartVersion(unresolvedRevision)
 		if chartVersion != "" {
 			cacheRevision = revision + "|" + chartVersion
 		}
@@ -683,48 +679,6 @@ func verifyHelmProvenance(ctx context.Context, sourceIntegrity *v1alpha1.SourceI
 		}
 		return chartDigest, provPath, err
 	})
-}
-
-// ociChartVersion returns the version a signed oci:// Helm chart must carry, or "" when it is not
-// known. requested is the revision asked for, and digest what it resolved to.
-func ociChartVersion(ctx context.Context, ociClient oci.Client, source *v1alpha1.ApplicationSource, requested, digest string, noCache bool) (string, error) {
-	if v := exactChartVersion(requested); v != "" {
-		return v, nil
-	}
-	// A range, or a digest: the controller passes the digest it resolved targetRevision to. Hold the
-	// chart to the version targetRevision picks only if that still resolves to the same digest, so
-	// that a sync or rollback to another digest is not checked against the spec's version.
-	target := source.TargetRevision
-	if versions.IsConstraint(requested) {
-		target = requested
-	}
-	tag := target
-	if versions.IsConstraint(target) {
-		// Pick the tag the way the OCI client does, so a tag moved onto an older signed chart fails.
-		tags, err := ociClient.GetTags(ctx, noCache)
-		if err != nil {
-			return "", fmt.Errorf("failed to list tags to check the signed chart version: %w", err)
-		}
-		if tag, err = versions.MaxVersion(target, tags, ""); err != nil {
-			return "", fmt.Errorf("failed to resolve %s to check the signed chart version: %w", target, err)
-		}
-	}
-	v := exactChartVersion(tag)
-	if v == "" {
-		return "", nil
-	}
-	resolved, err := ociClient.ResolveRevision(ctx, tag, noCache)
-	switch {
-	case errors.Is(err, errdef.ErrNotFound):
-		// The tag is gone, so this digest cannot be what it points to.
-		return "", nil
-	case err != nil:
-		// Skipping the check on a transient error would pass a chart a moved tag points to.
-		return "", fmt.Errorf("failed to resolve %s to check the signed chart version: %w", tag, err)
-	case resolved != digest:
-		return "", nil
-	}
-	return v, nil
 }
 
 // exactChartVersion returns tag as a chart version if it names exactly one, or "". helm push
