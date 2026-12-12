@@ -69,3 +69,12 @@ spec:
   - host: dont-show-me.internal.example.com
     ...
 ```
+
+## Gateway API HTTPRoute URLs
+
+For `HTTPRoute` resources, ArgoCD builds default external URLs from the concrete
+`spec.hostnames` and the first nonempty literal path in `spec.rules`. Wildcard hostnames
+(`*.example.com`) are skipped. If no nonempty literal path is selected, a rule with an
+omitted or empty `matches` list, or a match without a usable literal path, falls back to
+the host root. A route whose only matches use `RegularExpression` produces no URL. The
+`argocd.argoproj.io/ignore-default-links` annotation also applies to these generated URLs.

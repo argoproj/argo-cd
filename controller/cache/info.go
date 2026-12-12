@@ -471,6 +471,54 @@ func populateGatewayInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	}
 }
 
+// gatewayRoutePath returns the first literal path match for an HTTPRoute and
+// whether a URL can be generated from it. A rule without matches matches the
+// root path, so it keeps a root link. A regex-only match has no usable path, so
+// no link is generated for it.
+func gatewayRoutePath(un *unstructured.Unstructured) (string, bool) {
+	rules, ok, err := unstructured.NestedSlice(un.Object, "spec", "rules")
+	if !ok || err != nil {
+		return "", true
+	}
+	rootMatches := false
+	regexOnly := false
+	for _, rule := range rules {
+		ruleMap, ok := rule.(map[string]any)
+		if !ok {
+			continue
+		}
+		matches, ok, err := unstructured.NestedSlice(ruleMap, "matches")
+		if !ok || err != nil || len(matches) == 0 {
+			rootMatches = true
+			continue
+		}
+		for _, match := range matches {
+			matchMap, ok := match.(map[string]any)
+			if !ok {
+				continue
+			}
+			path, ok, err := unstructured.NestedMap(matchMap, "path")
+			if !ok || err != nil {
+				rootMatches = true
+				continue
+			}
+			pathType, _, _ := unstructured.NestedString(path, "type")
+			if pathType == "RegularExpression" {
+				regexOnly = true
+				continue
+			}
+			if value, ok, err := unstructured.NestedString(path, "value"); ok && err == nil && value != "" {
+				return value, true
+			}
+			rootMatches = true
+		}
+	}
+	if rootMatches {
+		return "", true
+	}
+	return "", !regexOnly
+}
+
 func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	targetsMap := make(map[v1alpha1.ResourceRef]bool)
 
@@ -579,6 +627,34 @@ func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInf
 	var urls []string
 	if res.NetworkingInfo != nil {
 		urls = res.NetworkingInfo.ExternalURLs
+	}
+
+	urlsSet := make(map[string]bool)
+	if un.GetKind() == "HTTPRoute" {
+		if hostnames, ok, err := unstructured.NestedStringSlice(un.Object, "spec", "hostnames"); ok && err == nil {
+			if path, canGenerateURL := gatewayRoutePath(un); canGenerateURL {
+				// The UI splits external URLs on "|", so encode it to keep the path as the destination.
+				path = strings.ReplaceAll(path, "|", "%7C")
+				for _, hostname := range hostnames {
+					if hostname == "" || strings.HasPrefix(hostname, "*.") {
+						continue
+					}
+					urlsSet["https://"+hostname+path] = true
+				}
+			}
+		}
+	}
+
+	enableDefaultExternalURLs := true
+	if ignoreVal, ok := un.GetAnnotations()[common.AnnotationKeyIgnoreDefaultLinks]; ok {
+		if ignoreDefaultLinks, err := strconv.ParseBool(ignoreVal); err == nil {
+			enableDefaultExternalURLs = !ignoreDefaultLinks
+		}
+	}
+	if enableDefaultExternalURLs {
+		for url := range urlsSet {
+			urls = append(urls, url)
+		}
 	}
 
 	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{
