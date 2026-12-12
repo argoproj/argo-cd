@@ -5,7 +5,7 @@ import {Key, KeybindingContext, KeybindingProvider, NumKey, NumKeyToNumber, NumP
 import {RouteComponentProps} from 'react-router';
 import {combineLatest} from 'rxjs';
 import {map} from 'rxjs/operators';
-import {DataLoader, EmptyState, FlexTopBar, Page, Paginate, SearchBar} from '../../../shared/components';
+import {DataLoader, EmptyState, FlexTopBar, NonDisclosureTooltip, Page, Paginate, SearchBar} from '../../../shared/components';
 import {AuthSettingsCtx, Consumer, Context, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {AppsListPreferences, AppsListViewKey, AppsListViewType, AppSetsListPreferences, HealthStatusBarPreferences, services, ViewPreferences} from '../../../shared/services';
@@ -178,8 +178,11 @@ const ApplicationSetsToolbar = (props: {
                     .*
                 </button>
             </Tooltip>
-            <Tooltip content='Toggle Health Status Bar'>
+            <NonDisclosureTooltip content='Toggle Health Status Bar'>
                 <button
+                    type='button'
+                    aria-label='Toggle Health Status Bar'
+                    aria-pressed={!!props.healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${props.healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {
@@ -190,9 +193,9 @@ const ApplicationSetsToolbar = (props: {
                             }
                         });
                     }}>
-                    <i className='fas fa-ruler-horizontal' />
+                    <i className='fas fa-ruler-horizontal' aria-hidden='true' />
                 </button>
-            </Tooltip>
+            </NonDisclosureTooltip>
         </div>
     );
 };

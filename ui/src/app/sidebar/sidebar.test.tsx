@@ -9,7 +9,14 @@ import {newQueryClient} from '../shared/query-client';
 import {services, ViewPreferences} from '../shared/services';
 import {Sidebar} from './sidebar';
 
-jest.mock('argo-ui', () => ({...jest.requireActual('argo-ui'), Tooltip: ({children}: React.PropsWithChildren) => children}));
+const mockTooltip = jest.fn();
+jest.mock('argo-ui', () => ({
+    ...jest.requireActual('argo-ui'),
+    Tooltip: (props: React.PropsWithChildren<{interactive?: boolean}>) => {
+        mockTooltip(props);
+        return props.children;
+    }
+}));
 jest.mock('../shared/services', () => ({services: {version: {version: jest.fn()}, viewPreferences: {updatePreferences: jest.fn()}}}));
 
 const navItems = [
@@ -115,5 +122,56 @@ describe('sidebar version during navigation', () => {
         await act(async () => resolveRetry({Version: 'v3.7.0'}));
         expect(await screen.findByText('v3.7.0')).toBeInTheDocument();
         expect(notifications.show).not.toHaveBeenCalled();
+    });
+});
+
+describe('sidebar accessibility', () => {
+    let client: ReturnType<typeof newQueryClient>;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        client = newQueryClient({show: jest.fn()} as any);
+        jest.mocked(services.version.version).mockResolvedValue({Version: 'v3.7.0'} as any);
+    });
+
+    afterEach(() => {
+        cleanup();
+        client.clear();
+    });
+
+    it('renders semantic nav items with accessible names, no aria-expanded, and hoverable tooltips', () => {
+        const history = createMemoryHistory({initialEntries: ['/applications']});
+        const {container} = render(
+            <QueryClientProvider client={client}>
+                <Provider value={{history, baseHref: '/'} as any}>
+                    <Router history={history}>
+                        <Sidebar navItems={navItems} pref={{hideSidebar: true} as ViewPreferences} onVersionClick={jest.fn()} />
+                    </Router>
+                </Provider>
+            </QueryClientProvider>
+        );
+
+        const navElements = Array.from(container.querySelectorAll('.sidebar__nav-item'));
+        expect(navElements.length).toBe(navItems.length + 1);
+
+        for (const item of navItems) {
+            const link = screen.getByRole('link', {name: item.title});
+            expect(link.tagName).toBe('A');
+            expect(link).toHaveClass('sidebar__nav-item');
+            expect(link).not.toHaveAttribute('aria-expanded');
+            expect(link.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
+        }
+
+        const filterButton = screen.getByRole('button', {name: 'Show Filters'});
+        expect(filterButton.tagName).toBe('BUTTON');
+        expect(filterButton).toHaveAttribute('type', 'button');
+        expect(filterButton).toHaveClass('sidebar__nav-item', 'sidebar__filter-button');
+        expect(filterButton).not.toHaveAttribute('aria-expanded');
+        expect(filterButton.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
+
+        expect(mockTooltip).toHaveBeenCalledTimes(navItems.length + 1);
+        for (const [tooltipProps] of mockTooltip.mock.calls) {
+            expect(tooltipProps.interactive).not.toBe(false);
+        }
     });
 });

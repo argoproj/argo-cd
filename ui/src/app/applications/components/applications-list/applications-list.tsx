@@ -20,7 +20,7 @@ import {AppsStatusBar} from './applications-status-bar';
 import {ApplicationsTable} from './applications-table';
 import {ApplicationTiles} from './applications-tiles';
 import {ApplicationsRefreshPanel} from '../applications-refresh-panel/applications-refresh-panel';
-import {FlexTopBar} from '../../../shared/components';
+import {FlexTopBar, NonDisclosureTooltip} from '../../../shared/components';
 import {ViewTypeSwitcher} from './view-type-switcher';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 import {useLocationSearch, useSearchParams, useObservableQuery} from '../../../shared/hooks/query';
@@ -235,8 +235,11 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                     .*
                 </button>
             </Tooltip>
-            <Tooltip content='Toggle Health Status Bar'>
+            <NonDisclosureTooltip content='Toggle Health Status Bar'>
                 <button
+                    type='button'
+                    aria-label='Toggle Health Status Bar'
+                    aria-pressed={!!healthBarPrefs.showHealthStatusBar}
                     className={`applications-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
                     style={{border: 'none'}}
                     onClick={() => {
@@ -251,9 +254,9 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                             }
                         });
                     }}>
-                    <i className='fas fa-ruler-horizontal' />
+                    <i className='fas fa-ruler-horizontal' aria-hidden='true' />
                 </button>
-            </Tooltip>
+            </NonDisclosureTooltip>
         </div>
     );
 };
