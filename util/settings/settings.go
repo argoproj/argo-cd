@@ -122,6 +122,8 @@ type ArgoCDSettings struct {
 	WebhookBitbucketServerSecret string `json:"webhookBitbucketServerSecret,omitempty"`
 	// WebhookGogsSecret holds the shared secret for authenticating Gogs webhook events
 	WebhookGogsSecret string `json:"webhookGogsSecret,omitempty"`
+	// WebhookGiteaSecret holds the shared secret for authenticating Gitea and Forgejo webhook events
+	WebhookGiteaSecret string `json:"webhookGiteaSecret,omitempty"`
 	// WebhookHarborSecret holds the shared secret for authenticating Harbor webhook events
 	WebhookHarborSecret string `json:"webhookHarborSecret,omitempty"`
 	// WebhookAzureDevOpsUsername holds the username for authenticating Azure DevOps webhook events
@@ -479,6 +481,8 @@ const (
 	settingsWebhookBitbucketServerSecretKey = "webhook.bitbucketserver.secret"
 	// settingsWebhookGogsSecret is the key for Gogs webhook secret
 	settingsWebhookGogsSecretKey = "webhook.gogs.secret"
+	// settingsWebhookGiteaSecretKey is the key for Gitea and Forgejo webhook secret
+	settingsWebhookGiteaSecretKey = "webhook.gitea.secret"
 	// settingsWebhookHarborSecret is the key for Harbor webhook secret
 	settingsWebhookHarborSecretKey = "webhook.harbor.secret"
 	// settingsWebhookAzureDevOpsUsernameKey is the key for Azure DevOps webhook username
@@ -1945,6 +1949,7 @@ func (mgr *SettingsManager) updateSettingsFromSecret(settings *ArgoCDSettings, a
 	settings.WebhookBitbucketUUID = string(argoCDSecret.Data[settingsWebhookBitbucketUUIDKey])
 	settings.WebhookBitbucketServerSecret = string(argoCDSecret.Data[settingsWebhookBitbucketServerSecretKey])
 	settings.WebhookGogsSecret = string(argoCDSecret.Data[settingsWebhookGogsSecretKey])
+	settings.WebhookGiteaSecret = string(argoCDSecret.Data[settingsWebhookGiteaSecretKey])
 	settings.WebhookHarborSecret = string(argoCDSecret.Data[settingsWebhookHarborSecretKey])
 	settings.WebhookAzureDevOpsUsername = string(argoCDSecret.Data[settingsWebhookAzureDevOpsUsernameKey])
 	settings.WebhookAzureDevOpsPassword = string(argoCDSecret.Data[settingsWebhookAzureDevOpsPasswordKey])
@@ -2255,6 +2260,11 @@ func (a *ArgoCDSettings) GetWebhookBitbucketServerSecret() string {
 // GetWebhookGogsSecret returns the resolved Gogs webhook secret
 func (a *ArgoCDSettings) GetWebhookGogsSecret() string {
 	return ReplaceStringSecret(a.WebhookGogsSecret, a.Secrets)
+}
+
+// GetWebhookGiteaSecret returns the resolved Gitea and Forgejo webhook secret
+func (a *ArgoCDSettings) GetWebhookGiteaSecret() string {
+	return ReplaceStringSecret(a.WebhookGiteaSecret, a.Secrets)
 }
 
 // GetWebhookHarborSecret returns the resolved Harbor webhook secret

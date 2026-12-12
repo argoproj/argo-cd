@@ -10,6 +10,7 @@ import (
 	"github.com/go-playground/webhooks/v6/azuredevops"
 	"github.com/go-playground/webhooks/v6/bitbucket"
 	bitbucketserver "github.com/go-playground/webhooks/v6/bitbucket-server"
+	"github.com/go-playground/webhooks/v6/gitea"
 	"github.com/go-playground/webhooks/v6/github"
 	"github.com/go-playground/webhooks/v6/gitlab"
 	"github.com/go-playground/webhooks/v6/gogs"
@@ -40,6 +41,7 @@ type Extractor interface {
 // registered, so its requests are rejected as unknown webhook events.
 type ParserOptions struct {
 	AzureDevOpsEvents     []azuredevops.Event
+	GiteaEvents           []gitea.Event
 	GogsEvents            []gogs.Event
 	GitHubEvents          []github.Event
 	GitLabEvents          []gitlab.Event
@@ -78,6 +80,14 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 			log.Warnf("Unable to init the Azure DevOps webhook: %v", err)
 		} else {
 			parsers = append(parsers, &azureDevOpsParser{webhook: hook, events: opts.AzureDevOpsEvents})
+		}
+	}
+	// Gitea and Forgejo need to be checked before Gogs and GitHub since they also send the Gogs and GitHub headers
+	if len(opts.GiteaEvents) > 0 && authenticated("Gitea", set.GetWebhookGiteaSecret() != "", &giteaParser{}) {
+		if hook, err := gitea.New(gitea.Options.Secret(set.GetWebhookGiteaSecret())); err != nil {
+			log.Warnf("Unable to init the Gitea webhook: %v", err)
+		} else {
+			parsers = append(parsers, &giteaParser{webhook: hook, events: opts.GiteaEvents})
 		}
 	}
 	// Gogs needs to be checked before GitHub since it carries both Gogs and incompatible GitHub headers
@@ -217,6 +227,7 @@ func StartWorkers(wg *sync.WaitGroup, count int, queue <-chan any, handle func(a
 func isParsingPayloadError(err error) bool {
 	return errors.Is(err, github.ErrParsingPayload) ||
 		errors.Is(err, gitlab.ErrParsingPayload) ||
+		errors.Is(err, gitea.ErrParsingPayload) ||
 		errors.Is(err, gogs.ErrParsingPayload) ||
 		errors.Is(err, bitbucket.ErrParsingPayload) ||
 		errors.Is(err, bitbucketserver.ErrParsingPayload) ||
@@ -247,6 +258,33 @@ func (p *azureDevOpsParser) Parse(r *http.Request) (any, error) {
 	payload, err := p.webhook.Parse(r, p.events...)
 	if errors.Is(err, azuredevops.ErrBasicAuthVerificationFailed) {
 		log.WithField(common.SecurityField, common.SecurityHigh).Infof("Azure DevOps webhook basic auth verification failed")
+	}
+	return payload, err
+}
+
+// giteaParser handles Gitea and Forgejo. Both also send Gogs and GitHub headers,
+// so it must be evaluated before gogsParser and githubParser.
+type giteaParser struct {
+	webhook *gitea.Webhook
+	events  []gitea.Event
+}
+
+func (p *giteaParser) CanHandle(r *http.Request) bool {
+	return r.Header.Get("X-Gitea-Event") != "" || r.Header.Get("X-Forgejo-Event") != ""
+}
+
+func (p *giteaParser) Parse(r *http.Request) (any, error) {
+	// The webhooks library only reads the Gitea headers; Forgejo sends them too
+	// but fall back to its own event and signature headers for safety.
+	if r.Header.Get("X-Gitea-Event") == "" {
+		r.Header.Set("X-Gitea-Event", r.Header.Get("X-Forgejo-Event"))
+	}
+	if r.Header.Get("X-Gitea-Signature") == "" {
+		r.Header.Set("X-Gitea-Signature", r.Header.Get("X-Forgejo-Signature"))
+	}
+	payload, err := p.webhook.Parse(r, p.events...)
+	if errors.Is(err, gitea.ErrHMACVerificationFailed) {
+		log.WithField(common.SecurityField, common.SecurityHigh).Infof("Gitea webhook HMAC verification failed")
 	}
 	return payload, err
 }

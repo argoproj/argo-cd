@@ -1,6 +1,9 @@
 package webhook
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +15,7 @@ import (
 	"github.com/go-playground/webhooks/v6/azuredevops"
 	"github.com/go-playground/webhooks/v6/bitbucket"
 	bitbucketserver "github.com/go-playground/webhooks/v6/bitbucket-server"
+	"github.com/go-playground/webhooks/v6/gitea"
 	"github.com/go-playground/webhooks/v6/github"
 	"github.com/go-playground/webhooks/v6/gitlab"
 	"github.com/go-playground/webhooks/v6/gogs"
@@ -32,6 +36,7 @@ func TestMain(m *testing.M) {
 func TestNewParsers_RequiresSecret(t *testing.T) {
 	opts := ParserOptions{
 		AzureDevOpsEvents:     []azuredevops.Event{azuredevops.GitPushEventType},
+		GiteaEvents:           []gitea.Event{gitea.PushEvent},
 		GogsEvents:            []gogs.Event{gogs.PushEvent},
 		GitHubEvents:          []github.Event{github.PushEvent},
 		GitLabEvents:          []gitlab.Event{gitlab.PushEvents},
@@ -53,6 +58,7 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 			allowUnauthenticated: "true",
 			want: []string{
 				"*webhook.azureDevOpsParser",
+				"*webhook.giteaParser",
 				"*webhook.gogsParser",
 				"*webhook.githubParser",
 				"*webhook.gitlabParser",
@@ -70,6 +76,11 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 			name:     "GitLab secret registers GitLab only",
 			settings: settings.ArgoCDSettings{WebhookGitLabSecret: "secret"},
 			want:     []string{"*webhook.gitlabParser"},
+		},
+		{
+			name:     "Gitea secret registers Gitea only",
+			settings: settings.ArgoCDSettings{WebhookGiteaSecret: "secret"},
+			want:     []string{"*webhook.giteaParser"},
 		},
 		{
 			name:     "Gogs secret registers Gogs only",
@@ -98,7 +109,7 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 
 			parsers := NewParsers(&tt.settings, opts)
 			// A provider without a secret keeps its place in the dispatch order.
-			assert.Len(t, parsers, 7)
+			assert.Len(t, parsers, 8)
 
 			var got []string
 			for _, p := range parsers {
@@ -115,6 +126,7 @@ func TestNewParsers_RequiresSecret(t *testing.T) {
 func TestDispatch_ProviderWithoutSecretClaimsItsRequests(t *testing.T) {
 	t.Setenv(EnvWebhookAllowUnauthenticated, "")
 	opts := ParserOptions{
+		GiteaEvents:           []gitea.Event{gitea.PushEvent},
 		GogsEvents:            []gogs.Event{gogs.PushEvent},
 		GitHubEvents:          []github.Event{github.PushEvent},
 		BitbucketEvents:       []bitbucket.Event{bitbucket.RepoPushEvent},
@@ -126,6 +138,16 @@ func TestDispatch_ProviderWithoutSecretClaimsItsRequests(t *testing.T) {
 		headers map[string]string
 		wantErr string
 	}{
+		{
+			name:    "Gitea event is not handed to Gogs or GitHub",
+			headers: map[string]string{"X-Gitea-Event": "push", "X-Gogs-Event": "push", "X-GitHub-Event": "push"},
+			wantErr: "no webhook secret is configured for Gitea",
+		},
+		{
+			name:    "Forgejo event is not handed to Gogs or GitHub",
+			headers: map[string]string{"X-Forgejo-Event": "push", "X-Gogs-Event": "push", "X-GitHub-Event": "push"},
+			wantErr: "no webhook secret is configured for Gitea",
+		},
 		{
 			name:    "Gogs event is not handed to GitHub",
 			headers: map[string]string{"X-Gogs-Event": "push", "X-GitHub-Event": "push"},
@@ -396,4 +418,49 @@ func TestStartWorkers(t *testing.T) {
 	wg.Wait()
 
 	assert.Equal(t, []any{"first", "second"}, handled)
+}
+
+// Gitea and Forgejo also send GitHub headers; a signed request must verify against
+// the Gitea secret and parse as a Gitea payload, with either event header.
+func TestGiteaParser_VerifiesSignature(t *testing.T) {
+	body := `{"ref":"refs/heads/main"}`
+	mac := hmac.New(sha256.New, []byte("secret"))
+	mac.Write([]byte(body))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	parsers := NewParsers(&settings.ArgoCDSettings{WebhookGiteaSecret: "secret"}, ParserOptions{
+		GiteaEvents:  []gitea.Event{gitea.PushEvent},
+		GitHubEvents: []github.Event{github.PushEvent},
+	})
+	tests := []struct {
+		name         string
+		eventHdr     string
+		eventValue   string
+		signatureHdr string
+		signature    string
+		wantErr      string
+	}{
+		{name: "Gitea", eventHdr: "X-Gitea-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
+		{name: "Forgejo event header", eventHdr: "X-Forgejo-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: sig},
+		{name: "Forgejo signature header", eventHdr: "X-Forgejo-Event", eventValue: "push", signatureHdr: "X-Forgejo-Signature", signature: sig},
+		{name: "bad signature", eventHdr: "X-Gitea-Event", eventValue: "push", signatureHdr: "X-Gitea-Signature", signature: "deadbeef", wantErr: gitea.ErrHMACVerificationFailed.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(tt.eventHdr, tt.eventValue)
+			req.Header.Set("X-GitHub-Event", "push")
+			req.Header.Set(tt.signatureHdr, tt.signature)
+
+			payload, handled, err := Dispatch(parsers, req)
+
+			assert.True(t, handled)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.IsType(t, gitea.PushPayload{}, payload)
+		})
+	}
 }
