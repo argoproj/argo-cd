@@ -439,8 +439,9 @@ The `targetBranch` field is the branch the hydrated manifests were pushed to: `s
 if it is set, otherwise `spec.sourceHydrator.syncSource.targetBranch`. It is also written to the `hydrator.metadata`
 file in each application path.
 
-The `hydrator.metadata` file in an application path describes the hydration that last changed that path's manifests,
-so a path whose manifests did not change keeps its earlier `drySha` and `targetBranch`. When `hydrateTo` is set,
+Each application path's `hydrator.metadata` records its render commands and the source commit's metadata, including
+its author, date, subject, body, and references when available. It describes the hydration that last changed that
+path's manifests. If the manifests are unchanged, the path keeps its previous metadata. When `hydrateTo` is set,
 `targetBranch` is the `hydrateTo` branch, and it keeps that value after the content is merged into the sync branch.
 
 ## Commit Message Template
