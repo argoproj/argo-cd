@@ -7553,6 +7553,24 @@ func TestVerifyHelmProvenance(t *testing.T) {
 		_, err := verifyHelmProvenance(t.Context(), si, source, extracted(t, map[string]string{helm.ChartDigestSuffix: "sha256:2222"}), "my-chart", "1.1.0")
 		require.EqualError(t, err, "could not access chart for provenance verification: chart has no provenance file (.prov)")
 	})
+
+	ociSI := &v1alpha1.SourceIntegrity{Helm: &v1alpha1.SourceIntegrityHelm{Policies: []*v1alpha1.SourceIntegrityHelmPolicy{{
+		Repos:      []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "oci://registry.example.com/*"}},
+		Provenance: &v1alpha1.SourceIntegrityHelmPolicyProvenance{Keys: []string{"D56C4FCA57A46444"}},
+	}}}}
+	ociSource := &v1alpha1.ApplicationSource{RepoURL: "oci://registry.example.com/charts/my-chart", Path: "."}
+
+	t.Run("OCI artifact that is not a Helm chart fails the check", func(t *testing.T) {
+		result, err := verifyHelmProvenance(t.Context(), ociSI, ociSource, extracted(t, nil), "my-chart", "")
+		require.NoError(t, err, "a digest-pinned artifact cannot change, so this is a cacheable verdict")
+		require.EqualError(t, result.AsError(), "HELM/PROVENANCE: could not access chart for provenance verification: provenance unavailable: oci://registry.example.com/charts/my-chart is not a Helm chart")
+	})
+
+	t.Run("OCI chart without provenance layer fails the check", func(t *testing.T) {
+		result, err := verifyHelmProvenance(t.Context(), ociSI, ociSource, extracted(t, map[string]string{helm.ChartDigestSuffix: "sha256:2222"}), "my-chart", "")
+		require.NoError(t, err)
+		require.ErrorContains(t, result.AsError(), "oci://registry.example.com/charts/my-chart has no provenance layer")
+	})
 }
 
 func TestGenerateManifest_HelmProvenance(t *testing.T) {
@@ -7579,4 +7597,60 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 		}}}},
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
+}
+
+// Tags pointing at one digest must not share a cached provenance verdict, since each requested
+// version is checked against the version the chart was signed for.
+func TestGenerateManifest_OCIProvenanceCachedPerVersion(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "cm.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n"), 0o600))
+	var ociClient *ocimocks.Client
+	service, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, c *ocimocks.Client, paths *iomocks.TempPaths) {
+		ociClient = c
+		c.EXPECT().ResolveRevision(mock.Anything, mock.Anything, mock.Anything).Return("sha256:abc123", nil)
+		c.EXPECT().Extract(mock.Anything, "sha256:abc123").Return(root, utilio.NopCloser, nil)
+		paths.EXPECT().GetPaths().Return(map[string]string{"fake-nonce": root})
+	}, root)
+
+	source := &v1alpha1.ApplicationSource{RepoURL: "oci://registry.example.com/charts/my-chart", Path: ".", TargetRevision: "1.*"}
+	si := &v1alpha1.SourceIntegrity{Helm: &v1alpha1.SourceIntegrityHelm{Policies: []*v1alpha1.SourceIntegrityHelmPolicy{{
+		Repos:      []v1alpha1.SourceIntegrityHelmPolicyRepo{{URL: "oci://registry.example.com/*"}},
+		Provenance: &v1alpha1.SourceIntegrityHelmPolicyProvenance{Keys: []string{"D56C4FCA57A46444"}},
+	}}}}
+	generate := func(revision string) {
+		t.Helper()
+		res, err := service.GenerateManifest(t.Context(), &apiclient.ManifestRequest{
+			Repo:               &v1alpha1.Repository{Repo: source.RepoURL},
+			ApplicationSource:  source,
+			Revision:           revision,
+			ProjectName:        "something",
+			ProjectSourceRepos: []string{"*"},
+			SourceIntegrity:    si,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "sha256:abc123", res.Revision)
+	}
+
+	generate("1.0.0")
+	generate("1.0.0")
+	ociClient.AssertNumberOfCalls(t, "Extract", 1)
+	generate("2.0.0")
+	ociClient.AssertNumberOfCalls(t, "Extract", 2)
+}
+
+// Like classic Helm, only an exactly requested version is checked; a digest or a range is verified
+// as resolved, like a Git commit.
+func TestExactChartVersion(t *testing.T) {
+	for requested, want := range map[string]string{
+		"1.1.0":         "1.1.0",
+		"1.1.0_build.1": "1.1.0+build.1",
+		"v1.1.0":        "v1.1.0",
+		"1.1":           "1.1",
+		"1.*":           "",
+		"^1.0":          "",
+		"sha256:aaaa":   "",
+		"":              "",
+	} {
+		assert.Equal(t, want, exactChartVersion(requested), requested)
+	}
 }

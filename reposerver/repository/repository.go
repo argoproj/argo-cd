@@ -499,8 +499,19 @@ func (s *Service) runRepoOperation(
 		return err
 	}
 
+	// An oci:// provenance check holds the chart to an exactly requested version, and tags for
+	// different versions can point at one digest, so key the cache on that version too.
+	cacheRevision := revision
+	var chartVersion string
+	if source.IsOCI() && sourceintegrity.HasCriteria(sourceIntegrity, *source) {
+		chartVersion = exactChartVersion(unresolvedRevision)
+		if chartVersion != "" {
+			cacheRevision = revision + "|" + chartVersion
+		}
+	}
+
 	if !settings.noCache {
-		if ok, err := cacheFn(revision, repoRefs, true); ok {
+		if ok, err := cacheFn(cacheRevision, repoRefs, true); ok {
 			return err
 		}
 	}
@@ -550,8 +561,13 @@ func (s *Service) runRepoOperation(
 			return err
 		}
 
-		return operation(ociPath, revision, revision, func() (*operationContext, error) {
-			return &operationContext{appPath, "", nil}, nil
+		return operation(ociPath, revision, cacheRevision, func() (*operationContext, error) {
+			// helm push stores a chart at <repo>/<chart name>.
+			sourceIntegrityResult, err := verifyHelmProvenance(ctx, sourceIntegrity, source, ociPath, path.Base(source.RepoURL), chartVersion)
+			if err != nil {
+				return nil, err
+			}
+			return &operationContext{appPath, "", sourceIntegrityResult}, nil
 		}, repoRefs)
 	} else if source.IsHelm() {
 		if settings.noCache {
@@ -678,11 +694,31 @@ func (s *Service) runRepoOperation(
 func verifyHelmProvenance(ctx context.Context, sourceIntegrity *v1alpha1.SourceIntegrity, source *v1alpha1.ApplicationSource, extractedPath, chartName, chartVersion string) (*v1alpha1.SourceIntegrityCheckResult, error) {
 	return sourceintegrity.VerifyHelm(ctx, sourceIntegrity, source.RepoURL, chartName, chartVersion, func() (string, string, error) {
 		chartDigest, provPath, err := helm.ChartProvenance(extractedPath)
-		if err == nil && chartDigest == "" {
+		if err != nil {
+			return "", "", err
+		}
+		if chartDigest == "" {
 			err = fmt.Errorf("%s is not a Helm chart", source.RepoURL)
+		} else if _, statErr := os.Lstat(provPath); source.IsOCI() && errors.Is(statErr, fs.ErrNotExist) {
+			err = fmt.Errorf("%s has no provenance layer", source.RepoURL)
+		}
+		// An oci:// source is pinned to a digest, so what it lacks now it will always lack: report a
+		// failed check. A Helm repository pull may instead just have failed to download the .prov.
+		if err != nil && source.IsOCI() {
+			err = fmt.Errorf("%w: %w", sourceintegrity.ErrProvenanceUnavailable, err)
 		}
 		return chartDigest, provPath, err
 	})
+}
+
+// exactChartVersion returns tag as a chart version if it names exactly one, or "". helm push
+// writes "+" as "_" in tags. Matches the OCI client, which looks up "v1.0" or "1.0" as a tag.
+func exactChartVersion(tag string) string {
+	v := strings.ReplaceAll(tag, "_", "+")
+	if !versions.IsVersion(v) {
+		return ""
+	}
+	return v
 }
 
 func getRepoSanitizerRegex(rootDir string) *regexp.Regexp {
@@ -752,6 +788,11 @@ func (s *Service) GenerateManifest(ctx context.Context, q *apiclient.ManifestReq
 
 	cacheFn := func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, firstInvocation bool) (bool, error) {
 		ok, resp, err := s.getManifestCacheEntry(revision, q, refSourceCommitSHAs, firstInvocation)
+		if resp != nil {
+			// A cache hit reports its key as the revision; drop the "|<chart version>" that
+			// runRepoOperation appends for oci:// provenance checks.
+			resp.Revision, _, _ = strings.Cut(resp.Revision, "|")
+		}
 		res = resp
 		return ok, err
 	}
