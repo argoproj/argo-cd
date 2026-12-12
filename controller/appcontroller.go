@@ -2738,7 +2738,7 @@ func createMergePatch(orig, newV any) ([]byte, bool, error) {
 
 // persistReconciliationStatus persists updates to application status and consumes the refresh and refresh-timestamp annotations.
 func (ctrl *ApplicationController) persistReconciliationStatus(ctx context.Context, orig *appv1.Application, newStatus *appv1.ApplicationStatus) time.Duration {
-	duration, _ := ctrl.persistAppStatus(ctx, orig, newStatus)
+	duration := ctrl.persistAppStatus(ctx, orig, newStatus)
 	return duration + ctrl.handleRefreshAnnotation(ctx, orig, appv1.AnnotationKeyRefresh, appv1.AnnotationKeyRefreshTimestamp)
 }
 
@@ -2877,17 +2877,18 @@ func (ctrl *ApplicationController) removeRefreshAnnotationCombo(app *appv1.Appli
 	return
 }
 
-// persistAppStatus returns the time spent patching and any error writing the requested status.
-// A successful fallback writes only an error condition, so the original patch error still applies.
-func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *appv1.Application, newStatus *appv1.ApplicationStatus) (patchDuration time.Duration, patchErr error) {
+// persistAppStatus persists updates to application status
+// If no changes were made, it is a no-op
+func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *appv1.Application, newStatus *appv1.ApplicationStatus) (patchDuration time.Duration) {
 	// NB: leaf span only — the status patch below deliberately stays on context.Background() so a
 	// canceled reconcile ctx never aborts a durable status write. The span just measures it.
 	_, span := tracer.Start(ctx, "controller.persistAppStatus")
 	setAppTraceAttrs(span, orig)
-	// patchErr records a failed status write on the span so a trace doesn't look successful when
+	// spanErr records a failed status write on the span so a trace doesn't look successful when
 	// the patch below failed. These are Kubernetes API/merge-patch errors, not repo URLs, so
 	// recording the message via EndSpan does not risk leaking credentials.
-	defer func() { traceutil.EndSpan(span, patchErr) }()
+	var spanErr error
+	defer func() { traceutil.EndSpan(span, spanErr) }()
 	logCtx := log.WithFields(applog.GetAppLogFields(orig))
 	if orig.Status.Sync.Status != newStatus.Sync.Status {
 		message := fmt.Sprintf("Updated sync status: %s -> %s", orig.Status.Sync.Status, newStatus.Sync.Status)
@@ -2917,7 +2918,7 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	reconciledAtChanged := !newStatus.ReconciledAt.Equal(orig.Status.ReconciledAt)
 	defer func() {
 		// Shared so restarts and reshards start from the real value; async to keep Redis off this path.
-		if patchErr == nil && reconciledAtChanged && newStatus.ReconciledAt != nil && ctrl.reconciledAtHeartbeat > 0 {
+		if spanErr == nil && reconciledAtChanged && newStatus.ReconciledAt != nil && ctrl.reconciledAtHeartbeat > 0 {
 			name, t := orig.InstanceName(ctrl.namespace), newStatus.ReconciledAt.Time
 			go func() {
 				if err := ctrl.reconciledAtCache.SetAppReconciledAt(name, &t); err != nil {
@@ -2930,12 +2931,13 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 		&appv1.Application{Status: orig.Status},
 		&appv1.Application{Status: *newStatus})
 	if err != nil {
+		spanErr = err
 		logCtx.WithError(err).Error("Error constructing app status patch")
-		return patchDuration, err
+		return patchDuration
 	}
 	if !modified {
 		logCtx.Infof("No status changes. Skipping patch")
-		return patchDuration, nil
+		return patchDuration
 	}
 	// With the heartbeat on, a reconciledAt-only change is held back; any other
 	// change carries it. A requested refresh always writes it: progressive sync
@@ -2947,7 +2949,7 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 			}
 			if json.Unmarshal(patch, &p) == nil && len(p.Status) == 1 && p.Status["reconciledAt"] != nil {
 				logCtx.Infof("No status changes. Skipping patch")
-				return patchDuration, nil
+				return patchDuration
 			}
 		}
 	}
@@ -2958,7 +2960,7 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	}()
 	_, err = ctrl.PatchAppWithWriteBack(context.Background(), orig.Name, orig.Namespace, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
-		patchErr = err
+		spanErr = err
 		if reconciledAtChanged {
 			// Let the stale persisted reconciledAt drive expiry here so the write is retried; recorded
 			// so the startup jitter or this replica's cache read can't mask it. NotFound: app is gone.
@@ -2991,10 +2993,10 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 			)
 			if mpErr != nil {
 				logCtx.WithError(mpErr).Error("Error constructing fallback status patch")
-				return patchDuration, patchErr
+				return patchDuration
 			}
 			if !modified {
-				return patchDuration, patchErr
+				return patchDuration
 			}
 			if _, err = ctrl.PatchAppWithWriteBack(context.Background(), orig.Name, orig.Namespace, types.MergePatchType, fallbackPatch, metav1.PatchOptions{}); err != nil {
 				logCtx.WithError(err).Error("Error persisting fallback status with error condition")
@@ -3008,7 +3010,7 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	} else {
 		logCtx.Infof("Update successful")
 	}
-	return patchDuration, patchErr
+	return patchDuration
 }
 
 // autoSync will initiate a sync operation for an application configured with automated sync

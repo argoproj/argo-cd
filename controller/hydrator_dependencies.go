@@ -14,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 /**
@@ -127,10 +128,23 @@ func (ctrl *ApplicationController) RequestAppRefresh(appName string, appNamespac
 	return nil
 }
 
-func (ctrl *ApplicationController) PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus) error {
+func (ctrl *ApplicationController) PersistHydrationStatus(orig *appv1.Application, newStatus *appv1.SourceHydratorStatus) {
 	status := orig.Status.DeepCopy()
 	status.SourceHydrator = *newStatus
-	_, err := ctrl.persistAppStatus(context.Background(), orig, status)
+	ctrl.persistAppStatus(context.Background(), orig, status)
+}
+
+// PersistHydrationBaseline repairs a skipped hydration without rewriting the operation
+// or its timestamps. Return the patch error so the hydrator can keep the request pending.
+func (ctrl *ApplicationController) PersistHydrationBaseline(app *appv1.Application, drySHA string) error {
+	var before, after appv1.Application
+	before.Status.SourceHydrator.LastComparedDryRevision = app.Status.SourceHydrator.LastComparedDryRevision
+	after.Status.SourceHydrator.LastComparedDryRevision = drySHA
+	patch, modified, err := createMergePatch(&before, &after)
+	if err != nil || !modified {
+		return err
+	}
+	_, err = ctrl.PatchAppWithWriteBack(context.Background(), app.Name, app.Namespace, k8stypes.MergePatchType, patch, metav1.PatchOptions{})
 	return err
 }
 

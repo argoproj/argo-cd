@@ -710,7 +710,7 @@ func TestProcessAppHydrateQueueItem_HydrationNeeded_RevisionChanges(t *testing.T
 	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.Anything, mock.Anything, app.Spec.SourceHydrator.DrySource.TargetRevision, proj, mock.Anything).Return(true, "new-sha", nil).Once()
 	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Run(func(_ *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus) {
 		persistedStatus = newStatus
-	}).Return(nil).Once()
+	}).Return().Once()
 	d.EXPECT().AddHydrationQueueItem(mock.Anything).Return().Once()
 
 	h := &Hydrator{
@@ -785,7 +785,7 @@ func TestProcessHydrationQueueItem_ValidationFails(t *testing.T) {
 		case app2.Name:
 			persistedStatus2 = newStatus
 		}
-	}).Return(nil).Twice()
+	}).Return().Twice()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Twice()
 
 	h.ProcessHydrationQueueItem(hydrationKey)
@@ -830,7 +830,7 @@ func TestProcessHydrationQueueItem_HydrateFails_AppSpecificError(t *testing.T) {
 		case app2.Name:
 			persistedStatus2 = newStatus
 		}
-	}).Return(nil).Twice()
+	}).Return().Twice()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Twice()
 
 	h.ProcessHydrationQueueItem(hydrationKey)
@@ -877,7 +877,7 @@ func TestProcessHydrationQueueItem_HydrateFails_CommonError(t *testing.T) {
 		case app2.Name:
 			persistedStatus2 = newStatus
 		}
-	}).Return(nil).Twice()
+	}).Return().Twice()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Twice()
 
 	h.ProcessHydrationQueueItem(hydrationKey)
@@ -914,7 +914,7 @@ func TestProcessHydrationQueueItem_SuccessfulHydration(t *testing.T) {
 	var persistedStatus *v1alpha1.SourceHydratorStatus
 	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Run(func(_ *v1alpha1.Application, newStatus *v1alpha1.SourceHydratorStatus) {
 		persistedStatus = newStatus
-	}).Return(nil).Once()
+	}).Return().Once()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 	d.EXPECT().RequestAppRefresh(app.Name, app.Namespace).Return(nil).Once()
 	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, &repoclient.ManifestResponse{
@@ -963,7 +963,7 @@ func TestProcessHydrationQueueItem_SuccessfulHydration_DestinationRepoCredential
 	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Once()
 	h := &Hydrator{dependencies: d, repoGetter: r, commitClientset: &commitservermocks.Clientset{CommitServiceClient: cc}, repoClientset: &reposervermocks.Clientset{RepoServerServiceClient: rc}}
 
-	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return(nil).Once()
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return().Once()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 	d.EXPECT().RequestAppRefresh(app.Name, app.Namespace).Return(nil).Once()
 	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, &repoclient.ManifestResponse{
@@ -1896,7 +1896,7 @@ func TestProcessHydrationQueueItem_MarksAllAppsHydratingThenHydrated(t *testing.
 			phase = s.CurrentOperation.Phase
 		}
 		events = append(events, fmt.Sprintf("%s:%s", orig.Name, phase))
-	}).Return(nil)
+	}).Return()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Twice()
 	d.EXPECT().RequestAppRefresh(mock.Anything, mock.Anything).Return(nil).Times(2)
 
@@ -1937,7 +1937,7 @@ func TestProcessHydrationQueueItem_MarksHydratingBeforeValidation(t *testing.T) 
 	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Run(func(_ *v1alpha1.Application, s *v1alpha1.SourceHydratorStatus) {
 		require.NotNil(t, s.CurrentOperation, "every persist after markAppsHydrating must have a populated CurrentOperation")
 		phases = append(phases, s.CurrentOperation.Phase)
-	}).Return(nil).Times(2)
+	}).Return().Times(2)
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 
 	h := &Hydrator{dependencies: d}
@@ -1992,7 +1992,7 @@ func TestProcessHydrationQueueItem_CommitsCompletePathSet(t *testing.T) {
 		}).Return(&commitclient.CommitHydratedManifestsResponse{HydratedSha: "def456"}, nil).Once()
 
 	// fresh-app: Hydrating then Hydrated (2). ready-app: only the final Hydrated stamp (1).
-	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return(nil).Times(3)
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return().Times(3)
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Times(2)
 	d.EXPECT().RequestAppRefresh(mock.Anything, mock.Anything).Return(nil).Times(2)
 
@@ -2041,7 +2041,7 @@ func TestProcessHydrationQueueItem_LargeGroupAllAppsPersisted(t *testing.T) {
 		if s.CurrentOperation != nil && s.CurrentOperation.Phase == v1alpha1.HydrateOperationPhaseHydrated {
 			hydrated[orig.Name] = true
 		}
-	}).Return(nil)
+	}).Return()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Times(totalApps)
 	d.EXPECT().RequestAppRefresh(mock.Anything, mock.Anything).Return(nil).Times(totalApps)
 
@@ -2120,7 +2120,7 @@ func TestProcessAppHydrateQueueItem_AdvancesNote_WhenDrySHAMovedButNoManifestCha
 		Run(func(_ *v1alpha1.Application, st *v1alpha1.SourceHydratorStatus) {
 			persistCount++
 			finalStatus = st
-		}).Return(nil)
+		}).Return()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 
 	h := &Hydrator{
@@ -2236,7 +2236,7 @@ func TestProcessAppHydrateQueueItem_NoteAdvance_NoCommitCreated(t *testing.T) {
 			NoteAdvanced: true,
 		}, nil).Once()
 
-	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return(nil)
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 
 	h := &Hydrator{
@@ -2302,7 +2302,7 @@ func TestProcessAppHydrateQueueItem_NoteAdvance_StatusUpdatedCorrectly(t *testin
 	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).
 		Run(func(_ *v1alpha1.Application, st *v1alpha1.SourceHydratorStatus) {
 			noteAdvanceStatus = st
-		}).Return(nil)
+		}).Return()
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
 
 	h := &Hydrator{
@@ -2570,22 +2570,13 @@ func TestProcessHydrationQueueItem_AlreadyHydratedDryCommit_UpdatesStaleLastComp
 	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Once()
 	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "main", proj).Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
 
-	var persistedStatus *v1alpha1.SourceHydratorStatus
-	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Run(func(_ *v1alpha1.Application, s *v1alpha1.SourceHydratorStatus) {
-		persistedStatus = s.DeepCopy()
-	}).Return(nil).Once()
-	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+	before := app.DeepCopy()
+	d.EXPECT().PersistHydrationBaseline(before, "abc123").Return(nil).Once()
+	d.EXPECT().RemoveHydrationAnnotations(before).Return().Once()
 
 	h := &Hydrator{dependencies: d}
 	h.ProcessHydrationQueueItem(hydrationKey)
-
-	require.NotNil(t, persistedStatus)
-	assert.Equal(t, "abc123", persistedStatus.LastComparedDryRevision)
-	require.NotNil(t, persistedStatus.CurrentOperation)
-	assert.Equal(t, v1alpha1.HydrateOperationPhaseHydrated, persistedStatus.CurrentOperation.Phase)
-	assert.Equal(t, origStartedAt, persistedStatus.CurrentOperation.StartedAt)
-	require.NotNil(t, persistedStatus.CurrentOperation.FinishedAt)
-	assert.Equal(t, origFinishedAt, *persistedStatus.CurrentOperation.FinishedAt)
+	assert.Equal(t, before, app)
 }
 
 func TestProcessHydrationQueueItem_AlreadyHydratedDryCommit_RetriesFailedBaselineRepair(t *testing.T) {
@@ -2606,27 +2597,30 @@ func TestProcessHydrationQueueItem_AlreadyHydratedDryCommit_RetriesFailedBaselin
 		}
 		apps.Items = append(apps.Items, *app)
 
-		// Both attempts must change only the comparison baseline, including on retry.
-		repaired := status.DeepCopy()
-		repaired.LastComparedDryRevision = status.CurrentOperation.DrySHA
-		d.EXPECT().PersistHydrationStatus(app, repaired).Return(errors.New("status patch failed")).Once()
-		d.EXPECT().PersistHydrationStatus(app, repaired).Return(nil).Once()
+		d.EXPECT().PersistHydrationBaseline(app, status.CurrentOperation.DrySHA).Return(errors.New("status patch failed")).Once()
+		d.EXPECT().PersistHydrationBaseline(app, status.CurrentOperation.DrySHA).Return(nil).Once()
 	}
 
 	key := getHydrationQueueKey(&apps.Items[0])
 	proj := newTestProject()
 	response := &repoclient.ManifestResponse{Revision: apps.Items[0].Status.SourceHydrator.CurrentOperation.DrySHA}
-	d.EXPECT().GetProcessableApps().Return(apps, nil).Twice()
+	d.EXPECT().GetProcessableApps().Return(apps, nil).Once()
+	d.EXPECT().GetProcessableApps().Return(nil, errors.New("could not list apps")).Once()
+	d.EXPECT().GetProcessableApps().Return(apps, nil).Once()
 	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Times(4)
 	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "main", proj).Return(nil, response, nil).Twice()
-	d.EXPECT().RetryHydrationQueueItem(key).Return().Once()
+	d.EXPECT().RetryHydrationQueueItem(key).Return().Twice()
 
 	h := &Hydrator{dependencies: d}
 	h.ProcessHydrationQueueItem(key)
-	d.AssertCalled(t, "RetryHydrationQueueItem", key)
+	d.AssertNumberOfCalls(t, "RetryHydrationQueueItem", 1)
+
+	// A failed lookup on the retry must leave the whole group pending.
+	h.ProcessHydrationQueueItem(key)
+	d.AssertNumberOfCalls(t, "RetryHydrationQueueItem", 2)
 	d.AssertNotCalled(t, "RemoveHydrationAnnotations", mock.Anything)
 
-	// Process the queued retry against the still-stale stored status.
+	// Once the lookup recovers, repair both baselines and consume the requests.
 	for i := range apps.Items {
 		d.EXPECT().RemoveHydrationAnnotations(&apps.Items[i]).Return().Once()
 	}
@@ -2680,7 +2674,7 @@ func TestProcessHydrationQueueItem_AlreadyHydratedDryCommit_NewCommitHydratesNor
 	var phases []string
 	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Run(func(orig *v1alpha1.Application, s *v1alpha1.SourceHydratorStatus) {
 		phases = append(phases, fmt.Sprintf("%s:%s", orig.Name, s.CurrentOperation.Phase))
-	}).Return(nil).Times(4)
+	}).Return().Times(4)
 	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Times(2)
 	d.EXPECT().RequestAppRefresh(mock.Anything, mock.Anything).Return(nil).Times(2)
 
