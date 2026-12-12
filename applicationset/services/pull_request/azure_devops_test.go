@@ -146,6 +146,36 @@ func TestListPullRequestExcludedLabels(t *testing.T) {
 	assert.Empty(t, list)
 }
 
+func TestListPullRequestWithoutTimes(t *testing.T) {
+	t.Parallel()
+	pullRequestMock := []git.GitPullRequest{
+		{
+			PullRequestId:         new(1),
+			Title:                 new("feat(1)"),
+			SourceRefName:         new("refs/heads/feature-branch"),
+			TargetRefName:         new("refs/heads/main"),
+			LastMergeSourceCommit: &git.GitCommitRef{CommitId: new("cd4973d9d14a08ffe6b641a89a68891d6aac8056")},
+			Repository:            &git.GitRepository{Name: new("repo")},
+			CreatedBy:             &webapi.IdentityRef{UniqueName: new("testName@example.com")},
+		},
+	}
+	args := git.GetPullRequestsByProjectArgs{
+		Project:        new("project"),
+		SearchCriteria: &git.GitPullRequestSearchCriteria{},
+	}
+	gitClientMock := &azureMock.Client{}
+	clientFactoryMock := &mocks.AzureDevOpsClientFactory{}
+	clientFactoryMock.EXPECT().GetClient(mock.Anything).Return(gitClientMock, nil)
+	gitClientMock.EXPECT().GetPullRequestsByProject(mock.Anything, args).Return(&pullRequestMock, nil)
+
+	provider := AzureDevOpsService{clientFactory: clientFactoryMock, project: "project", repo: "repo"}
+	list, err := provider.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.True(t, list[0].CreatedAt.IsZero())
+	assert.True(t, list[0].UpdatedAt.IsZero())
+}
+
 func TestNewAzureDevOpsService(t *testing.T) {
 	t.Parallel()
 	svc, err := NewAzureDevOpsService("", "https://dev.azure.com/", "myorg", "myproject", "myrepo", nil, []string{"stale"})

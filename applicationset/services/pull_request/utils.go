@@ -73,7 +73,7 @@ func containsAnyExcludedLabels(excludedLabels []string, gotLabels []string) bool
 	return false
 }
 
-func matchFilter(pullRequest *PullRequest, filter *Filter) bool {
+func matchFilter(pullRequest *PullRequest, filter *Filter, now time.Time) bool {
 	if filter.BranchMatch != nil && !filter.BranchMatch.MatchString(pullRequest.Branch) {
 		return false
 	}
@@ -83,10 +83,10 @@ func matchFilter(pullRequest *PullRequest, filter *Filter) bool {
 	if filter.TitleMatch != nil && !filter.TitleMatch.MatchString(pullRequest.Title) {
 		return false
 	}
-	if pullRequest.IsCreatedBefore(filter.CreatedWithin) {
+	if pullRequest.IsCreatedBefore(now, filter.CreatedWithin) {
 		return false
 	}
-	if pullRequest.IsUpdatedBefore(filter.UpdatedWithin) {
+	if pullRequest.IsUpdatedBefore(now, filter.UpdatedWithin) {
 		return false
 	}
 
@@ -108,11 +108,12 @@ func ListPullRequests(ctx context.Context, provider PullRequestService, filters 
 		return pullRequests, nil
 	}
 
+	now := time.Now().UTC()
 	filteredPullRequests := make([]*PullRequest, 0, len(pullRequests))
 	for _, pullRequest := range pullRequests {
 		matches := false
 		for _, filter := range compiledFilters {
-			matches = matchFilter(pullRequest, filter)
+			matches = matchFilter(pullRequest, filter, now)
 			if matches {
 				filteredPullRequests = append(filteredPullRequests, pullRequest)
 				break
@@ -121,8 +122,8 @@ func ListPullRequests(ctx context.Context, provider PullRequestService, filters 
 
 		if !matches {
 			log.WithFields(log.Fields{
-				"pr":              pullRequest,
-				"applied_filters": compiledFilters,
+				"number": pullRequest.Number,
+				"branch": pullRequest.Branch,
 			}).Debug("pull request filtered out")
 		}
 	}

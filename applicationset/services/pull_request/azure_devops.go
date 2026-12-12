@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/microsoft/azure-devops-go-api/azuredevops/v7"
 	"github.com/microsoft/azure-devops-go-api/azuredevops/v7/core"
@@ -97,12 +98,9 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 			pr.Repository.Name == nil ||
 			pr.PullRequestId == nil ||
 			pr.SourceRefName == nil ||
-			pr.CreationDate == nil ||
 			pr.TargetRefName == nil ||
 			pr.LastMergeSourceCommit == nil ||
-			pr.LastMergeSourceCommit.CommitId == nil ||
-			pr.LastMergeSourceCommit.Push == nil ||
-			pr.LastMergeSourceCommit.Push.Date == nil {
+			pr.LastMergeSourceCommit.CommitId == nil {
 			continue
 		}
 
@@ -115,6 +113,15 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 		}
 
 		if *pr.Repository.Name == a.repo {
+			var createdAt time.Time
+			if pr.CreationDate != nil {
+				createdAt = pr.CreationDate.Time.UTC()
+			}
+			// Azure DevOps has no last updated time, use the last push time if set.
+			updatedAt := createdAt
+			if push := pr.LastMergeSourceCommit.Push; push != nil && push.Date != nil {
+				updatedAt = push.Date.Time.UTC()
+			}
 			pullRequests = append(pullRequests, &PullRequest{
 				Number:       int64(*pr.PullRequestId),
 				Title:        *pr.Title,
@@ -123,8 +130,8 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 				HeadSHA:      *pr.LastMergeSourceCommit.CommitId,
 				Labels:       azureDevOpsLabels,
 				Author:       strings.Split(*pr.CreatedBy.UniqueName, "@")[0], // Get the part before the @ in the email-address
-				CreatedAt:    pr.CreationDate.Time.UTC(),
-				UpdatedAt:    pr.LastMergeSourceCommit.Push.Date.Time.UTC(),
+				CreatedAt:    createdAt,
+				UpdatedAt:    updatedAt,
 			})
 		}
 	}

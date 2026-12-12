@@ -646,33 +646,6 @@ func TestCompileFiltersVeryLargeDuration(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDurationFilterBoundaryBehavior(t *testing.T) {
-	// PR created at now-1h, PR should not be included by a "1h" CreatedWithin filter.
-	provider, _ := NewFakeService(
-		t.Context(),
-		[]*PullRequest{
-			{
-				Number:       1,
-				Branch:       "one",
-				TargetBranch: "master",
-				HeadSHA:      "189d92cbf9ff857a39e6feccd32798ca700fb958",
-				Author:       "name1",
-				CreatedAt:    time.Now().UTC().Add(-1 * time.Hour),
-				UpdatedAt:    time.Now().UTC().Add(-1 * time.Hour),
-			},
-		},
-		nil,
-	)
-	filters := []argoprojiov1alpha1.PullRequestGeneratorFilter{
-		{
-			CreatedWithin: new("1h"),
-		},
-	}
-	pullRequests, err := ListPullRequests(t.Context(), provider, filters)
-	require.NoError(t, err)
-	assert.Empty(t, pullRequests)
-}
-
 func TestDurationFilterZeroTimeValue(t *testing.T) {
 	provider, _ := NewFakeService(
 		t.Context(),
@@ -691,33 +664,6 @@ func TestDurationFilterZeroTimeValue(t *testing.T) {
 	filters := []argoprojiov1alpha1.PullRequestGeneratorFilter{
 		{
 			CreatedWithin: new("24h"),
-		},
-	}
-	pullRequests, err := ListPullRequests(t.Context(), provider, filters)
-	require.NoError(t, err)
-	assert.Empty(t, pullRequests)
-}
-
-func TestUpdatedDurationFilterBoundaryBehavior(t *testing.T) {
-	// PR updated at now-1h, PR should not be included by a "1h" UpdatedWithin filter.
-	provider, _ := NewFakeService(
-		t.Context(),
-		[]*PullRequest{
-			{
-				Number:       1,
-				Branch:       "one",
-				TargetBranch: "master",
-				HeadSHA:      "189d92cbf9ff857a39e6feccd32798ca700fb958",
-				Author:       "name1",
-				CreatedAt:    time.Now().UTC().Add(-1 * time.Hour),
-				UpdatedAt:    time.Now().UTC().Add(-1 * time.Hour),
-			},
-		},
-		nil,
-	)
-	filters := []argoprojiov1alpha1.PullRequestGeneratorFilter{
-		{
-			UpdatedWithin: new("1h"),
 		},
 	}
 	pullRequests, err := ListPullRequests(t.Context(), provider, filters)
@@ -748,6 +694,18 @@ func TestUpdatedDurationFilterZeroTimeValue(t *testing.T) {
 	pullRequests, err := ListPullRequests(t.Context(), provider, filters)
 	require.NoError(t, err)
 	assert.Empty(t, pullRequests)
+}
+
+func TestTimeFilterBoundary(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	hour := time.Hour
+	atThreshold := &PullRequest{CreatedAt: now.Add(-hour), UpdatedAt: now.Add(-hour)}
+	pastThreshold := &PullRequest{CreatedAt: now.Add(-hour - 1), UpdatedAt: now.Add(-hour - 1)}
+
+	assert.True(t, matchFilter(atThreshold, &Filter{CreatedWithin: &hour}, now))
+	assert.True(t, matchFilter(atThreshold, &Filter{UpdatedWithin: &hour}, now))
+	assert.False(t, matchFilter(pastThreshold, &Filter{CreatedWithin: &hour}, now))
+	assert.False(t, matchFilter(pastThreshold, &Filter{UpdatedWithin: &hour}, now))
 }
 
 func TestNoFilters(t *testing.T) {
