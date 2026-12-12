@@ -8220,6 +8220,49 @@ func TestGetAppDetails_LocksReferencedSourcesOfSourceOverrides(t *testing.T) {
 	}
 }
 
+// When a ref added by the source's .argocd-source.yaml moves to another commit while the source stays at the same
+// one, GetAppDetails returns the details at the ref's new commit rather than cached ones.
+func TestGetAppDetails_SourceOverrideRefMovesWithCache(t *testing.T) {
+	repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{})
+	var headC atomic.Value
+	headC.Store("ccccccccccccccccccccccccccccccccccccccc1")
+	repoC.lsRemote = func(string) (string, error) { return headC.Load().(string), nil }
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+		"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(repoA.root, "chart", ".argocd-source.yaml"),
+		[]byte("helm:\n  valueFiles:\n  - $ref/values.yaml\n  - $extra/values.yaml\n"), 0o644))
+	service := newCrossRefService(t, 1, repoA, repoB, repoC)
+	req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+	req.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: "main"}
+	getDetails := func() *apiclient.RepoAppDetailsResponse {
+		t.Helper()
+		details, err := service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+			Repo:       req.Repo,
+			Source:     req.ApplicationSource.DeepCopy(),
+			RefSources: req.RefSources,
+			AppName:    "app",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, details.Helm)
+		return details
+	}
+
+	details := getDetails()
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-values"})
+
+	// Repo C's main branch moves to a commit with other values.
+	headC.Store("ccccccccccccccccccccccccccccccccccccccc2")
+	require.NoError(t, os.WriteFile(filepath.Join(repoC.root, "values.yaml"), []byte("from: repo-c-moved\n"), 0o644))
+
+	details = getDetails()
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-moved"})
+	assert.Equal(t, []string{"ccccccccccccccccccccccccccccccccccccccc1", "ccccccccccccccccccccccccccccccccccccccc2"}, *repoC.checkouts)
+}
+
 // Manifest generation from uploaded files (GenerateManifestWithFiles) holds no repository lock of its own, but must
 // still lock its referenced sources together: two requests that $ref the same two repositories at different
 // revisions, in opposite orders, must not deadlock.
