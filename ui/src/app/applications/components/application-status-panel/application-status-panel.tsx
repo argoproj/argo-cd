@@ -145,7 +145,11 @@ const StatusPanelMessage = ({message}: {message: string}) => {
             setIsTruncated(false);
             return;
         }
-        setIsTruncated(el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
+        // Heebo glyphs can extend a few pixels beyond the line box without a hidden
+        // line. A line clamp hides whole lines, so ignore less than half a line.
+        const lineHeight = parseFloat(window.getComputedStyle(el).lineHeight);
+        const verticalTolerance = lineHeight / 2 || 1;
+        setIsTruncated(el.scrollHeight > el.clientHeight + verticalTolerance || el.scrollWidth > el.clientWidth + 1);
     }, []);
 
     React.useLayoutEffect(() => {
@@ -163,7 +167,17 @@ const StatusPanelMessage = ({message}: {message: string}) => {
     }, [updateTruncation]);
 
     return (
-        <Tooltip content={<span style={{overflowWrap: 'anywhere'}}>{message}</span>} placement='bottom' enabled={isTruncated}>
+        <Tooltip
+            content={<div className='application-status-panel__message-tooltip'>{message}</div>}
+            placement='bottom'
+            enabled={isTruncated}
+            popperOptions={{
+                modifiers: {
+                    // The panel scrolls horizontally; it should not constrain a tooltip appended to body.
+                    preventOverflow: {boundariesElement: 'viewport'},
+                    flip: {boundariesElement: 'viewport'}
+                }
+            }}>
             <div ref={ref} className='application-status-panel__item-name application-status-panel__item-name--message'>
                 {renderBreakableMessage(message)}
             </div>
