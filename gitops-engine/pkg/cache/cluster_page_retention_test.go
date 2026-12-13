@@ -85,7 +85,7 @@ func TestLoadInitialStateDoesNotRetainListPage(t *testing.T) {
 		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
 		Meta:                 metav1.APIResource{Namespaced: true},
 	}
-	_, err := (&legacyEngine{c: cache}).loadInitialState(t.Context(), api, resClient, "default", false)
+	_, err := (&watchEngine{c: cache}).loadInitialState(t.Context(), api, resClient, "default", false)
 	require.NoError(t, err)
 	require.Len(t, cache.resources, pageSize)
 	require.Len(t, resClient.pages, 1, "test assumes the objects arrive in a single page")
@@ -107,7 +107,7 @@ func TestProcessEventsDoesNotRetainProcessedBatch(t *testing.T) {
 	t.Parallel()
 
 	c := NewClusterCache(&rest.Config{}, SetEventProcessingInterval(time.Millisecond))
-	e := legacyEngineOf(c)
+	e := watchEngineOf(c)
 	e.eventMetaCh = make(chan eventMeta)
 	done := make(chan struct{})
 	go func() {

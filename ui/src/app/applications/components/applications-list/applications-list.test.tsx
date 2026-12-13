@@ -1,7 +1,8 @@
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {NavigationManager} from 'argo-ui';
-import {createMemoryHistory, MemoryHistory} from 'history';
+import {createBrowserHistory, createMemoryHistory, MemoryHistory} from 'history';
 import * as React from 'react';
 import {BehaviorSubject} from 'rxjs';
 
@@ -16,7 +17,7 @@ import {AppsListSourceResult} from './applications-list-source';
 
 jest.mock('../../../shared/services', () => ({
     services: {
-        viewPreferences: {getPreferences: jest.fn(), updatePreferences: jest.fn()},
+        viewPreferences: {getPreferences: jest.fn(), getCurrentPreferences: jest.fn(), updatePreferences: jest.fn()},
         clusters: {list: jest.fn(() => Promise.resolve([]))},
         applications: {get: jest.fn()}
     },
@@ -27,7 +28,8 @@ jest.mock('../../../shared/services', () => ({
 jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),
     Page: ({children}: {children: React.ReactNode}) => <>{children}</>,
-    FlexTopBar: () => null
+    // Render the toolbar's tools so the search bar is on the page.
+    FlexTopBar: ({toolbar}: {toolbar?: {tools?: React.ReactNode}}) => <>{toolbar?.tools}</>
 }));
 
 jest.mock('../../../sidebar/sidebar', () => {
@@ -44,6 +46,7 @@ jest.mock('./applications-filter', () => ({ApplicationsFilter: () => null}));
 jest.mock('./applications-status-bar', () => ({AppsStatusBar: () => null}));
 jest.mock('../applications-sync-panel/applications-sync-panel', () => ({ApplicationsSyncPanel: () => null}));
 jest.mock('../applications-refresh-panel/applications-refresh-panel', () => ({ApplicationsRefreshPanel: () => null}));
+jest.mock('../application-create-panel/application-create-panel', () => ({ApplicationCreatePanel: () => null}));
 
 // Both views render the same stub, so a test can sync from either.
 const mockSyncButtons = ({applications, syncApplication}: {applications: Application[]; syncApplication: (name: string, namespace: string) => void}) => (
@@ -90,9 +93,11 @@ const renderAt = (url: string) => {
     const apis = {navigation: new NavigationManager(history), notifications: {show: jest.fn()}, popup: {confirm: jest.fn()}, baseHref: '/'};
     const props = {match: {url: '/applications'}} as any;
     render(
-        <Context.Provider value={{...apis, history} as any}>
-            <ApplicationsList {...props} />
-        </Context.Provider>
+        <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+            <Context.Provider value={{...apis, history} as any}>
+                <ApplicationsList {...props} />
+            </Context.Provider>
+        </QueryClientProvider>
     );
     return history;
 };
@@ -102,7 +107,10 @@ const listedNamespace = () => jest.mocked(useApplicationsList).mock.lastCall[0].
 
 beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(services.viewPreferences.getPreferences).mockReturnValue(new BehaviorSubject({appList: {view: 'list'}} as any));
+    // One stable object: useViewPreferences re-renders whenever the snapshot changes identity.
+    const prefs = new BehaviorSubject({appList: {view: 'list'}} as any);
+    jest.mocked(services.viewPreferences.getPreferences).mockReturnValue(prefs);
+    jest.mocked(services.viewPreferences.getCurrentPreferences).mockImplementation(() => prefs.getValue());
     jest.mocked(useApplicationsList).mockReturnValue(list([app('guestbook', 'team-a')]));
     jest.mocked(services.applications.get).mockImplementation((name, namespace) => Promise.resolve(app(name, namespace)));
 });
@@ -136,4 +144,40 @@ test('keeps the list scoped to the namespace in the URL across syncing an applic
 
     expect(params(history).get('appNamespace')).toBe('team-a');
     expect(listedNamespace()).toBe('team-a');
+});
+
+test('a failed cluster list is not an unhandled rejection outside the summary view', async () => {
+    jest.mocked(services.clusters.list).mockRejectedValueOnce(new Error('boom'));
+    renderAt('/applications?view=list');
+    await screen.findByText('Sync guestbook');
+    await act(async () => {});
+});
+
+// #31194: opening the New App panel only changes ?new=, so the toolbar's props stay the same. With the React
+// Compiler (used in production and, since #31196, in Jest) the search bar element is memoized and must subscribe
+// to the URL itself to turn its "/" shortcut off. A browser history keeps window.location in sync, as in the app.
+test('the "/" search shortcut is off while the New App panel is open', async () => {
+    const history = createBrowserHistory();
+    history.replace('/applications?view=list');
+    const apis = {navigation: new NavigationManager(history), notifications: {show: jest.fn()}, popup: {confirm: jest.fn()}, baseHref: '/'};
+    render(
+        <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+            <Context.Provider value={{...apis, history} as any}>
+                <ApplicationsList {...({match: {url: '/applications'}} as any)} />
+            </Context.Provider>
+        </QueryClientProvider>
+    );
+    const input = await screen.findByPlaceholderText('Search applications...');
+    const pressSlash = () => {
+        fireEvent.keyDown(document.body, {key: '/', keyCode: 191});
+        fireEvent.keyUp(document.body, {key: '/', keyCode: 191});
+    };
+
+    pressSlash();
+    expect(input).toHaveFocus();
+    act(() => input.blur());
+
+    act(() => history.push('/applications?view=list&new=%7B%7D'));
+    pressSlash();
+    expect(input).not.toHaveFocus();
 });

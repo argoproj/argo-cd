@@ -20,8 +20,8 @@ Verify that commits in the source repository are correctly signed with one of th
 > Keys configured in `signatureKeys` will continue to be supported, but they cannot be used together with `sourceIntegrity`.
 > See below on how to convert the legacy `signatureKeys` configuration to `sourceIntegrity`.
 
-Verification of GnuPG signatures is only supported with Git repositories. It is
-not possible when using Helm or OCI application sources.
+Verification of GnuPG commit signatures is only supported with Git repositories.
+For signed Helm charts, see [Helm chart provenance verification](./source-integrity-helm-provenance.md).
 
 The GnuPG verification requires populating the Argo CD GnuPG keyring, and configuring source integrity policies for your repositories.
 
@@ -316,10 +316,10 @@ the web UI, in the Project configuration. Navigate to the **Settings** page
 and select the **Projects** module, then click on the project you want to
 configure.
 
-From the project's details page, click **Edit** and find the
-**Required signature keys** section, where you can add or remove the key IDs
-for signature verification. After you have modified your project, click
-**Update** to save the changes.
+From the project's details page, navigate to the **Source Integrity** tab and find
+the **[DEPRECATED] GPG SIGNATURE KEYS** section. Click on the Edit button to enable
+the Form view where you can add or remove the key IDs for signature verification.
+After you have modified your project, click **Save** to save the changes.
 
 ## Troubleshooting
 
