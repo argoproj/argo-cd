@@ -2,11 +2,13 @@ package progressivesync
 
 import (
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -203,4 +205,66 @@ func TestDisableAutomatedSyncIsIdempotentAcrossEnabledStates(t *testing.T) {
 					"comparer always see the same value")
 		})
 	}
+}
+
+func TestSpecChangedOnSyncedHealthyAppStaysWaiting(t *testing.T) {
+	t.Parallel()
+
+	oldReconcile := metav1.NewTime(time.Now().Add(-time.Minute))
+	newReconcile := metav1.NewTime(time.Now().Add(time.Minute))
+
+	t.Run("spec change on Synced+Healthy app stays Waiting instead of jumping to Healthy", func(t *testing.T) {
+		t.Parallel()
+
+		appSet := regressionAppSet(nil)
+		live := regressionApp("HEAD", new(false))
+		live.Status.Sync.Status = argov1alpha1.SyncStatusCodeSynced
+		live.Status.ReconciledAt = &oldReconcile
+
+		desired := regressionApp("HEAD", nil)
+		desired.Spec.Source.Helm = &argov1alpha1.ApplicationSourceHelm{
+			Parameters: []argov1alpha1.HelmParameter{{Name: "image.tag", Value: "1.0.2"}},
+		}
+
+		m := regressionManager(t, &appSet)
+		statuses, err := m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+			&appSet, []argov1alpha1.Application{live}, []argov1alpha1.Application{desired},
+			map[string]int{"storm-a": 0})
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		assert.Equal(t, argov1alpha1.ProgressiveSyncWaiting, statuses[0].Status)
+		assert.Equal(t, specChangedMsg, statuses[0].Message)
+	})
+
+	t.Run("Waiting app with stale ReconciledAt stays Waiting until reconciled", func(t *testing.T) {
+		t.Parallel()
+
+		appSet := regressionAppSet(nil)
+		transitionTime := metav1.NewTime(time.Now())
+		appSet.Status.ApplicationStatus[0].Status = argov1alpha1.ProgressiveSyncWaiting
+		appSet.Status.ApplicationStatus[0].Message = specChangedMsg
+		appSet.Status.ApplicationStatus[0].LastTransitionTime = &transitionTime
+
+		live := regressionApp("HEAD", new(false))
+		live.Status.Sync.Status = argov1alpha1.SyncStatusCodeSynced
+		live.Status.ReconciledAt = &oldReconcile
+		desired := regressionApp("HEAD", nil)
+
+		m := regressionManager(t, &appSet)
+		statuses, err := m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+			&appSet, []argov1alpha1.Application{live}, []argov1alpha1.Application{desired},
+			map[string]int{"storm-a": 0})
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		assert.Equal(t, argov1alpha1.ProgressiveSyncWaiting, statuses[0].Status)
+
+		// Once reconciled after LastTransitionTime while still Synced+Healthy, it transitions to Healthy.
+		live.Status.ReconciledAt = &newReconcile
+		statuses, err = m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+			&appSet, []argov1alpha1.Application{live}, []argov1alpha1.Application{desired},
+			map[string]int{"storm-a": 0})
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		assert.Equal(t, argov1alpha1.ProgressiveSyncHealthy, statuses[0].Status)
+	})
 }
