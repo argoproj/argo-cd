@@ -236,6 +236,30 @@ func TestSpecChangedOnSyncedHealthyAppStaysWaiting(t *testing.T) {
 		assert.Equal(t, specChangedMsg, statuses[0].Message)
 	})
 
+	t.Run("spec change on Progressing Synced+Healthy app stays Waiting", func(t *testing.T) {
+		t.Parallel()
+
+		appSet := regressionAppSet(nil)
+		appSet.Status.ApplicationStatus[0].Status = argov1alpha1.ProgressiveSyncProgressing
+		live := regressionApp("HEAD", new(false))
+		live.Status.Sync.Status = argov1alpha1.SyncStatusCodeSynced
+		live.Status.ReconciledAt = &oldReconcile
+
+		desired := regressionApp("HEAD", nil)
+		desired.Spec.Source.Helm = &argov1alpha1.ApplicationSourceHelm{
+			Parameters: []argov1alpha1.HelmParameter{{Name: "image.tag", Value: "1.0.2"}},
+		}
+
+		m := regressionManager(t, &appSet)
+		statuses, err := m.UpdateApplicationSetApplicationStatus(t.Context(), log.NewEntry(log.New()),
+			&appSet, []argov1alpha1.Application{live}, []argov1alpha1.Application{desired},
+			map[string]int{"storm-a": 0})
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		assert.Equal(t, argov1alpha1.ProgressiveSyncWaiting, statuses[0].Status)
+		assert.Equal(t, specChangedMsg, statuses[0].Message)
+	})
+
 	t.Run("Waiting app with stale ReconciledAt stays Waiting until reconciled", func(t *testing.T) {
 		t.Parallel()
 
