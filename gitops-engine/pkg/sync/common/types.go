@@ -20,6 +20,10 @@ const (
 	// AnnotationIgnoreRestartPolicy makes health assessment of Pods with restartPolicy
 	// Never/OnFailure treat them as long-running pods (ignored for hook Pods)
 	AnnotationIgnoreRestartPolicy = "argocd.argoproj.io/ignore-restart-policy"
+	// AnnotationHelmResourcePolicy is the Helm annotation that controls whether Helm may delete a resource
+	AnnotationHelmResourcePolicy = "helm.sh/resource-policy"
+	// HelmResourcePolicyKeep instructs Helm (and Argo CD) to never delete the resource
+	HelmResourcePolicyKeep = "keep"
 
 	// Sync option that disables dry run in resource is missing in the cluster
 	SyncOptionSkipDryRunOnMissingResource = "SkipDryRunOnMissingResource=true"
