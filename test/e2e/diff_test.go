@@ -299,6 +299,7 @@ func TestDiffFailsWhenExternalDiffIsMissing(t *testing.T) {
 		When().
 		CreateApp().
 		Then().
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
 		And(func(_ *Application) {
 			t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff-does-not-exist")
 			_, err := fixture.RunCli("app", "diff", ctx.AppQualifiedName(), "--exit-code=false")
