@@ -378,9 +378,7 @@ func NewImportCommand() *cobra.Command {
 
 			// Delete objects not in backup
 			for key, liveObj := range pruneObjects {
-				// ConfigMaps are never pruned: argocd-cmd-params-cm is optional and is missing from
-				// backups taken with older versions of the CLI.
-				if key.Kind == "ConfigMap" {
+				if isPruneExemptConfigMap(key) {
 					continue
 				}
 				// If a live resource has a label to skip the import, it should never be pruned
@@ -461,6 +459,13 @@ func pruneResource(key kube.ResourceKey) (schema.GroupVersionResource, bool) {
 		return appplicationSetResource, true
 	}
 	return schema.GroupVersionResource{}, false
+}
+
+// isPruneExemptConfigMap returns true for ConfigMaps that import never prunes. argocd-cmd-params-cm is
+// optional and is missing from backups taken with older versions of the CLI, so only the cluster CA
+// ConfigMap is pruned.
+func isPruneExemptConfigMap(key kube.ResourceKey) bool {
+	return key.Kind == "ConfigMap" && key.Name != common.ArgoCDClusterCAConfigMapName
 }
 
 // check app has no need to stop operation.

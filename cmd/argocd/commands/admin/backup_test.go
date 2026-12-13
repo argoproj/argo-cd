@@ -953,3 +953,11 @@ func TestGetImportAdditionalNamespaces(t *testing.T) {
 		assert.Empty(t, ns.applicationNamespaces)
 	})
 }
+
+func TestIsPruneExemptConfigMap(t *testing.T) {
+	for _, name := range []string{common.ArgoCDCmdParamsConfigMapName, common.ArgoCDConfigMapName, common.ArgoCDRBACConfigMapName} {
+		assert.True(t, isPruneExemptConfigMap(kube.ResourceKey{Kind: "ConfigMap", Name: name}), name)
+	}
+	assert.False(t, isPruneExemptConfigMap(kube.ResourceKey{Kind: "ConfigMap", Name: common.ArgoCDClusterCAConfigMapName}))
+	assert.False(t, isPruneExemptConfigMap(kube.ResourceKey{Kind: "Secret", Name: common.ArgoCDCmdParamsConfigMapName}))
+}
