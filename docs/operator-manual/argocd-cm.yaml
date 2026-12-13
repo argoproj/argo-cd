@@ -384,6 +384,10 @@ data:
   # Optional override for the SSO login button label.
   # ui.loginButtonText: "SSO Login"
 
+  # Redirect the login page to the SSO provider without waiting for the user to click the SSO login button.
+  # Requires an OIDC provider or Dex connector. Open /login?sso_auto_login=false to reach the local login form.
+  # sso.autoLogin: "false"
+
   # Application reconciliation timeout is the amount of time spent before Argo tries to discover if a new manifests version got
   # published to the repository. Reconciliation by timeout is disabled if timeout is set to 0. Two minutes by default with additional jitter.
   # For the argocd-repo-server this setting defines the expiration
@@ -436,7 +440,8 @@ data:
   exec.shells: "bash,sh,powershell,cmd"
 
   # oidc.tls.insecure.skip.verify determines whether certificate verification is skipped when verifying tokens with the
-  # configured OIDC provider (either external or the bundled Dex instance). Setting this to "true" will cause JWT
+  # external OIDC provider configured in oidc.config. It does not apply to the bundled Dex instance; TLS to Dex is
+  # controlled by server.dex.server.strict.tls in argocd-cmd-params-cm. Setting this to "true" will cause JWT
   # token verification to pass despite the OIDC provider having an invalid certificate. Only set to "true" if you
   # understand the risks.
   oidc.tls.insecure.skip.verify: "false"

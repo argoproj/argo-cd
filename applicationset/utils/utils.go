@@ -401,6 +401,11 @@ var isTemplatedRegex = regexp.MustCompile(".*{{.*}}.*")
 // remaining in the substituted template.
 func (r *Render) Replace(tmpl string, replaceMap map[string]any, useGoTemplate bool, goTemplateOptions []string) (string, error) {
 	if useGoTemplate {
+		if !strings.Contains(tmpl, "{{") {
+			// Without an action the template renders as itself. Most fields of a typical
+			// template are such literals, and cloning the base template for each is costly.
+			return tmpl, nil
+		}
 		// Clone the base template which has sprig funcs pre-loaded
 		cloned, err := baseTemplate.Clone()
 		if err != nil {

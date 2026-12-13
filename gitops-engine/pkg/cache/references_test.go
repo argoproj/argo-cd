@@ -66,6 +66,32 @@ func Test_isStatefulSetChild(t *testing.T) {
 			},
 		},
 		{
+			name:    "PVC without an ordinal",
+			args:    args{un: un},
+			wantErr: false,
+			checkFunc: func(fn func(kube.ResourceKey) bool) bool {
+				return !fn(kube.ResourceKey{Kind: "PersistentVolumeClaim", Name: "emqx-data-sw-broker-"}) &&
+					!fn(kube.ResourceKey{Kind: "PersistentVolumeClaim", Name: "emqx-data-sw-broker"})
+			},
+		},
+		{
+			name:    "Multi-digit ordinal",
+			args:    args{un: un},
+			wantErr: false,
+			checkFunc: func(fn func(kube.ResourceKey) bool) bool {
+				return fn(kube.ResourceKey{Kind: "PersistentVolumeClaim", Name: "emqx-data-sw-broker-12"})
+			},
+		},
+		{
+			name:    "Not a core PVC",
+			args:    args{un: un},
+			wantErr: false,
+			checkFunc: func(fn func(kube.ResourceKey) bool) bool {
+				return !fn(kube.ResourceKey{Group: "example.com", Kind: "PersistentVolumeClaim", Name: "emqx-data-sw-broker-0"}) &&
+					!fn(kube.ResourceKey{Kind: "Pod", Name: "emqx-data-sw-broker-0"})
+			},
+		},
+		{
 			name: "Mismatch PVC for sw-broker",
 			args: args{un: &unstructured.Unstructured{
 				Object: map[string]any{
@@ -150,4 +176,39 @@ func Benchmark_isStatefulSetChild(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func Test_isStatefulSetChild_NoVolumeClaimTemplates(t *testing.T) {
+	for name, spec := range map[string]map[string]any{
+		"no templates field": {"serviceName": "db"},
+		"empty templates":    {"serviceName": "db", "volumeClaimTemplates": []any{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			matcher, err := isStatefulSetChild(&unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "StatefulSet",
+				"metadata":   map[string]any{"name": "db"},
+				"spec":       spec,
+			}})
+			require.NoError(t, err)
+			// No matcher at all: the cache then skips this StatefulSet when it looks for inferred owners.
+			assert.Nil(t, matcher)
+		})
+	}
+}
+
+func Test_isStatefulSetChild_NamesAreMatchedLiterally(t *testing.T) {
+	matcher, err := isStatefulSetChild(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "StatefulSet",
+		"metadata":   map[string]any{"name": "db"},
+		"spec": map[string]any{
+			"volumeClaimTemplates": []any{map[string]any{"metadata": map[string]any{"name": "data.v1"}}},
+		},
+	}})
+	require.NoError(t, err)
+	require.NotNil(t, matcher)
+	assert.True(t, matcher(kube.ResourceKey{Kind: "PersistentVolumeClaim", Name: "data.v1-db-0"}))
+	// The dot in the template name is not a wildcard.
+	assert.False(t, matcher(kube.ResourceKey{Kind: "PersistentVolumeClaim", Name: "dataXv1-db-0"}))
 }

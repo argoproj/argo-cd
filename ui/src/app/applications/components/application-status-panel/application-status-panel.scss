@@ -311,9 +311,16 @@
         }
         @include responsive-widths();
     }
-    &__item-name,
-    &__item-value {
+    &__item-name {
         overflow: hidden;
         text-overflow: ellipsis;
+    }
+
+    // Clip only horizontally: the .status-button ring is an inline border + padding,
+    // which overhangs the line box vertically and lost its top edge to a vertical
+    // clip. overflow-x: clip, unlike hidden, leaves overflow-y visible.
+    &__item-value {
+        overflow-x: clip;
+        overflow-y: visible;
     }
 }

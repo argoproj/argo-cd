@@ -843,7 +843,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                                             onChange={async () => {
                                                 await toggleAutoSync(ctx);
                                             }}
-                                            checked={app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false}
+                                            checked={!!(app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false)}
                                             id='enable-auto-sync'
                                         />
                                         <label htmlFor='enable-auto-sync'>ENABLE AUTO-SYNC</label>

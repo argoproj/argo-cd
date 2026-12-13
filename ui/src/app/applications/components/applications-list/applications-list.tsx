@@ -27,6 +27,7 @@ import {useLocationSearch, useSearchParams, useObservableQuery} from '../../../s
 import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {isInvalidRegex} from '../../../shared/utils';
 import {loadFailed} from '../../../shared/query-client';
+import {APPLICATION_SORT_OPTIONS} from './applications-list-sort';
 
 import './applications-list.scss';
 
@@ -42,11 +43,19 @@ const ApplicationsSummary = lazyWithBoundary(
 // Reads the sidebar flag itself, so toggling the sidebar re-renders only the filter.
 const SidebarFilter = (props: AppFilterProps) => <ApplicationsFilter {...props} collapsed={useViewPreferences(pref => pref.hideSidebar)} />;
 
-const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}) => React.ReactNode}) => {
+// ViewPref turns the URL into list preferences. Only the search text is deferred: a keystroke repaints the search box
+// first, and the (possibly slow) re-filtering of every app runs afterwards, interruptibly. Every other parameter
+// (filters, page, view) applies immediately, as before. searchInput is the live search text, for the search box.
+const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}, searchInput: string) => React.ReactNode}) => {
     const appList = useViewPreferences(pref => pref.appList);
-    const search = useLocationSearch();
+    const liveParams = new URLSearchParams(useLocationSearch());
+    const searchInput = liveParams.get('search') || '';
+    const searchText = React.useDeferredValue(searchInput);
+    liveParams.delete('search');
+    // the memo key leaves the search text out, so a keystroke doesn't rebuild the other preferences
+    const otherParams = liveParams.toString();
     const pref = React.useMemo(() => {
-        const params = new URLSearchParams(search);
+        const params = new URLSearchParams(otherParams);
         const viewPref: AppsListPreferences = {...appList};
         if (params.get('proj') != null) {
             viewPref.projectsFilter = params
@@ -133,10 +142,10 @@ const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: num
         return {
             ...viewPref,
             page: parseInt(params.get('page') || '0', 10),
-            search: params.get('search') || ''
+            search: searchText
         };
-    }, [appList, search]);
-    return <>{children(pref)}</>;
+    }, [appList, otherParams, searchText]);
+    return <>{children(pref, searchInput)}</>;
 };
 
 // Render-prop wrapper so the list body, which still sits inside render callbacks, can use the hook.
@@ -152,12 +161,15 @@ function tryJsonParse(input: string) {
     }
 }
 
-const ApplicationsListSearchBar = (props: {content: string; searchRegex: boolean; ctx: ContextApis; apps: models.Application[]}) => {
+export const ApplicationsListSearchBar = (props: {content: string; searchRegex: boolean; ctx: ContextApis; apps: models.Application[]}) => {
     const {content, searchRegex, ctx, apps} = props;
     const useAuthSettingsCtx = React.useContext(AuthSettingsCtx);
 
-    const query = new URLSearchParams(window.location.search);
-    const appInput = tryJsonParse(query.get('new'));
+    // Subscribe to the query string: the props do not change when only ?new= does,
+    // so reading window.location here would leave the shortcuts enabled behind the
+    // New App panel.
+    const search = useLocationSearch();
+    const appInput = tryJsonParse(new URLSearchParams(search).get('new'));
 
     return (
         <SearchBar
@@ -194,12 +206,13 @@ const ApplicationsListSearchBar = (props: {content: string; searchRegex: boolean
 interface ApplicationsToolbarProps {
     applications: models.Application[];
     pref: AppsListPreferences & {page: number; search: string};
+    searchInput: string;
     ctx: ContextApis;
     healthBarPrefs: HealthStatusBarPreferences;
 }
 
-const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, pref, ctx, healthBarPrefs}) => {
-    const regexInvalid = pref.searchRegex && isInvalidRegex(pref.search);
+const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, pref, searchInput, ctx, healthBarPrefs}) => {
+    const regexInvalid = pref.searchRegex && isInvalidRegex(searchInput);
 
     const regexToggleClass = `applications-list__regex-toggle argo-button argo-button--base${pref.searchRegex ? '' : '-o'}${
         regexInvalid ? ' applications-list__regex-toggle--invalid' : ''
@@ -207,7 +220,7 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
 
     return (
         <div className='applications-list__toolbar-controls' key='app-list-tools'>
-            <ApplicationsListSearchBar content={pref.search} searchRegex={pref.searchRegex} apps={applications} ctx={ctx} />
+            <ApplicationsListSearchBar content={searchInput} searchRegex={pref.searchRegex} apps={applications} ctx={ctx} />
             <Tooltip content={pref.searchRegex ? (regexInvalid ? 'Invalid regex pattern' : 'Regex search enabled, click to switch to plain text') : 'Click to enable regex search'}>
                 <button
                     type='button'
@@ -301,7 +314,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                 <Consumer>
                     {ctx => (
                         <ViewPref>
-                            {pref => (
+                            {(pref, searchInput) => (
                                 <Page
                                     key={pref.view}
                                     title={getPageTitle(pref.view)}
@@ -350,7 +363,13 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                         key={`toolbar-${healthBarPrefs.showHealthStatusBar}-${pref.view}`}
                                                         toolbar={{
                                                             tools: (
-                                                                <ApplicationsToolbar applications={list.searchSuggestions} pref={pref} ctx={ctx} healthBarPrefs={healthBarPrefs} />
+                                                                <ApplicationsToolbar
+                                                                    applications={list.searchSuggestions}
+                                                                    pref={pref}
+                                                                    searchInput={searchInput}
+                                                                    ctx={ctx}
+                                                                    healthBarPrefs={healthBarPrefs}
+                                                                />
                                                             ),
                                                             options: <ViewTypeSwitcher pref={pref} ctx={ctx} />,
                                                             actionMenu: {
@@ -423,21 +442,7 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                                                                 </h5>
                                                                             </EmptyState>
                                                                         )}
-                                                                        sortOptions={[
-                                                                            {
-                                                                                title: 'Name',
-                                                                                compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
-                                                                            },
-                                                                            {
-                                                                                title: 'Created At',
-                                                                                compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
-                                                                            },
-                                                                            {
-                                                                                title: 'Synchronized',
-                                                                                compare: (b, a) =>
-                                                                                    a.status.operationState?.finishedAt?.localeCompare(b.status.operationState?.finishedAt)
-                                                                            }
-                                                                        ]}
+                                                                        sortOptions={APPLICATION_SORT_OPTIONS}
                                                                         onPageChange={page => ctx.navigation.goto('.', {page})}>
                                                                         {(data, useVirtualScrolling) =>
                                                                             (pref.view === 'tiles' && (
