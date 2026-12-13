@@ -203,7 +203,7 @@ func Test_valueFileResolver_ResolveValueFiles(t *testing.T) {
 	tempDir := t.TempDir()
 	paths := utilio.NewRandomizedTempPaths(tempDir)
 
-	paths.Add(git.NormalizeGitURL("https://github.com/org/repo1"), path.Join(tempDir, "repo1"))
+	paths.Add(repoPathKey(v1alpha1.Repository{Repo: "https://github.com/org/repo1"}), path.Join(tempDir, "repo1"))
 	// Extracted OCI content is registered under the normalized URL, so a ref whose URL differs
 	// only in case must still resolve to it.
 	paths.Add(v1alpha1.NormalizeOCIURL("oci://Registry.Example.com/chart"), path.Join(tempDir, "oci-chart"))
@@ -415,7 +415,7 @@ func Test_valueFileResolver_ResolveValueFiles_glob(t *testing.T) {
 
 	tempDir := t.TempDir()
 	paths := utilio.NewRandomizedTempPaths(tempDir)
-	paths.Add(git.NormalizeGitURL("https://github.com/org/repo1"), path.Join(tempDir, "repo1"))
+	paths.Add(repoPathKey(v1alpha1.Repository{Repo: "https://github.com/org/repo1"}), path.Join(tempDir, "repo1"))
 
 	// main-repo files
 	require.NoError(t, os.MkdirAll(path.Join(tempDir, "main-repo", "prod", "nested"), 0o755))
@@ -1174,7 +1174,7 @@ func TestResolveOCIRefSource(t *testing.T) {
 }
 
 func Test_resolveRefValueFile_NilOCIPaths(t *testing.T) {
-	_, _, err := resolveRefValueFile("$values/values.yaml", &v1alpha1.Env{}, nil, "oci://registry.example.com/values", utilio.NewRandomizedTempPaths(t.TempDir()), nil)
+	_, _, err := resolveRefValueFile("$values/values.yaml", &v1alpha1.Env{}, nil, v1alpha1.Repository{Repo: "oci://registry.example.com/values"}, utilio.NewRandomizedTempPaths(t.TempDir()), nil)
 	require.ErrorContains(t, err, "was not successfully extracted")
 }
 
@@ -1231,6 +1231,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			// content under the commit already recorded in the cache key.
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, "recorded-sha").Return(true)
+			gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, "recorded-sha", mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 
@@ -1253,6 +1254,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			gitClient.EXPECT().LsRemote(mock.Anything).Return("primary-sha", nil)
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+			gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 
@@ -1274,6 +1276,7 @@ func TestResolveGitRefSource(t *testing.T) {
 			gitClient.EXPECT().LsRemote(mock.Anything).Return("primary-sha", nil)
 			gitClient.EXPECT().Init().Return(nil)
 			gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(true)
+			gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
 			gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 		}, ".")
 

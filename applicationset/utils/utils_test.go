@@ -1608,3 +1608,27 @@ func TestRenderGeneratorParams_ValuesInterpolation(t *testing.T) {
 		})
 	}
 }
+
+// A Go template without an action is returned as it is, whatever the options. The cases with
+// an action show that the same strings still go through the template engine when they have one.
+func TestReplaceGoTemplateLiteral(t *testing.T) {
+	render := Render{}
+	params := map[string]any{"name": "cluster-1"}
+	options := []string{"missingkey=error"}
+
+	for _, literal := range []string{"", "team-07", "https://git.example.com/org/repo.git", "a } b }} c { d", "ServerSideApply=true"} {
+		rendered, err := render.Replace(literal, params, true, options)
+		require.NoError(t, err)
+		assert.Equal(t, literal, rendered)
+	}
+
+	rendered, err := render.Replace("a }} {{.name}}", params, true, options)
+	require.NoError(t, err)
+	assert.Equal(t, "a }} cluster-1", rendered)
+
+	_, err = render.Replace("{{.missing}}", params, true, options)
+	require.Error(t, err)
+
+	_, err = render.Replace("{{", params, true, options)
+	require.Error(t, err)
+}

@@ -780,6 +780,10 @@ func TestGetManagedLiveObjs_ConcurrentOwnerRefUpdates(t *testing.T) {
 func TestGetManagedLiveObjs_PanickingIsManagedReleasesLock(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, testPod1(), testRS(), testDeploy())
+	// isManaged is only asked about top-level resources that have a manifest
+	cluster.Invalidate(SetPopulateResourceInfoHandler(func(_ *unstructured.Unstructured, _ bool) (any, bool) {
+		return nil, true
+	}))
 	require.NoError(t, cluster.EnsureSynced())
 
 	assert.Panics(t, func() {
@@ -1580,6 +1584,30 @@ func TestIterateHierarchyV2(t *testing.T) {
 		assert.ElementsMatch(t,
 			[]kube.ResourceKey{
 				kube.GetResourceKey(mustToUnstructured(testDeploy())),
+			},
+			keys)
+	})
+
+	t.Run("DescendFromStartKeyAfterRejectedStartKey", func(t *testing.T) {
+		t.Parallel()
+		// The first start key is turned down, so the namespace graph is first needed for the second.
+		startKeys := []kube.ResourceKey{
+			kube.GetResourceKey(mustToUnstructured(testPod1())),
+			kube.GetResourceKey(mustToUnstructured(testDeploy())),
+		}
+		keys := []kube.ResourceKey{}
+		cluster.IterateHierarchyV2(startKeys, func(child *Resource, _ map[kube.ResourceKey]*Resource) bool {
+			keys = append(keys, child.ResourceKey())
+			return child.ResourceKey().Kind != kube.PodKind
+		})
+
+		assert.ElementsMatch(t,
+			[]kube.ResourceKey{
+				kube.GetResourceKey(mustToUnstructured(testPod1())),
+				kube.GetResourceKey(mustToUnstructured(testDeploy())),
+				kube.GetResourceKey(mustToUnstructured(testRS())),
+				kube.GetResourceKey(mustToUnstructured(testPod1())),
+				kube.GetResourceKey(mustToUnstructured(testPod2())),
 			},
 			keys)
 	})
@@ -2669,6 +2697,26 @@ func BenchmarkIterateHierarchyV2(b *testing.B) {
 			{Namespace: "default", Name: "test-1", Kind: "Pod"},
 		}, func(_ *Resource, _ map[kube.ResourceKey]*Resource) bool {
 			return true
+		})
+	}
+}
+
+// BenchmarkIterateHierarchyV2_RejectAllStartKeys covers callers such as the orphaned resources
+// pass, which start from every top-level resource of a namespace and turn most of them down.
+func BenchmarkIterateHierarchyV2_RejectAllStartKeys(b *testing.B) {
+	cluster := newCluster(b)
+	testResources := buildTestResourceMap()
+	var startKeys []kube.ResourceKey
+	for key, resource := range testResources {
+		cluster.setNode(resource)
+		if len(resource.OwnerRefs) == 0 {
+			startKeys = append(startKeys, key)
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		cluster.IterateHierarchyV2(startKeys, func(_ *Resource, _ map[kube.ResourceKey]*Resource) bool {
+			return false
 		})
 	}
 }

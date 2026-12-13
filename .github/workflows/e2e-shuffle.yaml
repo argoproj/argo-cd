@@ -23,7 +23,7 @@ concurrency:
 
 env:
   # renovate: datasource=golang-version packageName=golang
-  GOLANG_VERSION: '1.27.4'
+  GOLANG_VERSION: '1.27.5'
   # Order dependence is not specific to a Kubernetes version, so pin one and spend the
   # runner budget on more orderings instead.
   K3S_VERSION: v1.37.0
@@ -43,7 +43,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Pick seeds
@@ -95,7 +95,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         if: ${{ vars.disable_harden_runner != 'true' }}
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Free Disk Space (Ubuntu)
@@ -123,10 +123,10 @@ jobs:
         run: |
           echo "GOPATH=$HOME/go" >> "$GITHUB_ENV"
       - name: Setup NodeJS
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # renovate: datasource=node-version packageName=node versioning=node
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:

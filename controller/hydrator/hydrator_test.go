@@ -1160,11 +1160,14 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 	app1 := newTestApp("app1")
 	app2 := newTestApp("app2")
 	app2.Spec.SourceHydrator.SyncSource.Path = "other-path"
+	// Hydrate to a different repository than the dry source, so the test tells the two apart.
+	app1.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
+	app2.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/hydrated-repo"
 	apps := []*v1alpha1.Application{app1, app2}
 	proj := newTestProject()
 	projects := map[string]*v1alpha1.AppProject{app1.Spec.Project: proj}
 	readRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
-	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/repo"}
+	writeRepo := &v1alpha1.Repository{Repo: "https://example.com/hydrated-repo"}
 
 	d.EXPECT().GetRepoObjs(mock.Anything, app1, app1.Spec.SourceHydrator.GetDrySource(), "main", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
 	d.EXPECT().GetRepoObjs(mock.Anything, app2, app2.Spec.SourceHydrator.GetDrySource(), "sha123", proj).Return(nil, &repoclient.ManifestResponse{Revision: "sha123"}, nil)
@@ -1173,7 +1176,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, readRepo, in.Repo)
 		assert.Equal(t, "sha123", in.Revision)
 	})
-	d.EXPECT().GetWriteCredentials(mock.Anything, readRepo.Repo, proj.Name).Return(writeRepo, nil)
+	d.EXPECT().GetWriteCredentials(mock.Anything, writeRepo.Repo, proj.Name).Return(writeRepo, nil)
 	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil)
 	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil)
 	d.EXPECT().GetCommitAuthorName().Return("", nil)
@@ -1185,6 +1188,7 @@ func TestHydrator_hydrate_Success(t *testing.T) {
 		assert.Equal(t, "hydrated-next", in.TargetBranch)
 		assert.Equal(t, "sha123", in.DrySha)
 		assert.Equal(t, writeRepo, in.Repo)
+		assert.Equal(t, readRepo.Repo, in.DrySourceRepoURL)
 		assert.Len(t, in.Paths, 2)
 		assert.Equal(t, app1.Spec.SourceHydrator.SyncSource.Path, in.Paths[0].Path)
 		assert.Equal(t, app2.Spec.SourceHydrator.SyncSource.Path, in.Paths[1].Path)
@@ -1580,10 +1584,14 @@ func TestHydrator_hydrate_DeDupe_Success(t *testing.T) {
 	app1 := newTestApp("app1")
 	app2 := newTestApp("app2")
 	lastSuccessfulOperation := &v1alpha1.SuccessfulHydrateOperation{
-		DrySHA:      "sha123",
-		HydratedSHA: "hydrated123",
+		DrySHA:         "sha123",
+		HydratedSHA:    "hydrated123",
+		SourceHydrator: *app1.Spec.SourceHydrator,
 	}
 	app1.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: lastSuccessfulOperation,
+	}
+	app2.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
 		LastSuccessfulOperation: lastSuccessfulOperation,
 	}
 
@@ -1602,6 +1610,116 @@ func TestHydrator_hydrate_DeDupe_Success(t *testing.T) {
 	assert.Equal(t, "sha123", sha)
 	assert.Equal(t, "hydrated123", hydratedSha)
 	assert.Empty(t, errs)
+}
+
+// TestHydrator_hydrate_DeDupe_ConfigChanged ensures that a change in the source hydrator
+// configuration triggers a re-hydration even if the dry SHA remains the same.
+func TestHydrator_hydrate_DeDupe_ConfigChanged(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	r := mocks.NewRepoGetter(t)
+	rc := reposervermocks.NewRepoServerServiceClient(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+
+	app := newTestApp("app1")
+	lastConfig := *app.Spec.SourceHydrator
+	lastConfig.DrySource.Helm = &v1alpha1.ApplicationSourceHelm{ReleaseName: "old-release"}
+	app.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: &v1alpha1.SuccessfulHydrateOperation{
+			DrySHA:         "abc123", // matches the revision expectSuccessfulHydratePipeline's GetRepoObjs stub returns
+			HydratedSHA:    "stale-hydrated-sha",
+			SourceHydrator: lastConfig,
+		},
+	}
+
+	apps := []*v1alpha1.Application{app}
+	proj := newTestProject()
+	projects := map[string]*v1alpha1.AppProject{app.Spec.Project: proj}
+
+	h := &Hydrator{dependencies: d, repoGetter: r, commitClientset: &commitservermocks.Clientset{CommitServiceClient: cc}, repoClientset: &reposervermocks.Clientset{RepoServerServiceClient: rc}}
+
+	d.EXPECT().GetRepoObjs(mock.Anything, app, app.Spec.SourceHydrator.GetDrySource(), "main", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	r.EXPECT().GetRepository(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	rc.EXPECT().GetRevisionMetadata(mock.Anything, mock.Anything).Return(nil, nil).Once()
+	d.EXPECT().GetWriteCredentials(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil).Once()
+	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil).Once()
+	d.EXPECT().GetCommitAuthorName().Return("", nil).Once()
+	d.EXPECT().GetCommitAuthorEmail().Return("", nil).Once()
+	cc.EXPECT().CommitHydratedManifests(mock.Anything, mock.Anything).
+		Return(&commitclient.CommitHydratedManifestsResponse{HydratedSha: "def456"}, nil).Once()
+
+	logCtx := log.NewEntry(log.StandardLogger())
+	sha, hydratedSha, errs, err := h.hydrate(t.Context(), logCtx, apps, projects)
+
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", sha)
+	assert.Equal(t, "def456", hydratedSha, "must re-hydrate instead of reusing the stale hydratedSHA when the hydrator config changed")
+	assert.Empty(t, errs)
+}
+
+// TestHydrator_hydrate_DeDupe_NewAppAddedToGroup ensures that when a new app is added to an existing hydration group,
+// the entire group is re-hydrated, even if the existing apps have unchanged dry SHA and hydrator config.
+func TestHydrator_hydrate_DeDupe_NewAppAddedToGroup(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	r := mocks.NewRepoGetter(t)
+	rc := reposervermocks.NewRepoServerServiceClient(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+
+	app1 := newTestApp("app1")
+	app1.Spec.SourceHydrator.SyncSource.Path = "app1"
+	app1.Status.SourceHydrator = v1alpha1.SourceHydratorStatus{
+		LastSuccessfulOperation: &v1alpha1.SuccessfulHydrateOperation{
+			DrySHA:         "abc123",
+			HydratedSHA:    "stale-hydrated-sha",
+			SourceHydrator: *app1.Spec.SourceHydrator,
+		},
+	}
+	// app2 is brand new: no prior hydration status at all.
+	app2 := newTestApp("app2")
+	app2.Spec.SourceHydrator.SyncSource.Path = "app2"
+
+	apps := []*v1alpha1.Application{app1, app2}
+	proj := newTestProject()
+	projects := map[string]*v1alpha1.AppProject{app1.Spec.Project: proj}
+
+	h := &Hydrator{dependencies: d, repoGetter: r, commitClientset: &commitservermocks.Clientset{CommitServiceClient: cc}, repoClientset: &reposervermocks.Clientset{RepoServerServiceClient: rc}}
+
+	// apps[0] resolves the dry SHA using its own target revision ("main"); apps[1:] are then re-fetched
+	// pinned to that already-resolved SHA so every app in the batch hydrates from the same revision.
+	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "main", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	d.EXPECT().GetRepoObjs(mock.Anything, mock.Anything, mock.Anything, "abc123", proj).
+		Return(nil, &repoclient.ManifestResponse{Revision: "abc123"}, nil).Once()
+	r.EXPECT().GetRepository(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	rc.EXPECT().GetRevisionMetadata(mock.Anything, mock.Anything).Return(nil, nil).Once()
+	d.EXPECT().GetWriteCredentials(mock.Anything, "https://example.com/repo", "test-project").Return(nil, nil).Once()
+	d.EXPECT().GetHydratorCommitMessageTemplate().Return("commit message", nil).Once()
+	d.EXPECT().GetHydratorReadmeMessageTemplate().Return("readme message", nil).Once()
+	d.EXPECT().GetCommitAuthorName().Return("", nil).Once()
+	d.EXPECT().GetCommitAuthorEmail().Return("", nil).Once()
+
+	var committedPaths []string
+	cc.EXPECT().CommitHydratedManifests(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, in *commitclient.CommitHydratedManifestsRequest, _ ...grpc.CallOption) {
+			for _, p := range in.Paths {
+				committedPaths = append(committedPaths, p.Path)
+			}
+		}).
+		Return(&commitclient.CommitHydratedManifestsResponse{HydratedSha: "def456"}, nil).Once()
+
+	logCtx := log.NewEntry(log.StandardLogger())
+	sha, hydratedSha, errs, err := h.hydrate(t.Context(), logCtx, apps, projects)
+
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", sha)
+	assert.Equal(t, "def456", hydratedSha, "must re-hydrate the whole group instead of reusing app1's stale hydratedSHA")
+	assert.Empty(t, errs)
+	assert.ElementsMatch(t, []string{"app1", "app2"}, committedPaths, "the new app's path must be included in the same commit")
 }
 
 func Test_newRevisionHasChanges(t *testing.T) {
@@ -1934,4 +2052,427 @@ func TestProcessHydrationQueueItem_LargeGroupAllAppsPersisted(t *testing.T) {
 	})
 
 	require.Len(t, hydrated, totalApps, "every app in the group must end up persisted as Hydrated")
+}
+
+// --- Phase 1 controller-integration tests for issue #28556 ---
+//
+// When appNeedsHydration() returns !needsHydration but the resolvedDryRevision has moved past
+// LastSuccessfulOperation.DrySHA, ProcessAppHydrateQueueItem must call AdvanceHydratorNote on the
+// commit-server so the existing hydrated commit is associated with the new dry SHA without performing
+// a full hydration.
+
+// TestProcessAppHydrateQueueItem_AdvancesNote_WhenDrySHAMovedButNoManifestChange verifies the primary
+// "note advanced" scenario: manifest-generate-paths reports no changes, but the dry SHA is newer than
+// what was last successfully hydrated.  The controller must call AdvanceHydratorNote and persist the
+// updated status without calling AddHydrationQueueItem or RequestAppRefresh.
+func TestProcessAppHydrateQueueItem_AdvancesNote_WhenDrySHAMovedButNoManifestChange(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+	proj := newTestProject()
+	app := newTestApp("test-app")
+
+	// App has a prior successful hydration at "old-dry-sha" → "old-hydrated-sha".
+	app.Status.SourceHydrator.LastSuccessfulOperation = &v1alpha1.SuccessfulHydrateOperation{
+		DrySHA:         "old-dry-sha",
+		HydratedSHA:    "old-hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{
+		Phase:          v1alpha1.HydrateOperationPhaseHydrated,
+		DrySHA:         "old-dry-sha",
+		HydratedSHA:    "old-hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	// LastComparedDryRevision already updated in a previous ProcessAppHydrateQueueItem pass.
+	app.Status.SourceHydrator.LastComparedDryRevision = "new-dry-sha"
+
+	// EvaluateAppRevisionsChanges says: no changes, resolved revision = "new-dry-sha".
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Times(2)
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "new-dry-sha", nil).Once()
+	expectNoteAdvanceGuard(d, app, proj, "new-dry-sha", false)
+
+	// The controller must fetch write credentials for the destination repo.
+	destRepo := &v1alpha1.Repository{Repo: app.Spec.GetHydrateToSource().RepoURL}
+	d.EXPECT().GetWriteCredentials(mock.Anything, app.Spec.GetHydrateToSource().RepoURL, app.Spec.Project).
+		Return(destRepo, nil).Once()
+
+	// The commit-server note advance returns the existing hydrated SHA with NoteAdvanced=true.
+	cc.EXPECT().AdvanceHydratorNote(mock.Anything, mock.MatchedBy(func(req *commitclient.AdvanceHydratorNoteRequest) bool {
+		return req.DrySha == "new-dry-sha" &&
+			req.ExpectedHydratedSha == "old-hydrated-sha" &&
+			req.SyncBranch == app.Spec.SourceHydrator.SyncSource.TargetBranch &&
+			req.TargetBranch == app.Spec.GetHydrateToSource().TargetRevision
+	})).Return(&commitclient.AdvanceHydratorNoteResponse{
+		HydratedSha:  "old-hydrated-sha",
+		NoteAdvanced: true,
+	}, nil).Once()
+
+	// PersistHydrationStatus is called twice:
+	//   1. The baseline persist in ProcessAppHydrateQueueItem (consuming any annotation).
+	//   2. The status update inside advanceHydratorNote.
+	var persistCount int
+	var finalStatus *v1alpha1.SourceHydratorStatus
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).
+		Run(func(_ *v1alpha1.Application, st *v1alpha1.SourceHydratorStatus) {
+			persistCount++
+			finalStatus = st
+		}).Return()
+	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+
+	h := &Hydrator{
+		dependencies:         d,
+		statusRefreshTimeout: time.Minute,
+		commitClientset:      &commitservermocks.Clientset{CommitServiceClient: cc},
+	}
+	h.ProcessAppHydrateQueueItem(app)
+
+	// Must NOT enqueue a full hydration or request an app refresh.
+	d.AssertNotCalled(t, "AddHydrationQueueItem", mock.Anything)
+	d.AssertNotCalled(t, "RequestAppRefresh", mock.Anything, mock.Anything)
+
+	require.GreaterOrEqual(t, persistCount, 1, "expected PersistHydrationStatus to be called")
+	require.NotNil(t, finalStatus)
+
+	// CurrentOperation must reflect the advanced note.
+	require.NotNil(t, finalStatus.CurrentOperation)
+	assert.Equal(t, v1alpha1.HydrateOperationPhaseHydrated, finalStatus.CurrentOperation.Phase)
+	assert.Equal(t, "new-dry-sha", finalStatus.CurrentOperation.DrySHA)
+	assert.Equal(t, "old-hydrated-sha", finalStatus.CurrentOperation.HydratedSHA)
+	assert.NotNil(t, finalStatus.CurrentOperation.FinishedAt)
+
+	// LastSuccessfulOperation must be updated.
+	require.NotNil(t, finalStatus.LastSuccessfulOperation)
+	assert.Equal(t, "new-dry-sha", finalStatus.LastSuccessfulOperation.DrySHA)
+	assert.Equal(t, "old-hydrated-sha", finalStatus.LastSuccessfulOperation.HydratedSHA)
+
+	// LastComparedDryRevision must match the new revision.
+	assert.Equal(t, "new-dry-sha", finalStatus.LastComparedDryRevision)
+}
+
+// TestProcessAppHydrateQueueItem_SkipsNoteAdvance_WhenSHAMatches verifies that AdvanceHydratorNote is
+// NOT called when the resolved dry revision already matches LastSuccessfulOperation.DrySHA (i.e. the
+// note is already up-to-date).
+func TestProcessAppHydrateQueueItem_SkipsNoteAdvance_WhenSHAMatches(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newTestApp("test-app")
+
+	// Same SHA everywhere – nothing has changed.
+	app.Status.SourceHydrator.LastSuccessfulOperation = &v1alpha1.SuccessfulHydrateOperation{
+		DrySHA:         "same-sha",
+		HydratedSHA:    "hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{
+		Phase:          v1alpha1.HydrateOperationPhaseHydrated,
+		DrySHA:         "same-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.LastComparedDryRevision = "same-sha"
+
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Once()
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "same-sha", nil).Once()
+
+	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+
+	h := &Hydrator{
+		dependencies:         d,
+		statusRefreshTimeout: time.Minute,
+		// commitClientset intentionally nil – it must not be used.
+	}
+	h.ProcessAppHydrateQueueItem(app)
+
+	d.AssertNotCalled(t, "AddHydrationQueueItem", mock.Anything)
+	d.AssertNotCalled(t, "GetWriteCredentials", mock.Anything, mock.Anything, mock.Anything)
+	d.AssertNotCalled(t, "RequestAppRefresh", mock.Anything, mock.Anything)
+	d.AssertNotCalled(t, "PersistHydrationStatus", mock.Anything, mock.Anything)
+	d.AssertCalled(t, "RemoveHydrationAnnotations", mock.Anything)
+}
+
+// TestProcessAppHydrateQueueItem_NoteAdvance_NoCommitCreated verifies that the note-advance path does
+// not call CommitHydratedManifests, does not call AddHydrationQueueItem, and does not call
+// RequestAppRefresh – confirming that no new hydrated commit is created.
+func TestProcessAppHydrateQueueItem_NoteAdvance_NoCommitCreated(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+	proj := newTestProject()
+	app := newTestApp("test-app")
+
+	app.Status.SourceHydrator.LastSuccessfulOperation = &v1alpha1.SuccessfulHydrateOperation{
+		DrySHA:         "old-sha",
+		HydratedSHA:    "hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{
+		Phase:          v1alpha1.HydrateOperationPhaseHydrated,
+		DrySHA:         "old-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.LastComparedDryRevision = "new-sha"
+
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Times(2)
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "new-sha", nil).Once()
+	expectNoteAdvanceGuard(d, app, proj, "new-sha", false)
+
+	destRepo := &v1alpha1.Repository{Repo: app.Spec.GetHydrateToSource().RepoURL}
+	d.EXPECT().GetWriteCredentials(mock.Anything, app.Spec.GetHydrateToSource().RepoURL, app.Spec.Project).
+		Return(destRepo, nil).Once()
+
+	cc.EXPECT().AdvanceHydratorNote(mock.Anything, mock.Anything).
+		Return(&commitclient.AdvanceHydratorNoteResponse{
+			HydratedSha:  "hydrated-sha",
+			NoteAdvanced: true,
+		}, nil).Once()
+
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).Return()
+	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+
+	h := &Hydrator{
+		dependencies:         d,
+		statusRefreshTimeout: time.Minute,
+		commitClientset:      &commitservermocks.Clientset{CommitServiceClient: cc},
+	}
+	h.ProcessAppHydrateQueueItem(app)
+
+	// Must never call CommitHydratedManifests (that creates a new commit).
+	cc.AssertNotCalled(t, "CommitHydratedManifests", mock.Anything, mock.Anything)
+	// Must never enqueue full hydration.
+	d.AssertNotCalled(t, "AddHydrationQueueItem", mock.Anything)
+	// Must never trigger a refresh (no new commit).
+	d.AssertNotCalled(t, "RequestAppRefresh", mock.Anything, mock.Anything)
+}
+
+// TestProcessAppHydrateQueueItem_NoteAdvance_StatusUpdatedCorrectly is a detailed field-level check that
+// CurrentOperation, LastSuccessfulOperation and LastComparedDryRevision are all set correctly after a
+// successful AdvanceHydratorNote call.
+func TestProcessAppHydrateQueueItem_NoteAdvance_StatusUpdatedCorrectly(t *testing.T) {
+	t.Parallel()
+
+	d := mocks.NewDependencies(t)
+	cc := commitservermocks.NewCommitServiceClient(t)
+	proj := newTestProject()
+	app := newTestApp("test-app")
+
+	oldStartedAt := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+	app.Status.SourceHydrator.LastSuccessfulOperation = &v1alpha1.SuccessfulHydrateOperation{
+		DrySHA:         "dry-v1",
+		HydratedSHA:    "hydrated-v1",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{
+		StartedAt:      oldStartedAt,
+		Phase:          v1alpha1.HydrateOperationPhaseHydrated,
+		DrySHA:         "dry-v1",
+		HydratedSHA:    "hydrated-v1",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	app.Status.SourceHydrator.LastComparedDryRevision = "dry-v2"
+
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Times(2)
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "dry-v2", nil).Once()
+	expectNoteAdvanceGuard(d, app, proj, "dry-v2", false)
+
+	destRepo := &v1alpha1.Repository{Repo: app.Spec.GetHydrateToSource().RepoURL}
+	d.EXPECT().GetWriteCredentials(mock.Anything, app.Spec.GetHydrateToSource().RepoURL, app.Spec.Project).
+		Return(destRepo, nil).Once()
+
+	cc.EXPECT().AdvanceHydratorNote(mock.Anything, mock.MatchedBy(func(req *commitclient.AdvanceHydratorNoteRequest) bool {
+		return req.DrySha == "dry-v2"
+	})).Return(&commitclient.AdvanceHydratorNoteResponse{
+		HydratedSha:  "hydrated-v1", // same hydrated commit – note is just updated
+		NoteAdvanced: true,
+	}, nil).Once()
+
+	// Capture the final PersistHydrationStatus call (the one from advanceHydratorNote).
+	var noteAdvanceStatus *v1alpha1.SourceHydratorStatus
+	d.EXPECT().PersistHydrationStatus(mock.Anything, mock.Anything).
+		Run(func(_ *v1alpha1.Application, st *v1alpha1.SourceHydratorStatus) {
+			noteAdvanceStatus = st
+		}).Return()
+	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+
+	h := &Hydrator{
+		dependencies:         d,
+		statusRefreshTimeout: time.Minute,
+		commitClientset:      &commitservermocks.Clientset{CommitServiceClient: cc},
+	}
+	h.ProcessAppHydrateQueueItem(app)
+
+	require.NotNil(t, noteAdvanceStatus, "advanceHydratorNote must call PersistHydrationStatus")
+
+	// CurrentOperation
+	require.NotNil(t, noteAdvanceStatus.CurrentOperation)
+	assert.Equal(t, v1alpha1.HydrateOperationPhaseHydrated, noteAdvanceStatus.CurrentOperation.Phase)
+	assert.Equal(t, "dry-v2", noteAdvanceStatus.CurrentOperation.DrySHA)
+	assert.Equal(t, "hydrated-v1", noteAdvanceStatus.CurrentOperation.HydratedSHA)
+	assert.Equal(t, oldStartedAt, noteAdvanceStatus.CurrentOperation.StartedAt,
+		"StartedAt must be preserved from the previous CurrentOperation")
+	assert.NotNil(t, noteAdvanceStatus.CurrentOperation.FinishedAt)
+	assert.Empty(t, noteAdvanceStatus.CurrentOperation.Message)
+
+	// LastSuccessfulOperation
+	require.NotNil(t, noteAdvanceStatus.LastSuccessfulOperation)
+	assert.Equal(t, "dry-v2", noteAdvanceStatus.LastSuccessfulOperation.DrySHA)
+	assert.Equal(t, "hydrated-v1", noteAdvanceStatus.LastSuccessfulOperation.HydratedSHA)
+
+	// LastComparedDryRevision
+	assert.Equal(t, "dry-v2", noteAdvanceStatus.LastComparedDryRevision)
+}
+
+// expectNoteAdvanceGuard mocks canAdvanceHydratorNote's comparison against the last hydrated revision
+// and its hydrated-branch lookup.
+func expectNoteAdvanceGuard(d *mocks.Dependencies, app *v1alpha1.Application, proj *v1alpha1.AppProject, resolved string, hasChanges bool) {
+	hydrated := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.MatchedBy(func(a *v1alpha1.Application) bool {
+		return a.Status.SourceHydrator.LastComparedDryRevision == hydrated
+	}), app.Spec.SourceHydrator.GetDrySource(), resolved, proj, false).Return(hasChanges, resolved, nil).Once()
+	if !hasChanges {
+		d.EXPECT().GetAppsByHydrationDestination(HydrationDestinationKey(app)).Return([]*v1alpha1.Application{app}, nil).Once()
+	}
+}
+
+func newNoteAdvanceTestApp(phase v1alpha1.HydrateOperationPhase) *v1alpha1.Application {
+	app := newTestApp("test-app")
+	app.Status.SourceHydrator.LastSuccessfulOperation = &v1alpha1.SuccessfulHydrateOperation{
+		DrySHA:         "hydrated-dry-sha",
+		HydratedSHA:    "hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	finishedAt := metav1.Now()
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{
+		Phase:          phase,
+		FinishedAt:     &finishedAt,
+		DrySHA:         "hydrated-dry-sha",
+		HydratedSHA:    "hydrated-sha",
+		SourceHydrator: *app.Spec.SourceHydrator,
+	}
+	// A previous pass already recorded the new revision, as happens when a hydration is queued.
+	app.Status.SourceHydrator.LastComparedDryRevision = "new-dry-sha"
+	return app
+}
+
+func expectNoChangesSinceLastCompared(d *mocks.Dependencies, app *v1alpha1.Application, proj *v1alpha1.AppProject, times int) {
+	d.EXPECT().GetProcessableAppProj(mock.Anything).Return(proj, nil).Times(times)
+	drySource := app.Spec.SourceHydrator.GetDrySource()
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, app, drySource, drySource.TargetRevision, proj, mock.Anything).
+		Return(false, "new-dry-sha", nil).Once()
+	d.EXPECT().RemoveHydrationAnnotations(mock.Anything).Return().Once()
+}
+
+// A reconcile between queueing a hydration and running it sees "no changes" against
+// LastComparedDryRevision; the note must not attest the old commit for the changed revision.
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenHydrationPending(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+	expectNoteAdvanceGuard(d, app, proj, "new-dry-sha", true)
+
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
+
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenLastHydrationFailed(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseFailed)
+	expectNoChangesSinceLastCompared(d, app, proj, 1)
+
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
+
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenHydratedBranchShared(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.MatchedBy(func(a *v1alpha1.Application) bool {
+		return a.Status.SourceHydrator.LastComparedDryRevision == "hydrated-dry-sha"
+	}), app.Spec.SourceHydrator.GetDrySource(), "new-dry-sha", proj, false).Return(false, "new-dry-sha", nil).Once()
+	sibling := newTestApp("sibling")
+	d.EXPECT().GetAppsByHydrationDestination(HydrationDestinationKey(app)).Return([]*v1alpha1.Application{app, sibling}, nil).Once()
+
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
+
+// Apps with different dry sources still share the hydrated branch when the destination matches.
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenBranchSharedAcrossDrySources(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+	d.EXPECT().EvaluateAppRevisionsChanges(mock.Anything, mock.MatchedBy(func(a *v1alpha1.Application) bool {
+		return a.Status.SourceHydrator.LastComparedDryRevision == "hydrated-dry-sha"
+	}), app.Spec.SourceHydrator.GetDrySource(), "new-dry-sha", proj, false).Return(false, "new-dry-sha", nil).Once()
+	sibling := newTestApp("sibling")
+	sibling.Spec.SourceHydrator.DrySource.RepoURL = "https://example.com/other-dry-repo"
+	sibling.Spec.SourceHydrator.DrySource.TargetRevision = "release"
+	sibling.Spec.SourceHydrator.SyncSource.RepoURL = app.Spec.GetHydrateToSource().RepoURL
+	require.Equal(t, app.Spec.GetHydrateToSource(), sibling.Spec.GetHydrateToSource())
+	require.NotEqual(t, getHydrationQueueKey(app), getHydrationQueueKey(sibling))
+	require.Equal(t, HydrationDestinationKey(app), HydrationDestinationKey(sibling), "same index key despite different dry sources")
+	d.EXPECT().GetAppsByHydrationDestination(HydrationDestinationKey(app)).Return([]*v1alpha1.Application{app, sibling}, nil).Once()
+
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
+
+// Only a full hydration verifies source integrity, so an integrity-enforced dry source never takes the note-only path.
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenSourceIntegrityRequired(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	proj.Spec.SourceIntegrity = &v1alpha1.SourceIntegrity{
+		Git: &v1alpha1.SourceIntegrityGit{
+			Policies: []*v1alpha1.SourceIntegrityGitPolicy{{
+				Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: "*"}},
+				GPG: &v1alpha1.SourceIntegrityGitPolicyGPG{
+					Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeStrict,
+					Keys: []string{"4AEE18F83AFDEB23"},
+				},
+			}},
+		},
+	}
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+
+	// No baseline comparison, branch lookup, or AdvanceHydratorNote call is expected.
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
+}
+
+// Advancing the note pushes to the destination repo, so it needs the same project permissions as a full hydration.
+func TestProcessAppHydrateQueueItem_NoNoteAdvance_WhenDestinationRepoNotPermitted(t *testing.T) {
+	t.Parallel()
+	d := mocks.NewDependencies(t)
+	proj := newTestProject()
+	app := newNoteAdvanceTestApp(v1alpha1.HydrateOperationPhaseHydrated)
+	app.Spec.SourceHydrator.SyncSource.RepoURL = "https://example.com/not-permitted"
+	app.Status.SourceHydrator.CurrentOperation.SourceHydrator = *app.Spec.SourceHydrator
+	require.False(t, proj.IsSourcePermitted(app.Spec.GetHydrateToSource()))
+	expectNoChangesSinceLastCompared(d, app, proj, 2)
+
+	// No baseline comparison, branch lookup, credential lookup, or AdvanceHydratorNote call is expected.
+	h := &Hydrator{dependencies: d, commitClientset: &commitservermocks.Clientset{CommitServiceClient: commitservermocks.NewCommitServiceClient(t)}}
+	h.ProcessAppHydrateQueueItem(app)
 }
