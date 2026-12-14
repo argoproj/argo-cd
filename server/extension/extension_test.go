@@ -19,6 +19,8 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/rbac"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
+	fakeapps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
+	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
 	"github.com/argoproj/argo-cd/v3/server/extension"
 	"github.com/argoproj/argo-cd/v3/server/extension/mocks"
 	dbmocks "github.com/argoproj/argo-cd/v3/util/db/mocks"
@@ -912,4 +914,23 @@ extensions:
       headers:
       - name: some-header-name
 `
+}
+
+// Extensions only read one application per request, so the getter returns copies: nothing done
+// with the application can reach the informer's cache.
+func TestDefaultApplicationGetterReturnsCopies(t *testing.T) {
+	app := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Project: "default"}}
+	app.Name = "app"
+	app.Namespace = "ns"
+	appsInformer := appinformer.NewSharedInformerFactory(fakeapps.NewSimpleClientset(), 0).Argoproj().V1alpha1().Applications()
+	require.NoError(t, appsInformer.Informer().GetStore().Add(app))
+
+	getter := extension.NewDefaultApplicationGetter(appsInformer.Lister())
+
+	cached, err := appsInformer.Lister().Applications("ns").Get("app")
+	require.NoError(t, err)
+	got, err := getter.Get("ns", "app")
+	require.NoError(t, err)
+	assert.Equal(t, cached, got)
+	assert.NotSame(t, cached, got, "the getter returned the informer's own object")
 }

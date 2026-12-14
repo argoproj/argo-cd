@@ -1,0 +1,154 @@
+# Values for rendering the kube-prometheus-stack chart (prometheus-community/helm-charts) in
+# hack/helm-rendering/generate.sh.
+# Each block exercises an area of Helm rendering that is known to be sensitive to Helm upgrades.
+# Keep the values deterministic: nothing here may make the chart generate random data.
+
+# The CRDs come from the chart's `crds/` directory and are several megabytes of static content.
+crds:
+  enabled: false
+
+# Global values propagated to all subcharts.
+global:
+  imageRegistry: registry.example.com
+  imagePullSecrets:
+    - name: regcred
+
+# Most default rule groups are disabled to keep the output small. The enabled ones render heavily templated
+# multi-line PromQL expressions.
+defaultRules:
+  create: true
+  rules:
+    alertmanager: true
+    etcd: false
+    configReloaders: false
+    general: true
+    k8sContainerCpuUsageSecondsTotal: false
+    k8sContainerMemoryCache: false
+    k8sContainerMemoryRss: false
+    k8sContainerMemorySwap: false
+    k8sContainerResource: false
+    k8sContainerMemoryWorkingSetBytes: false
+    k8sPodOwner: false
+    kubeApiserverAvailability: false
+    kubeApiserverBurnrate: false
+    kubeApiserverHistogram: false
+    kubeApiserverSlos: false
+    kubeControllerManager: false
+    kubelet: false
+    kubeProxy: false
+    kubePrometheusGeneral: false
+    kubePrometheusNodeRecording: false
+    kubernetesApps: false
+    kubernetesResources: false
+    kubernetesStorage: false
+    kubernetesSystem: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeStateMetrics: false
+    network: false
+    node: false
+    nodeExporterAlerting: false
+    nodeExporterRecording: false
+    prometheus: false
+    prometheusOperator: true
+    windows: false
+
+# Multi-line strings with and without a trailing newline, and quoting of special characters.
+additionalPrometheusRulesMap:
+  rendering-check:
+    groups:
+      - name: rendering-check
+        rules:
+          - alert: TrailingNewline
+            expr: |
+              sum(rate(http_requests_total{code=~"5.."}[5m])) by (job)
+                /
+              sum(rate(http_requests_total[5m])) by (job) > 0.05
+            for: 10m
+            labels:
+              severity: "warning"
+              priority: "1"
+            annotations:
+              summary: 'Error rate is {{ "{{" }} $value | humanizePercentage {{ "}}" }}'
+          - alert: NoTrailingNewline
+            expr: |-
+              up == 0
+            for: 0s
+            labels:
+              severity: critical
+
+alertmanager:
+  # Nested map merged with the chart defaults: a default key removed with null, a new key added, and the string 'null'.
+  config:
+    global:
+      resolve_timeout: null
+      smtp_require_tls: false
+    route:
+      receiver: 'null'
+      group_by: []
+  alertmanagerSpec:
+    retention: 120h
+    replicas: 2
+
+# Subcharts disabled through their condition.
+nodeExporter:
+  enabled: false
+windowsMonitoring:
+  enabled: false
+
+kubeStateMetrics:
+  enabled: true
+kube-state-metrics:
+  # Value with a dotted key and an empty list, passed to the subchart.
+  customLabels:
+    app.kubernetes.io/part-of: monitoring
+  collectors: []
+
+grafana:
+  enabled: true
+  # Must be set, otherwise the Grafana subchart generates a random password.
+  adminPassword: rendering-check
+  defaultDashboardsEnabled: false
+  # Inline structured value converted to an INI file by the subchart.
+  grafana.ini:
+    server:
+      root_url: https://grafana.example.com
+    analytics:
+      check_for_updates: false
+    log:
+      level: info
+
+prometheusOperator:
+  # Admission webhook certificates created by Helm hook Jobs (hook annotations, weights and delete policies).
+  admissionWebhooks:
+    enabled: true
+    patch:
+      enabled: true
+
+prometheus:
+  prometheusSpec:
+    retention: 10d
+    # Selectors left empty on purpose: the chart switches to selecting everything.
+    ruleSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    externalLabels:
+      cluster: rendering-check
+      region: "001"
+    additionalScrapeConfigs:
+      - job_name: rendering-check
+        scrape_interval: 15s
+        static_configs:
+          - targets:
+              - "10.0.0.1:9100"
+
+# Extra manifests as a map (keys are ignored) and as strings, passed through `tpl`.
+extraManifests:
+  configmap:
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: "{{ .Release.Name }}-rendering-check"
+    data:
+      kube-version: "{{ .Capabilities.KubeVersion.Version }}"
+      float: "1.10"
+      yaml-1.1-bool: "on"

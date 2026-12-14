@@ -676,6 +676,59 @@ func (_c *ClusterCache_OnProcessEventsHandler_Call) RunAndReturn(run func(handle
 	return _c
 }
 
+// OnRelistDrift provides a mock function for the type ClusterCache
+func (_mock *ClusterCache) OnRelistDrift(handler cache.OnRelistDriftHandler) cache.Unsubscribe {
+	ret := _mock.Called(handler)
+
+	if len(ret) == 0 {
+		panic("no return value specified for OnRelistDrift")
+	}
+
+	var r0 cache.Unsubscribe
+	if returnFunc, ok := ret.Get(0).(func(cache.OnRelistDriftHandler) cache.Unsubscribe); ok {
+		r0 = returnFunc(handler)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(cache.Unsubscribe)
+		}
+	}
+	return r0
+}
+
+// ClusterCache_OnRelistDrift_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OnRelistDrift'
+type ClusterCache_OnRelistDrift_Call struct {
+	*mock.Call
+}
+
+// OnRelistDrift is a helper method to define mock.On call
+//   - handler cache.OnRelistDriftHandler
+func (_e *ClusterCache_Expecter) OnRelistDrift(handler any) *ClusterCache_OnRelistDrift_Call {
+	return &ClusterCache_OnRelistDrift_Call{Call: _e.mock.On("OnRelistDrift", handler)}
+}
+
+func (_c *ClusterCache_OnRelistDrift_Call) Run(run func(handler cache.OnRelistDriftHandler)) *ClusterCache_OnRelistDrift_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 cache.OnRelistDriftHandler
+		if args[0] != nil {
+			arg0 = args[0].(cache.OnRelistDriftHandler)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *ClusterCache_OnRelistDrift_Call) Return(unsubscribe cache.Unsubscribe) *ClusterCache_OnRelistDrift_Call {
+	_c.Call.Return(unsubscribe)
+	return _c
+}
+
+func (_c *ClusterCache_OnRelistDrift_Call) RunAndReturn(run func(handler cache.OnRelistDriftHandler) cache.Unsubscribe) *ClusterCache_OnRelistDrift_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OnResourceUpdated provides a mock function for the type ClusterCache
 func (_mock *ClusterCache) OnResourceUpdated(handler cache.OnResourceUpdatedHandler) cache.Unsubscribe {
 	ret := _mock.Called(handler)

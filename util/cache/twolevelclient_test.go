@@ -261,3 +261,65 @@ func TestTwoLevelClient_SetAfterKeyOverwrittenByAnotherClient(t *testing.T) {
 	require.NoError(t, external.Get(key, got))
 	assert.Equal(t, "healthy", got.Bar)
 }
+
+// newCountingTwoLevelClient leaves the start-up marker write out of the count.
+func newCountingTwoLevelClient() (*twoLevelClient, *countingCacheClient, *InMemoryCache) {
+	inner := NewInMemoryCache(time.Hour)
+	external := &countingCacheClient{CacheClient: inner}
+	client := NewTwoLevelClient(external, time.Hour)
+	external.sets = 0
+	return client, external, inner
+}
+
+func TestTwoLevelClient_IdenticalSetRefreshesTTLs(t *testing.T) {
+	t.Parallel()
+	client, external, inner := newCountingTwoLevelClient()
+	key := "app|managed-resources|my-app"
+
+	// Both tiers hold the value as if Set wrote it 40 minutes ago with a 1h expiration.
+	aged := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: 20 * time.Minute}}
+	require.NoError(t, inner.Set(aged))
+	require.NoError(t, client.inMemoryCache.Set(aged))
+
+	require.NoError(t, client.Set(&Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: time.Hour}}))
+	assert.Equal(t, 1, external.sets, "identical Set past half of the expiration must write through")
+
+	for name, tier := range map[string]*InMemoryCache{"in-memory": client.inMemoryCache, "external": inner} {
+		expiresAt, err := tier.GetExpiration(key)
+		require.NoError(t, err)
+		assert.Greater(t, time.Until(expiresAt), 30*time.Minute, "%s TTL was not refreshed", name)
+	}
+}
+
+func TestTwoLevelClient_IdenticalSetWithinFreshWindowSkipsExternalWrite(t *testing.T) {
+	t.Parallel()
+	client, external, _ := newCountingTwoLevelClient()
+	key := "app|managed-resources|my-app"
+
+	item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: time.Hour}}
+	require.NoError(t, client.Set(item))
+	require.NoError(t, client.Set(item))
+	require.NoError(t, client.Set(item))
+	assert.Equal(t, 1, external.sets, "identical Sets within the fresh window must not hit the external cache")
+
+	noExpiry := &Item{Key: "no-expiry", Object: &foo{Bar: "stable"}}
+	require.NoError(t, client.Set(noExpiry))
+	require.NoError(t, client.Set(noExpiry))
+	assert.Equal(t, 2, external.sets, "identical Sets without per-item expiration must not hit the external cache")
+}
+
+func TestTwoLevelClient_ReadThroughDoesNotTrustExternalTTL(t *testing.T) {
+	t.Parallel()
+	for _, expiration := range []time.Duration{15 * time.Minute, 0} {
+		client, external, inner := newCountingTwoLevelClient()
+		key := "app|managed-resources|my-app"
+		item := &Item{Key: key, Object: &foo{Bar: "stable"}, CacheActionOpts: CacheActionOpts{Expiration: expiration}}
+
+		require.NoError(t, inner.Set(item))
+		require.NoError(t, client.Get(key, &foo{}))
+		require.NoError(t, client.Set(item))
+		require.NoError(t, client.Set(item))
+
+		assert.Equal(t, 1, external.sets, "expiration %v", expiration)
+	}
+}

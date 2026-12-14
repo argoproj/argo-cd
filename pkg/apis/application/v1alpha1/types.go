@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -516,13 +517,14 @@ func (in DrySource) Equals(other DrySource) bool {
 	if !in.Plugin.Equals(other.Plugin) {
 		return false
 	}
-	// reflect.DeepEqual works fine for the other fields. Since the plugin fields are equal, set them to null so they're
-	// not considered in the DeepEqual comparison.
+	// A semantic DeepEqual works for the other fields. Since the plugin fields are equal, set them to null so they're
+	// not considered in the comparison. The comparison is semantic so that an empty list or map equals a missing one:
+	// the hydrator compares the spec with a copy stored in the status, and the copy loses empty fields (omitempty).
 	sourceCopy := in
 	otherCopy := other
 	sourceCopy.Plugin = nil
 	otherCopy.Plugin = nil
-	return reflect.DeepEqual(sourceCopy, otherCopy)
+	return apiequality.Semantic.DeepEqual(sourceCopy, otherCopy)
 }
 
 // SyncSource specifies a location from which hydrated manifests may be synced. If RepoURL is not set, it is assumed
@@ -1188,7 +1190,8 @@ func (c *ApplicationSourcePlugin) Equals(other *ApplicationSourcePlugin) bool {
 	rightCopy := other.DeepCopy()
 	leftCopy.Parameters = nil
 	rightCopy.Parameters = nil
-	return reflect.DeepEqual(leftCopy, rightCopy)
+	// Semantic, so that an empty env equals a missing one.
+	return apiequality.Semantic.DeepEqual(leftCopy, rightCopy)
 }
 
 // IsZero returns true if the ApplicationSourcePlugin is considered empty

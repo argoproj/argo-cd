@@ -78,7 +78,7 @@ func (c *liveStateCache) GetClusterHosts(server *appv1.Cluster, pods []kube.Reso
 	live := map[kube.ResourceKey]PodInfo{}
 	scheduled := false
 	for ns := range namespaces {
-		for key, res := range clusterCache.FindResources(ns, func(r *clustercache.Resource) bool { return wanted[r.ResourceKey()] }) {
+		for key, res := range clusterCache.FindResources(ns, func(r *clustercache.Resource) bool { return r.Ref.Kind == kube.PodKind && wanted[r.ResourceKey()] }) {
 			if info, ok := res.Info.(*ResourceInfo); ok && info.PodInfo != nil {
 				live[key] = *info.PodInfo
 				scheduled = scheduled || info.PodInfo.NodeName != ""
