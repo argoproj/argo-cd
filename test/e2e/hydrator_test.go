@@ -294,16 +294,29 @@ func TestHydratorWebhookNoOpSyncRevisionFastForward(t *testing.T) {
 }
 
 func TestHydratorNormalRefreshRecoversFailedHydration(t *testing.T) {
-	Given(t).
-		Name("test-normal-refresh-recovery").
-		DrySourcePath("guestbook").
-		DrySourceRevision("HEAD").
-		SyncSourcePath("guestbook").
-		SyncSourceBranch("env/test").
-		When().
-		CreateApp("--validate=false").
+	ctx := Given(t).
+		Name("test-normal-refresh-recovery")
+	ctx.When().
 		And(func() {
+			// Restrict the project before the app exists: the controller starts hydrating a new app
+			// right away, and could hydrate it before a later restriction takes effect. The API server
+			// refuses to create an app its project does not permit, so create it with the Kubernetes API.
 			require.NoError(t, fixture.SetProjectSpec("default", restrictedDefaultProjectSpec()))
+			_, err := fixture.AppClientset.ArgoprojV1alpha1().Applications(ctx.AppNamespace()).Create(t.Context(), &Application{
+				Name: ctx.AppName(),
+				Spec: ApplicationSpec{
+					Project: "default",
+					Destination: ApplicationDestination{
+						Server:    KubernetesInternalAPIServerAddr,
+						Namespace: ctx.DeploymentNamespace(),
+					},
+					SourceHydrator: &SourceHydrator{
+						DrySource:  DrySource{RepoURL: fixture.RepoURL(fixture.RepoURLTypeFile), TargetRevision: "HEAD", Path: "guestbook"},
+						SyncSource: SyncSource{TargetBranch: "env/test", Path: "guestbook"},
+					},
+				},
+			}, metav1.CreateOptions{})
+			require.NoError(t, err)
 		}).
 		Refresh(RefreshTypeNormal).
 		Then().

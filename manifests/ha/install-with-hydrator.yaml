@@ -34810,6 +34810,7 @@ rules:
   resources:
   - events
   verbs:
+  - create
   - list
 - apiGroups:
   - ""
