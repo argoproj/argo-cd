@@ -1066,6 +1066,27 @@ func TestGetOciDirectories(t *testing.T) {
 	})
 }
 
+func TestGitRefreshPathsExist(t *testing.T) {
+	t.Parallel()
+	fixtures := newFixtures()
+	t.Cleanup(fixtures.mockCache.StopRedisCallback)
+
+	paths := []string{"clusters/prod/app", "Chart.yaml"}
+	_, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths)
+	require.ErrorIs(t, err, ErrCacheMiss)
+
+	require.NoError(t, fixtures.cache.SetGitRefreshPathsExist("test-repo", "test-revision", paths, true))
+	exists, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths)
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	// Path order does not affect the cache key.
+	exists, err = fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", []string{"Chart.yaml", "clusters/prod/app"})
+	require.NoError(t, err)
+	assert.True(t, exists)
+	fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 3, ExternalSets: 1})
+}
+
 func TestGetOciFiles(t *testing.T) {
 	t.Run("GetOciFiles cache miss", func(t *testing.T) {
 		fixtures := newFixtures()

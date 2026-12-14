@@ -3456,9 +3456,55 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 	changed := false
 	if len(files) != 0 {
 		changed = apppathutil.AppFilesHaveChanged(refreshPaths, files)
+		if !changed {
+			refreshPathsExist, err := s.gitRefreshPathsExist(ctx, gitClient, repo, revision, refreshPaths)
+			if err != nil {
+				log.Warnf("Unable to verify refresh paths for repo %s at revision %s, treating source as changed: %v", repo.Repo, revision, err)
+				changed = true
+			} else if !refreshPathsExist {
+				// In a multi-source application, annotation paths can belong to another source's
+				// repository. Reusing the synced manifest under a new revision when none of the
+				// paths exist in this repository can promote stale manifests to the new revision.
+				logCtx := log.WithFields(log.Fields{"repo": repo.Repo, "revision": revision})
+				logCtx.Debug("none of the manifest-generate-paths exist in this repository; treating source as changed")
+				changed = true
+			}
+		}
 	}
 
 	return revision, syncedRevision, changed, nil
+}
+
+func (s *Service) gitRefreshPathsExist(ctx context.Context, gitClient git.Client, repo *v1alpha1.Repository, revision string, refreshPaths []string) (bool, error) {
+	if exists, err := s.cache.GetGitRefreshPathsExist(repo.Repo, revision, refreshPaths); err == nil {
+		return exists, nil
+	}
+
+	root := gitClient.Root()
+	closer, err := s.repoLock.Lock(root, revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, revision, false, repo.Depth, clean)
+	})
+	if err != nil {
+		return false, fmt.Errorf("unable to checkout repository %s at revision %s: %w", repo.Repo, revision, err)
+	}
+	defer utilio.Close(closer)
+
+	exists := false
+	for _, refreshPath := range refreshPaths {
+		files, err := gitClient.LsFiles(ctx, refreshPath, false)
+		if err != nil {
+			return false, fmt.Errorf("unable to list refresh path %q in repository %s: %w", refreshPath, repo.Repo, err)
+		}
+		if len(files) > 0 {
+			exists = true
+			break
+		}
+	}
+
+	if err := s.cache.SetGitRefreshPathsExist(repo.Repo, revision, refreshPaths, exists); err != nil {
+		log.Warnf("Failed to cache refresh-path existence for %s at %s: %v", repo.Repo, revision, err)
+	}
+	return exists, nil
 }
 
 // UpdateRevisionForPaths compares git revisions for single and multi-source applications
@@ -3515,7 +3561,13 @@ func (s *Service) UpdateRevisionForPaths(ctx context.Context, request *apiclient
 		return &apiclient.UpdateRevisionForPathsResponse{}, nil
 	}
 
-	gitClientOpts := git.WithCache(s.cache, !request.NoRevisionCache)
+	// A cached branch or tag ref can still point at the synced revision after the
+	// remote has advanced. With manifest-generate-paths that would skip the
+	// changed-file comparison entirely and make a normal refresh reuse stale
+	// manifests until the revision cache expires (or a hard refresh bypasses it).
+	// Resolve refs directly for this correctness check; changed-file results are
+	// cached separately below.
+	gitClientOpts := git.WithCache(s.cache, false)
 
 	if isGitSource {
 		if request.SyncedRevision != request.Revision {

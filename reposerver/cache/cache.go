@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -612,6 +613,27 @@ func (c *Cache) GetGitFilesChanges(repoURL, revision, targetRevision string) ([]
 	var files []string
 	err := c.cache.GetItem(getGitFilesChangesKey(repoURL, revision, targetRevision), &files)
 	return files, err
+}
+
+func gitRefreshPathsExistKey(repoURL, revision string, paths []string) string {
+	normalizedPaths := slices.Clone(paths)
+	slices.Sort(normalizedPaths)
+	pathHash := sha256.Sum256([]byte(strings.Join(normalizedPaths, "\x00")))
+	return fmt.Sprintf("gitRefreshPathsExist|%s|%s|%x", repoURL, revision, pathHash)
+}
+
+func (c *Cache) SetGitRefreshPathsExist(repoURL, revision string, paths []string, exists bool) error {
+	return c.cache.SetItem(
+		gitRefreshPathsExistKey(repoURL, revision, paths),
+		exists,
+		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration},
+	)
+}
+
+func (c *Cache) GetGitRefreshPathsExist(repoURL, revision string, paths []string) (bool, error) {
+	var exists bool
+	err := c.cache.GetItem(gitRefreshPathsExistKey(repoURL, revision, paths), &exists)
+	return exists, err
 }
 
 func ociFilesKey(repoURL, revision, pattern string) string {
