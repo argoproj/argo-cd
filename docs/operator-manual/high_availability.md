@@ -283,6 +283,26 @@ stringData:
   churn refreshes on almost every cluster event batch. Managed resource changes are not delayed. The default value is
   `1s`; `0` refreshes on every change.
 
+  Each app gets at most one such refresh per delay, so the resource tree shown in the UI for unmanaged resources lags
+  by up to the delay, even under continuous churn. Unlike `controller.cluster.cache.events.processing.interval`, which
+  delays every refresh, including the diff against managed resources, this setting only defers tree updates. The two
+  combine: the events interval caps how often any app refreshes, and this delay caps tree-only refreshes per app.
+
+  Raise it when apps with frequently changing Pods (Jobs, autoscaling, crash loops) drive controller CPU and Redis
+  writes; set it to `0` when an immediately updated resource tree matters more than controller CPU. To evaluate a
+  change, compare controller CPU, the `argocd_app_reconcile` count rate and Redis traffic before and after. In a test
+  with 24,000 Pods across 300 apps, where 10 apps' Pods were recreated every 10 seconds:
+
+  | Delay | Events interval | Controller CPU (cores) | Refreshes/s | Redis writes (KB/s) |
+  |-------|-----------------|------------------------|-------------|---------------------|
+  | `0`   | `100ms`         | 0.80                   | 63.3        | 412                 |
+  | `1s`  | `100ms`         | 0.33                   | 7.8         | 101                 |
+  | `5s`  | `100ms`         | 0.35                   | 3.7         | 24                  |
+  | `0`   | `1s`            | 0.53                   | 18.1        | 110                 |
+  | `1s`  | `1s`            | 0.24                   | 4.1         | 25                  |
+
+  Past `1s`, CPU stopped improving; longer delays mainly reduce Redis traffic.
+
 * `ARGOCD_APPLICATION_TREE_SHARD_SIZE` - environment variable controlling the max number of resources stored in one
   Redis
   key. Splitting application tree into multiple keys helps to reduce the amount of traffic between the controller and
