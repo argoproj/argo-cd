@@ -1324,6 +1324,27 @@ describe('getAppOfAppsParentRef', () => {
         expect(ref).toBeNull();
     });
 
+    it.each([
+        ['another name', 'parent-app:argoproj.io/Application:argocd/original'],
+        ['another namespace', 'parent-app:argoproj.io/Application:other-ns/child-app'],
+        ['another kind', 'parent-app:argoproj.io/ApplicationSet:argocd/child-app'],
+        ['another group', 'parent-app:example.com/Application:argocd/child-app']
+    ])('returns null when the tracking id was copied from a resource with %s', (_, trackingId) => {
+        expect(getAppOfAppsParentRef(app({annotations: {'argocd.argoproj.io/tracking-id': trackingId}}))).toBeNull();
+    });
+
+    it('does not validate the identity for label tracking', () => {
+        const ref = getAppOfAppsParentRef(app({labels: {'app.kubernetes.io/instance': 'parent-app'}}), undefined, 'label');
+        expect(ref).toEqual({name: 'parent-app'});
+    });
+
+    it('accepts a tracking id without a namespace and a resource without a kind', () => {
+        const noKind = {
+            metadata: {name: 'child-app', namespace: 'argocd', annotations: {'argocd.argoproj.io/tracking-id': 'parent-app:argoproj.io/Application:/child-app'}}
+        } as unknown as Application;
+        expect(getAppOfAppsParentRef(noKind)).toEqual({name: 'parent-app'});
+    });
+
     it('does not treat an ApplicationSet as a self-reference when it shares the parent Application name and namespace', () => {
         const appSet = {
             kind: 'ApplicationSet',
