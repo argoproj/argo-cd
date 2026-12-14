@@ -77,7 +77,38 @@ There are no breaking changes, however, a couple of behaviours have changed from
 Only the elected leader reconciles ApplicationSets; the other replicas take over if it becomes unavailable.
 
 > [!NOTE]
-> If you installed the standalone ApplicationSet controller into an Argo CD version earlier than v2.3 (option B above), its manifests do not read `argocd-cmd-params-cm`. In that case, add `--enable-leader-election=true` to the `argocd-applicationset-controller` container command instead, then increase the replicas.
+> If you installed the standalone ApplicationSet controller into an Argo CD version earlier than v2.3 (option B above), the steps below do not apply. Its manifests do not read `argocd-cmd-params-cm`, and its Role does not grant the ConfigMap and Lease permissions that leader election needs. First grant those permissions:
+>
+> ```yaml
+> apiVersion: rbac.authorization.k8s.io/v1
+> kind: Role
+> metadata:
+>   name: argocd-applicationset-controller-leader-election
+>   namespace: argocd
+> rules:
+> - apiGroups: [""]
+>   resources: ["configmaps"]
+>   verbs: ["get", "create", "update"]
+> - apiGroups: ["coordination.k8s.io"]
+>   resources: ["leases"]
+>   verbs: ["get", "create", "update"]
+> ---
+> apiVersion: rbac.authorization.k8s.io/v1
+> kind: RoleBinding
+> metadata:
+>   name: argocd-applicationset-controller-leader-election
+>   namespace: argocd
+> roleRef:
+>   apiGroup: rbac.authorization.k8s.io
+>   kind: Role
+>   name: argocd-applicationset-controller-leader-election
+> subjects:
+> - kind: ServiceAccount
+>   name: argocd-applicationset-controller
+>   namespace: argocd
+> ```
+>
+> Then add `--enable-leader-election=true` to the `argocd-applicationset-controller` container command and increase the replicas.
 
 1. Set `applicationsetcontroller.enable.leader.election` to `"true"` in `argocd-cmd-params-cm`:
 
