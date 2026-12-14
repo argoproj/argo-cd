@@ -1,3 +1,4 @@
+import {createMemoryHistory} from 'history';
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
@@ -9,7 +10,7 @@ import {of} from 'rxjs';
 import {Provider} from '../../../shared/context';
 import {newQueryClient} from '../../../shared/query-client';
 import {services} from '../../../shared/services';
-import {ReposList} from './repos-list';
+import {normalizeHTTPSRepoParams, ReposList} from './repos-list';
 
 jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),
@@ -51,7 +52,7 @@ const renderList = (show = jest.fn(), client = new QueryClient({defaultOptions: 
     render(
         <QueryClientProvider client={client}>
             <Provider
-                value={{notifications: {show}, navigation: {goto: jest.fn()}, popup: {confirm: () => Promise.resolve(true)}, history: {location: {search: ''}}} as any}>
+                value={{notifications: {show}, navigation: {goto: jest.fn()}, popup: {confirm: () => Promise.resolve(true)}, history: createMemoryHistory()} as any}>
                 <MemoryRouter initialEntries={[`/settings/repos${search}`]}>
                     <Route path='/settings/repos' component={ReposList} />
                 </MemoryRouter>
@@ -142,5 +143,37 @@ describe('ReposList', () => {
         // Only the query client's load-failure notification.
         expect(show).toHaveBeenCalledTimes(1);
         expect(show).toHaveBeenCalledWith(expect.objectContaining({type: NotificationType.Error}));
+    });
+
+    it('only offers Azure Workload Identity for git and helm HTTPS repositories', async () => {
+        jest.mocked(services.authService.settings).mockResolvedValue({hydratorEnabled: false} as any);
+        jest.mocked(services.repos.list).mockResolvedValue([] as any);
+        renderList(jest.fn(), undefined, '?addRepo=true');
+
+        fireEvent.click(await screen.findByText('VIA HTTP/HTTPS', {selector: 'li'}));
+        expect(await screen.findByText('Use Azure Workload Identity')).toBeInTheDocument();
+
+        const selectType = (type: string) => fireEvent.click(screen.getByText(type, {selector: '.select__option span'}));
+
+        selectType('helm');
+        expect(await screen.findByText('Enable OCI')).toBeInTheDocument();
+        expect(screen.getByText('Use Azure Workload Identity')).toBeInTheDocument();
+
+        selectType('oci');
+        expect(await screen.findByText('Insecure HTTP Only')).toBeInTheDocument();
+        expect(screen.queryByText('Use Azure Workload Identity')).not.toBeInTheDocument();
+    });
+});
+
+describe('normalizeHTTPSRepoParams', () => {
+    const params = (type: string) => ({type, url: 'https://example.com/repo', useAzureWorkloadIdentity: true}) as any;
+
+    it('never enables Azure Workload Identity for OCI repositories', () => {
+        expect(normalizeHTTPSRepoParams(params('oci')).useAzureWorkloadIdentity).toBe(false);
+    });
+
+    it('keeps Azure Workload Identity for git and helm repositories', () => {
+        expect(normalizeHTTPSRepoParams(params('git')).useAzureWorkloadIdentity).toBe(true);
+        expect(normalizeHTTPSRepoParams(params('helm')).useAzureWorkloadIdentity).toBe(true);
     });
 });

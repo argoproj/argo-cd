@@ -3,7 +3,10 @@ package kube
 import (
 	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/mocks"
 	testingutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/cli-runtime/pkg/printers"
 	"k8s.io/cli-runtime/pkg/resource"
@@ -23,6 +27,7 @@ import (
 	"k8s.io/kubectl/pkg/cmd/create"
 	"k8s.io/kubectl/pkg/cmd/replace"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
+	"k8s.io/kubectl/pkg/validation"
 )
 
 func newTestKubectlResourceOperations(t *testing.T) (*kubectlResourceOperations, *mocks.KubectlOptionsRunner) {
@@ -625,4 +630,92 @@ func TestRealKubectlOptionsRunner_AuthReconcile_VisitorError(t *testing.T) {
 
 	err := runner.AuthReconcile(opts)
 	require.ErrorIs(t, err, expectedErr)
+}
+
+// countingFactory counts the validators it is asked for.
+type countingFactory struct {
+	cmdutil.Factory
+	lock  sync.Mutex
+	calls map[string]int
+	err   error
+}
+
+func (f *countingFactory) Validator(validationDirective string) (validation.Schema, error) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.calls[validationDirective]++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return validation.ConjunctiveSchema{validation.NullSchema{}}, nil
+}
+
+func TestValidatorIsSharedByTheObjectsOfASync(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}}
+	k.fact = fact
+
+	// A sync applies its objects in parallel.
+	directives := []string{metav1.FieldValidationStrict, metav1.FieldValidationIgnore}
+	errs := make([]error, 20)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			for _, directive := range directives {
+				if _, err := k.validator(directive); err != nil {
+					errs[i] = err
+				}
+			}
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+
+	assert.Equal(t, map[string]int{metav1.FieldValidationStrict: 1, metav1.FieldValidationIgnore: 1}, fact.calls)
+}
+
+func TestValidatorErrorIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}, err: errors.New("no connection")}
+	k.fact = fact
+
+	_, err := k.validator(metav1.FieldValidationStrict)
+	require.EqualError(t, err, "no connection")
+
+	fact.err = nil
+	v, err := k.validator(metav1.FieldValidationStrict)
+	require.NoError(t, err)
+	assert.NotNil(t, v)
+	assert.Equal(t, 2, fact.calls[metav1.FieldValidationStrict])
+}
+
+// busySchema fails a call that overlaps another.
+type busySchema struct {
+	busy atomic.Bool
+}
+
+func (s *busySchema) ValidateBytes([]byte) error {
+	if !s.busy.CompareAndSwap(false, true) {
+		return errors.New("called concurrently")
+	}
+	defer s.busy.Store(false)
+	time.Sleep(time.Millisecond)
+	return nil
+}
+
+func TestSerializedSchemaIsCalledByOneGoroutineAtATime(t *testing.T) {
+	t.Parallel()
+	schema := &serializedSchema{schema: &busySchema{}}
+
+	errs := make([]error, 20)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = schema.ValidateBytes(nil)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
 }

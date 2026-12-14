@@ -980,20 +980,22 @@ data:
 
 ### Skipping certificate verification on OIDC provider connections
 
-By default, all connections made by the API server to OIDC providers (either external providers or the bundled Dex
-instance) must pass certificate validation. These connections occur when getting the OIDC provider's well-known
-configuration, when getting the OIDC provider's keys, and  when exchanging an authorization code or verifying an ID 
-token as part of an OIDC login flow.
+By default, all connections made by the API server to an external OIDC provider must pass certificate validation.
+These connections occur when getting the OIDC provider's well-known configuration, when getting the OIDC provider's
+keys, and when exchanging an authorization code or verifying an ID token as part of an OIDC login flow.
 
-Disabling certificate verification might make sense if:
-* You are using the bundled Dex instance **and** your Argo CD instance has TLS configured with a self-signed certificate
-  **and** you understand and accept the risks of skipping OIDC provider cert verification.
-* You are using an external OIDC provider **and** that provider uses an invalid certificate **and** you cannot solve
-  the problem by setting `oidcConfig.rootCA` **and** you understand and accept the risks of skipping OIDC provider cert 
-  verification.
+Disabling certificate verification might make sense if you are using an external OIDC provider **and** that provider
+uses an invalid certificate **and** you cannot solve the problem by setting `oidcConfig.rootCA` **and** you understand
+and accept the risks of skipping OIDC provider cert verification.
 
-If either of those two applies, then you can disable OIDC provider certificate verification by setting
+If that applies, then you can disable OIDC provider certificate verification by setting
 `oidc.tls.insecure.skip.verify` to `"true"` in the `argocd-cm` ConfigMap.
+
+> [!NOTE]
+> `oidc.tls.insecure.skip.verify` does not apply to the bundled Dex instance. The API server connects to
+> `argocd-dex-server` directly and, unless strict TLS is turned on for that connection, does not verify its
+> certificate, so a self-signed certificate needs no extra setting. See
+> [Configuring TLS to argocd-dex-server](../tls.md#configuring-tls-to-argocd-dex-server).
 
 ## Dex Storage Backend
 
