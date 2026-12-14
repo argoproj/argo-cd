@@ -22,7 +22,7 @@ Tracking issue: [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 ## Open Questions
 
 1. **Do we agree on the spec?** Especially: destinations limited to the in-cluster cluster and the `default`
-   namespace, and kinds limited to `Deployment` and `Service`.
+   namespace, and kinds limited to `Deployment` and `Service` plus the `ReplicaSet` and `Pod` children they create.
 2. **Should the kind list be broader?** For example `ConfigMap`, `Secret`, `Ingress` or `ServiceAccount`. A wider
    list makes more examples work, but every extra kind needs its own security review: `Secret`, `ServiceAccount`
    and `RoleBinding` carry escalation risk.
@@ -44,9 +44,9 @@ any resource kind, including cluster-scoped ones. Anyone who can create an Appli
 anything anywhere, including into the `argocd` namespace itself.
 
 This proposal changes the spec that Argo CD uses when it creates the `default` project. A newly created project
-allows only the in-cluster cluster, only the `default` namespace, and only `Deployment` and `Service` resources. That
-is enough for the guestbook example in the getting-started guide. Existing installs are not affected, because Argo CD
-only creates the `default` project when it does not exist.
+allows only the in-cluster cluster, only the `default` namespace, and only `Deployment`, `Service`, `ReplicaSet` and
+`Pod` resources. That is enough for the guestbook example in the getting-started guide. Existing installs are not
+affected, because Argo CD only creates the `default` project when it does not exist.
 
 ## Motivation
 
@@ -130,6 +130,10 @@ spec:
     kind: Deployment
   - group: ''
     kind: Service
+  - group: apps
+    kind: ReplicaSet
+  - group: ''
+    kind: Pod
   # clusterResourceWhitelist omitted: no cluster-scoped kinds are allowed
 ```
 
@@ -137,7 +141,7 @@ spec:
 |---|---|---|
 | `sourceRepos` | `*` | The risk comes from where things are deployed and which kinds, not from the repository. Restricting repositories would break the getting-started guide without a security gain. |
 | `destinations` | in-cluster, namespace `default` | Blocks deploying into `argocd`, `kube-system` and remote clusters. The getting-started guide already uses this destination. |
-| `namespaceResourceWhitelist` | `apps/Deployment`, `/Service` | What the guestbook example contains. |
+| `namespaceResourceWhitelist` | `apps/Deployment`, `/Service`, `apps/ReplicaSet`, `/Pod` | What the guestbook example contains, plus the children Argo CD needs to show the resource tree and pod logs. |
 | `clusterResourceWhitelist` | none | No cluster-scoped kinds: no `ClusterRole`, `ClusterRoleBinding`, `CustomResourceDefinition`, `Namespace`, and so on. |
 
 Constraints:
@@ -149,6 +153,11 @@ Constraints:
 - **`CreateNamespace=true`** fails for a new namespace in a project without cluster-scoped kinds
   (`resource :Namespace is not permitted in project`). With this spec the only allowed destination is `default`,
   which always exists, and a sync with `CreateNamespace=true` into `default` succeeds.
+- **The whitelist also filters the resource tree.** The application controller drops any child resource whose kind
+  the project does not permit, so with only `Deployment` and `Service` allowed the guestbook tree shows no
+  `ReplicaSet` or `Pod`, and `argocd app logs` returns no output without an error. `apps/ReplicaSet` and `/Pod` are
+  therefore in the whitelist. `Endpoints` and `EndpointSlice` are not needed because the default
+  `resource.exclusions` in `argocd-cm` already hide them.
 - **Core mode** creates the project through the same code path, so it gets the same spec.
 - **e2e tests** are not affected: the test fixture overwrites the `default` project spec.
 
@@ -177,9 +186,9 @@ Users who widen the `default` project again take on the same risk as today.
 
 ### Risks and Mitigations
 
-- **Users of a fresh install hit permission errors** when they deploy anything other than a `Deployment` or
-  `Service` to the `default` namespace. Mitigation: the error names the project and the denied resource, and the
-  documentation explains how to create a dedicated project or widen `default`.
+- **Users of a fresh install hit permission errors** when they deploy anything other than a `Deployment`,
+  `Service`, `ReplicaSet` or `Pod` to the `default` namespace. Mitigation: the error names the project and the
+  denied resource, and the documentation explains how to create a dedicated project or widen `default`.
 - **Tools or tutorials that assume an unrestricted `default` project** stop working on fresh installs. Mitigation:
   release notes and an upgrade note.
 
