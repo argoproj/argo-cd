@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/argoproj/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/gitops-engine/pkg/utils/text"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/text"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -60,7 +60,7 @@ func NewServer(
 		repoClientset:   repoClientset,
 		enf:             enf,
 		cache:           cache,
-		appLister:       appLister,
+		appLister:       argo.NewDeepCopyApplicationLister(appLister),
 		projLister:      projLister,
 		namespace:       namespace,
 		settings:        settings,
@@ -82,6 +82,25 @@ func (s *Server) getWriteRepo(ctx context.Context, url, project string) (*v1alph
 		return nil, common.PermissionDeniedAPIError
 	}
 	return repo, nil
+}
+
+// normalizeSparsePaths rejects sparse paths git would refuse, so a bad value
+// fails here instead of on every manifest generation.
+func normalizeSparsePaths(repo *v1alpha1.Repository) error {
+	if len(repo.SparsePaths) == 0 {
+		// Stored repos read back nil, so [] must become nil to pass CreateRepository's DeepEqual.
+		repo.SparsePaths = nil
+		return nil
+	}
+	if repo.EnableLFS {
+		return status.Error(codes.InvalidArgument, "sparse paths cannot be used with Git LFS")
+	}
+	paths, err := git.NormalizeSparsePaths(repo.SparsePaths)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	repo.SparsePaths = paths
+	return nil
 }
 
 func createRBACObject(project string, repo string) string {
@@ -127,6 +146,7 @@ func (s *Server) getConnectionState(ctx context.Context, url string, project str
 }
 
 // List returns list of repositories
+//
 // Deprecated: Use ListRepositories instead
 func (s *Server) List(ctx context.Context, q *repositorypkg.RepoQuery) (*v1alpha1.RepositoryList, error) {
 	return s.ListRepositories(ctx, q)
@@ -211,7 +231,7 @@ func (s *Server) ListWriteRepositories(ctx context.Context, q *repositorypkg.Rep
 	return &v1alpha1.RepositoryList{Items: items}, nil
 }
 
-// ListRepositoriesByAppProject returns a list of all configured repositories and the state of their connections. It
+// prepareRepoList returns a list of all configured repositories and the state of their connections. It
 // normalizes, sanitizes, and filters out repositories that the user does not have access to in the specified project.
 // It also sorts the repositories by project and repo name.
 func (s *Server) prepareRepoList(ctx context.Context, resourceType string, repos []*v1alpha1.Repository, forceRefresh bool) (v1alpha1.Repositories, error) {
@@ -425,6 +445,7 @@ func (s *Server) GetHelmCharts(ctx context.Context, q *repositorypkg.RepoQuery) 
 }
 
 // Create creates a repository or repository credential set
+//
 // Deprecated: Use CreateRepository() instead
 func (s *Server) Create(ctx context.Context, q *repositorypkg.RepoCreateRequest) (*v1alpha1.Repository, error) {
 	return s.CreateRepository(ctx, q)
@@ -437,6 +458,9 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 	}
 
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 
@@ -473,12 +497,18 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 		existing.Type = text.FirstNonEmpty(existing.Type, "git")
 		// repository ConnectionState may differ, so make consistent before testing
 		existing.ConnectionState = r.ConnectionState
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, r):
 			repo, err = existing, nil
 		case q.Upsert:
 			r.Project = q.Repo.Project
-			return s.db.UpdateRepository(ctx, r)
+			// Go through the update handler so upsert needs the same
+			// `repositories, update` permission as a direct update.
+			return s.UpdateRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: r})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("repository", existing, r))
 		}
@@ -502,6 +532,9 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 
 	if !q.Repo.HasCredentials() {
 		return nil, status.Errorf(codes.InvalidArgument, "missing credentials in request")
@@ -519,11 +552,17 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		if getErr != nil {
 			return nil, status.Errorf(codes.Internal, "unable to check existing repository details: %v", getErr)
 		}
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, q.Repo):
 			repo, err = existing, nil
 		case q.Upsert:
-			return s.db.UpdateWriteRepository(ctx, q.Repo)
+			// Go through the update handler so upsert needs the same
+			// `write-repositories, update` permission as a direct update.
+			return s.UpdateWriteRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: q.Repo})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("write repository", existing, q.Repo))
 		}
@@ -535,6 +574,7 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 }
 
 // Update updates a repository or credential set
+//
 // Deprecated: Use UpdateRepository() instead
 func (s *Server) Update(ctx context.Context, q *repositorypkg.RepoUpdateRequest) (*v1alpha1.Repository, error) {
 	return s.UpdateRepository(ctx, q)
@@ -557,6 +597,9 @@ func (s *Server) UpdateRepository(ctx context.Context, q *repositorypkg.RepoUpda
 	}
 	// verify that user can do update inside project where repository will be located
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 	_, err = s.db.UpdateRepository(ctx, q.Repo)
@@ -586,11 +629,15 @@ func (s *Server) UpdateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 	_, err = s.db.UpdateWriteRepository(ctx, q.Repo)
 	return &v1alpha1.Repository{Repo: q.Repo.Repo, Type: q.Repo.Type, Name: q.Repo.Name}, err
 }
 
 // Delete removes a repository from the configuration
+//
 // Deprecated: Use DeleteRepository() instead
 func (s *Server) Delete(ctx context.Context, q *repositorypkg.RepoQuery) (*repositorypkg.RepoResponse, error) {
 	return s.DeleteRepository(ctx, q)
@@ -682,25 +729,29 @@ func (s *Server) ValidateAccess(ctx context.Context, q *repositorypkg.RepoAccess
 	}
 
 	repo := &v1alpha1.Repository{
-		Repo:                       q.Repo,
-		Type:                       q.Type,
-		Name:                       q.Name,
-		Username:                   q.Username,
-		Password:                   q.Password,
-		BearerToken:                q.BearerToken,
-		SSHPrivateKey:              q.SshPrivateKey,
-		Insecure:                   q.Insecure,
-		TLSClientCertData:          q.TlsClientCertData,
-		TLSClientCertKey:           q.TlsClientCertKey,
-		EnableOCI:                  q.EnableOci,
-		GithubAppPrivateKey:        q.GithubAppPrivateKey,
-		GithubAppId:                q.GithubAppID,
-		GithubAppInstallationId:    q.GithubAppInstallationID,
-		GitHubAppEnterpriseBaseURL: q.GithubAppEnterpriseBaseUrl,
-		Proxy:                      q.Proxy,
-		GCPServiceAccountKey:       q.GcpServiceAccountKey,
-		InsecureOCIForceHttp:       q.InsecureOciForceHttp,
-		UseAzureWorkloadIdentity:   q.UseAzureWorkloadIdentity,
+		Repo:                              q.Repo,
+		Type:                              q.Type,
+		Name:                              q.Name,
+		Username:                          q.Username,
+		Password:                          q.Password,
+		BearerToken:                       q.BearerToken,
+		SSHPrivateKey:                     q.SshPrivateKey,
+		Insecure:                          q.Insecure,
+		TLSClientCertData:                 q.TlsClientCertData,
+		TLSClientCertKey:                  q.TlsClientCertKey,
+		EnableOCI:                         q.EnableOci,
+		GithubAppPrivateKey:               q.GithubAppPrivateKey,
+		GithubAppId:                       q.GithubAppID,
+		GithubAppInstallationId:           q.GithubAppInstallationID,
+		GitHubAppEnterpriseBaseURL:        q.GithubAppEnterpriseBaseUrl,
+		Proxy:                             q.Proxy,
+		GCPServiceAccountKey:              q.GcpServiceAccountKey,
+		InsecureOCIForceHttp:              q.InsecureOciForceHttp,
+		UseAzureWorkloadIdentity:          q.UseAzureWorkloadIdentity,
+		AzureServicePrincipalClientId:     q.AzureServicePrincipalClientId,
+		AzureServicePrincipalClientSecret: q.AzureServicePrincipalClientSecret,
+		AzureServicePrincipalTenantId:     q.AzureServicePrincipalTenantId,
+		AzureActiveDirectoryEndpoint:      q.AzureActiveDirectoryEndpoint,
 	}
 
 	// If repo does not have credentials, check if there are credentials stored
@@ -733,24 +784,28 @@ func (s *Server) ValidateWriteAccess(ctx context.Context, q *repositorypkg.RepoA
 	}
 
 	repo := &v1alpha1.Repository{
-		Repo:                       q.Repo,
-		Type:                       q.Type,
-		Name:                       q.Name,
-		Username:                   q.Username,
-		Password:                   q.Password,
-		BearerToken:                q.BearerToken,
-		SSHPrivateKey:              q.SshPrivateKey,
-		Insecure:                   q.Insecure,
-		TLSClientCertData:          q.TlsClientCertData,
-		TLSClientCertKey:           q.TlsClientCertKey,
-		EnableOCI:                  q.EnableOci,
-		GithubAppPrivateKey:        q.GithubAppPrivateKey,
-		GithubAppId:                q.GithubAppID,
-		GithubAppInstallationId:    q.GithubAppInstallationID,
-		GitHubAppEnterpriseBaseURL: q.GithubAppEnterpriseBaseUrl,
-		Proxy:                      q.Proxy,
-		GCPServiceAccountKey:       q.GcpServiceAccountKey,
-		UseAzureWorkloadIdentity:   q.UseAzureWorkloadIdentity,
+		Repo:                              q.Repo,
+		Type:                              q.Type,
+		Name:                              q.Name,
+		Username:                          q.Username,
+		Password:                          q.Password,
+		BearerToken:                       q.BearerToken,
+		SSHPrivateKey:                     q.SshPrivateKey,
+		Insecure:                          q.Insecure,
+		TLSClientCertData:                 q.TlsClientCertData,
+		TLSClientCertKey:                  q.TlsClientCertKey,
+		EnableOCI:                         q.EnableOci,
+		GithubAppPrivateKey:               q.GithubAppPrivateKey,
+		GithubAppId:                       q.GithubAppID,
+		GithubAppInstallationId:           q.GithubAppInstallationID,
+		GitHubAppEnterpriseBaseURL:        q.GithubAppEnterpriseBaseUrl,
+		Proxy:                             q.Proxy,
+		GCPServiceAccountKey:              q.GcpServiceAccountKey,
+		UseAzureWorkloadIdentity:          q.UseAzureWorkloadIdentity,
+		AzureServicePrincipalClientId:     q.AzureServicePrincipalClientId,
+		AzureServicePrincipalClientSecret: q.AzureServicePrincipalClientSecret,
+		AzureServicePrincipalTenantId:     q.AzureServicePrincipalTenantId,
+		AzureActiveDirectoryEndpoint:      q.AzureActiveDirectoryEndpoint,
 	}
 
 	err := s.testRepo(ctx, repo)
@@ -787,6 +842,14 @@ func (s *Server) isRepoPermittedInProject(ctx context.Context, repo string, proj
 // isSourceInHistory checks if the supplied application source is either our current application
 // source, or was something which we synced to previously.
 func isSourceInHistory(app *v1alpha1.Application, source v1alpha1.ApplicationSource, index int32, versionId int32) bool {
+	if app.Spec.SourceHydrator != nil {
+		drySource := app.Spec.SourceHydrator.GetDrySource()
+		syncSource := app.Spec.SourceHydrator.GetSyncSource()
+		if source.Equals(&drySource) || source.Equals(&syncSource) {
+			return true
+		}
+		return false
+	}
 	// We have to check if the spec is within the source or sources split
 	// and then iterate over the historical
 	if app.Spec.HasMultipleSources() {

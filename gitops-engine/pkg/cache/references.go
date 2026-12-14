@@ -1,24 +1,23 @@
 package cache
 
 import (
-	"encoding/json"
 	"fmt"
-	"regexp"
+	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/argoproj/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 )
 
 // mightHaveInferredOwner returns true of given resource might have inferred owners
 func mightHaveInferredOwner(r *Resource) bool {
-	return r.Ref.GroupVersionKind().Group == "" && r.Ref.Kind == kube.PersistentVolumeClaimKind
+	// Kind first: it's a plain comparison, while the group has to be parsed out of the API version.
+	return r.Ref.Kind == kube.PersistentVolumeClaimKind && r.Ref.GroupVersionKind().Group == ""
 }
 
-func (c *clusterCache) resolveResourceReferences(un *unstructured.Unstructured) ([]metav1.OwnerReference, func(kube.ResourceKey) bool) {
+func (c *store) resolveResourceReferences(un *unstructured.Unstructured) ([]metav1.OwnerReference, func(kube.ResourceKey) bool) {
 	var isInferredParentOf func(_ kube.ResourceKey) bool
 	ownerRefs := un.GetOwnerReferences()
 	gvk := un.GroupVersionKind()
@@ -34,9 +33,9 @@ func (c *clusterCache) resolveResourceReferences(un *unstructured.Unstructured) 
 
 	// Special case for Operator Lifecycle Manager ClusterServiceVersion:
 	case gvk.Group == "operators.coreos.com" && gvk.Kind == "ClusterServiceVersion":
-		if un.GetAnnotations()["olm.operatorGroup"] != "" {
+		if operatorGroup := un.GetAnnotations()["olm.operatorGroup"]; operatorGroup != "" {
 			ownerRefs = append(ownerRefs, metav1.OwnerReference{
-				Name:       un.GetAnnotations()["olm.operatorGroup"],
+				Name:       operatorGroup,
 				Kind:       "OperatorGroup",
 				APIVersion: "operators.coreos.com/v1",
 			})
@@ -60,23 +59,39 @@ func (c *clusterCache) resolveResourceReferences(un *unstructured.Unstructured) 
 }
 
 func isStatefulSetChild(un *unstructured.Unstructured) (func(kube.ResourceKey) bool, error) {
-	sts := appsv1.StatefulSet{}
-	data, err := json.Marshal(un)
+	templates, _, err := unstructured.NestedFieldNoCopy(un.Object, "spec", "volumeClaimTemplates")
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal unstructured object: %w", err)
+		return nil, fmt.Errorf("failed to read statefulset volume claim templates: %w", err)
 	}
-	err = json.Unmarshal(data, &sts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal statefulset: %w", err)
+	templateList, _ := templates.([]any)
+	if len(templateList) == 0 {
+		// Nothing to infer. A nil matcher also spares updateIndexes from checking every resource
+		// of the namespace against this StatefulSet on each of its events.
+		return nil, nil
 	}
 
-	templates := sts.Spec.VolumeClaimTemplates
+	// A StatefulSet's PVCs are named <template>-<statefulset>-<ordinal>. Build the part before the
+	// ordinal once per template here, so matching a key is a suffix comparison.
+	// Capture only these strings rather than un itself: this closure is retained for the lifetime
+	// of the cached Resource, and capturing un would keep the whole StatefulSet manifest alive with it.
+	name := un.GetName()
+	suffixes := make([]string, 0, len(templateList))
+	for _, template := range templateList {
+		templateMap, _ := template.(map[string]any)
+		templateName, _, _ := unstructured.NestedString(templateMap, "metadata", "name")
+		suffixes = append(suffixes, templateName+"-"+name+"-")
+	}
 	return func(key kube.ResourceKey) bool {
-		if key.Kind == kube.PersistentVolumeClaimKind && key.GroupKind().Group == "" {
-			for _, templ := range templates {
-				if match, _ := regexp.MatchString(fmt.Sprintf(`%s-%s-\d+$`, templ.Name, un.GetName()), key.Name); match {
-					return true
-				}
+		if key.Kind != kube.PersistentVolumeClaimKind || key.Group != "" {
+			return false
+		}
+		withoutOrdinal := strings.TrimRight(key.Name, "0123456789")
+		if len(withoutOrdinal) == len(key.Name) {
+			return false // no ordinal
+		}
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(withoutOrdinal, suffix) {
+				return true
 			}
 		}
 		return false

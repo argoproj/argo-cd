@@ -83,6 +83,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cookiePath := "/" + strings.TrimRight(strings.TrimLeft(h.baseHRef, "/"), "/")
 	for _, cookie := range cookies {
 		if !strings.HasPrefix(cookie.Name, common.AuthCookieName) {
 			continue
@@ -93,8 +94,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Value: "",
 		}
 
-		argocdCookie.Path = "/" + strings.TrimRight(strings.TrimLeft(h.baseHRef, "/"), "/")
+		argocdCookie.Path = cookiePath
 		w.Header().Add("Set-Cookie", argocdCookie.String())
+	}
+
+	if argoCDSettings.SSOAutoLogin {
+		pausedCookie := http.Cookie{
+			Name:     common.SSOAutoLoginPausedCookieName,
+			Value:    cookiePath,
+			Path:     cookiePath,
+			SameSite: http.SameSiteLaxMode,
+		}
+		w.Header().Add("Set-Cookie", pausedCookie.String())
 	}
 
 	claims, _, err := h.verifyToken(r.Context(), tokenString)
@@ -111,9 +122,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	issuer := jwtutil.StringField(mapClaims, "iss")
 	id := jwtutil.StringField(mapClaims, "jti")
+	// Workaround for Dex token, because does not have jti.
+	if id == "" {
+		id = jwtutil.StringField(mapClaims, "at_hash")
+	}
+
 	if exp, err := jwtutil.ExpirationTime(mapClaims); err == nil && id != "" {
-		if err := h.revokeToken(context.Background(), id, time.Until(exp)); err != nil {
-			log.Warnf("failed to invalidate token '%s': %v", id, err)
+		ttl := time.Until(exp)
+		if ttl <= 0 {
+			// Token already expired; no need to persist revocation
+			log.Infof("token '%s' already expired, skipping revocation", id)
+		} else {
+			revokeCtx, cancel := context.WithTimeout(r.Context(), common.TokenRevocationTimeout)
+			defer cancel()
+			if err := h.revokeToken(revokeCtx, id, ttl); err != nil {
+				log.Warnf("failed to invalidate token '%s': %v", id, err)
+			}
 		}
 	}
 

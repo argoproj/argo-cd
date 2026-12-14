@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,22 +27,18 @@ const (
 
 func getClientset(objects ...runtime.Object) *fake.Clientset {
 	secret := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "argocd-secret",
-			Namespace: testNamespace,
-		},
+		Name:      "argocd-secret",
+		Namespace: testNamespace,
 		Data: map[string][]byte{
 			"admin.password":   []byte("test"),
 			"server.secretkey": []byte("test"),
 		},
 	}
 	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "argocd-cm",
-			Namespace: testNamespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/part-of": "argocd",
-			},
+		Name:      "argocd-cm",
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "argocd",
 		},
 	}
 	return fake.NewClientset(append(objects, &cm, &secret)...)
@@ -295,45 +292,55 @@ func TestCreateExistingRepository(t *testing.T) {
 	assert.Equal(t, codes.AlreadyExists, status.Convert(err).Code())
 }
 
+// The API server treats a re-create as idempotent only if the stored repo DeepEquals the request.
+func TestCreateRepository_RoundTripsNilSparsePaths(t *testing.T) {
+	clientset := getClientset()
+	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	for _, sparsePaths := range [][]string{nil, {"charts", "apps"}} {
+		repo := &v1alpha1.Repository{Repo: "https://github.com/argoproj/repo-" + strconv.Itoa(len(sparsePaths)), SparsePaths: sparsePaths}
+		_, err := db.CreateRepository(t.Context(), repo)
+		require.NoError(t, err)
+
+		got, err := db.GetRepository(t.Context(), repo.Repo, "")
+		require.NoError(t, err)
+		assert.Equal(t, sparsePaths, got.SparsePaths)
+	}
+}
+
 func TestGetRepository(t *testing.T) {
 	clientset := getClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "known-repo-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
-			},
+		Namespace: testNamespace,
+		Name:      "known-repo-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
 		},
 		Data: map[string][]byte{
 			"url": []byte("https://known/repo"),
 		},
 	}, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "secured-repo-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
-			},
+		Namespace: testNamespace,
+		Name:      "secured-repo-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepository,
 		},
 		Data: map[string][]byte{
 			"url": []byte("https://secured/repo"),
 		},
 	}, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "secured-repo-creds-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
-			},
+		Namespace: testNamespace,
+		Name:      "secured-repo-creds-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds,
 		},
 		Data: map[string][]byte{
 			"url":      []byte("https://secured"),
@@ -375,43 +382,37 @@ func TestGetRepository(t *testing.T) {
 
 func TestGetWriteRepository(t *testing.T) {
 	clientset := getClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "known-repo-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepositoryWrite,
-			},
+		Namespace: testNamespace,
+		Name:      "known-repo-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepositoryWrite,
 		},
 		Data: map[string][]byte{
 			"url": []byte("https://known/repo"),
 		},
 	}, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "secured-repo-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepositoryWrite,
-			},
+		Namespace: testNamespace,
+		Name:      "secured-repo-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepositoryWrite,
 		},
 		Data: map[string][]byte{
 			"url": []byte("https://secured/repo"),
 		},
 	}, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      "secured-repo-creds-secret",
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeRepoCredsWrite,
-			},
+		Namespace: testNamespace,
+		Name:      "secured-repo-creds-secret",
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
+		},
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeRepoCredsWrite,
 		},
 		Data: map[string][]byte{
 			"url":      []byte("https://secured"),
@@ -473,15 +474,13 @@ func TestDeleteClusterWithManagedSecret(t *testing.T) {
 	clusterName := "cluster-mycluster-3274446258"
 
 	clientset := getClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      clusterName,
-			Namespace: testNamespace,
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
-			},
-			Annotations: map[string]string{
-				common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
-			},
+		Name:      clusterName,
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
+		},
+		Annotations: map[string]string{
+			common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD,
 		},
 		Data: map[string][]byte{
 			"server": []byte(clusterURL),
@@ -504,12 +503,10 @@ func TestDeleteClusterWithUnmanagedSecret(t *testing.T) {
 	clusterName := "mycluster-443"
 
 	clientset := getClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      clusterName,
-			Namespace: testNamespace,
-			Labels: map[string]string{
-				common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
-			},
+		Name:      clusterName,
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			common.LabelKeySecretType: common.LabelValueSecretTypeCluster,
 		},
 		Data: map[string][]byte{
 			"server": []byte(clusterURL),
@@ -565,10 +562,8 @@ func TestGetApplicationControllerReplicas(t *testing.T) {
 
 	expectedReplicas = int32(3)
 	clientset = getClientset(&appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      common.ApplicationController,
-			Namespace: testNamespace,
-		},
+		Name:      common.CommandApplicationController,
+		Namespace: testNamespace,
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &expectedReplicas,
 		},

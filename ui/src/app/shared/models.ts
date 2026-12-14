@@ -251,6 +251,8 @@ export interface ApplicationSource {
     ref?: string;
 
     name?: string;
+
+    tagPrefix?: string;
 }
 
 export interface SourceHydrator {
@@ -262,12 +264,17 @@ export interface SourceHydrator {
 export interface DrySource {
     repoURL: string;
     targetRevision: string;
-    path: string;
+    path?: string;
+    helm?: ApplicationSourceHelm;
+    kustomize?: ApplicationSourceKustomize;
+    plugin?: ApplicationSourcePlugin;
+    directory?: ApplicationSourceDirectory;
 }
 
 export interface SyncSource {
     targetBranch: string;
     path: string;
+    repoURL?: string;
 }
 
 export interface HydrateTo {
@@ -331,8 +338,17 @@ export interface Automated {
     enabled: boolean;
 }
 
+export interface ManualDefaults {
+    // Defaults for manual sync requests when the sync request omits the value.
+    prune?: boolean; // default: true
+    dryRun?: boolean; // default: false
+    applyOnly?: boolean; // default: false
+    force?: boolean; // default: false
+}
+
 export interface SyncPolicy {
     automated?: Automated;
+    manualDefaults?: ManualDefaults;
     syncOptions?: string[];
     retry?: RetryStrategy;
 }
@@ -344,7 +360,7 @@ export interface Info {
 
 export interface ApplicationSpec {
     project: string;
-    source: ApplicationSource;
+    source?: ApplicationSource;
     sources: ApplicationSource[];
     sourceHydrator?: SourceHydrator;
     destination: ApplicationDestination;
@@ -438,6 +454,14 @@ export interface ResourceStatus {
     orphaned?: boolean;
 }
 
+export interface Resource extends ResourceStatus {
+    appProject?: string;
+    appName?: string;
+    appNamespace?: string;
+    clusterName?: string;
+    clusterServer?: string;
+}
+
 export interface ResourceRef {
     uid: string;
     kind: string;
@@ -519,6 +543,7 @@ export interface ApplicationCondition {
 export interface ApplicationSummary {
     externalURLs?: string[];
     images?: string[];
+    isAppOfApps?: boolean;
 }
 
 export interface ApplicationStatus {
@@ -596,9 +621,11 @@ export interface AuthSettings {
     };
     dexConfig: {
         connectors: {
+            id?: string;
             name: string;
             type: string;
         }[];
+        dexAuthConnectorID?: string;
     };
     oidcConfig: {
         name: string;
@@ -615,10 +642,19 @@ export interface AuthSettings {
     uiBannerURL: string;
     uiBannerPermanent: boolean;
     uiBannerPosition: string;
+    uiLoginButtonText: string;
     execEnabled: boolean;
     appsInAnyNamespaceEnabled: boolean;
     hydratorEnabled: boolean;
     syncWithReplaceAllowed: boolean;
+    resourceViewEnabled: boolean;
+    ssoAutoLogin: boolean;
+    appLabelKey: string;
+    trackingMethod: string;
+    additionalUrls: string[];
+    impersonationEnabled: boolean;
+    controllerNamespace: string;
+    installationID: string;
 }
 
 export interface UserInfo {
@@ -672,6 +708,12 @@ export interface Repository {
     insecureOCIForceHttp?: boolean;
     enableOCI: boolean;
     useAzureWorkloadIdentity: boolean;
+    depth?: number;
+    azureServicePrincipalClientId?: string;
+    azureServicePrincipalClientSecret?: string;
+    azureServicePrincipalTenantId?: string;
+    azureActiveDirectoryEndpoint?: string;
+    sparsePaths?: string[];
 }
 
 export interface RepositoryList extends ItemsList<Repository> {}
@@ -680,6 +722,8 @@ export interface RepoCreds {
     url: string;
     username?: string;
     bearerToken?: string;
+    type?: string;
+    enableOCI?: boolean;
 }
 
 export interface RepoCredsList extends ItemsList<RepoCreds> {}
@@ -822,6 +866,7 @@ export interface Event {
     action: string;
     related: ObjectReference;
     reportingController: string;
+    reportingComponent: string;
     reportingInstance: string;
 }
 
@@ -855,6 +900,28 @@ export interface ProjectSignatureKey {
     keyID: string;
 }
 
+export interface ProjectSourceIntegrity {
+    git?: SourceIntegrityGit;
+}
+
+export interface SourceIntegrityGit {
+    policies: SourceIntegrityGitPolicy[];
+}
+
+export interface SourceIntegrityGitPolicy {
+    repos: SourceIntegrityGitPolicyRepo[];
+    gpg?: SourceIntegrityGitPolicyGPG;
+}
+
+export interface SourceIntegrityGitPolicyRepo {
+    url: string;
+}
+
+export interface SourceIntegrityGitPolicyGPG {
+    mode: 'none' | 'head' | 'strict';
+    keys: string[];
+}
+
 export interface ProjectSpec {
     sourceRepos: string[];
     sourceNamespaces: string[];
@@ -867,6 +934,7 @@ export interface ProjectSpec {
     namespaceResourceBlacklist: GroupKind[];
     namespaceResourceWhitelist: GroupKind[];
     signatureKeys: ProjectSignatureKey[];
+    sourceIntegrity?: ProjectSourceIntegrity;
     orphanedResources?: {warn?: boolean; ignore: OrphanedResource[]};
     syncWindows?: SyncWindows;
 }
@@ -884,6 +952,7 @@ export interface SyncWindow {
     timeZone: string;
     andOperator: boolean;
     description: string;
+    syncOverrun: boolean;
 }
 
 export interface Project {

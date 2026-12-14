@@ -117,9 +117,9 @@ you should edit your `~/.kube/config` and modify the `server` option to point to
 
 <https://nodejs.org/en/download>
 
-#### Install `yarn`
+#### Install `pnpm`
 
-<https://classic.yarnpkg.com/lang/en/docs/install/>
+<https://pnpm.io/installation>
 
 #### Install `goreman`
 
@@ -127,10 +127,16 @@ you should edit your `~/.kube/config` and modify the `server` option to point to
 
 Goreman is used to start all needed processes to get a working Argo CD development environment (defined in `Procfile`)
 
+#### Production binary versions
+
+Helm, Kustomize, and git-lfs versions shipped in the Argo CD image are pinned in `hack/tool-versions.sh`. The git package is pinned in Dockerfiles. Renovate proposes updates via PRs labeled `production-binary`; downloaded binary checksums are refreshed automatically. Maintainers must review and merge those PRs before they land on `master`.
+
+When a Helm upgrade changes how charts render, the codegen CI job fails on the Helm bump PR. `hack/helm-rendering` renders a few reference charts with the bundled Helm version and commits the output, so that rendering changes are reviewed and described in the upgrade notes before they make user applications OutOfSync. See [`hack/helm-rendering/README.md`](https://github.com/argoproj/argo-cd/blob/master/hack/helm-rendering/README.md) for how to resolve the failure.
+
 #### Install required dependencies and build-tools
 
 > [!NOTE]
-> The installations instructions are valid for Linux hosts only. Mac instructions will follow shortly.
+> The installation instructions are valid for Linux hosts only. Mac instructions will follow shortly.
 
 For installing the tools required to build and test Argo CD on your local system, we provide convenient installer scripts. By default, they will install binaries to `/usr/local/bin` on your system, which might require `root` privileges.
 

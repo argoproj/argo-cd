@@ -9,12 +9,30 @@ import (
 	"github.com/redis/go-redis/v9"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/argoproj/argo-cd/v3/util/env"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 )
 
 const (
 	revokedTokenPrefix = "revoked-token|"
 	newRevokedTokenKey = "new-revoked-token"
+
+	// defaultRevokedTokenResyncDuration is how often the full set of revoked tokens is reloaded from Redis. Each
+	// resync performs a full keyspace SCAN, so its cost grows with the size of the Redis keyspace (which is dominated
+	// by the manifest cache, not by revoked tokens) and with the number of argocd-server replicas. Init loads the set
+	// once at startup and revocations are propagated immediately via pub/sub, so the ticker only has to be frequent
+	// enough to recover from a dropped pub/sub message.
+	defaultRevokedTokenResyncDuration = 5 * time.Minute
+
+	// minRevokedTokenResyncDuration must stay positive: resyncDuration feeds time.NewTicker, which panics otherwise.
+	minRevokedTokenResyncDuration = 15 * time.Second
+
+	// maxRevokedTokenResyncDuration caps how long a replica that dropped a pub/sub message can keep honouring a
+	// revoked token.
+	maxRevokedTokenResyncDuration = time.Hour
+
+	// envRevokedTokenResyncDuration overrides defaultRevokedTokenResyncDuration.
+	envRevokedTokenResyncDuration = "ARGOCD_SESSION_REVOKED_TOKEN_RESYNC_DURATION"
 )
 
 type userStateStorage struct {
@@ -33,8 +51,13 @@ func NewUserStateStorage(redis *redis.Client) *userStateStorage {
 		attempts:            map[string]LoginAttempts{},
 		revokedTokens:       map[string]bool{},
 		recentRevokedTokens: map[string]bool{},
-		resyncDuration:      time.Second * 15,
-		redis:               redis,
+		resyncDuration: env.ParseDurationFromEnv(
+			envRevokedTokenResyncDuration,
+			defaultRevokedTokenResyncDuration,
+			minRevokedTokenResyncDuration,
+			maxRevokedTokenResyncDuration,
+		),
+		redis: redis,
 	}
 }
 
@@ -85,12 +108,12 @@ func (storage *userStateStorage) loadRevokedTokensSafe() {
 func (storage *userStateStorage) loadRevokedTokens() error {
 	redisRevokedTokens := map[string]bool{}
 	iterator := storage.redis.Scan(context.Background(), 0, revokedTokenPrefix+"*", 10000).Iterator()
-	for iterator.Next(context.Background()) {
-		parts := strings.Split(iterator.Val(), "|")
+	for key := range iterator.Vals(context.Background()) {
+		parts := strings.Split(key, "|")
 		if len(parts) != 2 {
 			log.Warnf("Unexpected redis key prefixed with '%s'. Must have token id after the prefix but got: '%s'.",
 				revokedTokenPrefix,
-				iterator.Val())
+				key)
 			continue
 		}
 		redisRevokedTokens[parts[1]] = true

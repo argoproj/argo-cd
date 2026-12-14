@@ -25,13 +25,9 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/tls"
 )
 
-const (
-	cliName = "argocd-dex"
-)
-
 func NewCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:               cliName,
+		Use:               common.CommandDex,
 		Short:             "argocd-dex tools used by Argo CD",
 		Long:              "argocd-dex has internal utility tools used by Argo CD",
 		DisableAutoGenTag: true,
@@ -84,7 +80,7 @@ func NewRunDexCommand() *cobra.Command {
 			kubeClientset := kubernetes.NewForConfigOrDie(config)
 
 			if !disableTLS {
-				config, err := tls.CreateServerTLSConfig("/tls/tls.crt", "/tls/tls.key", []string{"localhost", "dexserver"})
+				config, err := tls.CreateServerTLSConfig("/tls/tls.crt", "/tls/tls.key", []string{"localhost", "dexserver"}, "")
 				if err != nil {
 					log.Fatalf("could not create TLS config: %v", err)
 				}
@@ -112,7 +108,7 @@ func NewRunDexCommand() *cobra.Command {
 				if len(dexCfgBytes) == 0 {
 					log.Infof("dex is not configured")
 				} else {
-					err = os.WriteFile("/tmp/dex.yaml", dexCfgBytes, 0o644)
+					err = os.WriteFile("/tmp/dex.yaml", dexCfgBytes, 0o600)
 					errors.CheckError(err)
 					log.Debug(redactor(string(dexCfgBytes)))
 					cmd = exec.CommandContext(ctx, "dex", "serve", "/tmp/dex.yaml")
@@ -189,10 +185,8 @@ func NewGenDexConfigCommand() *cobra.Command {
 						for i := range staticClients {
 							staticClient := staticClients[i]
 							if mappings, ok := staticClient.(map[string]any); ok {
-								for key := range mappings {
-									if key == "secret" {
-										mappings[key] = "******"
-									}
+								if _, ok := mappings["secret"]; ok {
+									mappings["secret"] = "******"
 								}
 								staticClients[i] = mappings
 							}
@@ -205,7 +199,7 @@ func NewGenDexConfigCommand() *cobra.Command {
 				errors.CheckError(err)
 				fmt.Print(string(maskedDexCfgBytes))
 			} else {
-				err = os.WriteFile(out, dexCfgBytes, 0o644)
+				err = os.WriteFile(out, dexCfgBytes, 0o600)
 				errors.CheckError(err)
 			}
 			return nil

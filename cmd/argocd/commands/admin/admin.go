@@ -123,7 +123,7 @@ func isArgoCDSecret(un unstructured.Unstructured) bool {
 // isArgoCDConfigMap returns true if the configmap name is one of argo cd's well known configmaps
 func isArgoCDConfigMap(name string) bool {
 	switch name {
-	case common.ArgoCDConfigMapName, common.ArgoCDRBACConfigMapName, common.ArgoCDKnownHostsConfigMapName, common.ArgoCDTLSCertsConfigMapName:
+	case common.ArgoCDConfigMapName, common.ArgoCDRBACConfigMapName, common.ArgoCDKnownHostsConfigMapName, common.ArgoCDTLSCertsConfigMapName, common.ArgoCDClusterCAConfigMapName:
 		return true
 	}
 	return false
@@ -183,9 +183,9 @@ func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.Resou
 	namespacesListFromString := func(namespaces string) []string {
 		listOfNamespaces := []string{}
 
-		ss := strings.Split(namespaces, ",")
+		ss := strings.SplitSeq(namespaces, ",")
 
-		for _, namespace := range ss {
+		for namespace := range ss {
 			if namespace != "" {
 				listOfNamespaces = append(listOfNamespaces, strings.TrimSpace(namespace))
 			}

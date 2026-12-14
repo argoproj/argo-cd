@@ -3,6 +3,7 @@ package jwt
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,8 +12,13 @@ import (
 
 // MapClaims converts a jwt.Claims to a MapClaims
 func MapClaims(claims jwtgo.Claims) (jwtgo.MapClaims, error) {
-	if mapClaims, ok := claims.(*jwtgo.MapClaims); ok {
-		return *mapClaims, nil
+	switch c := claims.(type) {
+	case jwtgo.MapClaims:
+		return c, nil
+	case *jwtgo.MapClaims:
+		if c != nil {
+			return *c, nil
+		}
 	}
 	claimsBytes, err := json.Marshal(claims)
 	if err != nil {
@@ -123,10 +129,8 @@ func IsMember(claims jwtgo.Claims, groups []string, scopes []string) bool {
 	}
 	// O(n^2) loop
 	for _, userGroup := range GetGroups(mapClaims, scopes) {
-		for _, group := range groups {
-			if userGroup == group {
-				return true
-			}
+		if slices.Contains(groups, userGroup) {
+			return true
 		}
 	}
 	return false

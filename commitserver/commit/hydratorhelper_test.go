@@ -25,6 +25,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/git"
 	gitmocks "github.com/argoproj/argo-cd/v3/util/git/mocks"
 	"github.com/argoproj/argo-cd/v3/util/hydrator"
+	"github.com/argoproj/argo-cd/v3/util/settings"
 )
 
 // tempRoot creates a temporary directory and returns an os.Root object for it.
@@ -49,10 +50,12 @@ func tempRoot(t *testing.T) *os.Root {
 }
 
 func TestWriteForPaths(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	repoURL := "https://github.com/example/repo"
 	drySha := "abc123"
+	targetBranch := "environment/dev-next"
 	paths := []*apiclient.PathDetails{
 		{
 			Path: "path1",
@@ -99,9 +102,13 @@ Argocd-reference-commit-sha: abc123
 		},
 	}
 	mockGitClient := gitmocks.NewClient(t)
-	mockGitClient.On("HasFileChanged", mock.Anything).Return(true, nil).Times(len(paths))
+	mockGitClient.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(len(paths))
 
-	shouldCommit, err := WriteForPaths(root, repoURL, drySha, metadata, paths, mockGitClient)
+	readmeTemplate := settings.DefaultManifestHydrationReadmeTemplate + `
+DRY commit: {{ .Subject }} by {{ .Author }} at {{ .Date }}
+{{ .Body }}Reference: {{ (index .References 0).Commit.SHA }}
+`
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, targetBranch, metadata, paths, mockGitClient, readmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit)
 
@@ -110,7 +117,7 @@ Argocd-reference-commit-sha: abc123
 	topMetadataBytes, err := os.ReadFile(topMetadataPath)
 	require.NoError(t, err)
 
-	var topMetadata hydratorMetadataFile
+	var topMetadata hydrator.HydratorCommitMetadata
 	err = json.Unmarshal(topMetadataBytes, &topMetadata)
 	require.NoError(t, err)
 	assert.Equal(t, repoURL, topMetadata.RepoURL)
@@ -121,6 +128,9 @@ Argocd-reference-commit-sha: abc123
 	assert.Equal(t, "Signed-off-by: Test User <test@example.com>\n", topMetadata.Body)
 	assert.Equal(t, metadata.Date.Format(time.RFC3339), topMetadata.Date)
 	assert.Equal(t, metadata.References, topMetadata.References)
+	assert.Equal(t, targetBranch, topMetadata.TargetBranch)
+	wantReadmeMetadata := fmt.Sprintf("DRY commit: %s by %s at %s\n%sReference: %s\n",
+		topMetadata.Subject, topMetadata.Author, topMetadata.Date, topMetadata.Body, metadata.References[0].Commit.SHA)
 
 	for _, p := range paths {
 		fullHydratePath := filepath.Join(root.Name(), p.Path)
@@ -133,15 +143,18 @@ Argocd-reference-commit-sha: abc123
 		metadataBytes, err := os.ReadFile(metadataPath)
 		require.NoError(t, err)
 
-		var readMetadata hydratorMetadataFile
+		var readMetadata hydrator.HydratorCommitMetadata
 		err = json.Unmarshal(metadataBytes, &readMetadata)
 		require.NoError(t, err)
-		assert.Equal(t, repoURL, readMetadata.RepoURL)
-		// Check if each path contains a README.md file and contains the repo URL
+		wantMetadata := topMetadata
+		wantMetadata.Commands = p.Commands
+		assert.Equal(t, wantMetadata, readMetadata)
+		// Check if each path's README contains the repo URL and DRY commit metadata.
 		readmePath := path.Join(fullHydratePath, "README.md")
 		readmeBytes, err := os.ReadFile(readmePath)
 		require.NoError(t, err)
 		assert.Contains(t, string(readmeBytes), repoURL)
+		assert.Contains(t, string(readmeBytes), wantReadmeMetadata)
 
 		// Check if each path contains a manifest.yaml file and contains the word kind
 		manifestPath := path.Join(fullHydratePath, "manifest.yaml")
@@ -151,7 +164,32 @@ Argocd-reference-commit-sha: abc123
 	}
 }
 
+func TestWriteForPaths_ReadmeTemplateTargetBranch(t *testing.T) {
+	t.Parallel()
+	root := tempRoot(t)
+
+	paths := []*apiclient.PathDetails{
+		{
+			Path: "path1",
+			Manifests: []*apiclient.HydratedManifestDetails{
+				{ManifestJSON: `{"kind":"Pod","apiVersion":"v1"}`},
+			},
+		},
+	}
+	mockGitClient := gitmocks.NewClient(t)
+	mockGitClient.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Once()
+
+	shouldCommit, err := WriteForPaths(t.Context(), root, "https://github.com/example/repo", "abc123", "environment/dev-next", nil, paths, mockGitClient, "Hydrated to {{ .TargetBranch }}")
+	require.NoError(t, err)
+	require.True(t, shouldCommit)
+
+	readmeBytes, err := os.ReadFile(filepath.Join(root.Name(), "path1", "README.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "Hydrated to environment/dev-next", string(readmeBytes))
+}
+
 func TestWriteForPaths_WithOneManifestMatchesExisting(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	repoURL := "https://github.com/example/repo"
@@ -202,11 +240,11 @@ Argocd-reference-commit-sha: abc123
 		},
 	}
 	mockGitClient := gitmocks.NewClient(t)
-	mockGitClient.On("HasFileChanged", "path1/manifest.yaml").Return(true, nil).Once()
-	mockGitClient.On("HasFileChanged", "path2/manifest.yaml").Return(true, nil).Once()
-	mockGitClient.On("HasFileChanged", "path3/nested/manifest.yaml").Return(false, nil).Once()
+	mockGitClient.EXPECT().HasFileChanged(mock.Anything, "path1/manifest.yaml").Return(true, nil).Once()
+	mockGitClient.EXPECT().HasFileChanged(mock.Anything, "path2/manifest.yaml").Return(true, nil).Once()
+	mockGitClient.EXPECT().HasFileChanged(mock.Anything, "path3/nested/manifest.yaml").Return(false, nil).Once()
 
-	shouldCommit, err := WriteForPaths(root, repoURL, drySha, metadata, paths, mockGitClient)
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, "", metadata, paths, mockGitClient, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit)
 
@@ -215,7 +253,7 @@ Argocd-reference-commit-sha: abc123
 	topMetadataBytes, err := os.ReadFile(topMetadataPath)
 	require.NoError(t, err)
 
-	var topMetadata hydratorMetadataFile
+	var topMetadata hydrator.HydratorCommitMetadata
 	err = json.Unmarshal(topMetadataBytes, &topMetadata)
 	require.NoError(t, err)
 	assert.Equal(t, repoURL, topMetadata.RepoURL)
@@ -244,7 +282,7 @@ Argocd-reference-commit-sha: abc123
 		metadataBytes, err := os.ReadFile(metadataPath)
 		require.NoError(t, err)
 
-		var readMetadata hydratorMetadataFile
+		var readMetadata hydrator.HydratorCommitMetadata
 		err = json.Unmarshal(metadataBytes, &readMetadata)
 		require.NoError(t, err)
 		assert.Equal(t, repoURL, readMetadata.RepoURL)
@@ -263,6 +301,7 @@ Argocd-reference-commit-sha: abc123
 }
 
 func TestWriteMetadata(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	metadata := hydrator.HydratorCommitMetadata{
@@ -284,6 +323,7 @@ func TestWriteMetadata(t *testing.T) {
 }
 
 func TestWriteReadme(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	randomData := make([]byte, 32)
@@ -308,7 +348,7 @@ func TestWriteReadme(t *testing.T) {
 		},
 	}
 
-	err = writeReadme(root, "", metadata)
+	err = writeReadme(root, "", metadata, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 
 	readmePath := filepath.Join(root.Name(), "README.md")
@@ -330,6 +370,7 @@ git checkout abc123
 }
 
 func TestWriteManifests(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	manifests := []*apiclient.HydratedManifestDetails{
@@ -346,6 +387,7 @@ func TestWriteManifests(t *testing.T) {
 }
 
 func TestWriteGitAttributes(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	err := writeGitAttributes(root)
@@ -359,6 +401,7 @@ func TestWriteGitAttributes(t *testing.T) {
 }
 
 func TestWriteGitAttributes_MatchesAllDepths(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	err := writeGitAttributes(root)
@@ -403,6 +446,7 @@ func TestWriteGitAttributes_MatchesAllDepths(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			// Use git check-attr to verify if linguist-generated attribute is set
+			t.Parallel()
 			cmd := exec.CommandContext(ctx, "git", "check-attr", "linguist-generated", tc.path)
 			cmd.Dir = repoPath
 			output, err := cmd.CombinedOutput()
@@ -427,48 +471,50 @@ func TestWriteGitAttributes_MatchesAllDepths(t *testing.T) {
 }
 
 func TestIsHydrated(t *testing.T) {
+	t.Parallel()
 	mockGitClient := gitmocks.NewClient(t)
 	drySha := "abc123"
 	commitSha := "fff456"
 	commitShaNoNoteFoundErr := "abc456"
 	commitShaErr := "abc999"
 	strnote := "{\"drySha\":\"abc123\"}"
-	mockGitClient.On("GetCommitNote", commitSha, mock.Anything).Return(strnote, nil).Once()
-	mockGitClient.On("GetCommitNote", commitShaNoNoteFoundErr, mock.Anything).Return("", fmt.Errorf("wrapped error %w", git.ErrNoNoteFound)).Once()
+	mockGitClient.EXPECT().GetCommitNote(mock.Anything, commitSha, mock.Anything).Return(strnote, nil).Once()
+	mockGitClient.EXPECT().GetCommitNote(mock.Anything, commitShaNoNoteFoundErr, mock.Anything).Return("", fmt.Errorf("wrapped error %w", git.ErrNoNoteFound)).Once()
 	// an existing note
-	isHydrated, err := IsHydrated(mockGitClient, drySha, commitSha)
+	isHydrated, err := IsHydrated(t.Context(), mockGitClient, drySha, commitSha)
 	require.NoError(t, err)
 	assert.True(t, isHydrated)
 
 	// no note found treated as success.. no error returned
-	isHydrated, err = IsHydrated(mockGitClient, drySha, commitShaNoNoteFoundErr)
+	isHydrated, err = IsHydrated(t.Context(), mockGitClient, drySha, commitShaNoNoteFoundErr)
 	require.NoError(t, err)
 	assert.False(t, isHydrated)
 
 	// Test that non-ErrNoNoteFound errors are propagated: when GetCommitNote fails with
 	// an error other than "no note found", IsHydrated should return that error to the caller
 	err = errors.New("some other error")
-	mockGitClient.On("GetCommitNote", commitShaErr, mock.Anything).Return("", fmt.Errorf("wrapped error %w", err)).Once()
-	isHydrated, err = IsHydrated(mockGitClient, drySha, commitShaErr)
+	mockGitClient.EXPECT().GetCommitNote(mock.Anything, commitShaErr, mock.Anything).Return("", fmt.Errorf("wrapped error %w", err)).Once()
+	isHydrated, err = IsHydrated(t.Context(), mockGitClient, drySha, commitShaErr)
 	require.Error(t, err)
 	assert.False(t, isHydrated)
 }
 
 func TestAddNote(t *testing.T) {
+	t.Parallel()
 	mockGitClient := gitmocks.NewClient(t)
 	drySha := "abc123"
 	commitSha := "fff456"
 	commitShaErr := "abc456"
 	err := errors.New("test error")
-	mockGitClient.On("AddAndPushNote", commitSha, mock.Anything, mock.Anything).Return(nil).Once()
-	mockGitClient.On("AddAndPushNote", commitShaErr, mock.Anything, mock.Anything).Return(err).Once()
+	mockGitClient.EXPECT().AddAndPushNote(mock.Anything, commitSha, mock.Anything, mock.Anything).Return(nil).Once()
+	mockGitClient.EXPECT().AddAndPushNote(mock.Anything, commitShaErr, mock.Anything, mock.Anything).Return(err).Once()
 
 	// success
-	err = AddNote(mockGitClient, drySha, commitSha)
+	err = AddNote(t.Context(), mockGitClient, drySha, commitSha)
 	require.NoError(t, err)
 
 	// failure
-	err = AddNote(mockGitClient, drySha, commitShaErr)
+	err = AddNote(t.Context(), mockGitClient, drySha, commitShaErr)
 	require.Error(t, err)
 }
 
@@ -476,6 +522,7 @@ func TestAddNote(t *testing.T) {
 // shouldCommit returns false. This reproduces the bug where a new DRY commit that doesn't affect
 // manifests should not create a new hydrated commit.
 func TestWriteForPaths_NoOpScenario(t *testing.T) {
+	t.Parallel()
 	root := tempRoot(t)
 
 	repoURL := "https://github.com/example/repo"
@@ -501,9 +548,9 @@ func TestWriteForPaths_NoOpScenario(t *testing.T) {
 
 	// First hydration - manifests are new, so HasFileChanged should return true
 	mockGitClient1 := gitmocks.NewClient(t)
-	mockGitClient1.On("HasFileChanged", "guestbook/manifest.yaml").Return(true, nil).Once()
+	mockGitClient1.EXPECT().HasFileChanged(mock.Anything, "guestbook/manifest.yaml").Return(true, nil).Once()
 
-	shouldCommit1, err := WriteForPaths(root, repoURL, drySha1, metadata1, paths, mockGitClient1)
+	shouldCommit1, err := WriteForPaths(t.Context(), root, repoURL, drySha1, "", metadata1, paths, mockGitClient1, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit1, "First hydration should commit because manifests are new")
 
@@ -518,9 +565,9 @@ func TestWriteForPaths_NoOpScenario(t *testing.T) {
 
 	// The manifests are identical, so HasFileChanged should return false
 	mockGitClient2 := gitmocks.NewClient(t)
-	mockGitClient2.On("HasFileChanged", "guestbook/manifest.yaml").Return(false, nil).Once()
+	mockGitClient2.EXPECT().HasFileChanged(mock.Anything, "guestbook/manifest.yaml").Return(false, nil).Once()
 
-	shouldCommit2, err := WriteForPaths(root, repoURL, drySha2, metadata2, paths, mockGitClient2)
+	shouldCommit2, err := WriteForPaths(t.Context(), root, repoURL, drySha2, "", metadata2, paths, mockGitClient2, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 	require.False(t, shouldCommit2, "Second hydration should NOT commit because manifests didn't change")
 
@@ -530,10 +577,55 @@ func TestWriteForPaths_NoOpScenario(t *testing.T) {
 	topMetadataBytes, err := os.ReadFile(topMetadataPath)
 	require.NoError(t, err)
 
-	var topMetadata hydratorMetadataFile
+	var topMetadata hydrator.HydratorCommitMetadata
 	err = json.Unmarshal(topMetadataBytes, &topMetadata)
 	require.NoError(t, err)
 	// The top-level metadata should have the NEW dry SHA (files are written, just not committed)
 	assert.Equal(t, drySha2, topMetadata.DrySHA)
 	assert.Equal(t, metadata2.Date.Format(time.RFC3339), topMetadata.Date)
+}
+
+// A path whose manifests didn't change keeps the hydrator.metadata (dry SHA and target branch) of the hydration that
+// last changed it, even when another path changes and the commit goes ahead.
+func TestWriteForPaths_UnchangedPathKeepsMetadata(t *testing.T) {
+	t.Parallel()
+	root := tempRoot(t)
+
+	repoURL := "https://github.com/example/repo"
+	paths := []*apiclient.PathDetails{
+		{Path: "changed", Manifests: []*apiclient.HydratedManifestDetails{{ManifestJSON: `{"kind":"Pod","apiVersion":"v1"}`}}},
+		{Path: "unchanged", Manifests: []*apiclient.HydratedManifestDetails{{ManifestJSON: `{"kind":"Service","apiVersion":"v1"}`}}},
+	}
+
+	first := gitmocks.NewClient(t)
+	first.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(2)
+	firstMetadata := &appsv1.RevisionMetadata{Author: "first author", Message: "first subject"}
+	_, err := WriteForPaths(t.Context(), root, repoURL, "sha1", "environment/dev-next", firstMetadata, paths, first, settings.DefaultManifestHydrationReadmeTemplate)
+	require.NoError(t, err)
+
+	second := gitmocks.NewClient(t)
+	second.EXPECT().HasFileChanged(mock.Anything, "changed/manifest.yaml").Return(true, nil).Once()
+	second.EXPECT().HasFileChanged(mock.Anything, "unchanged/manifest.yaml").Return(false, nil).Once()
+	secondMetadata := &appsv1.RevisionMetadata{Author: "second author", Message: "second subject"}
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, "sha2", "environment/dev", secondMetadata, paths, second, settings.DefaultManifestHydrationReadmeTemplate)
+	require.NoError(t, err)
+	require.True(t, shouldCommit)
+
+	read := func(p string) hydrator.HydratorCommitMetadata {
+		b, err := os.ReadFile(filepath.Join(root.Name(), p, "hydrator.metadata"))
+		require.NoError(t, err)
+		var m hydrator.HydratorCommitMetadata
+		require.NoError(t, json.Unmarshal(b, &m))
+		return m
+	}
+	changed := read("changed")
+	assert.Equal(t, "sha2", changed.DrySHA)
+	assert.Equal(t, "environment/dev", changed.TargetBranch)
+	assert.Equal(t, secondMetadata.Author, changed.Author)
+	assert.Equal(t, secondMetadata.Message, changed.Subject)
+	unchanged := read("unchanged")
+	assert.Equal(t, "sha1", unchanged.DrySHA)
+	assert.Equal(t, "environment/dev-next", unchanged.TargetBranch)
+	assert.Equal(t, firstMetadata.Author, unchanged.Author)
+	assert.Equal(t, firstMetadata.Message, unchanged.Subject)
 }

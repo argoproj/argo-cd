@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/argoproj/gitops-engine/pkg/health"
-	"github.com/argoproj/gitops-engine/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,6 +48,40 @@ func Or(e1 Expectation, e2 Expectation) Expectation {
 	}
 }
 
+func All(es ...Expectation) Expectation {
+	return func(c *Consequences) (state, string) {
+		pendingExps := []string{}
+		failedExps := []string{}
+		succeededExps := []string{}
+		for _, e := range es {
+			s, m := e(c)
+			if s == failed {
+				failedExps = append(failedExps, m)
+			}
+			if s == pending {
+				pendingExps = append(pendingExps, m)
+			}
+			if s == succeeded {
+				succeededExps = append(succeededExps, m)
+			}
+		}
+		result := succeeded
+		msg := "expectations statuses:"
+		if len(pendingExps) > 0 {
+			result = pending
+			msg += fmt.Sprintf(" pending: %v", pendingExps)
+		}
+		if len(failedExps) > 0 {
+			result = failed
+			msg += fmt.Sprintf(" failed: %v", failedExps)
+		}
+		if len(succeededExps) > 0 {
+			msg += fmt.Sprintf(" succeeded: %v", succeededExps)
+		}
+		return result, msg
+	}
+}
+
 func OperationPhaseIs(expected common.OperationPhase) Expectation {
 	return func(c *Consequences) (state, string) {
 		operationState := c.app().Status.OperationState
@@ -76,8 +110,11 @@ func OperationMessageContains(text string) Expectation {
 func OperationRetriedMinimumTimes(minRetries int64) Expectation {
 	return func(c *Consequences) (state, string) {
 		operationState := c.app().Status.OperationState
+		if operationState == nil {
+			return pending, "no operation state yet"
+		}
 		actual := operationState.RetryCount
-		message := fmt.Sprintf("operation state retry cound should be at least %d, is %d, message: '%s'", minRetries, actual, operationState.Message)
+		message := fmt.Sprintf("operation state retry count should be at least %d, is %d, message: '%s'", minRetries, actual, operationState.Message)
 		return simple(actual >= minRetries, message)
 	}
 }
@@ -96,10 +133,47 @@ func SyncStatusIs(expected v1alpha1.SyncStatusCode) Expectation {
 	}
 }
 
+func SyncRevisionIs(expected string) Expectation {
+	return func(c *Consequences) (state, string) {
+		actual := c.app().Status.Sync.Revision
+		return simple(actual == expected, fmt.Sprintf("sync revision to be %s, is %s", expected, actual))
+	}
+}
+
+func DryRevisionIs(expected string) Expectation {
+	return func(c *Consequences) (state, string) {
+		actual := c.app().Status.SourceHydrator.LastSuccessfulOperation.DrySHA
+		return simple(actual == expected, fmt.Sprintf("dry source revision to be %s, is %s", expected, actual))
+	}
+}
+
+func HelmTemplateRuns() Expectation {
+	return func(c *Consequences) (state, string) {
+		isRunning := false
+		c.actions.GetHelmTemplateProcess()
+		processData := c.actions.GetLastOutput()
+		if processData != "" {
+			isRunning = true
+		}
+		return simple(isRunning, fmt.Sprintf("Helm template command is to be running, this is %v, processData: %q", isRunning, processData))
+	}
+}
+
 func HydrationPhaseIs(expected v1alpha1.HydrateOperationPhase) Expectation {
 	return func(c *Consequences) (state, string) {
 		actual := c.app().Status.SourceHydrator.CurrentOperation.Phase
 		return simple(actual == expected, fmt.Sprintf("hydration phase to be %s, is %s", expected, actual))
+	}
+}
+
+func HydrationDrySHAIs(expected string) Expectation {
+	return func(c *Consequences) (state, string) {
+		op := c.app().Status.SourceHydrator.CurrentOperation
+		actual := ""
+		if op != nil {
+			actual = op.DrySHA
+		}
+		return simple(actual == expected, fmt.Sprintf("hydration dry SHA to be %s, is %s", expected, actual))
 	}
 }
 
@@ -341,6 +415,33 @@ func NotPod(predicate func(p corev1.Pod) bool) Expectation {
 	}
 }
 
+// ResourceTreeNode checks that the app resource tree has a node matching the predicate
+func ResourceTreeNode(predicate func(node v1alpha1.ResourceNode) bool) Expectation {
+	return resourceTreeNode(predicate, succeeded, pending)
+}
+
+// NotResourceTreeNode checks that the app resource tree has no node matching the predicate
+func NotResourceTreeNode(predicate func(node v1alpha1.ResourceNode) bool) Expectation {
+	return resourceTreeNode(predicate, pending, succeeded)
+}
+
+// resourceTreeNode looks for a node matching the predicate in the app resource tree and reports
+// whenMatched if one is found, whenNotMatched otherwise.
+func resourceTreeNode(predicate func(node v1alpha1.ResourceNode) bool, whenMatched, whenNotMatched state) Expectation {
+	return func(c *Consequences) (state, string) {
+		tree, err := c.resourceTree()
+		if err != nil {
+			return failed, err.Error()
+		}
+		for _, node := range tree.Nodes {
+			if predicate(node) {
+				return whenMatched, fmt.Sprintf("resource tree node predicate matched node named '%s'", node.Name)
+			}
+		}
+		return whenNotMatched, "resource tree node predicate did not match any node"
+	}
+}
+
 func pods(namespace string) (*corev1.PodList, error) {
 	pods, err := fixture.KubeClientset.CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{})
 	return pods, err
@@ -389,6 +490,72 @@ func Event(reason string, message string) Expectation {
 
 func NamespacedEvent(namespace string, reason string, message string) Expectation {
 	return event(namespace, reason, message)
+}
+
+func resourceEvent(resourceNamespace, resourceName, reason, message string) Expectation {
+	return func(_ *Consequences) (state, string) {
+		if err := AssertResourceEventExists(resourceNamespace, resourceName, reason, message); err != nil {
+			return failed, err.Error()
+		}
+		return succeeded, fmt.Sprintf("found event with reason=%s; message=%s on resource %s/%s", reason, message, resourceNamespace, resourceName)
+	}
+}
+
+// ResourceEvent asserts a Kubernetes Event exists for a managed workload resource.
+func ResourceEvent(resourceNamespace, resourceName, reason, message string) Expectation {
+	return resourceEvent(resourceNamespace, resourceName, reason, message)
+}
+
+// AssertResourceEventExists checks that an event exists for the given resource.
+func AssertResourceEventExists(resourceNamespace, resourceName, reason, message string) error {
+	fieldSelector := map[string]string{
+		"involvedObject.name": resourceName,
+	}
+	if resourceNamespace != "" {
+		fieldSelector["involvedObject.namespace"] = resourceNamespace
+	}
+	list, err := fixture.KubeClientset.CoreV1().Events(resourceNamespaceForEventList(resourceNamespace)).List(context.Background(), metav1.ListOptions{
+		FieldSelector: fields.SelectorFromSet(fieldSelector).String(),
+	})
+	if err != nil {
+		return err
+	}
+	for i := range list.Items {
+		event := list.Items[i]
+		if event.Reason == reason && strings.Contains(event.Message, message) {
+			return nil
+		}
+	}
+	return fmt.Errorf("unable to find event with reason=%s; message=%s on resource %s/%s", reason, message, resourceNamespace, resourceName)
+}
+
+// AssertResourceEventNotExists checks that no event with the given reason exists for the resource.
+func AssertResourceEventNotExists(resourceNamespace, resourceName, reason string) error {
+	fieldSelector := map[string]string{
+		"involvedObject.name": resourceName,
+	}
+	if resourceNamespace != "" {
+		fieldSelector["involvedObject.namespace"] = resourceNamespace
+	}
+	list, err := fixture.KubeClientset.CoreV1().Events(resourceNamespaceForEventList(resourceNamespace)).List(context.Background(), metav1.ListOptions{
+		FieldSelector: fields.SelectorFromSet(fieldSelector).String(),
+	})
+	if err != nil {
+		return err
+	}
+	for i := range list.Items {
+		if list.Items[i].Reason == reason {
+			return fmt.Errorf("found unexpected event with reason=%s on resource %s/%s", reason, resourceNamespace, resourceName)
+		}
+	}
+	return nil
+}
+
+func resourceNamespaceForEventList(resourceNamespace string) string {
+	if resourceNamespace == "" {
+		return metav1.NamespaceDefault
+	}
+	return resourceNamespace
 }
 
 // Success asserts that the last command was successful and that the output contains the given message.

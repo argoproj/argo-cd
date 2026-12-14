@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/argoproj/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -117,7 +117,7 @@ func filterClustersByName(clusters []appv1.Cluster, name string) []appv1.Cluster
 		return clusters
 	}
 	items := make([]appv1.Cluster, 0)
-	for i := 0; i < len(clusters); i++ {
+	for i := range clusters {
 		if clusters[i].Name == name {
 			items = append(items, clusters[i])
 			return items
@@ -131,7 +131,7 @@ func filterClustersByServer(clusters []appv1.Cluster, server string) []appv1.Clu
 		return clusters
 	}
 	items := make([]appv1.Cluster, 0)
-	for i := 0; i < len(clusters); i++ {
+	for i := range clusters {
 		if clusters[i].Server == server {
 			items = append(items, clusters[i])
 			return items
@@ -140,12 +140,25 @@ func filterClustersByServer(clusters []appv1.Cluster, server string) []appv1.Clu
 	return items
 }
 
+func (s *Server) withDefaultCABundle(ctx context.Context, c *appv1.Cluster) {
+	caBundle, err := s.db.GetClusterCABundle(ctx)
+	if err != nil {
+		log.Warnf("Failed to load default cluster CA bundle: %v", err)
+		return
+	}
+	c.DefaultCABundle = caBundle
+}
+
 // Create creates a cluster
 func (s *Server) Create(ctx context.Context, q *cluster.ClusterCreateRequest) (*appv1.Cluster, error) {
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceClusters, rbac.ActionCreate, CreateClusterRBACObject(q.Cluster.Project, q.Cluster.Server)); err != nil {
 		return nil, fmt.Errorf("permission denied while creating cluster: %w", err)
 	}
 	c := q.Cluster
+	if err := c.Config.CATrust.Validate(); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	s.withDefaultCABundle(ctx, c)
 	clusterRESTConfig, err := c.RESTConfig()
 	if err != nil {
 		return nil, fmt.Errorf("error getting REST config: %w", err)
@@ -319,6 +332,10 @@ func (s *Server) Update(ctx context.Context, q *cluster.ClusterUpdateRequest) (*
 		}
 		q.Cluster = c
 	}
+	if err := q.Cluster.Config.CATrust.Validate(); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	s.withDefaultCABundle(ctx, q.Cluster)
 	clusterRESTConfig, err := q.Cluster.RESTConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get REST config for cluster: %w", err)
