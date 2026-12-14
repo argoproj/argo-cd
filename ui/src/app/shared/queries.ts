@@ -26,6 +26,18 @@ export const applicationQueries = {
         queryOptions({
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],
             queryFn: () => services.applications.list(projects, objectListKind, {fields: ['items.metadata.name']}).then(list => list.items)
+        }),
+    // Every application (or ApplicationSet) the user can open, for the app switcher on the details page.
+    switcher: (objectListKind: string) =>
+        queryOptions({
+            queryKey: ['applications', 'list', [], objectListKind, 'switcher'],
+            queryFn: () => services.applications.list([], objectListKind, {fields: ['items.metadata.name', 'items.metadata.namespace']})
+        }),
+    // Best-effort: a user without `applicationsets, get` gets null instead of an error notification.
+    appSet: (name: string, namespace: string) =>
+        queryOptions({
+            queryKey: ['applications', 'appset', namespace, name],
+            queryFn: () => services.applications.getApplicationSet(name, namespace).catch((): models.ApplicationSet => null)
         })
 };
 

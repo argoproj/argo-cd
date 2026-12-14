@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,7 +152,13 @@ type Client interface {
 	Root() string
 	RepoURL() string
 	Init() error
-	Fetch(ctx context.Context, revision string, depth int64) error
+	Fetch(ctx context.Context, revision string, depth int64, usePartialClone bool) error
+	// FetchSparseBlobs pre-fetches blobs needed for the given sparse checkout paths in a single
+	// batch request. This should be called after a --filter=blob:none fetch and before checkout,
+	// to avoid slow individual lazy-fetch requests during git checkout.
+	FetchSparseBlobs(revision string, paths []string) error
+	ConfigureSparseCheckout(paths []string) error
+	DisableSparseCheckout() error
 	Checkout(ctx context.Context, revision string, submoduleEnabled bool, cleanState bool) (string, error)
 	LsRefs() (*Refs, error)
 	LsRemote(revision string) (string, error)
@@ -546,6 +553,12 @@ func newAuth(repoURL string, creds Creds) (transport.AuthMethod, error) {
 		}
 		auth := githttp.TokenAuth{Token: token}
 		return &auth, nil
+	case CodeCommitCreds:
+		username, password, err := creds.basicAuth()
+		if err != nil {
+			return nil, err
+		}
+		return &githttp.BasicAuth{Username: username, Password: password}, nil
 	}
 
 	// Without explicit credentials, go-git's DefaultAuthBuilder would fall
@@ -574,15 +587,33 @@ func (m *nativeGitClient) RepoURL() string {
 
 // Init initializes a local git repository and sets the remote origin
 func (m *nativeGitClient) Init() error {
-	_, err := git.PlainOpen(m.root)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, git.ErrRepositoryNotExists) {
-		return err
+	// Probe with the git CLI instead of go-git's PlainOpen. After
+	// `git sparse-checkout init --cone` runs, git writes
+	// `extensions.worktreeConfig = true` even at `core.repositoryformatversion = 0`.
+	// The git CLI tolerates this combination, but go-git enforces the spec strictly
+	// and PlainOpen fails with "core.repositoryformatversion does not support extension:
+	// worktreeconfig", causing the subsequent Init() call to return an error and the
+	// whole sync to fail. A bare existence check is not enough either: a corrupt or
+	// half-created .git dir (e.g. from a pod killed mid-init) must fall through to
+	// the RemoveAll+re-init below so the workdir self-heals instead of wedging every
+	// subsequent operation. --resolve-git-dir validates exactly this .git directory
+	// without walking up to a parent repository.
+	gitDir := filepath.Join(m.root, ".git")
+	if info, err := os.Stat(gitDir); err == nil && info.IsDir() {
+		probe := exec.CommandContext(context.Background(), "git", "rev-parse", "--resolve-git-dir", gitDir)
+		_, err := m.runCmdOutput(probe, runOpts{SkipErrorLogging: true})
+		if err == nil {
+			return nil
+		}
+		// Only reinitialize when git ran and rejected the dir; a failed exec or timeout must not wipe a clone.
+		var cmdErr *executil.CmdError
+		if !errors.As(err, &cmdErr) || cmdErr.Stderr == "" {
+			return fmt.Errorf("failed to probe repository at %s: %w", m.root, err)
+		}
+		log.Warnf("Repository at %s is corrupt or incomplete; reinitializing", m.root)
 	}
 	log.Infof("Initializing %s to %s", m.repoURL, m.root)
-	err = os.RemoveAll(m.root)
+	err := os.RemoveAll(m.root)
 	if err != nil {
 		return fmt.Errorf("unable to clean repo at %s: %w", m.root, err)
 	}
@@ -606,28 +637,63 @@ func (m *nativeGitClient) IsLFSEnabled() bool {
 	return m.enableLfs
 }
 
-func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int64) error {
+func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int64, usePartialClone bool) error {
 	args := []string{"fetch", "origin"}
 	if revision != "" {
 		args = append(args, revision)
 	}
 
-	if depth > 0 {
-		args = append(args, "--depth", strconv.FormatInt(depth, 10))
-	} else {
-		args = append(args, "--tags")
+	if usePartialClone {
+		args = append(args, "--filter=blob:none")
 	}
-	args = append(args, "--force", "--prune")
+
+	switch {
+	case depth > 0:
+		args = append(args, "--depth", strconv.FormatInt(depth, 10))
+	case !usePartialClone:
+		// Only add --tags if we're doing a full fetch (no partial clone, no depth limit)
+		args = append(args, "--tags")
+	default:
+		// Debug, not Warn: this runs on every fetch. The docs recommend setting depth with sparse paths.
+		log.Debugf("Partial clone of %s requested without a depth limit; fetching full history (commits and trees) which may be slow on large repositories. Set the repository's depth to bound history.", m.repoURL)
+	}
+
+	args = append(args, "--force")
+
+	// Skip --prune only for explicit-revision partial-clone fetches: fetching a
+	// specific SHA updates FETCH_HEAD without touching remote-tracking refs, and
+	// --prune would force a full ref advertisement that can take 30-60s on repos
+	// with thousands of tags/branches. Default-refspec fetches must keep --prune
+	// even for partial clones — they already require the full advertisement, and
+	// without pruning a deleted-then-recreated branch hierarchy (e.g. "feature"
+	// deleted, "feature/sub" created) permanently wedges every subsequent default
+	// fetch with a "cannot lock ref" directory/file conflict.
+	if !usePartialClone || revision == "" {
+		args = append(args, "--prune")
+	}
+	// SHA-only fetches write no refs, and git sends no haves for a detached HEAD by default,
+	// so without HEAD as a tip every fetch re-downloads all commits and trees.
+	// Older git (e.g. 2.39) aborts on an unborn HEAD tip, so skip it on a fresh workdir.
+	if usePartialClone && m.IsRevisionPresent(ctx, "HEAD") {
+		args = append(args, "--negotiation-tip=HEAD")
+		if revision == "" {
+			args = append(args, "--negotiation-tip=refs/*")
+		}
+	}
+
 	return m.runCredentialedCmd(ctx, args...)
 }
 
 // IsRevisionPresent checks to see if the given revision already exists locally.
+// GIT_NO_LAZY_FETCH=1 prevents partial clone repos from triggering a network
+// round-trip to the promisor remote, which can hang or timeout without credentials.
 func (m *nativeGitClient) IsRevisionPresent(ctx context.Context, revision string) bool {
 	if revision == "" {
 		return false
 	}
 
 	cmd := exec.CommandContext(ctx, "git", "cat-file", "-t", revision)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
 	out, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
 	if out == "commit" && err == nil {
 		return true
@@ -708,8 +774,11 @@ func (m *nativeGitClient) cleanupOrphanedTempPackfiles() {
 	}
 }
 
-// Fetch fetches latest updates from origin
-func (m *nativeGitClient) Fetch(ctx context.Context, revision string, depth int64) error {
+// Fetch fetches latest updates from origin.
+// If usePartialClone is true, uses --filter=blob:none for partial clone (downloads commits/trees but not blobs).
+// If depth > 0, uses --depth for shallow clone (limits history depth).
+// Both options can be used together for maximum bandwidth savings.
+func (m *nativeGitClient) Fetch(ctx context.Context, revision string, depth int64, usePartialClone bool) error {
 	ctx = context.WithoutCancel(ctx)
 
 	if m.OnFetch != nil {
@@ -717,14 +786,15 @@ func (m *nativeGitClient) Fetch(ctx context.Context, revision string, depth int6
 		defer done()
 	}
 
-	err := m.fetch(ctx, revision, depth)
+	err := m.fetch(ctx, revision, depth, usePartialClone)
 	if err != nil {
 		m.cleanupOrphanedTempPackfiles()
 		return err
 	}
 
 	// When we have LFS support enabled, check for large files and fetch them too.
-	if m.IsLFSEnabled() {
+	// Note: LFS and partial clone don't work well together, so we skip LFS fetch when using partial clone
+	if m.IsLFSEnabled() && !usePartialClone {
 		largeFiles, err := m.lsLargeFiles(ctx)
 		if err == nil && len(largeFiles) > 0 {
 			err = m.runCredentialedCmd(ctx, "lfs", "fetch", "--all")
@@ -735,6 +805,168 @@ func (m *nativeGitClient) Fetch(ctx context.Context, revision string, depth int6
 	}
 
 	return err
+}
+
+// ConfigureSparseCheckout configures git sparse-checkout with the given paths
+// This limits which files are checked out in the working directory
+func (m *nativeGitClient) ConfigureSparseCheckout(paths []string) error {
+	if len(paths) == 0 {
+		return errors.New("sparse checkout requires at least one path")
+	}
+
+	paths, err := NormalizeSparsePaths(paths)
+	if err != nil {
+		return err
+	}
+	// Partial clone skips the LFS fetch, so LFS files would stay pointer files.
+	if m.enableLfs {
+		return errors.New("sparse paths cannot be used with Git LFS")
+	}
+
+	ctx := context.Background()
+
+	// Unchanged paths: skip init/set, which rewrite the index on every checkout under the repo lock.
+	list := exec.CommandContext(ctx, "git", "-c", "core.quotePath=false", "sparse-checkout", "list")
+	if out, err := m.runCmdOutput(list, runOpts{SkipErrorLogging: true}); err == nil && slices.Equal(normalizeSparsePaths(strings.Split(out, "\n")), paths) {
+		return nil
+	}
+
+	// go-git's PlainInit (used by Init()) writes a config without
+	// core.repositoryformatversion. When that key is absent, git ignores
+	// extensions.worktreeConfig — where sparse-checkout state is stored — so the
+	// configuration below would be written but silently never honored, and
+	// checkouts would produce a full working tree ("this worktree is not sparse").
+	if _, err := m.runCmd(ctx, "config", "core.repositoryformatversion", "0"); err != nil {
+		return fmt.Errorf("failed to set core.repositoryformatversion: %w", err)
+	}
+
+	// init and set rewrite a populated worktree, lazily fetching blobs newly in the cone, which needs credentials.
+	run := func(args ...string) error {
+		if m.isPartialClone() {
+			_, err := m.runCredentialedCmdOutput(ctx, runOpts{}, args...)
+			return err
+		}
+		_, err := m.runCmd(ctx, args...)
+		return err
+	}
+
+	// Initialize sparse-checkout with cone mode and sparse index.
+	// --sparse-index collapses out-of-cone directories to single index entries,
+	// dramatically reducing index size and speeding up git status/checkout/diff operations.
+	if err := run("sparse-checkout", "init", "--cone", "--sparse-index"); err != nil {
+		return fmt.Errorf("failed to initialize sparse-checkout: %w", err)
+	}
+
+	// Set the sparse-checkout paths. The "--" sentinel forces git to treat every
+	// subsequent argument as a positional path even on git versions where
+	// `sparse-checkout set` honors flag parsing.
+	args := append([]string{"sparse-checkout", "set", "--"}, paths...)
+	if err := run(args...); err != nil {
+		return fmt.Errorf("failed to set sparse-checkout paths: %w", err)
+	}
+
+	log.Debugf("Configured sparse checkout with paths: %v", paths)
+	return nil
+}
+
+// DisableSparseCheckout disables sparse-checkout so that the full working tree
+// is restored. It is a no-op when sparse-checkout is not currently enabled, so
+// callers can invoke it unconditionally to reconcile stale on-disk sparse state
+// (e.g. a workdir poisoned by a previous sparse checkout).
+func (m *nativeGitClient) DisableSparseCheckout() error {
+	ctx := context.Background()
+	// core.sparseCheckout is the authoritative marker: "git sparse-checkout disable"
+	// sets it to false but leaves .git/info/sparse-checkout on disk, so the config
+	// value (not file presence) distinguishes an active sparse checkout. The --get
+	// exits non-zero when the key is unset (never-sparse workdir); skip in that case.
+	probe := exec.CommandContext(ctx, "git", "config", "--bool", "--get", "core.sparseCheckout")
+	if out, err := m.runCmdOutput(probe, runOpts{SkipErrorLogging: true}); err != nil || strings.TrimSpace(out) != "true" {
+		return nil
+	}
+	// Restoring the full tree lazily fetches the missing blobs, which needs credentials.
+	var err error
+	if m.isPartialClone() {
+		_, err = m.runCredentialedCmdOutput(ctx, runOpts{}, "sparse-checkout", "disable")
+	} else {
+		_, err = m.runCmd(ctx, "sparse-checkout", "disable")
+	}
+	if err != nil {
+		return fmt.Errorf("failed to disable sparse-checkout: %w", err)
+	}
+	return nil
+}
+
+// FetchSparseBlobs pre-fetches the blobs under the given sparse checkout paths at revision.
+// Call this after a --filter=blob:none fetch and before checkout. It lists the tree with
+// "git ls-tree", finds missing blobs with "git cat-file --batch-check", and fetches them
+// from the promisor remote in batches.
+func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) error {
+	// Repository secrets skip API normalization; ls-tree rejects forms like "/charts".
+	paths = normalizeSparsePaths(paths)
+	if len(paths) == 0 || revision == "" {
+		return nil
+	}
+
+	ctx := context.Background()
+
+	// List only the blobs in the tree at this revision; rev-list --objects would walk
+	// history and fetch every past version of every file under the sparse paths.
+	// Gitlinks (submodules) are commits, not blobs, so filter by type.
+	lsTreeArgs := append([]string{"ls-tree", "-r", "--format=%(objecttype) %(objectname)", revision, "--"}, paths...)
+	treeList, err := m.runCmd(ctx, lsTreeArgs...)
+	if err != nil {
+		log.Warnf("Failed to list objects for sparse paths; falling back to on-demand lazy fetching from the promisor remote during checkout: %v", err)
+		return nil // Non-fatal: checkout will still work via lazy fetching
+	}
+	var blobs []string
+	for line := range strings.SplitSeq(treeList, "\n") {
+		if sha, found := strings.CutPrefix(line, "blob "); found {
+			blobs = append(blobs, sha)
+		}
+	}
+	if len(blobs) == 0 {
+		return nil
+	}
+
+	// GIT_NO_LAZY_FETCH=1 makes cat-file report missing blobs instead of fetching them one by one.
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch-check=%(objectname)")
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
+	cmd.Stdin = strings.NewReader(strings.Join(blobs, "\n") + "\n")
+	checkOut, err := m.runCmdOutput(cmd, runOpts{})
+	if err != nil {
+		log.Warnf("Failed to check for missing blobs for sparse paths; falling back to on-demand lazy fetching from the promisor remote during checkout: %v", err)
+		return nil
+	}
+	var missingBlobs []string
+	for line := range strings.SplitSeq(checkOut, "\n") {
+		if sha, found := strings.CutSuffix(line, " missing"); found {
+			missingBlobs = append(missingBlobs, sha)
+		}
+	}
+
+	if len(missingBlobs) == 0 {
+		log.Debugf("All blobs for sparse paths already present locally")
+		return nil
+	}
+
+	log.Infof("Pre-fetching %d missing blobs for sparse paths", len(missingBlobs))
+
+	// Fetch in chunks to avoid exceeding OS argument length limits (ARG_MAX).
+	const batchSize = 500
+	for i := 0; i < len(missingBlobs); i += batchSize {
+		end := min(i+batchSize, len(missingBlobs))
+		batch := missingBlobs[i:end]
+		// Like git's own promisor fetch: no tag auto-follow or ref negotiation, and keep FETCH_HEAD,
+		// which the checkout fallback reads right after this pre-fetch.
+		args := []string{"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "origin"}
+		if err := m.runCredentialedCmd(ctx, slices.Concat(args, batch)...); err != nil {
+			log.Warnf("Sparse-checkout blob pre-fetch failed for batch %d-%d of %d; falling back to on-demand lazy fetching from the promisor remote during checkout: %v", i, end, len(missingBlobs), err)
+			return nil // Non-fatal: checkout will still work via lazy fetching
+		}
+	}
+
+	log.Infof("Successfully pre-fetched %d blobs for sparse paths", len(missingBlobs))
+	return nil
 }
 
 // LsFiles lists the local working tree, including only files that are under source control
@@ -777,13 +1009,21 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 		return files, nil
 	}
 	// This is the old and default way
-	out, err := m.runCmd(ctx, "ls-files", "--full-name", "-z", "--", path)
+	// -t tags each entry; "S" (skip-worktree) entries are outside the sparse cone
+	// and not on disk, so callers reading them would fail.
+	out, err := m.runCmd(ctx, "ls-files", "-t", "--full-name", "-z", "--", path)
 	if err != nil {
 		return nil, err
 	}
-	// remove last element, which is blank regardless of whether we're using nullbyte or newline
-	ss := strings.Split(out, "\000")
-	return ss[:len(ss)-1], nil
+	var files []string
+	for entry := range strings.SplitSeq(out, "\000") {
+		tag, file, ok := strings.Cut(entry, " ")
+		if !ok || tag == "S" {
+			continue
+		}
+		files = append(files, file)
+	}
+	return files, nil
 }
 
 // LsLargeFiles lists all files that have references to LFS storage
@@ -804,13 +1044,34 @@ func (m *nativeGitClient) submodule(ctx context.Context) error {
 	return m.runCredentialedCmd(ctx, "submodule", "update", "--init", "--recursive")
 }
 
-// Checkout checks out the specified revision
+func (m *nativeGitClient) isPartialClone() bool {
+	matches, err := filepath.Glob(filepath.Join(m.root, ".git", "objects", "pack", "*.promisor"))
+	if err != nil {
+		// filepath.Glob only errors on a malformed pattern (impossible here).
+		return false
+	}
+	return len(matches) > 0
+}
+
+// Checkout checks out the specified revision. For partial-clone repos (detected
+// via isPartialClone) the command is run through the credentialed path so that
+// any lazy blob fetches triggered by `git checkout` can authenticate against
+// the promisor remote. For non-partial repos the plain runCmd path is used so
+// we don't mint OAuth/JWT tokens (GitHub App, GCP, Azure WorkloadIdentity) on
+// every checkout — a no-op that adds latency and consumes provider rate limits.
 func (m *nativeGitClient) Checkout(ctx context.Context, revision string, submoduleEnabled bool, cleanState bool) (string, error) {
 	ctx = context.WithoutCancel(ctx)
 	if revision == "" || revision == headRevision {
 		revision = "origin/HEAD"
 	}
-	if out, err := m.runCmd(ctx, "checkout", "--force", revision); err != nil {
+	var out string
+	var err error
+	if m.isPartialClone() {
+		out, err = m.runCredentialedCmdOutput(ctx, runOpts{}, "checkout", "--force", revision)
+	} else {
+		out, err = m.runCmd(ctx, "checkout", "--force", revision)
+	}
+	if err != nil {
 		return out, fmt.Errorf("failed to checkout %s: %w", revision, err)
 	}
 	// We must populate LFS content by using lfs checkout, if we have at least
@@ -1580,7 +1841,40 @@ func gpgVerificationFromGitRevParse(oneLetter string) (GPGVerificationResult, er
 
 var gpgKeyIdRegexp = regexp.MustCompile("[0-9a-zA-Z]{16}")
 
+// hasLocalRef reports whether the given fully-qualified ref (e.g. "refs/tags/v1")
+// is present in the local repository. `git show-ref --verify --quiet` exits 0
+// when present and non-zero when missing; we treat any error as "missing".
+func (m *nativeGitClient) hasLocalRef(ctx context.Context, ref string) bool {
+	cmd := exec.CommandContext(ctx, "git", "show-ref", "--verify", "--quiet", ref)
+	_, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
+	return err == nil
+}
+
+// ensureLocalTagRef materializes refs/tags/<tagRevision> from the remote when
+// it isn't already in the local refdb. Partial-clone fetches intentionally
+// omit --tags to avoid an expensive full ref advertisement, so tag refs
+// referenced by callers like signature verification can be absent. The
+// targeted refspec + --no-tags keeps the network cost to a single tag.
+func (m *nativeGitClient) ensureLocalTagRef(ctx context.Context, tagRevision string) error {
+	ref := "refs/tags/" + tagRevision
+	if m.hasLocalRef(ctx, ref) {
+		return nil
+	}
+	args := []string{"fetch", "--no-tags", "origin", ref + ":" + ref}
+	if m.IsRevisionPresent(ctx, "HEAD") {
+		args = append(args, "--negotiation-tip=HEAD")
+	}
+	return m.runCredentialedCmd(ctx, args...)
+}
+
 func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) (*RevisionSignatureInfo, error) {
+	// On partial clones, fetches skip --tags so refs/tags/<x> may be missing.
+	// Fault it in before reading from the local refdb. A fetch failure here
+	// is non-fatal: the subsequent for-each-ref will report "no tag found"
+	// with the caller-friendly error path below.
+	if err := m.ensureLocalTagRef(ctx, tagRevision); err != nil {
+		log.Debugf("failed to fault-in tag ref %q before signature lookup: %v", tagRevision, err)
+	}
 	// Unlike for commits, there is no elegant way to slurp all signature info for tag. So this extracts details needed
 	// for RevisionSignatureInfo from 2 different git invocations.
 	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate),%(taggername) "%(taggeremail)"`)
@@ -1596,7 +1890,7 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 		return nil, fmt.Errorf("failed to parse tag %q for revisions %q", tagOut, tagRevision)
 	}
 
-	cmd = m.cmdWithGPG(ctx, "git", "verify-tag", tagRevision, "--raw")
+	cmd = m.cmdWithGPG(ctx, "git", "verify-tag", "refs/tags/"+tagRevision, "--raw")
 	tagGpgOut, err := m.runCmdOutput(cmd, runOpts{
 		CaptureStderr:    true, // The structured --raw output is printed to stderr only
 		SkipErrorLogging: true, // Unsigned returns rc=1
@@ -1657,6 +1951,25 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		}
 		unresolvedRevision = resolvedRevision
 	}
+	// LsRefs, ensureLocalTagRef and tagSignature take short tag names. Object lookups keep the
+	// qualified name: a tag named after a commit SHA would otherwise resolve to the commit.
+	tagName := strings.TrimPrefix(unresolvedRevision, "refs/tags/")
+
+	// Partial-clone fetches omit --tags, so an annotated-tag revision may have no
+	// local ref here: VerifyCommitSignature would run against an unknown name and
+	// IsAnnotatedTag would return false, silently verifying the commit's signature
+	// instead of the tag's. When the name doesn't resolve locally, fault the tag
+	// ref in before either check. Failure is non-fatal: for branch/SHA revisions
+	// there is no such tag and the checks below behave as before.
+	if m.isPartialClone() && !m.resolvesLocally(unresolvedRevision) {
+		// Sparse fetches are SHA-only, so branch names have no local ref either: only fault in names the
+		// cached ls-remote lists as tags (or when it fails), not branches.
+		if refs, err := m.LsRefs(); err != nil || slices.Contains(refs.Tags, tagName) {
+			if err := m.ensureLocalTagRef(ctx, tagName); err != nil {
+				log.Debugf("failed to fault-in tag ref %q before signature verification: %v", tagName, err)
+			}
+		}
+	}
 
 	legacyVerification, err := m.VerifyCommitSignature(ctx, unresolvedRevision)
 	if err != nil {
@@ -1665,7 +1978,7 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 
 	var signatures []RevisionSignatureInfo
 	if m.IsAnnotatedTag(ctx, unresolvedRevision) {
-		signature, err := m.tagSignature(ctx, unresolvedRevision)
+		signature, err := m.tagSignature(ctx, tagName)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1865,9 +2178,23 @@ func (m *nativeGitClient) getSealRevListFilter(ctx context.Context, revision str
 	return append([]string{"--boundary", revision, "--not"}, sealCommits...), nil
 }
 
+// resolvesLocally reports whether the revision resolves to an object already
+// present in the local repository. GIT_NO_LAZY_FETCH=1 prevents partial clone
+// repos from triggering an uncredentialed network round-trip to the promisor
+// remote, which can hang or time out.
+func (m *nativeGitClient) resolvesLocally(revision string) bool {
+	cmd := exec.CommandContext(context.Background(), "git", "cat-file", "-t", revision)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
+	_, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
+	return err == nil
+}
+
 // IsAnnotatedTag returns true if the revision is an annotated tag existing in the repository, and false for everything else.
+// GIT_NO_LAZY_FETCH=1 prevents partial clone repos from triggering an
+// uncredentialed lazy fetch when the object is not present locally.
 func (m *nativeGitClient) IsAnnotatedTag(ctx context.Context, revision string) bool {
 	cmd := exec.CommandContext(ctx, "git", "cat-file", "-t", revision)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
 	out, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
 	// a lightweight tag returns "commit" - makes sense in the git world
 	if err == nil && out == "tag" {
@@ -1886,7 +2213,9 @@ func (m *nativeGitClient) ChangedFiles(ctx context.Context, revision string, tar
 		return []string{}, errors.New("invalid revision provided, must be SHA")
 	}
 
-	out, err := m.runCmd(ctx, "diff", "--name-only", fmt.Sprintf("%s..%s", revision, targetRevision))
+	// --no-renames: rename detection reads blob contents, which on a partial clone
+	// triggers an uncredentialed lazy fetch. It also reports both old and new paths.
+	out, err := m.runCmd(ctx, "diff", "--name-only", "--no-renames", fmt.Sprintf("%s..%s", revision, targetRevision))
 	if err != nil {
 		return nil, fmt.Errorf("failed to diff %s..%s: %w", revision, targetRevision, err)
 	}
