@@ -53,7 +53,6 @@ export function Login(props: RouteComponentProps<{}>) {
             await services.users.login(username, password);
             pauseAutoLogin();
             queryClient.clear();
-            services.accounts.clearCanICache();
 
             let redirectPath = '/applications';
 

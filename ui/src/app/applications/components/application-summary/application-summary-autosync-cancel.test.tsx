@@ -1,3 +1,4 @@
+import {QueryClient} from '@tanstack/react-query';
 import * as React from 'react';
 import {fireEvent, render, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -49,7 +50,7 @@ const baseApp = {
 } as Application;
 
 const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock) => (
-    <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}} as any}>
+    <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}, queryClient: new QueryClient()} as any}>
         <MemoryRouter>
             <ApplicationSummary app={app} updateApp={updateApp} />
         </MemoryRouter>
