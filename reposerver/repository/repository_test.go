@@ -5505,20 +5505,28 @@ func TestGetGitFilesIncludeExcludePatterns(t *testing.T) {
 
 // An empty pattern matches every tracked file in both globbing modes. New globbing used to
 // expand it to the repo root directory: an empty include failed reading it, and an empty
-// exclude removed only the directory entry.
+// exclude removed only the directory entry. New globbing must still skip symlinks that
+// resolve outside the repo.
 func TestGetGitFilesEmptyPatternMatchesAll(t *testing.T) {
-	repoPath := filepath.Join(t.TempDir(), "repo")
+	tmp := t.TempDir()
+	repoPath := filepath.Join(tmp, "repo")
 	initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true})
 	require.NoError(t, os.MkdirAll(filepath.Join(repoPath, "dir"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "a.yaml"), []byte("a: 1"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "dir", "b.yaml"), []byte("b: 2"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "secret.yaml"), []byte("secret: 1"), 0o644))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "secret.yaml"), filepath.Join(repoPath, "leak.yaml")))
 	for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", "files"}} {
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = repoPath
 		require.NoError(t, cmd.Run())
 	}
 
-	for _, newGlobbing := range []bool{false, true} {
+	for newGlobbing, all := range map[bool][]string{
+		// Legacy globbing reads out-of-root symlinks for every pattern, as on master.
+		false: {"a.yaml", "dir/b.yaml", "leak.yaml"},
+		true:  {"a.yaml", "dir/b.yaml"},
+	} {
 		t.Run(fmt.Sprintf("newGlobbing=%t", newGlobbing), func(t *testing.T) {
 			// A service per subtest: the git files cache key ignores the globbing mode.
 			cacheMocks := newCacheMocks()
@@ -5548,7 +5556,7 @@ func TestGetGitFilesEmptyPatternMatchesAll(t *testing.T) {
 				return slices.Sorted(maps.Keys(res.GetMap()))
 			}
 
-			assert.Equal(t, []string{"a.yaml", "dir/b.yaml"}, request([]string{""}, nil))
+			assert.Equal(t, all, request([]string{""}, nil))
 			assert.Empty(t, request([]string{"a.yaml"}, []string{""}))
 		})
 	}

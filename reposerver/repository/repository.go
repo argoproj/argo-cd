@@ -3340,11 +3340,33 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	lsFiles := func(pattern string) ([]string, error) {
 		// "." is the match-all an empty pattern becomes. New globbing would expand it to
 		// the repo root directory itself, so list tracked files with git in both modes.
-		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing && pattern != ".")
+		matchAll := pattern == "."
+		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing && !matchAll)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "unable to list files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, pattern, err)
 		}
-		return files, nil
+		if !enableNewGitFileGlobbing || !matchAll {
+			return files, nil
+		}
+		// git ls-files lists symlinks without resolving them, so apply the out-of-root
+		// check that new globbing promises (see nativeGitClient.LsFiles).
+		realRoot, err := filepath.EvalSymlinks(gitClient.Root())
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to resolve repo root for %s: %v", repo.Repo, err)
+		}
+		inRoot := files[:0]
+		for _, file := range files {
+			resolved, err := filepath.EvalSymlinks(filepath.Join(realRoot, file))
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "unable to resolve %s in repo %s: %v", file, repo.Repo, err)
+			}
+			if resolved != realRoot && !strings.HasPrefix(resolved, realRoot+string(filepath.Separator)) {
+				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
+				continue
+			}
+			inRoot = append(inRoot, file)
+		}
+		return inRoot, nil
 	}
 
 	// Match and subtract before reading any contents, so excluded files are never read.
