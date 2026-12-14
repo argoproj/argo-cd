@@ -485,7 +485,7 @@ To define the README template, set the `sourceHydrator.readmeMessageTemplate` fi
 The template may also use functions from the [Sprig function library](https://github.com/Masterminds/sprig).
 
 Unlike the commit message template, the README template accesses fields by their Go names at the top level:
-`{{ .RepoURL }}`, `{{ .DrySHA }}`, `{{ .Commands }}`, and `{{ .TargetBranch }}`.
+`{{ .RepoURL }}`, `{{ .DrySHA }}`, `{{ .Commands }}`, `{{ .TargetBranch }}`, `{{ .Subject }}`, `{{ .Author }}`, `{{ .Date }}`, `{{ .Body }}`, and `{{ .References }}`.
 
 ```yaml
 apiVersion: v1
