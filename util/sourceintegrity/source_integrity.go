@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	log "github.com/sirupsen/logrus"
 
@@ -16,19 +17,24 @@ import (
 
 type gitFunc func(ctx context.Context, gitClient git.Client, verifiedRevision string) (result *v1alpha1.SourceIntegrityCheckResult, legacyDescription string, err error)
 
-var _gpgDisabledLoggedAlready bool
+var gpgDisabledWarned atomic.Bool
 
 // HasCriteria determines if any of the sources have some criteria declared
 func HasCriteria(si *v1alpha1.SourceIntegrity, sources ...v1alpha1.ApplicationSource) bool {
-	if si == nil || si.Git == nil {
+	if si == nil {
 		return false
 	}
 
 	for _, source := range sources {
-		if !source.IsZero() && !source.IsOCI() && !source.IsHelm() {
-			if lookupGit(si, source.RepoURL) != nil {
+		switch {
+		case source.IsZero() || source.IsOCI():
+			continue
+		case source.IsHelm():
+			if hasHelmCriteria(si, source.RepoURL) {
 				return true
 			}
+		case si.Git != nil && lookupGit(si, source.RepoURL) != nil:
+			return true
 		}
 	}
 
@@ -74,9 +80,10 @@ func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
 			return nil
 		}
 
-		if !_gpgDisabledLoggedAlready && !IsGPGEnabled() {
-			log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
-			_gpgDisabledLoggedAlready = true
+		if !IsGPGEnabled() {
+			if gpgDisabledWarned.CompareAndSwap(false, true) {
+				log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
+			}
 			return nil
 		}
 

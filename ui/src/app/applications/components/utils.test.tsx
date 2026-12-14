@@ -12,6 +12,7 @@ import {
     State,
     SyncStatuses
 } from '../../shared/models';
+import {formatTimestamp} from '../../shared/components/timestamp';
 import * as jsYaml from 'js-yaml';
 import {
     appRBACName,
@@ -684,6 +685,79 @@ describe('getPodStateReason', () => {
 
         const {reason} = getPodStateReason(pod as State);
             expect(reason).toBe('Init:0/1');
+    });
+
+    it('TestGetPodInfoWithFailedInitContainer', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            reason: OOMKilled
+            exitCode: 137
+            message: out of memory
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:OOMKilled');
+        expect(message).toBe('out of memory');
+    });
+
+    it('TestGetPodInfoWithFailedInitContainerWithoutReason', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            exitCode: 2
+            message: boom
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:ExitCode:2');
+        expect(message).toBe('boom');
     });
 
     it('TestPodConditionSucceeded', () => {
@@ -1370,6 +1444,12 @@ describe('formatCreationTimestamp', () => {
         expect(html).toMatch(/2020/);
         expect(html).toMatch(/ago/i);
         expect(html).not.toContain('<time');
+    });
+
+    it('formats the creation time in the browser locale', () => {
+        const date = '2026-09-03T12:00:00Z';
+        const html = renderMarkup(formatCreationTimestamp(date) as React.ReactElement);
+        expect(html).toContain(formatTimestamp(date));
     });
 });
 
