@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -30,7 +31,7 @@ func (testDeps) SetAppSetApplicationStatus(_ context.Context, _ *log.Entry, _ *v
 	return nil
 }
 
-func (testDeps) SetApplicationSetStatusCondition(_ context.Context, _ *v1alpha1.ApplicationSet, _ []v1alpha1.ApplicationSetCondition, _ bool) error {
+func (testDeps) SetApplicationSetStatusCondition(_ context.Context, _ *v1alpha1.ApplicationSet, _ []v1alpha1.ApplicationSetCondition, _ bool, _ int64) error {
 	return nil
 }
 
@@ -2573,4 +2574,116 @@ func TestPerformReverseDeletionTerminatingApp(t *testing.T) {
 			assert.Zero(t, deleteAttempts, "must not re-Delete an already terminating Application")
 		})
 	}
+}
+
+// TestResolveMaxUpdate pins the one-slot minimum for percentage maxUpdate
+// values: a positive percentage that scales down to zero still admits one
+// application, while a zero percentage admits none regardless of spelling.
+// "00%" parses to zero just like "0%" (intstr uses strconv.Atoi after
+// trimming "%"), so it must not gain the minimum. Invalid values, including
+// a negative percentage or integer, are reported and admit one application.
+func TestResolveMaxUpdate(t *testing.T) {
+	t.Parallel()
+
+	newAppSet := func(maxUpdate *intstr.IntOrString) *v1alpha1.ApplicationSet {
+		return &v1alpha1.ApplicationSet{
+			Spec: v1alpha1.ApplicationSetSpec{
+				Strategy: &v1alpha1.ApplicationSetStrategy{
+					Type: "RollingSync",
+					RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+						Steps: []v1alpha1.ApplicationSetRolloutStep{
+							{MaxUpdate: maxUpdate, MatchExpressions: []v1alpha1.ApplicationMatchExpression{}},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		maxUpdate   *intstr.IntOrString
+		totalCount  int
+		wantVal     int
+		wantOK      bool
+		wantInvalid bool
+	}{
+		{"zero percent admits none", intstrPtr(intstr.FromString("0%")), 10, 0, true, false},
+		{"double-zero percent admits none", intstrPtr(intstr.FromString("00%")), 10, 0, true, false},
+		{"fractional percent admits one", intstrPtr(intstr.FromString("0.5%")), 10, 1, true, true},
+		{"quoted integer admits one", intstrPtr(intstr.FromString("2")), 10, 1, true, true},
+		{"negative percent admits one", intstrPtr(intstr.FromString("-10%")), 10, 1, true, true},
+		{"negative integer admits one", intstrPtr(intstr.FromInt(-1)), 10, 1, true, true},
+		{"negative percent of a small step admits one", intstrPtr(intstr.FromString("-1%")), 3, 1, true, true},
+		{"one percent admits one", intstrPtr(intstr.FromString("1%")), 10, 1, true, false},
+		{"fifty percent scales", intstrPtr(intstr.FromString("50%")), 10, 5, true, false},
+		{"zero count admits none", intstrPtr(intstr.FromInt(0)), 10, 0, true, false},
+		{"integer count passes through", intstrPtr(intstr.FromInt(2)), 10, 2, true, false},
+		{"unset maxUpdate disables admission", nil, 10, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &Manager{validationIssues: &ValidationIssues{}}
+			gotVal, gotOK := m.resolveMaxUpdate(log.NewEntry(log.StandardLogger()), newAppSet(tc.maxUpdate), 0, tc.totalCount)
+			assert.Equal(t, tc.wantOK, gotOK)
+			assert.Equal(t, tc.wantVal, gotVal)
+			if tc.wantInvalid {
+				require.Len(t, m.validationIssues.InvalidMaxUpdates, 1, "an invalid maxUpdate must be reported")
+				assert.Equal(t, 0, m.validationIssues.InvalidMaxUpdates[0].StepIndex)
+			} else {
+				assert.Empty(t, m.validationIssues.InvalidMaxUpdates, "a valid maxUpdate must not be reported")
+			}
+		})
+	}
+}
+
+func intstrPtr(v intstr.IntOrString) *intstr.IntOrString {
+	return &v
+}
+
+func TestResolveMaxUpdateEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	invalid := intstr.FromString("-10%")
+	appSet := &v1alpha1.ApplicationSet{
+		Spec: v1alpha1.ApplicationSetSpec{
+			Strategy: &v1alpha1.ApplicationSetStrategy{
+				Type: "RollingSync",
+				RollingSync: &v1alpha1.ApplicationSetRolloutStrategy{
+					Steps: []v1alpha1.ApplicationSetRolloutStep{
+						{MaxUpdate: &invalid, MatchExpressions: []v1alpha1.ApplicationMatchExpression{}},
+					},
+				},
+			},
+		},
+	}
+	logCtx := log.NewEntry(log.StandardLogger())
+
+	t.Run("records an invalid value once per step", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		for range 3 {
+			gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+			assert.Equal(t, 1, gotVal)
+			assert.True(t, gotOK)
+		}
+		require.Len(t, m.validationIssues.InvalidMaxUpdates, 1)
+	})
+
+	t.Run("admits one without a validation issue collector", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, appSet, 0, 10)
+		assert.Equal(t, 1, gotVal)
+		assert.True(t, gotOK)
+	})
+
+	t.Run("disables admission without a RollingSync strategy", func(t *testing.T) {
+		t.Parallel()
+		m := &Manager{validationIssues: &ValidationIssues{}}
+		gotVal, gotOK := m.resolveMaxUpdate(logCtx, &v1alpha1.ApplicationSet{}, 0, 10)
+		assert.Equal(t, 0, gotVal)
+		assert.False(t, gotOK)
+		assert.Empty(t, m.validationIssues.InvalidMaxUpdates)
+	})
 }
