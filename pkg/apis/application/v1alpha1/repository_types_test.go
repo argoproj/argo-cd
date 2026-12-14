@@ -198,7 +198,7 @@ func TestSanitizedRepository(t *testing.T) {
 		AzureServicePrincipalClientId:     "client-id",
 		AzureServicePrincipalClientSecret: "client-secret",
 		AzureServicePrincipalTenantId:     "tenant-id",
-		Depth:                             1,
+		Depth:                             int64ptr(1),
 	}
 
 	sanitized := repo.Sanitized()
@@ -236,14 +236,16 @@ func TestSanitizedRepository(t *testing.T) {
 }
 
 func TestSanitizedRepositoryPreservesDepthZero(t *testing.T) {
-	// Depth of 0 means full clone; verify it's preserved (zero value)
+	// Depth of 0 is what older clients and the UI send. Sanitized must keep that
+	// zero so it is not confused with an omitted field before template precedence runs.
 	repo := &Repository{
 		Repo:  "https://github.com/argoproj/argo-cd.git",
-		Depth: 0,
+		Depth: int64ptr(0),
 	}
 
 	sanitized := repo.Sanitized()
-	assert.Equal(t, int64(0), sanitized.Depth)
+	require.NotNil(t, sanitized.Depth)
+	assert.Equal(t, int64(0), *sanitized.Depth)
 }
 
 func TestGetGitCreds_GitHubApp_OrgExtractionFails(t *testing.T) {
@@ -380,6 +382,109 @@ func TestRepository_Normalize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.repo.Normalize()
 			assert.Equal(t, tt.wantType, got.Type)
+		})
+	}
+}
+
+func int64ptr(v int64) *int64 { return &v }
+
+func TestCopyCredentialsFrom_Depth(t *testing.T) {
+	tests := []struct {
+		name          string
+		repoCreds     RepoCreds
+		repo          Repository
+		expectedDepth *int64
+		cloneDepth    int64
+	}{
+		{
+			name:          "inherits depth from repoCreds when repo depth is nil",
+			repo:          Repository{},
+			repoCreds:     RepoCreds{Depth: int64ptr(5)},
+			expectedDepth: int64ptr(5),
+			cloneDepth:    5,
+		},
+		{
+			name:          "zero from older clients and the UI inherits the template depth",
+			repo:          Repository{Depth: int64ptr(0)},
+			repoCreds:     RepoCreds{Depth: int64ptr(5)},
+			expectedDepth: int64ptr(5),
+			cloneDepth:    5,
+		},
+		{
+			name:          "positive repository depth overrides the template",
+			repo:          Repository{Depth: int64ptr(3)},
+			repoCreds:     RepoCreds{Depth: int64ptr(5)},
+			expectedDepth: int64ptr(3),
+			cloneDepth:    3,
+		},
+		{
+			name:          "explicit full clone overrides the template",
+			repo:          Repository{Depth: int64ptr(DepthFullClone)},
+			repoCreds:     RepoCreds{Depth: int64ptr(5)},
+			expectedDepth: int64ptr(DepthFullClone),
+			cloneDepth:    0,
+		},
+		{
+			name:          "stays nil when both repo and repoCreds depth are nil",
+			repo:          Repository{},
+			repoCreds:     RepoCreds{},
+			expectedDepth: nil,
+			cloneDepth:    0,
+		},
+		{
+			name:          "zero template depth leaves an unset repository as a full clone",
+			repo:          Repository{},
+			repoCreds:     RepoCreds{Depth: int64ptr(0)},
+			expectedDepth: nil,
+			cloneDepth:    0,
+		},
+		{
+			name:          "template full clone is inherited when the repository is unset",
+			repo:          Repository{},
+			repoCreds:     RepoCreds{Depth: int64ptr(DepthFullClone)},
+			expectedDepth: int64ptr(DepthFullClone),
+			cloneDepth:    0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tt.repo
+			repo.CopyCredentialsFrom(&tt.repoCreds)
+
+			if tt.expectedDepth == nil {
+				if repo.Depth != nil {
+					t.Errorf("expected nil depth, got %d", *repo.Depth)
+				}
+			} else {
+				if repo.Depth == nil {
+					t.Errorf("expected depth %d, got nil", *tt.expectedDepth)
+				} else if *repo.Depth != *tt.expectedDepth {
+					t.Errorf("expected depth %d, got %d", *tt.expectedDepth, *repo.Depth)
+				}
+			}
+			if got := CloneDepth(repo.Depth); got != tt.cloneDepth {
+				t.Errorf("CloneDepth() = %d, want %d", got, tt.cloneDepth)
+			}
+		})
+	}
+}
+
+func TestCloneDepth(t *testing.T) {
+	tests := []struct {
+		name  string
+		depth *int64
+		want  int64
+	}{
+		{name: "nil", depth: nil, want: 0},
+		{name: "zero", depth: int64ptr(0), want: 0},
+		{name: "full clone sentinel", depth: int64ptr(DepthFullClone), want: 0},
+		{name: "shallow", depth: int64ptr(4), want: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, CloneDepth(tt.depth))
+			assert.Equal(t, tt.depth != nil && *tt.depth != 0, DepthOverridesTemplate(tt.depth))
 		})
 	}
 }

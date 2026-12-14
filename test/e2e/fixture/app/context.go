@@ -242,6 +242,11 @@ func (c *Context) HTTPSCredentialsUserPassAdded() *Context {
 	return c
 }
 
+func (c *Context) HTTPSCredentialsWithDepthAdded(depth int64) *Context {
+	repos.AddHTTPSCredentialsUserPassWithDepth(c.T(), depth, true)
+	return c
+}
+
 func (c *Context) HelmHTTPSCredentialsUserPassAdded() *Context {
 	repos.AddHelmHTTPSCredentialsTLSClientCert(c.T())
 	return c

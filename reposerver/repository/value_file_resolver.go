@@ -506,9 +506,9 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 	closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
 		// Use the referenced source's own depth instead of the primary source's depth.
 		// For multi-source Applications where the primary source is a Helm/OCI artifact,
-		// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the
+		// q.Repo.Depth is unset (nil), which would otherwise force a full fetch of the
 		// referenced git repository regardless of its configured depth.
-		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, refSourceMapping.Repo.Depth, refSourceMapping.Repo.SparsePaths, clean)
+		return s.checkoutRevision(ctx, gitClient, referencedCommitSHA, s.initConstants.SubmoduleEnabled, derefDepth(refSourceMapping.Repo.Depth), refSourceMapping.Repo.SparsePaths, clean)
 	})
 	if err != nil {
 		log.Errorf("failed to acquire lock for referenced source %s", req.normalizedRepoURL)

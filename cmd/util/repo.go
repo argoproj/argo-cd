@@ -1,11 +1,16 @@
 package util
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 
 	"github.com/argoproj/argo-cd/v3/common"
 	appsv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
+
+// DepthFlagHelp is the shared --depth description for repo and repocreds commands.
+const DepthFlagHelp = "git clone depth. 0 or omitted does not override a credential template (full clone when the template does not set one). A positive value is a shallow clone and overrides the template. -1 forces a full clone"
 
 type RepoOptions struct {
 	Repo                              appsv1.Repository
@@ -27,7 +32,7 @@ type RepoOptions struct {
 	GCPServiceAccountKeyPath          string
 	ForceHttpBasicAuth                bool //nolint:revive //FIXME(var-naming)
 	UseAzureWorkloadIdentity          bool
-	Depth                             int64
+	Depth                             *int64
 	WebhookManifestCacheWarmDisabled  bool
 	AzureServicePrincipalTenantId     string
 	AzureServicePrincipalClientId     string
@@ -60,11 +65,30 @@ func AddRepoFlags(command *cobra.Command, opts *RepoOptions) {
 	command.Flags().BoolVar(&opts.ForceHttpBasicAuth, "force-http-basic-auth", false, "whether to force use of basic auth when connecting repository via HTTP")
 	command.Flags().BoolVar(&opts.UseAzureWorkloadIdentity, "use-azure-workload-identity", false, "whether to use azure workload identity for authentication")
 	command.Flags().BoolVar(&opts.InsecureOCIForceHTTP, "insecure-oci-force-http", false, "Use http when accessing an OCI repository")
-	command.Flags().Int64Var(&opts.Depth, "depth", 0, "Specify a custom depth for git clone operations. Unless specified, a full clone is performed using the depth of 0")
+	command.Flags().Int64("depth", 0, DepthFlagHelp)
 	command.Flags().BoolVar(&opts.WebhookManifestCacheWarmDisabled, "webhook-manifest-cache-warm-disabled", false, "disable manifest cache warming during webhook processing for this repository (recommended for large monorepos with plain YAML manifests)")
 	command.Flags().StringVar(&opts.AzureServicePrincipalTenantId, "azure-service-principal-tenant-id", "", "tenant id of the Azure Service Principal")
 	command.Flags().StringVar(&opts.AzureServicePrincipalClientId, "azure-service-principal-client-id", "", "client id of the Azure Service Principal")
 	command.Flags().StringVar(&opts.AzureServicePrincipalClientSecret, "azure-service-principal-client-secret", "", "client secret of the Azure Service Principal")
 	command.Flags().StringVar(&opts.AzureActiveDirectoryEndpoint, "azure-active-directory-endpoint", "", "Active Directory endpoint when not using default Azure public cloud (e.g. https://login.microsoftonline.de)")
 	command.Flags().StringArrayVar(&opts.SparsePaths, "sparse-paths", []string{}, "Specify the sparse paths to checkout. Specifying sparse paths implies enabling partial clone for this repository")
+}
+
+// ApplyDepthFlag copies --depth onto dst when the flag was set.
+// Leaving the flag unset does not change dst, so the request sends no depth.
+// 0 does not override a credential template. DepthFullClone (-1) forces a full clone.
+// Any smaller value is rejected.
+func ApplyDepthFlag(cmd *cobra.Command, dst **int64) error {
+	if cmd == nil || dst == nil || !cmd.Flags().Changed("depth") {
+		return nil
+	}
+	d, err := cmd.Flags().GetInt64("depth")
+	if err != nil {
+		return err
+	}
+	if d < appsv1.DepthFullClone {
+		return fmt.Errorf("--depth must be >= 0, or %d to force a full clone, got %d", appsv1.DepthFullClone, d)
+	}
+	*dst = &d
+	return nil
 }

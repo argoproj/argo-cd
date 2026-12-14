@@ -883,4 +883,27 @@ type: Opaque
 > [!NOTE]
 > You can use the `argocd repo add <repo-url> --depth` command to add a repository with shallow cloning enabled.
 
+If you're using repo credentials, you can add the following there:
+```yaml
+apiVersion: v1
+stringData:
+  depth: "1"
+  type: "git"
+  url: "https://github.com/argoproj"
+kind: Secret
+metadata:
+  annotations:
+    managed-by: argocd.argoproj.io
+  labels:
+    argocd.argoproj.io/secret-type: repo-creds
+  name: my-repocreds
+  namespace: argocd
+type: Opaque
+```
+
+> [!NOTE]
+> You can use the `argocd repocreds add <repo-url> --depth <N>` command to add repository credentials with shallow cloning enabled.
+> Valid values are `0` (do not set a depth), `-1` (force a full clone), and positive integers such as `1` or `10` (shallow clone). A value of `1` clones only the latest commit.
+> When a repository that uses this template also sets `depth`, a positive repository value or `-1` overrides the template. `0` or an omitted repository depth does not. See [Credential templates](../user-guide/private-repositories.md#credential-templates).
+
 When shallow cloning, the repository is cloned with a depth of 1, which means only the required commit is cloned as opposed to the full history. This approach makes sense when the repository has a large history.
