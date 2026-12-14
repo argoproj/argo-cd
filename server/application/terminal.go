@@ -15,7 +15,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	apihttpstream "k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -252,7 +251,6 @@ func (s *terminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err = execShells(s.allowedShells, shell, func(cmd []string) error {
 		return startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session)
 	})
-
 	if err != nil {
 		fieldLog.WithError(err).Error("Failed to exec container")
 		if writeErr := session.writeError(terminalExecError(err)); writeErr != nil {
@@ -391,7 +389,7 @@ type spdyStatusUpgrader struct {
 	podName string
 }
 
-func (u spdyStatusUpgrader) NewConnection(resp *http.Response) (apihttpstream.Connection, error) {
+func (u spdyStatusUpgrader) NewConnection(resp *http.Response) (httpstream.Connection, error) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 		return u.Upgrader.NewConnection(resp)
 	}
