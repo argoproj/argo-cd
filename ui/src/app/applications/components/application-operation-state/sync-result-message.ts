@@ -1,8 +1,8 @@
 import type {ResourceResult} from '../../../shared/models';
 
-export function formatSyncResultMessage(resource: Pick<ResourceResult, 'group' | 'kind' | 'name' | 'message'>): string {
+export function formatSyncResultMessage(resource: Pick<ResourceResult, 'group' | 'kind' | 'name'> & {message?: string}): string {
     const resourcePrefix = `${resource.kind.toLowerCase()}${resource.group ? `.${resource.group}` : ''}/${resource.name} `;
-    let message = resource.message;
+    let message = resource.message ?? '';
     const reconciledPrefix = `${resourcePrefix}reconciled`;
 
     // Kubectl can concatenate the reconciliation output with the final apply result.

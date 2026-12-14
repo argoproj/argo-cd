@@ -17,6 +17,10 @@ describe('formatSyncResultMessage', () => {
         expect(formatSyncResultMessage({...resource, message})).toBe(expected);
     });
 
+    test('renders an omitted message as empty', () => {
+        expect(formatSyncResultMessage(resource)).toBe('');
+    });
+
     test('removes a repeated reconciliation message from grouped resources', () => {
         expect(
             formatSyncResultMessage({
