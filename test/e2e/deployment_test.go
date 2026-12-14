@@ -372,8 +372,10 @@ func createNamespaceScopedUserWithRules(c *Context, username string, rules []rba
 
 	// We create an Argo CD cluster Secret declaratively, using the K8s client, rather than via CLI, as the CLI doesn't currently
 	// support Kubernetes API server URLs with query parameters.
+	// The query parameter makes the URL unique to this test: Argo CD caches cluster connections by
+	// URL, and a URL that an earlier test used could match a connection with that test's token.
 	clusterName = DnsFriendly("test-"+username, "-"+c.ShortID())
-	secret := buildArgoCDClusterSecret(clusterName, ArgoCDNamespace, clusterName, apiURL+"?user="+username,
+	secret := buildArgoCDClusterSecret(clusterName, ArgoCDNamespace, clusterName, apiURL+"?user="+clusterName,
 		string(jsonStringBytes), clusterResourcesField, namespacesField)
 
 	// Finally, create the Cluster secret in the Argo CD E2E namespace
