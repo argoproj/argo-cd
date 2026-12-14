@@ -17,10 +17,16 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
+// resourceEventTimeout bounds the creation of an audit event on an application's destination
+// cluster, whose client has no request timeout of its own.
+const resourceEventTimeout = 10 * time.Second
+
 type AuditLogger struct {
 	kIf            kubernetes.Interface
 	component      string
 	enableEventLog map[string]bool
+	// resourceEventTimeout bounds LogResourceEvent's request to the destination cluster.
+	resourceEventTimeout time.Duration
 }
 
 type EventInfo struct {
@@ -60,7 +66,7 @@ func eventNamespaceForInvolvedObject(objNamespace string) string {
 // receives the Event: when nil, l.kIf is used (the Argo CD control-plane client, for
 // Application, AppProject, and ApplicationSet events). Callers pass a non-nil kIf when
 // recording events for managed workload resources on the application's destination cluster.
-func (l *AuditLogger) logEvent(kIf kubernetes.Interface, objMeta ObjectRef, gvk schema.GroupVersionKind, info EventInfo, message string, logFields map[string]string, eventLabels map[string]string) {
+func (l *AuditLogger) logEvent(ctx context.Context, kIf kubernetes.Interface, objMeta ObjectRef, gvk schema.GroupVersionKind, info EventInfo, message string, logFields map[string]string, eventLabels map[string]string) {
 	if kIf == nil {
 		kIf = l.kIf
 	}
@@ -108,7 +114,7 @@ func (l *AuditLogger) logEvent(kIf kubernetes.Interface, objMeta ObjectRef, gvk 
 		Reason:         info.Reason,
 	}
 	logCtx.Info(message)
-	_, err := kIf.CoreV1().Events(eventNamespace).Create(context.Background(), &event, metav1.CreateOptions{})
+	_, err := kIf.CoreV1().Events(eventNamespace).Create(ctx, &event, metav1.CreateOptions{})
 	if err != nil {
 		logCtx.Errorf("Unable to create audit event: %v", err)
 		return
@@ -137,7 +143,7 @@ func (l *AuditLogger) LogAppEvent(app *v1alpha1.Application, info EventInfo, mes
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(nil, objectMeta, v1alpha1.ApplicationSchemaGroupVersionKind, info, message, fields, eventLabels)
+	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.ApplicationSchemaGroupVersionKind, info, message, fields, eventLabels)
 }
 
 func (l *AuditLogger) LogAppSetEvent(app *v1alpha1.ApplicationSet, info EventInfo, message, user string) {
@@ -155,7 +161,7 @@ func (l *AuditLogger) LogAppSetEvent(app *v1alpha1.ApplicationSet, info EventInf
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(nil, objectMeta, v1alpha1.ApplicationSetSchemaGroupVersionKind, info, message, fields, nil)
+	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.ApplicationSetSchemaGroupVersionKind, info, message, fields, nil)
 }
 
 // LogResourceEvent records an audit event on the destination cluster where the resource lives.
@@ -175,7 +181,12 @@ func (l *AuditLogger) LogResourceEvent(kubeClient kubernetes.Interface, res *v1a
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(kubeClient, objectMeta, schema.GroupVersionKind{
+	// The action has already run, so the event is not tied to the caller's context: a client that
+	// disconnects does not cancel the audit record. The timeout keeps an unresponsive destination
+	// cluster from blocking the caller.
+	ctx, cancel := context.WithTimeout(context.Background(), l.resourceEventTimeout)
+	defer cancel()
+	l.logEvent(ctx, kubeClient, objectMeta, schema.GroupVersionKind{
 		Group:   res.Group,
 		Version: res.Version,
 		Kind:    res.Kind,
@@ -197,14 +208,15 @@ func (l *AuditLogger) LogAppProjEvent(proj *v1alpha1.AppProject, info EventInfo,
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, fields, nil)
+	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, fields, nil)
 }
 
 func NewAuditLogger(kIf kubernetes.Interface, component string, enableK8sEvent []string) *AuditLogger {
 	return &AuditLogger{
-		kIf:            kIf,
-		component:      component,
-		enableEventLog: setK8sEventList(enableK8sEvent),
+		kIf:                  kIf,
+		component:            component,
+		enableEventLog:       setK8sEventList(enableK8sEvent),
+		resourceEventTimeout: resourceEventTimeout,
 	}
 }
 

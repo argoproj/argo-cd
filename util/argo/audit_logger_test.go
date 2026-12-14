@@ -3,8 +3,11 @@ package argo
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -16,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	argoappv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -495,4 +500,41 @@ func TestDestinationClusterClient_RejectsNamespaceMismatch(t *testing.T) {
 	_, err := destClient.CoreV1().Events(_argocdNs).Create(t.Context(), invalidEvent, metav1.CreateOptions{})
 	require.Error(t, err)
 	assert.True(t, apierrors.IsInvalid(err))
+}
+
+func TestLogResourceEvent_UnresponsiveDestinationCluster(t *testing.T) {
+	t.Parallel()
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(unblock) })
+	destClient, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	require.NoError(t, err)
+
+	logger := NewAuditLogger(fake.NewClientset(), _somecomponent, []string{EventReasonResourceActionRan})
+	logger.resourceEventTimeout = 100 * time.Millisecond
+
+	res := argoappv1.ResourceNode{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "my-deployment", Namespace: _targetNs,
+	}
+	ei := EventInfo{Reason: EventReasonResourceActionRan, Type: corev1.EventTypeNormal}
+
+	done := make(chan string)
+	go func() {
+		done <- captureLogEntries(func() {
+			logger.LogResourceEvent(destClient, &res, ei, "Resource action executed", "admin")
+		})
+	}()
+	select {
+	case output := <-done:
+		assert.Contains(t, output, "Unable to create audit event:")
+		assert.Contains(t, output, "context deadline exceeded")
+	case <-time.After(10 * time.Second):
+		t.Fatal("LogResourceEvent did not return while the destination cluster was unresponsive")
+	}
 }

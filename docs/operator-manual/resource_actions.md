@@ -248,7 +248,7 @@ argocd app actions run APPNAME ACTION --kind KIND --resource-name RESOURCE --par
 ## Audit Events
 
 Successful resource actions emit Kubernetes audit events with reason `ResourceActionRan` on both the
-Application (in the Argo CD namespace) and the target resource (on the destination cluster). See
+Application (in the Application's namespace) and the target resource (on the destination cluster). See
 [Auditing](security.md#resource-action-audit-events) for details, including required RBAC and
 `--enable-k8s-event` configuration.
 

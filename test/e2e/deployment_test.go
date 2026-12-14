@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -416,6 +417,28 @@ func updateNamespaceRoleRules(t *testing.T, namespace, roleName string, rules []
 	require.NoError(t, err)
 }
 
+// waitForEventCreateDenied waits until the API server denies the service account permission to
+// create Events in namespace. The authorizer reads RBAC from a cache, so a Role change takes
+// effect shortly after the update returns.
+func waitForEventCreateDenied(t *testing.T, namespace, serviceAccount string) {
+	t.Helper()
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: fmt.Sprintf("system:serviceaccount:%s:%s", namespace, serviceAccount),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace,
+				Verb:      "create",
+				Resource:  "events",
+			},
+		},
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		result, err := KubeClientset.AuthorizationV1().SubjectAccessReviews().Create(t.Context(), review, metav1.CreateOptions{})
+		require.NoError(c, err)
+		assert.False(c, result.Status.Allowed, "service account can still create events")
+	}, 30*time.Second, 500*time.Millisecond)
+}
+
 func TestResourceActionAuditEventWithDestinationClusterCredentials(t *testing.T) {
 	ctx := Given(t)
 	ns, _, destName, _ := createNamespaceScopedUser(ctx, "audit-user", false)
@@ -437,7 +460,7 @@ func TestResourceActionAuditEventWithDestinationClusterCredentials(t *testing.T)
 
 func TestResourceActionAuditEventRBACDenied(t *testing.T) {
 	ctx := Given(t)
-	ns, _, destName, roleName := createNamespaceScopedUser(ctx, "audit-deny-user", false)
+	ns, serviceAccount, destName, roleName := createNamespaceScopedUser(ctx, "audit-deny-user", false)
 	require.NoError(t, SetResourceOverrides(map[string]ResourceOverride{"apps/Deployment": {Actions: actionsConfig}}))
 
 	GivenWithSameState(ctx).
@@ -450,6 +473,7 @@ func TestResourceActionAuditEventRBACDenied(t *testing.T) {
 		Then().
 		And(func(app *Application) {
 			updateNamespaceRoleRules(t, ns, roleName, resourceActionWithoutEventsRules)
+			waitForEventCreateDenied(t, ns, serviceAccount)
 			runGuestbookResourceAction(t, app, ns)
 			require.NoError(t, AssertResourceEventNotExists(ns, "guestbook-ui", argo.EventReasonResourceActionRan))
 		})

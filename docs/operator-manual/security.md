@@ -238,8 +238,8 @@ LAST SEEN   FIRST SEEN   COUNT   NAME                         KIND          SUBO
 When a user runs a [resource action](resource_actions.md) against a managed workload, Argo CD records
 the activity twice with reason `ResourceActionRan`:
 
-1. **Application event** — emitted on the Application CR in the Argo CD namespace, consistent with
-   other application audit events above. The message identifies the user, action name, and target
+1. **Application event** — emitted on the Application CR in the Application's namespace, consistent
+   with other application audit events above. The message identifies the user, action name, and target
    resource (for example, `admin ran action restart on resource apps/Deployment/guestbook-ui`).
 
 2. **Resource event** — emitted on the **destination cluster** where the workload lives, with the
@@ -254,6 +254,10 @@ configured. Those credentials must have permission to `create` `events` (core/v1
 namespace. If event creation is denied, the resource action still succeeds and Argo CD logs an
 error describing the missing permission.
 
+Both events are created only when `argocd-server`'s
+[`--enable-k8s-event`](server-commands/argocd-server.md) flag is `all` (the default) or a list that
+includes `ResourceActionRan`.
+
 To inspect resource-level events on the destination cluster:
 
 ```bash
@@ -263,7 +267,7 @@ LAST SEEN   FIRST SEEN   COUNT   NAME                              KIND         
 ```
 
 Application-level `ResourceActionRan` events appear alongside the other Application events when
-listing events in the Argo CD namespace.
+listing events in the Application's namespace.
 
 These events can be then be persisted for longer periods of time using other tools as
 [Event Exporter](https://github.com/GoogleCloudPlatform/k8s-stackdriver/tree/master/event-exporter) or
