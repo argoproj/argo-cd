@@ -10,7 +10,7 @@ approvers:
   - TBD
 
 creation-date: 2026-12-08
-last-updated: 2026-12-08
+last-updated: 2026-12-14
 ---
 
 # Restrict the default AppProject
@@ -26,15 +26,11 @@ Tracking issue: [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 2. **Is the kind list right?** The list was chosen from what common Helm charts need (see "Choice of kinds"). It
    leaves out `PersistentVolumeClaim`, `Ingress`, `Job`, `CronJob`, `HorizontalPodAutoscaler` and all RBAC kinds.
    Should any of the non-RBAC kinds be added?
-3. **Which release?** Existing installs are not affected (see "Upgrade / Downgrade Strategy" below), but new users
-   see different behavior. Should this ship in 4.0.0, or in a minor release?
-4. **Should we do anything for existing installs** that still have the unrestricted project? For example a warning
+3. **Should we do anything for existing installs** that still have the unrestricted project? For example a warning
    in the UI, or an Application condition when the `default` project is unrestricted.
-5. **Do we need an opt-out?** Options: documentation only (users patch the project back), or a setting to keep the
+4. **Do we need an opt-out?** Options: documentation only (users patch the project back), or a setting to keep the
    old spec or to skip creating the project ([#15518](https://github.com/argoproj/argo-cd/issues/15518)).
-6. **Is it acceptable that deleting `default` recreates the restricted version?** This changes behavior for users
-   who delete the project to reset it.
-7. **Anything to coordinate with the argo-helm chart?** The chart does not manage the `default` project today, so it
+5. **Anything to coordinate with the argo-helm chart?** The chart does not manage the `default` project today, so it
    should need no change, but chart users would benefit from a mention in its release notes.
 
 ## Summary
@@ -198,13 +194,19 @@ cluster-wide components and need cluster-scoped RBAC, which a restricted default
 
 Constraints:
 
-- **"No namespaced kinds" cannot be expressed.** A `nil` `namespaceResourceWhitelist` allows every namespaced kind,
-  and only a non-nil empty list denies them all. The field is `omitempty`, so an empty list is stored as absent and
-  then allows everything. The project therefore has to list the allowed kinds explicitly.
+- **An absent `namespaceResourceWhitelist` allows every namespaced kind.** A non-nil empty list denies them all, but
+  it does not survive Argo CD writing the project: the field is `omitempty`, so `initializeDefaultProject` cannot
+  store it, and a project created with `namespaceResourceWhitelist: []` through `kubectl` silently becomes
+  allow-all after any edit through the API, CLI or UI. "No namespaced kinds" can be expressed reliably with a
+  `namespaceResourceBlacklist` of `group: '*'`, `kind: '*'`, which is applied even when the whitelist is absent and
+  survives edits. This proposal lists the allowed kinds in the whitelist instead (see "Alternatives").
 - **A missing `clusterResourceWhitelist` denies all cluster-scoped kinds**, which is the intended behavior.
 - **`CreateNamespace=true`** fails for a new namespace in a project without cluster-scoped kinds
   (`resource :Namespace is not permitted in project`). With this spec the only allowed destination is `default`,
-  which always exists, and a sync with `CreateNamespace=true` into `default` succeeds.
+  which always exists, and a sync with `CreateNamespace=true` into `default` succeeds. The exception is an
+  Application that also sets `syncPolicy.managedNamespaceMetadata`: Argo CD then adds a task to update the existing
+  `Namespace`, and the sync fails with `resource :Namespace is not permitted in project`. Users who need managed
+  namespace metadata have to allow the `Namespace` kind, or use a dedicated project.
 - **The whitelist also filters the resource tree.** The application controller drops any child resource whose kind
   the project does not permit, so with only `Deployment` and `Service` allowed the guestbook tree shows no
   `ReplicaSet` or `Pod`, and `argocd app logs` returns no output without an error. `apps/ReplicaSet` and `/Pod` are
@@ -264,6 +266,9 @@ Users who widen the `default` project again take on the same risk as today.
 
 ### Upgrade / Downgrade Strategy
 
+The change targets 4.0.0. Reviewers agreed that a major release is the right place for it, and that it is acceptable
+for users who delete and recreate the `default` project to get the restricted spec.
+
 | Situation | Behavior after the change |
 |---|---|
 | Existing install, upgraded | No change. The existing `default` project is kept as is. |
@@ -297,6 +302,6 @@ kubectl -n argocd patch appproject default --type merge -p '{
 | Alternative | Why not |
 |---|---|
 | Do not create a `default` project at all ([#15530](https://github.com/argoproj/argo-cd/pull/15530)) | Breaks the getting-started guide and every tool that assumes `default` exists. Closed in favour of locking it down. |
-| Create the project without any permissions | The getting-started guide fails immediately, and "no namespaced kinds" cannot be stored (see "Implementation Details/Notes/Constraints"). |
+| Create the project without any permissions (a `namespaceResourceBlacklist` of `*`/`*`) | The getting-started guide fails immediately. Of 11 popular Helm charts, none is permitted, so every new user has to edit the project or create a new one before deploying anything (see "Choice of kinds"). |
 | Make the spec configurable (flag, `argocd-cm` key or Helm value) | Useful, but a larger change. Can follow if there is demand. |
 | Only document the risk | That is the current state, and it has not changed defaults since 2022. |
