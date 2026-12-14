@@ -847,12 +847,14 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 	})
 	defer unsubscribe()
 
+	// Request hydration only for apps that use the source hydrator. The hydrate annotations are consumed
+	// by the hydrator alone, so on any other app they would never be removed.
 	var hydrateType *v1alpha1.HydrateType
-	if refreshType == v1alpha1.RefreshTypeHard {
-		ht := v1alpha1.HydrateTypeHard
-		hydrateType = &ht
-	} else {
+	if a.Spec.SourceHydrator != nil {
 		ht := v1alpha1.HydrateTypeNormal
+		if refreshType == v1alpha1.RefreshTypeHard {
+			ht = v1alpha1.HydrateTypeHard
+		}
 		hydrateType = &ht
 	}
 
