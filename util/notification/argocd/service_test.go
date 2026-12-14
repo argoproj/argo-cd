@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynfake "k8s.io/client-go/dynamic/fake"
@@ -136,6 +138,34 @@ func TestGetOCIMetadata(t *testing.T) {
 		repoClient.On("GetOCIMetadata", mock.Anything, expectedRequest).Return(wantMeta, nil)
 
 		svc, _ := newTestServiceWithRepoClient(t, repoClient)
+		got, err := svc.GetOCIMetadata(t.Context(), repoURL, revision, "my-project")
+		require.NoError(t, err)
+		assert.Equal(t, wantMeta, got)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("passes project-scoped repository credentials to the repo-server", func(t *testing.T) {
+		t.Parallel()
+		repoClient := &mocks.RepoServerServiceClient{}
+		repoClient.On("GetOCIMetadata", mock.Anything, mock.MatchedBy(func(req *apiclient.RepoServerRevisionChartDetailsRequest) bool {
+			return req.Revision == revision && req.Repo != nil && req.Repo.Repo == repoURL &&
+				req.Repo.Username == "project-user" && req.Repo.Password == "project-pass"
+		})).Return(wantMeta, nil)
+
+		svc, _ := newTestServiceWithRepoClient(t, repoClient)
+		_, err := svc.clientset.CoreV1().Secrets("default").Create(t.Context(), &corev1.Secret{
+			Name:   "oci-repo",
+			Labels: map[string]string{"argocd.argoproj.io/secret-type": "repository"},
+			Data: map[string][]byte{
+				"type":     []byte("oci"),
+				"url":      []byte(repoURL),
+				"project":  []byte("my-project"),
+				"username": []byte("project-user"),
+				"password": []byte("project-pass"),
+			},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+
 		got, err := svc.GetOCIMetadata(t.Context(), repoURL, revision, "my-project")
 		require.NoError(t, err)
 		assert.Equal(t, wantMeta, got)
