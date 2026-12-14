@@ -298,10 +298,10 @@ resourceiconsgen:
 	hack/generate-icons-typescript.sh
 
 .PHONY: codegen-local
-codegen-local: mod-download-local gogen protogen clientgen openapigen clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local notification-docs notification-catalog
+codegen-local: mod-download-local gogen protogen clientgen openapigen clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen-local-fast
-codegen-local-fast: gogen protogen-fast clientgen openapigen clidocsgen mockgen manifests-local notification-docs notification-catalog
+codegen-local-fast: gogen protogen-fast clientgen openapigen clidocsgen mockgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen
 codegen: test-tools-image
@@ -342,6 +342,15 @@ manifests-local:
 .PHONY: manifests
 manifests: test-tools-image
 	$(call run-in-test-client,make manifests-local IMAGE_REGISTRY='${IMAGE_REGISTRY}' IMAGE_NAMESPACE='${IMAGE_NAMESPACE}' IMAGE_REPOSITORY='${IMAGE_REPOSITORY}' IMAGE_TAG='${IMAGE_TAG}')
+
+# Render the reference Helm charts in hack/helm-rendering with the bundled Helm version, to detect rendering
+# changes introduced by Helm upgrades. See hack/helm-rendering/README.md.
+.PHONY: helm-rendering-local
+helm-rendering-local:
+	./hack/helm-rendering/generate.sh
+.PHONY: helm-rendering
+helm-rendering: test-tools-image
+	$(call run-in-test-client,make helm-rendering-local)
 # consolidated binary for cli, util, server, repo-server, controller
 
 .PHONY: argocd-all

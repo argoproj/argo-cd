@@ -1739,6 +1739,64 @@ func TestListDoesNotModifyInformerCache(t *testing.T) {
 	}
 }
 
+// With a field selection, List returns applications that hold only the selected fields.
+func TestListWithFieldsReturnsOnlySelectedFields(t *testing.T) {
+	newApp := func(name string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = map[string]string{"team": "a"}
+			app.Status.Health = v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy}
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	appServer := newTestAppServer(t, newApp("bcd"), newApp("abc"))
+
+	res, err := appServer.List(t.Context(), &application.ApplicationQuery{Fields: ptr.To("metadata.resourceVersion,items.metadata.name,items.status.health")})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.Equal(t, "abc", res.Items[0].Name)
+	assert.Equal(t, "bcd", res.Items[1].Name)
+	for _, app := range res.Items {
+		assert.Equal(t, health.HealthStatusHealthy, app.Status.Health.Status)
+		assert.Empty(t, app.Labels)
+		assert.Empty(t, app.Status.Resources)
+		assert.Empty(t, app.Status.History)
+	}
+
+	// Without a selection, List returns whole applications.
+	res, err = appServer.List(t.Context(), &application.ApplicationQuery{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.NotEmpty(t, res.Items[0].Status.History)
+	assert.NotEmpty(t, res.Items[0].Labels)
+}
+
+// With a field selection, Watch sends applications that hold only the selected fields.
+func TestWatchWithFieldsSendsOnlySelectedFields(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "app"
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: "cm"}}
+		app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+	}))
+
+	// The test server's broadcaster replays the application to every subscriber. Without it, the
+	// only event is the initial one, whichever of the event and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel immediately so Watch returns after the initial ADDED events.
+	cancel()
+	ws := &mockApplicationWatchServer{ctx: ctx}
+	err := appServer.Watch(&application.ApplicationQuery{Fields: ptr.To("result.type,result.application.metadata.name,result.application.status.resources")}, ws)
+	require.NoError(t, err)
+	require.Len(t, ws.sent, 1)
+	app := ws.sent[0].Application
+	assert.Equal(t, "app", app.Name)
+	assert.Len(t, app.Status.Resources, 1)
+	assert.Empty(t, app.Status.History)
+}
+
 // chanWatchServer hands every sent event to the test, so the test can wait for a specific one.
 type chanWatchServer struct {
 	googlegrpc.ServerStream
@@ -3730,6 +3788,45 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		active, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
 		require.NoError(t, err)
 		assert.Len(t, active.ActiveWindows, 1)
+	})
+	t.Run("WindowFields", func(t *testing.T) {
+		testApp := newTestApp()
+		testApp.Spec.Project = "proj-tz"
+		proj := &v1alpha1.AppProject{
+			Name: "proj-tz", Namespace: "default",
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:  []string{"*"},
+				Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SyncWindows: v1alpha1.SyncWindows{
+					{Kind: "allow", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}, TimeZone: "Asia/Seoul", SyncOverrun: true, Description: "daily maintenance"},
+					{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}},
+				},
+			},
+		}
+		appServer := newTestAppServer(t, testApp, proj)
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+
+		for name, list := range map[string][]*application.ApplicationSyncWindow{
+			"assignedWindows": windows.AssignedWindows,
+			"activeWindows":   windows.ActiveWindows,
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.Len(t, list, 2)
+
+				zoned := list[0]
+				assert.Equal(t, "Asia/Seoul", zoned.GetTimeZone())
+				assert.True(t, zoned.GetSyncOverrun())
+				assert.Equal(t, "daily maintenance", zoned.GetDescription())
+
+				unzoned := list[1]
+				require.NotNil(t, unzoned.TimeZone, "an unset time zone must be sent as an empty string, not omitted")
+				assert.Empty(t, unzoned.GetTimeZone())
+				require.NotNil(t, unzoned.SyncOverrun)
+				assert.False(t, unzoned.GetSyncOverrun())
+			})
+		}
 	})
 	t.Run("Inactive", func(t *testing.T) {
 		testApp := newTestApp()
