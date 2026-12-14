@@ -1,7 +1,10 @@
+import {useQuery} from '@tanstack/react-query';
 import {useData} from 'argo-ui/v2';
 import {minimatch} from 'minimatch';
 import * as React from 'react';
-import {HealthStatusCode, HealthStatuses, Resource, SyncStatusCode, SyncStatuses} from '../../../shared/models';
+import {COLORS} from '../../../shared/components/colors';
+import {HealthStatusCode, HealthStatuses, OrphanedResourceTrees, Resource, SyncStatusCode, SyncStatuses} from '../../../shared/models';
+import {applicationQueries} from '../../../shared/queries';
 import {ResourcesListPreferences, services} from '../../../shared/services';
 import {getResourceClusterLabel} from '../../../shared/utils';
 import {resourceHealthStatus} from '../utils';
@@ -84,6 +87,8 @@ const optionsFrom = (options: string[], filter: string[]) => {
 
 interface ResourcesFilterProps {
     apps: FilteredResource[];
+    appNamespace?: string;
+    getOrphanCounts: (trees: OrphanedResourceTrees) => {all: number; only: number};
     pref: ResourcesListPreferences;
     onChange: (newPrefs: ResourcesListPreferences) => void;
     children?: React.ReactNode;
@@ -147,26 +152,81 @@ const HealthFilter = (props: ResourcesFilterProps) => (
     />
 );
 
-const ProjectFilter = (props: ResourcesFilterProps) => {
+const INCLUDE_ORPHANED = 'Include';
+const ORPHANED_ONLY = 'Only';
+const orphanCount = (count?: number) => (count >= 100_000 ? <small>{count}</small> : count);
+
+const OrphanedFilter = ({pref, onChange, appNamespace, getOrphanCounts}: ResourcesFilterProps) => {
+    const mode = pref.orphanedResources ?? false;
+    const [collapsed, setCollapsed] = React.useState(!mode);
+    if (mode && collapsed) {
+        setCollapsed(false);
+    }
+    const trees = useQuery({...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace), enabled: !collapsed && !mode});
+    const counts = !collapsed && trees.data ? getOrphanCounts(trees.data) : undefined;
+    return (
+        <Filter
+            key={String(mode)}
+            label='ORPHANED'
+            collapsed={collapsed}
+            onCollapsedChange={setCollapsed}
+            loading={trees.isPending}
+            error={trees.isError && !trees.data}
+            retry={() => trees.refetch()}
+            radio={true}
+            selected={mode === 'only' ? [ORPHANED_ONLY] : mode ? [INCLUDE_ORPHANED] : []}
+            setSelected={([option]) => {
+                const orphanedResources = option === ORPHANED_ONLY ? 'only' : option === INCLUDE_ORPHANED;
+                if (orphanedResources !== mode) {
+                    onChange({...pref, orphanedResources});
+                }
+            }}
+            options={[
+                {
+                    label: INCLUDE_ORPHANED,
+                    tooltip: 'Show managed and orphaned resources',
+                    icon: <i className='fa fa-layer-group' style={{color: COLORS.sync.synced}} />,
+                    count: orphanCount(counts?.all)
+                },
+                {
+                    label: ORPHANED_ONLY,
+                    tooltip: 'Show only orphaned resources',
+                    icon: <i className='fa fa-link-slash' style={{color: COLORS.sync.out_of_sync}} />,
+                    count: orphanCount(counts?.only)
+                }
+            ]}
+        />
+    );
+};
+
+const ProjectScopedFilters = (props: ResourcesFilterProps) => {
     const [projects, loading, error] = useData(
-        () => services.projects.list('items.metadata.name'),
+        () => services.projects.list('items.metadata.name', 'items.spec.orphanedResources'),
         null,
         () => null
     );
     const projectOptions = (projects || []).map(proj => {
         return {label: proj.metadata.name};
     });
+    const monitored = projects?.some(
+        project => project.spec?.orphanedResources != null && (!props.pref.projectsFilter.length || props.pref.projectsFilter.includes(project.metadata.name))
+    );
     return (
-        <Filter
-            label='PROJECTS'
-            selected={props.pref.projectsFilter}
-            setSelected={s => props.onChange({...props.pref, projectsFilter: s})}
-            field={true}
-            options={projectOptions}
-            error={error.state}
-            retry={error.retry}
-            loading={loading}
-        />
+        <>
+            <Filter
+                label='PROJECTS'
+                selected={props.pref.projectsFilter}
+                setSelected={s => props.onChange({...props.pref, projectsFilter: s})}
+                field={true}
+                options={projectOptions}
+                error={error.state}
+                retry={error.retry}
+                loading={loading}
+            />
+            {props.children}
+            {/* An application reader may not have permission to list projects. */}
+            {(monitored || projects?.length === 0 || props.pref.orphanedResources) && <OrphanedFilter {...props} />}
+        </>
     );
 };
 
@@ -245,7 +305,8 @@ export const ResourcesFilter = (props: ResourcesFilterProps) => {
         ...(props.pref.clustersFilter || []),
         ...(props.pref.namespacesFilter || []),
         ...(props.pref.apiGroupFilter || []),
-        ...(props.pref.kindFilter || [])
+        ...(props.pref.kindFilter || []),
+        ...(props.pref.orphanedResources ? ['orphaned'] : [])
     ];
 
     const onClearFilter = () => {
@@ -258,11 +319,12 @@ export const ResourcesFilter = (props: ResourcesFilterProps) => {
         <FiltersGroup title='Resources filters' content={props.children} appliedFilter={appliedFilter} onClearFilter={onClearFilter} collapsed={props.collapsed}>
             <HealthFilter {...props} />
             <SyncFilter {...props} />
-            <ProjectFilter {...props} />
-            <ClusterFilter {...props} />
-            <NamespaceFilter {...props} />
-            <ApiGroupFilter {...props} />
-            <KindFilter {...props} />
+            <ProjectScopedFilters {...props}>
+                <ClusterFilter {...props} />
+                <NamespaceFilter {...props} />
+                <ApiGroupFilter {...props} />
+                <KindFilter {...props} />
+            </ProjectScopedFilters>
         </FiltersGroup>
     );
 };

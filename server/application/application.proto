@@ -326,6 +326,11 @@ message ManagedResourcesResponse {
 	repeated github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.ResourceDiff items = 1;
 }
 
+message OrphanedResourcesResponse {
+	// Partial trees keyed by application namespace/name. Only orphaned node references and health are included.
+	map<string, github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.ApplicationTree> items = 1;
+}
+
 message ApplicationServerSideDiffQuery {
 	required string appName = 1;
 	optional string appNamespace = 2;
@@ -390,6 +395,11 @@ service ApplicationService {
 	// List returns list of applications
 	rpc List(ApplicationQuery) returns (github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.ApplicationList) {
 		option (google.api.http).get = "/api/v1/applications";
+	}
+
+	// ListOrphanedResources returns the cached orphaned resources of applications visible to the caller.
+	rpc ListOrphanedResources(ApplicationQuery) returns (OrphanedResourcesResponse) {
+		option (google.api.http).get = "/api/v1/orphaned-resources";
 	}
 
 	// ListResourceEvents returns a list of event resources

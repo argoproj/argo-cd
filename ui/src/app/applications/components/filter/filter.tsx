@@ -17,11 +17,13 @@ interface FilterProps {
     loading?: boolean;
     radio?: boolean;
     collapsed?: boolean;
+    onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 export interface CheckboxOption {
     label: string;
-    count?: number;
+    tooltip?: string;
+    count?: number | React.ReactElement;
     icon?: React.ReactNode;
 }
 
@@ -60,7 +62,7 @@ export const CheckboxRow = (props: {value: boolean; onChange?: (value: boolean) 
                 }}
             />
             {props.option.icon && <div style={{marginRight: '5px'}}>{props.option.icon}</div>}
-            <Tooltip content={<div className='filter__tooltip'>{props.option.label}</div>} {...tooltipProps}>
+            <Tooltip content={<div className='filter__tooltip'>{props.option.tooltip ?? props.option.label}</div>} {...tooltipProps}>
                 <div className='filter__item__label'>{props.option.label}</div>
             </Tooltip>
             <div style={{marginLeft: 'auto'}}>{props.option.count}</div>
@@ -100,7 +102,9 @@ export const Filter = (props: FilterProps) => {
 
     const [values, setValues] = React.useState(init);
     const [input, setInput] = React.useState('');
-    const [collapsed, setCollapsed] = React.useState(props.collapsed || false);
+    const [localCollapsed, setLocalCollapsed] = React.useState(props.collapsed || false);
+    const collapsed = props.onCollapsedChange ? props.collapsed : localCollapsed;
+    const setCollapsed = props.onCollapsedChange ?? setLocalCollapsed;
     const options = props.options;
 
     const labels = props.labels || options.map(o => o.label);

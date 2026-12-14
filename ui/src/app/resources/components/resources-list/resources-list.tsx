@@ -1,3 +1,4 @@
+import {useQuery} from '@tanstack/react-query';
 import {MockupList, Tooltip} from 'argo-ui';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
@@ -10,12 +11,14 @@ import {Consumer, ContextApis} from '../../../shared/context';
 import {useLocationSearch} from '../../../shared/hooks/query';
 import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import * as models from '../../../shared/models';
+import {applicationQueries} from '../../../shared/queries';
+import {loading, loadFailed} from '../../../shared/query-client';
 import {services, ResourcesListPreferences, HealthStatusBarPreferences, ResourcesListViewKey} from '../../../shared/services';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 import * as AppUtils from '../../../applications/components/utils';
 import './resources-list.scss';
 import {ResourcesSummary} from './resources-summary';
-import {FilteredResource, getFilterResults, ResourcesFilter} from './resources-filter';
+import {getFilterResults, ResourcesFilter} from './resources-filter';
 import classNames from 'classnames';
 import {isInvalidRegex} from '../../../shared/utils';
 import {createMatcher} from './resources-list-search';
@@ -28,11 +31,7 @@ import {openResourceDetails} from '../utils';
 const EVENTS_BUFFER_TIMEOUT = 500;
 const WATCH_RETRY_TIMEOUT = 500;
 
-// The applications list/watch API supports only selected set of fields.
-// Make sure to register any new fields in the `appFields` map of `pkg/apiclient/application/forwarder_overwrite.go`.
-// The Resources view only renders the `status.resources` of each application, decorated with the
-// app's name/namespace (for the owning-app link), destination cluster (`spec.destination`) and
-// project (`spec.project`), both used by filters.
+// Register list/watch fields in appFields in pkg/apiclient/application/forwarder_overwrite.go.
 const APP_FIELDS = ['metadata.name', 'metadata.namespace', 'spec.destination', 'spec.project', 'status.resources'];
 const APP_LIST_FIELDS = ['metadata.resourceVersion', ...APP_FIELDS.map(field => `items.${field}`)];
 const APP_WATCH_FIELDS = ['result.type', ...APP_FIELDS.map(field => `result.application.${field}`)];
@@ -44,7 +43,8 @@ function loadApplications(projects: string[], appNamespace: string): Observable<
             return merge(
                 from([applications]),
                 services.applications
-                    .watch('application', {projects, resourceVersion: applicationsList.metadata.resourceVersion}, {fields: APP_WATCH_FIELDS})
+                    .watch('application', {projects, appNamespace, resourceVersion: applicationsList.metadata.resourceVersion}, {fields: APP_WATCH_FIELDS})
+                    .pipe(filter(change => !appNamespace || change.application.metadata.namespace === appNamespace))
                     .pipe(repeat())
                     .pipe(retry({delay: WATCH_RETRY_TIMEOUT}))
                     // batch events to avoid constant re-rendering and improve UI performance
@@ -82,11 +82,18 @@ function loadApplications(projects: string[], appNamespace: string): Observable<
 const SidebarFilter = (props: React.ComponentProps<typeof ResourcesFilter>) => <ResourcesFilter {...props} collapsed={useViewPreferences(pref => pref.hideSidebar)} />;
 
 const ViewPref = ({
+    appNamespace,
     children
 }: {
-    children: (pref: ResourcesListPreferences & {page: number; search: string; sortTitle: string; sortDirection: 'asc' | 'desc'}) => React.ReactNode;
+    appNamespace: string;
+    children: (
+        pref: ResourcesListPreferences & {page: number; search: string; sortTitle: string; sortDirection: 'asc' | 'desc'},
+        trees?: models.OrphanedResourceTrees,
+        orphanedStatus?: React.ReactNode
+    ) => React.ReactNode;
 }) => {
     const resourcesList = useViewPreferences(pref => pref.resourcesList);
+    const showOrphaned = useViewPreferences(pref => pref.appDetails.orphanedResources);
     const sortOption = useViewPreferences(pref => pref.sortOptions?.[RESOURCES_LIST_SORT_KEY]);
     const sortDirectionPref = useViewPreferences(pref => pref.sortDirections?.[RESOURCES_LIST_SORT_KEY]);
     const search = useLocationSearch();
@@ -135,6 +142,8 @@ const ViewPref = ({
                 .split(',')
                 .filter(item => !!item);
         }
+        const orphaned = params.get('orphaned');
+        viewPref.orphanedResources = orphaned === null ? (resourcesList.orphanedResources ?? showOrphaned) : orphaned === 'only' ? 'only' : orphaned === 'true';
         const viewParam = params.get('view');
         if (viewParam === ResourcesListViewKey.List || viewParam === ResourcesListViewKey.Summary) {
             viewPref.view = viewParam;
@@ -142,16 +151,107 @@ const ViewPref = ({
         const sortTitle = sortOption || RESOURCE_SORT_OPTIONS[0].title;
         const sortDirection: 'asc' | 'desc' = sortDirectionPref === 'desc' ? 'desc' : 'asc';
         return {...viewPref, page: parseInt(params.get('page') || '0', 10), search: params.get('search') || '', sortTitle, sortDirection};
-    }, [resourcesList, sortOption, sortDirectionPref, search]);
-    return <>{children(pref)}</>;
+    }, [resourcesList, showOrphaned, sortOption, sortDirectionPref, search]);
+    // The sidebar can preview counts without re-rendering the table.
+    const trees = useQuery({
+        ...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace),
+        enabled: !!pref.orphanedResources,
+        subscribed: !!pref.orphanedResources
+    });
+    const orphanedStatus = pref.orphanedResources === 'only' && !trees.data && (trees.isError ? loadFailed(() => trees.refetch()) : loading);
+    return <>{children(pref, pref.orphanedResources ? trees.data : undefined, orphanedStatus)}</>;
 };
 
-function filterResources(resources: models.Resource[], pref: ResourcesListPreferences, search: string): {filteredResources: models.Resource[]; filterResults: FilteredResource[]} {
-    const filterResults = getFilterResults(resources, pref);
-    const matches = createMatcher(search, pref.searchRegex);
+function resourceSource(app: models.Application) {
     return {
-        filterResults,
-        filteredResources: filterResults.filter(app => matches(app.name, app.namespace) && Object.values(app.filterResult).every(val => val))
+        appName: app.metadata.name,
+        appNamespace: app.metadata.namespace,
+        clusterServer: app.spec.destination.server,
+        clusterName: app.spec.destination.name,
+        appProject: app.spec.project
+    };
+}
+
+function collectManaged(applications: models.Application[]): models.Resource[] {
+    const managed: models.Resource[] = [];
+    for (const app of applications) {
+        const source = resourceSource(app);
+        for (const resource of app.status?.resources || []) {
+            managed.push({...resource, ...source});
+        }
+    }
+    return managed;
+}
+
+function collectOrphans(applications: models.Application[], managed: models.Resource[], trees: models.OrphanedResourceTrees): models.Resource[] {
+    const orphans = new Map<string, models.Resource & {uid: string}>();
+    const orphanNames = new Set<string>();
+    const key = (r: models.Resource) => `${r.clusterServer || r.clusterName}/${AppUtils.nodeKey(r)}`;
+    for (const app of applications) {
+        const nodes = trees[AppUtils.appQualifiedName(app, true)]?.orphanedNodes;
+        if (!nodes?.length) {
+            continue;
+        }
+        const source = resourceSource(app);
+        for (const node of nodes) {
+            const row = {...node, ...source, health: node.health, status: 'Unknown' as const, orphaned: true};
+            const id = key(row);
+            if (!orphans.has(id)) {
+                orphanNames.add(node.name);
+                orphans.set(id, row);
+            }
+        }
+    }
+    if (!orphans.size) {
+        return [];
+    }
+    // Managed rows win, even if another app reports the same UID via a cluster alias.
+    const uids = new Set<string>();
+    for (const resource of managed) {
+        if (!orphanNames.has(resource.name)) {
+            continue;
+        }
+        const id = key(resource);
+        const match = orphans.get(id);
+        if (match) {
+            uids.add(match.uid);
+            orphans.delete(id);
+        }
+    }
+    const unique: models.Resource[] = [];
+    for (const resource of orphans.values()) {
+        if (!resource.uid || !uids.has(resource.uid)) {
+            uids.add(resource.uid);
+            unique.push(resource);
+        }
+    }
+    return unique;
+}
+
+function filterResources(applications: models.Application[], pref: ResourcesListPreferences & {search: string}, trees?: models.OrphanedResourceTrees) {
+    const matches = createMatcher(pref.search, pref.searchRegex);
+    const applyFilters = (resources: models.Resource[]) => {
+        const all = getFilterResults(resources, pref);
+        const filtered = all.filter(resource => matches(resource.name, resource.namespace) && Object.values(resource.filterResult).every(Boolean));
+        return {all, filtered};
+    };
+    const managed = applyFilters(collectManaged(applications));
+    const filterOrphans = (data: models.OrphanedResourceTrees) => applyFilters(collectOrphans(applications, managed.all, data));
+    const orphans = trees && filterOrphans(trees);
+    const visible = (key: 'all' | 'filtered') => {
+        if (!orphans) {
+            return managed[key];
+        }
+        return pref.orphanedResources === 'only' ? orphans[key] : managed[key].concat(orphans[key]);
+    };
+    return {
+        empty: !managed.all.length && !orphans?.all.length,
+        filterResults: visible('all'),
+        filteredResources: visible('filtered'),
+        getOrphanCounts: (preview: models.OrphanedResourceTrees) => {
+            const only = (orphans ?? filterOrphans(preview)).filtered.length;
+            return {all: managed.filtered.length + only, only};
+        }
     };
 }
 
@@ -251,7 +351,8 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
             namespace: newPref.namespacesFilter.join(','),
             cluster: newPref.clustersFilter.join(','),
             apiGroup: newPref.apiGroupFilter.join(','),
-            kind: newPref.kindFilter.join(',')
+            kind: newPref.kindFilter.join(','),
+            orphaned: newPref.orphanedResources ? String(newPref.orphanedResources) : null
         };
         // Every filter in the sidebar reports its state up when it mounts, so a remount produces one
         // call per filter with nothing changed. Browsers rate limit history updates and Safari throws
@@ -275,11 +376,11 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
             <KeybindingProvider>
                 <Consumer>
                     {ctx => (
-                        <ViewPref>
-                            {pref => (
+                        <ViewPref appNamespace={query.get('appNamespace')}>
+                            {(pref, trees, orphanedStatus) => (
                                 <Page title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'Resources', path: '/resources'}]}}>
                                     <DataLoader
-                                        input={pref.projectsFilter?.join(',')}
+                                        input={`${query.get('appNamespace') || ''}/${pref.projectsFilter?.join(',')}`}
                                         ref={loaderRef}
                                         load={() => AppUtils.handlePageVisibility(() => loadApplications(pref.projectsFilter, query.get('appNamespace')))}
                                         loadingRenderer={() => (
@@ -289,20 +390,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                         )}>
                                         {(applications: models.Application[]) => {
                                             const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
-                                            const resources = applications.flatMap(app =>
-                                                (app.status.resources || []).map(
-                                                    item =>
-                                                        ({
-                                                            ...item,
-                                                            appName: app.metadata.name,
-                                                            appNamespace: app.metadata.namespace,
-                                                            clusterServer: app.spec.destination.server,
-                                                            clusterName: app.spec.destination.name,
-                                                            appProject: app.spec.project
-                                                        }) as models.Resource
-                                                )
-                                            );
-                                            const {filteredResources, filterResults} = filterResources(resources, pref, pref.search);
+                                            const {filteredResources, filterResults, getOrphanCounts, empty} = filterResources(applications, pref, trees);
                                             // Sorting is driven by the sortable table headers (persisted in view preferences);
                                             // apply it here so the data is already ordered before pagination.
                                             const selectedSort = RESOURCE_SORT_OPTIONS.find(option => option.title === pref.sortTitle) || RESOURCE_SORT_OPTIONS[0];
@@ -320,17 +408,26 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                         }}
                                                     />
                                                     <div className='resources-list'>
-                                                        {resources.length === 0 && pref.projectsFilter?.length === 0 ? (
+                                                        {(applications.length > 0 || pref.projectsFilter?.length > 0 || pref.orphanedResources) &&
+                                                            ReactDOM.createPortal(
+                                                                <SidebarFilter
+                                                                    apps={filterResults}
+                                                                    appNamespace={query.get('appNamespace')}
+                                                                    getOrphanCounts={getOrphanCounts}
+                                                                    onChange={newPrefs => onFilterPrefChanged(ctx, newPrefs)}
+                                                                    pref={pref}
+                                                                />,
+                                                                sidebarTarget?.current
+                                                            )}
+                                                        {orphanedStatus ? (
+                                                            orphanedStatus
+                                                        ) : empty && pref.projectsFilter?.length === 0 ? (
                                                             <EmptyState icon='argo-icon-application'>
                                                                 <h4>No resources available to you just yet</h4>
                                                                 <h5>Resources from your applications will appear here once they are available</h5>
                                                             </EmptyState>
                                                         ) : (
                                                             <>
-                                                                {ReactDOM.createPortal(
-                                                                    <SidebarFilter apps={filterResults} onChange={newPrefs => onFilterPrefChanged(ctx, newPrefs)} pref={pref} />,
-                                                                    sidebarTarget?.current
-                                                                )}
                                                                 {(pref.view === ResourcesListViewKey.Summary && <ResourcesSummary resources={filteredResources} />) || (
                                                                     <Paginate
                                                                         header={filteredResources.length > 1 && <ResourcesStatusBar resources={filteredResources} />}

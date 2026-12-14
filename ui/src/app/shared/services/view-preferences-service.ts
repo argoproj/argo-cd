@@ -130,7 +130,7 @@ export class ResourcesListPreferences {
                 }
                 return count;
             },
-            0
+            pref.orphanedResources ? 1 : 0
         );
     }
 
@@ -142,8 +142,10 @@ export class ResourcesListPreferences {
         pref.syncFilter = [];
         pref.apiGroupFilter = [];
         pref.kindFilter = [];
+        pref.orphanedResources = false;
     }
 
+    public orphanedResources?: boolean | 'only';
     public projectsFilter: string[];
     public syncFilter: string[];
     public healthFilter: string[];

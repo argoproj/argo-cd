@@ -510,6 +510,8 @@ export interface ApplicationTree extends AbstractApplicationTree {
     hosts: Node[];
 }
 
+export type OrphanedResourceTrees = Record<string, {orphanedNodes: (ResourceRef & {health?: HealthStatus})[]}>;
+
 export interface ApplicationSetTree extends AbstractApplicationTree {
     // FFU
     dummyToPlacateLinter: any;

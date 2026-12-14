@@ -19,7 +19,19 @@ export const projectQueries = {
     events: (name: string) => queryOptions({queryKey: [...projectQueries.byName(name), 'events'], queryFn: () => services.projects.events(name)})
 };
 
+const ORPHANED_REFRESH_INTERVAL = 60_000;
+
 export const applicationQueries = {
+    orphanedResources: (projects: string[], appNamespace: string) =>
+        queryOptions({
+            queryKey: ['applications', 'orphaned-resources', projects, appNamespace],
+            queryFn: () => services.applications.orphanedResources(projects, appNamespace),
+            // With warn: false, orphan changes may not trigger a watch event.
+            staleTime: ORPHANED_REFRESH_INTERVAL,
+            refetchInterval: ORPHANED_REFRESH_INTERVAL,
+            refetchOnWindowFocus: true,
+            gcTime: 0
+        }),
     list: (projects: string[], objectListKind: string) =>
         queryOptions({queryKey: ['applications', 'list', projects, objectListKind], queryFn: () => services.applications.list(projects, objectListKind)}),
     names: (projects: string[], objectListKind: string) =>
