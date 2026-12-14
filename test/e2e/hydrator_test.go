@@ -37,11 +37,12 @@ func permissiveDefaultProjectSpec() AppProjectSpec {
 }
 
 func TestSimpleHydrator(t *testing.T) {
+	const syncBranch = "env/test"
 	Given(t).
 		DrySourcePath("guestbook").
 		DrySourceRevision("HEAD").
 		SyncSourcePath("guestbook").
-		SyncSourceBranch("env/test").
+		SyncSourceBranch(syncBranch).
 		When().
 		CreateApp().
 		Refresh(RefreshTypeNormal).
@@ -53,11 +54,12 @@ func TestSimpleHydrator(t *testing.T) {
 		And(func(app *Application) {
 			operation := app.Status.SourceHydrator.LastSuccessfulOperation
 			require.NotNil(t, operation)
-			repo := fixture.TmpDir() + "/testdata.git"
+			if fixture.IsRemote() {
+				fixture.Git(t, "fetch", "origin", syncBranch)
+			}
 			read := func(path string) hydrator.HydratorCommitMetadata {
 				t.Helper()
-				raw, err := fixture.Run(repo, "git", "show", operation.HydratedSHA+":"+path)
-				require.NoError(t, err)
+				raw := fixture.Git(t, "show", operation.HydratedSHA+":"+path)
 				var metadata hydrator.HydratorCommitMetadata
 				require.NoError(t, json.Unmarshal([]byte(raw), &metadata))
 				return metadata
