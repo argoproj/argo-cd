@@ -75,7 +75,7 @@ export const ApplicationsDetailsAppDropdown = (props: {
                                 return (
                                     <>
                                         {/* The filter input draws its own line, so a divider is only needed when the list starts right below it. */}
-                                        {filteredSiblings.length === 0 && <li className='application-details-app-dropdown__divider' role='separator' />}
+                                        {filteredSiblings.length === 0 && others.length > 0 && <li className='application-details-app-dropdown__divider' role='separator' />}
                                         {filteredSiblings.length > 0 && (
                                             <>
                                                 <li className='application-details-app-dropdown__section-header'>

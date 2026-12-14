@@ -108,6 +108,15 @@ describe('ApplicationsDetailsAppDropdown', () => {
         await settle();
     });
 
+    it('draws no divider when the filter matches nothing', async () => {
+        renderDropdown({appName: 'guestbook-set-a', objectListKind: 'application', application: setApp});
+        fireEvent.click(screen.getByText('guestbook-set-a'));
+        await screen.findByText('IN SET: guestbook-set');
+        fireEvent.change(screen.getByRole('textbox'), {target: {value: 'no-such-app'}});
+        expect(screen.queryByRole('separator')).toBeNull();
+        await settle();
+    });
+
     it('loads the list on first open and reuses it when reopened', async () => {
         renderDropdown({appName: 'guestbook', objectListKind: 'application'});
         expect(services.applications.list).not.toHaveBeenCalled();
