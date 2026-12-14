@@ -140,6 +140,47 @@ Because an application can have resources that are unhealthy in the first wave, 
 A resource annotated with `argocd.argoproj.io/sync-options: SkipHealthCheck=true` is considered synced as soon as it has been
 applied, so later waves do not wait for it to become healthy. See [Skip Health Check During Sync](sync-options.md#skip-health-check-during-sync).
 
+## Sync wave groups and dependencies
+
+Use the `argocd.argoproj.io/sync-wave-group` annotation to group resources into components, and the
+`argocd.argoproj.io/depends-on` annotation to declare which groups must be applied first. The
+`depends-on` value is a comma-separated list of group names. A dependency applies to the whole
+group, even when it is declared on only one resource in that group.
+
+Resources without a group annotation belong to the `Default` group. Their ordinary sync-wave values
+continue to determine their order. For named groups, sync-wave values continue to order resources
+within that group.
+
+Before syncing, Argo CD translates the group dependencies into ordinary numeric sync waves. It moves
+a dependent group's waves only as far as necessary so its first wave follows the last wave of each
+dependency. The existing phase, wave, kind, and name ordering then applies as usual; there is no
+separate group scheduler.
+
+For example, consider these resources in the same sync phase. Without a group annotation, a resource
+belongs to `Default`; a dependency declared on one resource applies to its whole group.
+
+| Resource | Group | Depends on | Declared wave | Effective wave |
+|---|---|---|---:|---:|
+| `default-early` | `Default` | — | -2 | -2 |
+| `default-late` | `Default` | — | -1 | -1 |
+| `database-service` | `database` | `Default` | 0 | 0 |
+| `database-statefulset` | `database` | `Default` | 1 | 1 |
+| `database-service2` | `database2` | `Default` | 0 | 0 |
+| `database-statefulset2` | `database2` | `Default` | 1 | 1 |
+| `migration` | `migration` | `database` | 0 | 2 |
+| `application-service` | `application` | `migration` | 0 | 3 |
+| `application-deployment` | `application` | — | 1 | 4 |
+
+Both database groups already start after `Default`, so their waves do not change. The `migration`
+wave moves to `2`, after the last `database` wave. Both `application` waves move by the same amount
+to follow `migration`.
+
+The resulting waves are global within the phase. Consequently, `migration` waits for wave `1` as a
+whole, including `database-statefulset2`, even though it does not depend on `database2`.
+
+Each wave still waits for resources in the previous wave to become healthy before proceeding.
+Circular group dependencies cause the sync to fail.
+
 ## How Do I Configure Phases?
 
 Pre-sync and post-sync can only contain hooks. Apply the hook annotation:
@@ -160,9 +201,12 @@ Specify the wave using the following annotation:
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "5"
+    argocd.argoproj.io/sync-wave-group: "MyCustomComponent"
+    argocd.argoproj.io/depends-on: "Kafka,Database"
 ```
 
-Hooks and resources are assigned to wave zero by default. The wave can be negative, so you can create a wave that runs before all other resources.
+Hooks and resources are assigned to wave zero and group `Default` by default. The wave can be
+negative, so you can create a wave that runs before all other resources.
 
 ## Examples
 

@@ -510,7 +510,9 @@ func (sc *syncContext) Sync(ctx context.Context) {
 			}
 		}
 		msg := "one or more synchronization tasks are not valid"
-		if len(errMessages) > 0 {
+		if _, isCircularDependencyFree := tasks.getDependencyGraph(); !isCircularDependencyFree {
+			msg = "Sync Wave groups contain circular dependencies"
+		} else if len(errMessages) > 0 {
 			sort.Strings(errMessages)
 			msg = fmt.Sprintf("%s: %s", msg, strings.Join(errMessages, "; "))
 		}
@@ -1135,6 +1137,12 @@ func (sc *syncContext) getSyncTasks(ctx context.Context) (_ syncTasks, successfu
 			}
 		}
 	}
+
+	dependencyGraph, isCircularDependencyFree := tasks.getDependencyGraph()
+	if !isCircularDependencyFree {
+		return tasks, false
+	}
+	tasks.applyWaveGroupOverrides(dependencyGraph)
 
 	// for prune tasks, modify the waves for proper cleanup i.e reverse of sync wave (creation order)
 	pruneTasks := make(map[int][]*syncTask)
