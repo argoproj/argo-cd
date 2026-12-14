@@ -60,7 +60,7 @@ func NewServer(
 		repoClientset:   repoClientset,
 		enf:             enf,
 		cache:           cache,
-		appLister:       appLister,
+		appLister:       argo.NewDeepCopyApplicationLister(appLister),
 		projLister:      projLister,
 		namespace:       namespace,
 		settings:        settings,
@@ -82,6 +82,25 @@ func (s *Server) getWriteRepo(ctx context.Context, url, project string) (*v1alph
 		return nil, common.PermissionDeniedAPIError
 	}
 	return repo, nil
+}
+
+// normalizeSparsePaths rejects sparse paths git would refuse, so a bad value
+// fails here instead of on every manifest generation.
+func normalizeSparsePaths(repo *v1alpha1.Repository) error {
+	if len(repo.SparsePaths) == 0 {
+		// Stored repos read back nil, so [] must become nil to pass CreateRepository's DeepEqual.
+		repo.SparsePaths = nil
+		return nil
+	}
+	if repo.EnableLFS {
+		return status.Error(codes.InvalidArgument, "sparse paths cannot be used with Git LFS")
+	}
+	paths, err := git.NormalizeSparsePaths(repo.SparsePaths)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	repo.SparsePaths = paths
+	return nil
 }
 
 func createRBACObject(project string, repo string) string {
@@ -441,6 +460,9 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 
 	var repo *v1alpha1.Repository
 	var err error
@@ -475,6 +497,10 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 		existing.Type = text.FirstNonEmpty(existing.Type, "git")
 		// repository ConnectionState may differ, so make consistent before testing
 		existing.ConnectionState = r.ConnectionState
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, r):
 			repo, err = existing, nil
@@ -506,6 +532,9 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 
 	if !q.Repo.HasCredentials() {
 		return nil, status.Errorf(codes.InvalidArgument, "missing credentials in request")
@@ -522,6 +551,10 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		existing, getErr := s.db.GetWriteRepository(ctx, q.Repo.Repo, q.Repo.Project)
 		if getErr != nil {
 			return nil, status.Errorf(codes.Internal, "unable to check existing repository details: %v", getErr)
+		}
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
 		}
 		switch {
 		case reflect.DeepEqual(existing, q.Repo):
@@ -566,6 +599,9 @@ func (s *Server) UpdateRepository(ctx context.Context, q *repositorypkg.RepoUpda
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 	_, err = s.db.UpdateRepository(ctx, q.Repo)
 	return &v1alpha1.Repository{Repo: q.Repo.Repo, Type: q.Repo.Type, Name: q.Repo.Name}, err
 }
@@ -591,6 +627,9 @@ func (s *Server) UpdateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	}
 	// verify that user can do update inside project where repository will be located
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 	_, err = s.db.UpdateWriteRepository(ctx, q.Repo)

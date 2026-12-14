@@ -998,6 +998,74 @@ func TestAppProject_IsDestinationPermitted_DenyNameOrServer(t *testing.T) {
 	}
 }
 
+// A negated namespace must reject the namespace whether the destination entry
+// selects the cluster by server or by name.
+func TestAppProject_IsDestinationPermitted_NamespaceDenyOnNamedCluster(t *testing.T) {
+	inCluster := ApplicationDestination{Server: "https://kubernetes.default.svc", Name: "in-cluster"}
+	testData := []struct {
+		name        string
+		projDest    []ApplicationDestination
+		namespace   string
+		isPermitted bool
+	}{
+		{
+			name:        "server entries deny the namespace",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Server: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries deny the namespace",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries allow other namespaces",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "default",
+			isPermitted: true,
+		},
+		{
+			name:        "name deny entry next to a server allow entry",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "in-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "glob name deny entry next to a name allow entry",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "in-*", Namespace: "!kube-*"}},
+			namespace:   "kube-public",
+			isPermitted: false,
+		},
+		{
+			name:        "name deny entry for another cluster does not block",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "other-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: true,
+		},
+	}
+
+	for _, data := range testData {
+		t.Run(data.name, func(t *testing.T) {
+			proj := AppProject{
+				Spec: AppProjectSpec{
+					Destinations: data.projDest,
+				},
+			}
+			destCluster := &Cluster{
+				Server: inCluster.Server,
+				Name:   inCluster.Name,
+			}
+			permitted, err := proj.IsDestinationPermitted(destCluster, data.namespace, func(_ string) ([]*Cluster, error) {
+				return []*Cluster{}, nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, data.isPermitted, permitted)
+		})
+	}
+}
+
 func TestAppProject_IsDestinationPermitted_PermitOnlyProjectScopedClusters(t *testing.T) {
 	testData := []struct {
 		projDest    []ApplicationDestination
@@ -6353,6 +6421,56 @@ func TestSourceHydrator_Equals(t *testing.T) {
 		testCopy := testCase
 		t.Run(testCopy.name, func(t *testing.T) {
 			assert.Equal(t, testCopy.expected, testCopy.a.DeepEquals(testCopy.b))
+		})
+	}
+}
+
+// The hydrator copies spec.sourceHydrator into the Application status and later compares the two to decide whether
+// the config changed. The copy goes through JSON, which drops empty lists and maps (omitempty), while the API server
+// keeps them in the spec exactly as the user wrote them. The comparison must not treat that as a change.
+func TestSourceHydrator_DeepEquals_CopyStoredInStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		drySource string
+	}{
+		{"no tool config", `{}`},
+		{"helm with value files", `{"helm":{"valueFiles":["values.yaml"]}}`},
+		{"helm with values object", `{"helm":{"valuesObject":{"a":"b"}}}`},
+		{"empty helm", `{"helm":{}}`},
+		{"empty helm value files", `{"helm":{"valueFiles":[]}}`},
+		{"empty helm parameters", `{"helm":{"parameters":[]}}`},
+		{"empty helm file parameters", `{"helm":{"fileParameters":[]}}`},
+		{"empty helm values object", `{"helm":{"valuesObject":{}}}`},
+		{"empty kustomize", `{"kustomize":{}}`},
+		{"empty kustomize common labels", `{"kustomize":{"commonLabels":{}}}`},
+		{"empty kustomize common annotations", `{"kustomize":{"commonAnnotations":{}}}`},
+		{"empty kustomize images", `{"kustomize":{"images":[]}}`},
+		{"empty kustomize patches", `{"kustomize":{"patches":[]}}`},
+		{"empty directory", `{"directory":{}}`},
+		{"empty jsonnet ext vars", `{"directory":{"jsonnet":{"extVars":[]}}}`},
+		{"empty jsonnet libs", `{"directory":{"jsonnet":{"libs":[]}}}`},
+		{"empty plugin env", `{"plugin":{"name":"my-plugin","env":[]}}`},
+		{"empty plugin parameters", `{"plugin":{"name":"my-plugin","parameters":[]}}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// As read from the API server.
+			spec := SourceHydrator{SyncSource: SyncSource{TargetBranch: "env/test", Path: "app"}}
+			require.NoError(t, json.Unmarshal([]byte(tt.drySource), &spec.DrySource))
+
+			// As written to the status and read back.
+			data, err := json.Marshal(spec)
+			require.NoError(t, err)
+			var stored SourceHydrator
+			require.NoError(t, json.Unmarshal(data, &stored))
+
+			assert.True(t, spec.DeepEquals(stored), "spec %s was stored as %s", tt.drySource, data)
+			assert.True(t, stored.DeepEquals(spec))
 		})
 	}
 }
