@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	apihttpstream "k8s.io/apimachinery/pkg/util/httpstream" //nolint:staticcheck // client-go's SPDY upgrader still requires this connection type.
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -389,7 +390,7 @@ type spdyStatusUpgrader struct {
 	podName string
 }
 
-func (u spdyStatusUpgrader) NewConnection(resp *http.Response) (httpstream.Connection, error) {
+func (u spdyStatusUpgrader) NewConnection(resp *http.Response) (apihttpstream.Connection, error) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 		return u.Upgrader.NewConnection(resp)
 	}
