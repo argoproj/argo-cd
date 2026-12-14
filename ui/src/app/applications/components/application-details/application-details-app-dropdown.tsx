@@ -56,7 +56,6 @@ export const ApplicationsDetailsAppDropdown = (props: {
                             }}
                         />
                     </li>
-                    <li className='application-details-app-dropdown__divider' role='separator' />
                     {apps.isError
                         ? loadFailed(apps.refetch)
                         : !apps.data
@@ -69,8 +68,14 @@ export const ApplicationsDetailsAppDropdown = (props: {
                                 const filteredSiblings = (group?.siblings ?? [])
                                     .filter(s => appFilter.length === 0 || s.metadata.name.toLowerCase().includes(appFilter.toLowerCase()))
                                     .slice(0, MAX_RESULTS);
+                                const others = apps.data.items
+                                    .filter(app => !siblingKeys.has(`${app.metadata.namespace}/${app.metadata.name}`))
+                                    .filter(app => appFilter.length === 0 || app.metadata.name.toLowerCase().includes(appFilter.toLowerCase()))
+                                    .slice(0, MAX_RESULTS);
                                 return (
                                     <>
+                                        {/* The filter input draws its own line, so a divider is only needed when the list starts right below it. */}
+                                        {filteredSiblings.length === 0 && <li className='application-details-app-dropdown__divider' role='separator' />}
                                         {filteredSiblings.length > 0 && (
                                             <>
                                                 <li className='application-details-app-dropdown__section-header'>
@@ -92,29 +97,25 @@ export const ApplicationsDetailsAppDropdown = (props: {
                                                         </li>
                                                     );
                                                 })}
-                                                <li className='application-details-app-dropdown__divider' role='separator' />
+                                                {others.length > 0 && <li className='application-details-app-dropdown__divider' role='separator' />}
                                             </>
                                         )}
-                                        {apps.data.items
-                                            .filter(app => !siblingKeys.has(`${app.metadata.namespace}/${app.metadata.name}`))
-                                            .filter(app => appFilter.length === 0 || app.metadata.name.toLowerCase().includes(appFilter.toLowerCase()))
-                                            .slice(0, MAX_RESULTS)
-                                            .map(app => {
-                                                const appLink = getAppListLink(ctx, app);
-                                                return (
-                                                    <li className='application-details-app-dropdown__item' key={app.metadata.name}>
-                                                        <a className='application-details-app-dropdown__link' href={appLink.href} onClick={appLink.onClick}>
-                                                            <i
-                                                                className={`icon ${resourceIconClass(props.objectListKind)} resource-icon__font-icon application-details-app-dropdown__resource-icon`}
-                                                            />
-                                                            <span>
-                                                                {app.metadata.name}
-                                                                {app.metadata.name === props.appName && ' (current)'}
-                                                            </span>
-                                                        </a>
-                                                    </li>
-                                                );
-                                            })}
+                                        {others.map(app => {
+                                            const appLink = getAppListLink(ctx, app);
+                                            return (
+                                                <li className='application-details-app-dropdown__item' key={app.metadata.name}>
+                                                    <a className='application-details-app-dropdown__link' href={appLink.href} onClick={appLink.onClick}>
+                                                        <i
+                                                            className={`icon ${resourceIconClass(props.objectListKind)} resource-icon__font-icon application-details-app-dropdown__resource-icon`}
+                                                        />
+                                                        <span>
+                                                            {app.metadata.name}
+                                                            {app.metadata.name === props.appName && ' (current)'}
+                                                        </span>
+                                                    </a>
+                                                </li>
+                                            );
+                                        })}
                                     </>
                                 );
                             })()}
