@@ -90,7 +90,7 @@ func Test_GPGDisabledSkipsEveryLookup(t *testing.T) {
 
 				gitClient := gitmocks.NewClient(t)
 				gitClient.EXPECT().RepoURL().Return(repoURL)
-				result, legacy, err := VerifyGit(t.Context(), si, gitClient, "abc123")
+				result, legacy, err := VerifyGit(si, gitClient, "abc123")
 				require.NoError(t, err, "lookup %d", i)
 				assert.Nil(t, result, "lookup %d", i)
 				assert.Empty(t, legacy, "lookup %d", i)
