@@ -27,8 +27,10 @@ Tracking issue: [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 2. **Is the kind list right?** The list was chosen from what common Helm charts need (see "Choice of kinds"). It
    leaves out `PersistentVolumeClaim`, `Ingress`, `Job`, `CronJob`, `HorizontalPodAutoscaler` and all RBAC kinds.
    Should any of the non-RBAC kinds be added?
-3. **Should we do anything for existing installs** that still have the unrestricted project? For example a warning
-   in the UI, or an Application condition when the `default` project is unrestricted.
+3. **How should existing installs that still have the unrestricted project be warned?** Reviewers support a
+   warning. Options: a UI warning, a CLI warning on commands such as `argocd app create` and `argocd app sync` for
+   users who do not use the UI, or an Application condition when the `default` project is unrestricted. This could
+   ship separately from the spec change.
 4. **Do we need an opt-out?** Options: documentation only (users patch the project back), or a setting to keep the
    old spec or to skip creating the project ([#15518](https://github.com/argoproj/argo-cd/issues/15518)).
 5. **Anything to coordinate with the argo-helm chart?** The chart does not manage the `default` project today, so it
@@ -81,7 +83,8 @@ Earlier discussion on [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 ### Goals
 
 - A fresh Argo CD install does not allow deploying into the `argocd` namespace, into other system namespaces, to
-  remote clusters, or any cluster-scoped resource through the `default` project.
+  remote clusters, or any cluster-scoped resource other than its own `argocd-apps` namespace through the `default`
+  project.
 - The getting-started guide keeps working without changing project settings. Only its destination namespace
   changes, from `default` to `argocd-apps`.
 - Existing installs keep their current `default` project on upgrade.
@@ -92,6 +95,8 @@ Earlier discussion on [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 - Making the spec of the `default` project configurable (flag, `argocd-cm` key or Helm value).
 - Letting users pick another project as the default, or skip creating it
   ([#15518](https://github.com/argoproj/argo-cd/issues/15518)).
+- Isolating deployed workloads from their node. That is the job of pod security admission or another admission
+  policy (see "Security Considerations").
 
 ## Proposal
 
@@ -230,10 +235,16 @@ Constraints:
   entry restricted by name, so every other cluster-scoped resource stays denied.
 - **`CreateNamespace=true` and `managedNamespaceMetadata`** both work for `argocd-apps`. Creating the namespace
   needs a `Namespace` task, and so does updating the metadata of an existing namespace; both are permitted only
-  because the whitelist names `argocd-apps`. A sync with `CreateNamespace=true` into any other namespace fails with
-  `resource :Namespace is not permitted in project`, even if an admin later adds that namespace as a destination.
-- **The namespace is not deleted with the Application.** As today with `CreateNamespace=true`, deleting an
-  Application with cascade removes its resources but leaves `argocd-apps` in place.
+  because the whitelist names `argocd-apps`. If an admin adds another destination namespace, a sync into it that
+  has to create the namespace or manage its metadata fails with `resource :Namespace is not permitted in project`.
+  A sync into an existing namespace without `managedNamespaceMetadata` needs no `Namespace` task and succeeds.
+- **Who owns the namespace decides when it is deleted.** A namespace created through `CreateNamespace=true` is not
+  tracked by any Application, so deleting an Application with cascade leaves `argocd-apps` in place. An Application
+  that lists `argocd-apps` as a `Namespace` manifest does track it, and deleting that Application with cascade
+  deletes the namespace together with every resource in it, including those of other Applications. Because
+  `argocd-apps` is shared by every Application in the `default` project, the documentation should recommend
+  `CreateNamespace=true` over a `Namespace` manifest, and the `argocd.argoproj.io/sync-options: Delete=false`
+  annotation on any `Namespace` manifest that is used.
 - **The whitelist also filters the resource tree.** The application controller drops any child resource whose kind
   the project does not permit, so with only `Deployment` and `Service` allowed the guestbook tree shows no
   `ReplicaSet` or `Pod`, and `argocd app logs` returns no output without an error. `apps/ReplicaSet` and `/Pod` are
@@ -242,13 +253,21 @@ Constraints:
   `PersistentVolumeClaim`s it creates are not shown in the tree; this does not affect the sync.
 - **A sync fails as a whole** when any resource is not permitted, and the error lists every denied kind, so a user
   sees in one message what the project would need to allow.
-- **Core mode** creates the project through the same code path, so it gets the same spec.
+- **Core mode** has no API server, and the core manifests do not contain an AppProject. The `default` project is
+  created, with the same spec, when the `argocd` CLI starts its local API server in Core mode. Until then,
+  Applications that reference `default` cannot sync, as today.
 - **e2e tests** are not affected: the test fixture overwrites the `default` project spec.
 
 The code change is limited to `initializeDefaultProject` and its unit tests. No API, CRD or code generation changes
-are needed. The documentation changes are the "The Default Project" section of `docs/user-guide/projects.md`, an
-upgrade note, and the getting-started guide and other examples that deploy to the `default` namespace, which change
-to `argocd-apps` with `CreateNamespace=true`.
+are needed. The documentation changes are:
+
+- the "The Default Project" section of `docs/user-guide/projects.md`, and an upgrade note;
+- the getting-started guide and other examples that deploy to the `default` namespace, which change to
+  `argocd-apps` with `CreateNamespace=true`;
+- the namespace-scoped installation documentation (see "Risks and Mitigations");
+- a new page of recommended practices for AppProjects, with example projects to copy, for example one for a team
+  namespace and one for cluster add-ons. The `default` project documentation and the upgrade note link to it, so
+  that users who reach the limits of `default` find how to create a project instead of widening it.
 
 ### Detailed examples
 
@@ -258,6 +277,7 @@ An Application in the `default` project that deploys the guestbook example to th
 ```bash
 argocd app create guestbook --repo https://github.com/argoproj/argocd-example-apps.git --path guestbook \
   --dest-server https://kubernetes.default.svc --dest-namespace argocd-apps --sync-option CreateNamespace=true
+argocd app sync guestbook
 ```
 
 The same Application with `--dest-namespace default`, as in the current getting-started guide, is rejected with
@@ -287,19 +307,28 @@ installation documentation should advise against.
 Within the `argocd-apps` namespace, the allowed kinds do not widen what an Application can already do with a
 `Deployment` or a `Pod`. Either can run as any `ServiceAccount` in the namespace and mount its token, so allowing
 `Secret` and `ServiceAccount` adds no new identity: a new `ServiceAccount` has no permissions until something binds a
-role to it. `ConfigMap`, `NetworkPolicy`, `PodDisruptionBudget` and `StatefulSet` only affect workloads in the same
-namespace.
+role to it. At the Kubernetes API level, `ConfigMap`, `NetworkPolicy`, `PodDisruptionBudget` and `StatefulSet` only
+affect workloads in the same namespace.
 
-The kinds that would cross that boundary are the RBAC kinds, and they are left out on purpose. A single
+The kinds that would cross that API boundary are the RBAC kinds, and they are left out on purpose. A single
 `RoleBinding` that references the `cluster-admin` `ClusterRole` gives full control of the namespace, and Argo CD
 can create it because the application controller has the permissions to grant it.
 
-Allowing the `argocd-apps` `Namespace` lets an Application set its labels and annotations, either in a manifest or
-through `managedNamespaceMetadata`. That includes the pod security labels: an Application can set
-`pod-security.kubernetes.io/enforce: privileged` on `argocd-apps`. This only affects workloads in that namespace,
-and unless the cluster configures a different pod security default, an unlabeled namespace already gets the
-`privileged` level. Admins who enforce pod security per namespace can create and label `argocd-apps` themselves and
-remove the `Namespace` entry from the project, so that Applications cannot change its labels.
+The project limits what Argo CD applies, not what the applied workloads can do at runtime. A namespace boundary
+does not isolate a workload from its node: a `Pod` admitted at the `privileged` pod security level can use host
+namespaces and `hostPath` mounts, and through the node it can reach resources outside `argocd-apps`, for example
+the service account tokens of other Pods on the same node. The control that limits this is pod security admission,
+or another admission policy, not the project's destinations or kinds. Unless the cluster configures a different
+pod security default, an unlabeled namespace gets the `privileged` level, so this is true of `argocd-apps` and
+of `default` alike, and of the current unrestricted project. Clusters that need node isolation must enforce it
+with pod security admission or a separate admission policy.
+
+Allowing the `argocd-apps` `Namespace` also lets an Application set the namespace's labels, either in a manifest or
+through `managedNamespaceMetadata`, including `pod-security.kubernetes.io/enforce: privileged`. Admins who enforce
+pod security per namespace should therefore create and label `argocd-apps` themselves and remove the `Namespace`
+entry from the project, so that Applications cannot change its labels. A cluster-wide pod security default does not
+help here, because namespace labels override it; an admission policy that does not depend on namespace labels, such
+as a `ValidatingAdmissionPolicy`, does.
 
 Users who widen the `default` project again take on the same risk as today.
 
@@ -315,6 +344,11 @@ Users who widen the `default` project again take on the same risk as today.
   targets `argocd-apps` without `CreateNamespace=true` fails until the namespace exists. Mitigation: the destination
   error names the project, the getting-started guide and examples use `argocd-apps` with `CreateNamespace=true`, and
   the upgrade note explains both.
+- **Namespace-scoped installs** (`namespace-install.yaml`) usually deploy with credentials limited to specific
+  namespaces, added with `argocd cluster add --in-cluster --namespace <namespace>`. Those credentials normally cannot
+  create `argocd-apps` or deploy into it, so the `default` project is not usable as created. Mitigation: the
+  namespace-scoped installation documentation explains how to change the `default` project's destination to a
+  namespace the credentials cover, or how to create a dedicated project.
 
 ### Upgrade / Downgrade Strategy
 
@@ -325,7 +359,7 @@ for users who delete and recreate the `default` project to get the restricted sp
 |---|---|
 | Existing install, upgraded | No change. The existing `default` project is kept as is. |
 | Fresh install | Gets the restricted project. |
-| `default` project deleted by a user | Recreated with the restricted spec. Today it is recreated unrestricted. |
+| `default` project deleted by a user | Recreated with the restricted spec the next time an API server starts (in Core mode, the next time the CLI starts its local API server). Until then, Applications that reference it cannot sync, as today. Today it is recreated unrestricted. |
 | Downgrade | No change. The existing project is kept as is. |
 
 No action is needed on upgrade to keep the previous behavior. To restore the previous unrestricted project on a
