@@ -33,7 +33,7 @@ argocd version [flags]
       --context string                          The name of the kubeconfig context to use
   -h, --help[=true|false]                       help for version
       --insecure-skip-tls-verify[=true|false]   If true, the server's certificate will not be checked for validity. This will make your HTTPS connections insecure
-      --kubeconfig string                       Path to a kube config. Only required if out-of-cluster
+      --kubeconfig string                       Path to a kube config. Only used in core mode
   -n, --namespace string                        If present, the namespace scope for this CLI request
   -o, --output string                           Output format. One of: json|yaml|wide|short (default "wide")
       --password string                         Password for basic authentication to the API server
