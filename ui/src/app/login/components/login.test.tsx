@@ -10,7 +10,7 @@ import {services} from '../../shared/services';
 import {pauseAutoLogin, redirectToSSO} from '../../shared/sso-auto-login';
 import {Login} from './login';
 
-jest.mock('../../shared/services', () => ({services: {authService: {settings: jest.fn()}, users: {login: jest.fn()}}}));
+jest.mock('../../shared/services', () => ({services: {authService: {settings: jest.fn()}, users: {login: jest.fn()}, accounts: {clearCanICache: jest.fn()}}}));
 
 jest.mock('../../shared/sso-auto-login', () => ({
     ...jest.requireActual('../../shared/sso-auto-login'),
@@ -71,6 +71,7 @@ describe('Login query cache', () => {
         await waitFor(() => expect(goto).toHaveBeenCalledWith(redirectPath, undefined, {replace: true}));
         expect(goto.mock.results[1].value).toBe(0);
         expect(client.getQueryCache().getAll()).toHaveLength(0);
+        expect(services.accounts.clearCanICache).toHaveBeenCalled();
     });
 
     it('preserves the cache and stays on the login page when authentication fails', async () => {
@@ -81,6 +82,7 @@ describe('Login query cache', () => {
         expect(await screen.findByText('Invalid credentials')).toBeInTheDocument();
         expect(client.getQueryData(['applications', 'list'])).toEqual(['previous-user-app']);
         expect(client.getQueryData(['projects', 'list'])).toEqual(['previous-user-project']);
+        expect(services.accounts.clearCanICache).not.toHaveBeenCalled();
         expect(goto).toHaveBeenCalledTimes(1);
         expect(goto).toHaveBeenCalledWith('.', {sso_error: null});
         expect(screen.getByRole('button', {name: 'Sign In'})).toBeEnabled();

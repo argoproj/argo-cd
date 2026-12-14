@@ -2,6 +2,10 @@ import {Account} from '../models';
 import requests from './requests';
 
 export class AccountsService {
+    // RBAC answers are cached for the lifetime of the page to avoid repeating the same can-i
+    // request on every render. Failed requests are not cached.
+    private canICache = new Map<string, Promise<boolean>>();
+
     public list(): Promise<Account[]> {
         return requests.get('/account').then(res => (res.body.items || []) as Account[]);
     }
@@ -29,6 +33,21 @@ export class AccountsService {
     }
 
     public canI(resource: string, action: string, subresource: string): Promise<boolean> {
-        return requests.get(`/account/can-i/${resource}/${action}/${subresource}`).then(res => res.body.value === 'yes');
+        const key = `${resource}/${action}/${subresource}`;
+        let result = this.canICache.get(key);
+        if (!result) {
+            result = requests.get(`/account/can-i/${key}`).then(res => res.body.value === 'yes');
+            result.catch(() => {
+                if (this.canICache.get(key) === result) {
+                    this.canICache.delete(key);
+                }
+            });
+            this.canICache.set(key, result);
+        }
+        return result;
+    }
+
+    public clearCanICache() {
+        this.canICache.clear();
     }
 }
