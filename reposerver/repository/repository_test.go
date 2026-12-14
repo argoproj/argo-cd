@@ -5503,6 +5503,57 @@ func TestGetGitFilesIncludeExcludePatterns(t *testing.T) {
 	}, slices.Sorted(maps.Keys(fileResponse.GetMap())))
 }
 
+// An empty pattern matches every tracked file in both globbing modes. New globbing used to
+// expand it to the repo root directory: an empty include failed reading it, and an empty
+// exclude removed only the directory entry.
+func TestGetGitFilesEmptyPatternMatchesAll(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "repo")
+	initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true})
+	require.NoError(t, os.MkdirAll(filepath.Join(repoPath, "dir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "a.yaml"), []byte("a: 1"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "dir", "b.yaml"), []byte("b: 2"), 0o644))
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", "files"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		require.NoError(t, cmd.Run())
+	}
+
+	for _, newGlobbing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newGlobbing=%t", newGlobbing), func(t *testing.T) {
+			// A service per subtest: the git files cache key ignores the globbing mode.
+			cacheMocks := newCacheMocks()
+			t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+			root := t.TempDir()
+			// The repo lock leaves the checkout at 0o000, which t.TempDir cannot remove.
+			t.Cleanup(func() {
+				entries, err := os.ReadDir(root)
+				require.NoError(t, err)
+				for _, e := range entries {
+					require.NoError(t, os.Chmod(filepath.Join(root, e.Name()), 0o700))
+				}
+			})
+			s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, root)
+
+			request := func(include, exclude []string) []string {
+				t.Helper()
+				res, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
+					Repo:                      &v1alpha1.Repository{Repo: "file://" + repoPath},
+					Revision:                  "HEAD",
+					IncludePatterns:           include,
+					ExcludePatterns:           exclude,
+					NewGitFileGlobbingEnabled: newGlobbing,
+					NoRevisionCache:           true,
+				})
+				require.NoError(t, err)
+				return slices.Sorted(maps.Keys(res.GetMap()))
+			}
+
+			assert.Equal(t, []string{"a.yaml", "dir/b.yaml"}, request([]string{""}, nil))
+			assert.Empty(t, request([]string{"a.yaml"}, []string{""}))
+		})
+	}
+}
+
 func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
 	tmpDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "config"), 0o755))

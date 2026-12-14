@@ -3338,7 +3338,9 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 
 	lsFiles := func(pattern string) ([]string, error) {
-		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing)
+		// "." is the match-all an empty pattern becomes. New globbing would expand it to
+		// the repo root directory itself, so list tracked files with git in both modes.
+		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing && pattern != ".")
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "unable to list files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, pattern, err)
 		}
