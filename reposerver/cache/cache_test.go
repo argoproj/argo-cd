@@ -885,6 +885,13 @@ func TestFilePatternsKey(t *testing.T) {
 			filePatternsKey([]string{"{a", "b}/*.json"}, nil))
 	})
 
+	t.Run("pattern sets colliding under 32-bit FNV-1a get distinct keys", func(t *testing.T) {
+		t.Parallel()
+		assert.NotEqual(t,
+			filePatternsKey([]string{"config/M3tOCYd6K4mD.json"}, nil),
+			filePatternsKey([]string{"config/xFsWs2vOKrlZ.json"}, nil))
+	})
+
 	t.Run("an added exclude changes the key", func(t *testing.T) {
 		t.Parallel()
 		assert.NotEqual(t,

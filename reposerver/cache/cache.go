@@ -1,14 +1,15 @@
 package cache
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -561,6 +562,8 @@ func (c *Cache) SetOCIMetadata(repoURL, revision string, item *appv1.OCIMetadata
 // minus the union of the excludes, so their order cannot change it. Hashing keeps
 // the key bounded and unambiguous, since a glob may itself contain any separator
 // we could otherwise join on (for example brace alternation such as `{a,b}`).
+// SHA-256 rather than FNV: the hash is the whole identity of a user-supplied
+// pattern set, and a 32-bit hash can be collided on purpose.
 func filePatternsKey(includePatterns, excludePatterns []string) string {
 	key, _ := json.Marshal(struct {
 		Include []string `json:"include"`
@@ -569,7 +572,8 @@ func filePatternsKey(includePatterns, excludePatterns []string) string {
 		Include: slices.Sorted(slices.Values(includePatterns)),
 		Exclude: slices.Sorted(slices.Values(excludePatterns)),
 	})
-	return strconv.FormatUint(uint64(hash.FNVa(string(key))), 10)
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
 }
 
 func gitFilesKey(repoURL, revision, pathsSHA string, includePatterns, excludePatterns []string) string {
