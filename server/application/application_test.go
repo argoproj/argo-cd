@@ -3621,6 +3621,34 @@ func TestRevisionMetadata_NegativeSourceIndexWithoutHydrator(t *testing.T) {
 	require.ErrorContains(t, err, "source index -1 is only valid for applications using the source hydrator")
 }
 
+func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
+	const installationID = "test-installation-id"
+	testApp := newTestApp()
+	f := func(enf *rbac.Enforcer) {
+		_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+		enf.SetDefaultRole("role:admin")
+	}
+	appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{"installationID": installationID}, testApp)
+
+	var sentRequest *apiclient.ManifestRequest
+	mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+	mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+		if req := part.GetRequest(); req != nil {
+			sentRequest = req
+		}
+	}).Return(nil)
+	mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+
+	mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+	mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+	appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+	err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+	require.NoError(t, err)
+	require.NotNil(t, sentRequest, "the manifest request must be sent to the repo server")
+	assert.Equal(t, installationID, sentRequest.InstallationID)
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
