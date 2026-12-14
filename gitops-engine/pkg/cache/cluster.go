@@ -541,7 +541,8 @@ func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource,
 
 		// update existing nodes
 		oldRes := c.resources[key]
-		if oldRes == nil || oldRes.ResourceVersion != res.ResourceVersion {
+		// The manifest decision can change without a new resourceVersion, e.g. when an app starts managing a CRD.
+		if oldRes == nil || oldRes.ResourceVersion != res.ResourceVersion || oldRes.HasManifest() != res.HasManifest() {
 			c.onNodeUpdated(oldRes, res)
 		}
 	}
