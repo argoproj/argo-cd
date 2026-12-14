@@ -1,14 +1,17 @@
 package cache
 
 import (
+	"os"
 	"sort"
 	"testing"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
@@ -2065,7 +2068,64 @@ func TestManifestHash(t *testing.T) {
 
 	expected := hash(data)
 
-	hash, err := generateManifestHash(manifest, ignores, nil, normalizers.IgnoreNormalizerOpts{})
+	normalizer, err := normalizers.NewIgnoreNormalizer(ignores, nil, normalizers.IgnoreNormalizerOpts{})
+	require.NoError(t, err)
+	hash, err := generateManifestHash(manifest, normalizer)
 	assert.Equal(t, expected, hash)
 	assert.NoError(t, err)
+}
+
+// defaultResourceUpdatesOverrides returns the ignoreResourceUpdates rules that the default
+// argocd-cm in manifests/base/config/argocd-cm.yaml produces.
+func defaultResourceUpdatesOverrides(tb testing.TB) map[string]v1alpha1.ResourceOverride {
+	tb.Helper()
+	data, err := os.ReadFile("../../manifests/base/config/argocd-cm.yaml")
+	require.NoError(tb, err)
+	var cm corev1.ConfigMap
+	require.NoError(tb, yaml.Unmarshal(data, &cm))
+	_, settingsMgr := fixtures(tb.Context(), cm.Data)
+	overrides, err := settingsMgr.GetIgnoreResourceUpdatesOverrides()
+	require.NoError(tb, err)
+	return overrides
+}
+
+// BenchmarkGenerateManifestHash measures hashing a tracked Deployment with the default
+// ignoreResourceUpdates rules, as done for each of its watch events.
+func BenchmarkGenerateManifestHash(b *testing.B) {
+	labels := map[string]string{"app": "guestbook"}
+	container := corev1.Container{
+		Name: "main", Image: "example.com/guestbook:1.0",
+		Env:       []corev1.EnvVar{{Name: "A", Value: "a"}, {Name: "B", Value: "b"}, {Name: "C", Value: "c"}},
+		Ports:     []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}},
+		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")}},
+	}
+	sidecar := container
+	sidecar.Name = "sidecar"
+	deployment, err := kube.ToUnstructured(&appsv1.Deployment{
+		APIVersion: "apps/v1", Kind: kube.DeploymentKind,
+		Name: "guestbook", Namespace: "default", UID: "uid", ResourceVersion: "1", Generation: 1, Labels: labels,
+		Annotations: map[string]string{
+			"deployment.kubernetes.io/revision": "3",
+			common.AnnotationKeyAppInstance:     "guestbook:apps/Deployment:default/guestbook",
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32(3)),
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{container, sidecar}}},
+		},
+		Status: appsv1.DeploymentStatus{
+			Replicas: 3, ReadyReplicas: 3, AvailableReplicas: 3, UpdatedReplicas: 3, ObservedGeneration: 1,
+			Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}},
+		},
+	})
+	require.NoError(b, err)
+	normalizer, err := normalizers.NewIgnoreNormalizer(nil, defaultResourceUpdatesOverrides(b), normalizers.IgnoreNormalizerOpts{})
+	require.NoError(b, err)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := generateManifestHash(deployment, normalizer); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

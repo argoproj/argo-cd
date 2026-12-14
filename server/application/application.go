@@ -335,6 +335,16 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 	// Filter applications by name
 	filteredApps = argo.FilterByNamesP(filteredApps, q.GetNames())
 
+	// Sort by name before projecting, since a projection may leave out the name.
+	sort.Slice(filteredApps, func(i, j int) bool {
+		return filteredApps[i].Name < filteredApps[j].Name
+	})
+
+	// With a field selection, build only the selected fields, so the gateway doesn't receive and
+	// decode whole applications only to drop most of each one.
+	projection := application.NewListProjection(q.GetFields())
+
+	// RBAC may hide most applications, so let append size the slice.
 	newItems := make([]v1alpha1.Application, 0)
 	for _, a := range filteredApps {
 		// Skip any application that is neither in the control plane's namespace
@@ -345,14 +355,9 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 		if s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, a.RBACName(s.ns)) {
 			// List only sorts and marshals the items, so a shallow copy of the informer's object
 			// is enough. Deep copying every application was most of List's cost on large instances.
-			newItems = append(newItems, *a)
+			newItems = append(newItems, projection.Apply(a))
 		}
 	}
-
-	// Sort found applications by name
-	sort.Slice(newItems, func(i, j int) bool {
-		return newItems[i].Name < newItems[j].Name
-	})
 
 	appList := v1alpha1.ApplicationList{
 		ResourceVersion: s.appInformer.LastSyncResourceVersion(),
@@ -1314,6 +1319,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		}
 	}
 
+	// With a field selection the gateway can trim to, send only the selected fields.
+	projection := application.NewWatchProjection(q.GetFields())
+
 	// sendIfPermitted is a helper to send the application to the client's streaming channel if the
 	// caller has RBAC privileges permissions to view it
 	sendIfPermitted := func(a v1alpha1.Application, eventType watch.EventType) {
@@ -1322,6 +1330,7 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return
 		}
 		a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		a = projection.Apply(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
 			Application: a,
@@ -1754,7 +1763,7 @@ func (s *Server) RevisionMetadata(ctx context.Context, q *application.RevisionMe
 		Revision:        q.GetRevision(),
 		SourceIntegrity: sourceIntegrity,
 		// TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
-		CheckSignature: sourceIntegrity != nil, // nolint:staticcheck
+		CheckSignature: sourceIntegrity != nil && sourceIntegrity.Git != nil, // nolint:staticcheck
 	})
 }
 
@@ -2101,58 +2110,58 @@ func (s *Server) PodLogs(q *application.ApplicationPodLogsQuery, ws application.
 	}
 }
 
-// from all of the treeNodes, get the pod who meets the criteria or whose parents meets the criteria
+// getSelectedPods returns the pods in treeNodes that match the query themselves or that have an
+// ancestor (following parentRefs) that matches it.
+//
+// Rather than walking up from every pod, it walks down from every matching node to its
+// descendants. The walk keeps a visited set, so cycles in parentRefs, such as a resource that
+// lists itself in metadata.ownerReferences, cannot cause unbounded recursion.
 func getSelectedPods(treeNodes []v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) []v1alpha1.ResourceNode {
-	var pods []v1alpha1.ResourceNode
-	isTheOneMap := make(map[string]bool)
-	for _, treeNode := range treeNodes {
-		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" {
-			if isTheSelectedOne(&treeNode, q, treeNodes, isTheOneMap) {
-				pods = append(pods, treeNode)
+	// index each node by the parents it references
+	childrenByParent := make(map[kube.ResourceKey][]kube.ResourceKey)
+	var queue []kube.ResourceKey
+	selected := make(map[kube.ResourceKey]bool)
+	for i := range treeNodes {
+		node := &treeNodes[i]
+		key := kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)
+		for _, parentRef := range node.ParentRefs {
+			parentKey := kube.NewResourceKey(parentRef.Group, parentRef.Kind, parentRef.Namespace, parentRef.Name)
+			childrenByParent[parentKey] = append(childrenByParent[parentKey], key)
+		}
+		if isPodLogsQueryMatch(node, q) && !selected[key] {
+			selected[key] = true
+			queue = append(queue, key)
+		}
+	}
+
+	// everything reachable from a matching node through child links is selected
+	for len(queue) > 0 {
+		key := queue[0]
+		queue = queue[1:]
+		for _, childKey := range childrenByParent[key] {
+			if !selected[childKey] {
+				selected[childKey] = true
+				queue = append(queue, childKey)
 			}
+		}
+	}
+
+	var pods []v1alpha1.ResourceNode
+	for _, treeNode := range treeNodes {
+		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" &&
+			selected[kube.NewResourceKey(treeNode.Group, treeNode.Kind, treeNode.Namespace, treeNode.Name)] {
+			pods = append(pods, treeNode)
 		}
 	}
 	return pods
 }
 
-// check is currentNode is matching with group, kind, and name, or if any of its parents matches
-func isTheSelectedOne(currentNode *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery, resourceNodes []v1alpha1.ResourceNode, isTheOneMap map[string]bool) bool {
-	exist, value := isTheOneMap[currentNode.UID]
-	if exist {
-		return value
-	}
-
-	if (q.GetResourceName() == "" || currentNode.Name == q.GetResourceName()) &&
-		(q.GetKind() == "" || currentNode.Kind == q.GetKind()) &&
-		(q.GetGroup() == "" || currentNode.Group == q.GetGroup()) &&
-		(q.GetNamespace() == "" || currentNode.Namespace == q.GetNamespace()) {
-		isTheOneMap[currentNode.UID] = true
-		return true
-	}
-
-	if len(currentNode.ParentRefs) == 0 {
-		isTheOneMap[currentNode.UID] = false
-		return false
-	}
-
-	for _, parentResource := range currentNode.ParentRefs {
-		// look up parentResource from resourceNodes
-		// then check if the parent isTheSelectedOne
-		for _, resourceNode := range resourceNodes {
-			if resourceNode.Namespace == parentResource.Namespace &&
-				resourceNode.Name == parentResource.Name &&
-				resourceNode.Group == parentResource.Group &&
-				resourceNode.Kind == parentResource.Kind {
-				if isTheSelectedOne(&resourceNode, q, resourceNodes, isTheOneMap) {
-					isTheOneMap[currentNode.UID] = true
-					return true
-				}
-			}
-		}
-	}
-
-	isTheOneMap[currentNode.UID] = false
-	return false
+// isPodLogsQueryMatch reports whether node matches the group, kind, namespace and name of the query
+func isPodLogsQueryMatch(node *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) bool {
+	return (q.GetResourceName() == "" || node.Name == q.GetResourceName()) &&
+		(q.GetKind() == "" || node.Kind == q.GetKind()) &&
+		(q.GetGroup() == "" || node.Group == q.GetGroup()) &&
+		(q.GetNamespace() == "" || node.Namespace == q.GetNamespace())
 }
 
 // effectiveSyncRequestDryRun returns the dry-run value that will be used for this sync:
@@ -3063,10 +3072,13 @@ func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncW
 		var windows []*application.ApplicationSyncWindow
 		for _, w := range *w {
 			nw := &application.ApplicationSyncWindow{
-				Kind:       &w.Kind,
-				Schedule:   &w.Schedule,
-				Duration:   &w.Duration,
-				ManualSync: &w.ManualSync,
+				Kind:        &w.Kind,
+				Schedule:    &w.Schedule,
+				Duration:    &w.Duration,
+				ManualSync:  &w.ManualSync,
+				TimeZone:    &w.TimeZone,
+				SyncOverrun: &w.SyncOverrun,
+				Description: &w.Description,
 			}
 			windows = append(windows, nw)
 		}

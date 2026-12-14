@@ -1,0 +1,88 @@
+# Values for rendering the cert-manager chart (cert-manager/cert-manager) in hack/helm-rendering/generate.sh.
+# Each block exercises an area of Helm rendering that is known to be sensitive to Helm upgrades.
+# Keep the values deterministic: nothing here may make the chart generate random data.
+
+# CRDs rendered from templates.
+crds:
+  enabled: true
+  keep: true
+
+global:
+  commonLabels:
+    team: platform
+    cost-center: "0042"
+
+# PodDisruptionBudgets: the chart uses `hasKey`, so it renders differently depending on whether Helm keeps
+# a key that is explicitly set to null.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: null
+
+webhook:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 0
+
+cainjector:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 50%
+    unhealthyPodEvictionPolicy: IfHealthyBudget
+
+# Nested structured configuration rendered with toYaml into a ConfigMap: integers, floats, booleans and durations.
+config:
+  apiVersion: controller.config.cert-manager.org/v1alpha1
+  kind: ControllerConfiguration
+  logging:
+    verbosity: 2
+    format: text
+  leaderElectionConfig:
+    namespace: kube-system
+  kubernetesAPIQPS: 9000
+  kubernetesAPIBurst: 9000
+  numberOfConcurrentWorkers: 200
+  enableGatewayAPI: true
+  featureGates:
+    AdditionalCertificateOutputFormats: true
+    ExperimentalCertificateSigningRequestControllers: false
+
+# Lists of command-line arguments, including values that look like numbers or booleans.
+extraArgs:
+  - --dns01-recursive-nameservers-only
+  - --dns01-recursive-nameservers=8.8.8.8:53,1.1.1.1:53
+  - --max-concurrent-challenges=60
+
+# Annotations and labels with empty and special-character values.
+podAnnotations:
+  example.com/empty: ""
+  example.com/json: '{"key": "value", "list": [1, 2]}'
+podLabels:
+  example.com/version: "1.0"
+
+# ServiceMonitor, only rendered when monitoring.coreos.com/v1 is in .Capabilities.APIVersions.
+prometheus:
+  enabled: true
+  servicemonitor:
+    enabled: true
+    interval: 60s
+    labels:
+      release: monitoring
+
+# Helm hook Job (post-install) with hook annotations.
+startupapicheck:
+  enabled: true
+  timeout: 5m
+  backoffLimit: 4
+
+# Extra objects as maps and as strings, passed through `tpl`.
+extraObjects:
+  - |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: {{ template "cert-manager.fullname" . }}-rendering-check
+    data:
+      release: {{ .Release.Name | quote }}
+      multi-line: |
+        first
+        second

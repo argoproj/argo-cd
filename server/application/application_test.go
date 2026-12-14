@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	goruntime "runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -1737,6 +1738,64 @@ func TestListDoesNotModifyInformerCache(t *testing.T) {
 	for _, app := range cached {
 		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
 	}
+}
+
+// With a field selection, List returns applications that hold only the selected fields.
+func TestListWithFieldsReturnsOnlySelectedFields(t *testing.T) {
+	newApp := func(name string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = map[string]string{"team": "a"}
+			app.Status.Health = v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy}
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	appServer := newTestAppServer(t, newApp("bcd"), newApp("abc"))
+
+	res, err := appServer.List(t.Context(), &application.ApplicationQuery{Fields: ptr.To("metadata.resourceVersion,items.metadata.name,items.status.health")})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.Equal(t, "abc", res.Items[0].Name)
+	assert.Equal(t, "bcd", res.Items[1].Name)
+	for _, app := range res.Items {
+		assert.Equal(t, health.HealthStatusHealthy, app.Status.Health.Status)
+		assert.Empty(t, app.Labels)
+		assert.Empty(t, app.Status.Resources)
+		assert.Empty(t, app.Status.History)
+	}
+
+	// Without a selection, List returns whole applications.
+	res, err = appServer.List(t.Context(), &application.ApplicationQuery{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.NotEmpty(t, res.Items[0].Status.History)
+	assert.NotEmpty(t, res.Items[0].Labels)
+}
+
+// With a field selection, Watch sends applications that hold only the selected fields.
+func TestWatchWithFieldsSendsOnlySelectedFields(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "app"
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: "cm"}}
+		app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+	}))
+
+	// The test server's broadcaster replays the application to every subscriber. Without it, the
+	// only event is the initial one, whichever of the event and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel immediately so Watch returns after the initial ADDED events.
+	cancel()
+	ws := &mockApplicationWatchServer{ctx: ctx}
+	err := appServer.Watch(&application.ApplicationQuery{Fields: ptr.To("result.type,result.application.metadata.name,result.application.status.resources")}, ws)
+	require.NoError(t, err)
+	require.Len(t, ws.sent, 1)
+	app := ws.sent[0].Application
+	assert.Equal(t, "app", app.Name)
+	assert.Len(t, app.Status.Resources, 1)
+	assert.Empty(t, app.Status.History)
 }
 
 // chanWatchServer hands every sent event to the test, so the test can wait for a specific one.
@@ -3731,6 +3790,45 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, active.ActiveWindows, 1)
 	})
+	t.Run("WindowFields", func(t *testing.T) {
+		testApp := newTestApp()
+		testApp.Spec.Project = "proj-tz"
+		proj := &v1alpha1.AppProject{
+			Name: "proj-tz", Namespace: "default",
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:  []string{"*"},
+				Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SyncWindows: v1alpha1.SyncWindows{
+					{Kind: "allow", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}, TimeZone: "Asia/Seoul", SyncOverrun: true, Description: "daily maintenance"},
+					{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}},
+				},
+			},
+		}
+		appServer := newTestAppServer(t, testApp, proj)
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+
+		for name, list := range map[string][]*application.ApplicationSyncWindow{
+			"assignedWindows": windows.AssignedWindows,
+			"activeWindows":   windows.ActiveWindows,
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.Len(t, list, 2)
+
+				zoned := list[0]
+				assert.Equal(t, "Asia/Seoul", zoned.GetTimeZone())
+				assert.True(t, zoned.GetSyncOverrun())
+				assert.Equal(t, "daily maintenance", zoned.GetDescription())
+
+				unzoned := list[1]
+				require.NotNil(t, unzoned.TimeZone, "an unset time zone must be sent as an empty string, not omitted")
+				assert.Empty(t, unzoned.GetTimeZone())
+				require.NotNil(t, unzoned.SyncOverrun)
+				assert.False(t, unzoned.GetSyncOverrun())
+			})
+		}
+	})
 	t.Run("Inactive", func(t *testing.T) {
 		testApp := newTestApp()
 		testApp.Spec.Project = "default"
@@ -3908,6 +4006,95 @@ func TestLogsGetSelectedPod(t *testing.T) {
 		}
 		pods := getSelectedPods(treeNodes, &podQuery)
 		assert.Empty(t, pods)
+	})
+}
+
+func podNames(pods []v1alpha1.ResourceNode) []string {
+	names := make([]string, 0, len(pods))
+	for _, p := range pods {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func podLogsQuery(appName, group, kind, name string) *application.ApplicationPodLogsQuery {
+	return &application.ApplicationPodLogsQuery{Name: &appName, Group: &group, Kind: &kind, ResourceName: &name}
+}
+
+// Regression test: a cycle in parentRefs (for example a resource that lists itself in
+// metadata.ownerReferences) must not cause unbounded recursion in getSelectedPods.
+func TestLogsGetSelectedPodWithCyclicParentRefs(t *testing.T) {
+	// Fail fast with a stack overflow instead of growing the stack to 1 GB if the recursion is unbounded.
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+
+	t.Run("SelfOwnedAncestor", func(t *testing.T) {
+		cr := v1alpha1.ResourceRef{Group: "example.com", Version: "v1", Kind: "Widget", Namespace: "ns", Name: "widget", UID: "cr"}
+		deploy := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "ns", Name: "deploy", UID: "d"}
+		rs := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: cr, ParentRefs: []v1alpha1.ResourceRef{cr}}, // self-ownerReference
+			{ResourceRef: deploy, ParentRefs: []v1alpha1.ResourceRef{cr}},
+			{ResourceRef: rs, ParentRefs: []v1alpha1.ResourceRef{deploy}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{rs}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "some-other-pod")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "Widget", "widget"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "deploy"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "pod"))))
+	})
+
+	t.Run("TwoNodeCycle", func(t *testing.T) {
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		b := v1alpha1.ResourceRef{Group: "example.com", Kind: "B", Namespace: "ns", Name: "b", UID: "b"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{b}},
+			{ResourceRef: b, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{b}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Service", "svc")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "A", "a"))))
+	})
+
+	t.Run("MatchReachedThroughCycle", func(t *testing.T) {
+		// A has parents [D, C], D has parent A, and only C matches the query. Both A and D
+		// descend from C, so the pods under both must be selected regardless of walk order.
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		c := v1alpha1.ResourceRef{Group: "example.com", Kind: "C", Namespace: "ns", Name: "c", UID: "c"}
+		d := v1alpha1.ResourceRef{Group: "example.com", Kind: "D", Namespace: "ns", Name: "d", UID: "d"}
+		podA := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-a", UID: "pa"}
+		podD := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-d", UID: "pd"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: podA, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: podD, ParentRefs: []v1alpha1.ResourceRef{d}},
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{d, c}},
+			{ResourceRef: c},
+			{ResourceRef: d, ParentRefs: []v1alpha1.ResourceRef{a}},
+		}
+
+		assert.Equal(t, []string{"pod-a", "pod-d"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "C", "c"))))
+	})
+
+	t.Run("ParentsWithoutUID", func(t *testing.T) {
+		// Parent lookup matches on group/kind/namespace/name, so the memo must not conflate
+		// distinct nodes that share an empty UID. pod-x must come before pod-y: once x is
+		// cached as matching under the empty UID, an implementation keyed on UID wrongly
+		// selects pod-y too.
+		x := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "x"}
+		y := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "y"}
+		podX := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-x", UID: "px"}
+		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: x},
+			{ResourceRef: y},
+			{ResourceRef: podX, ParentRefs: []v1alpha1.ResourceRef{x}},
+			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
+		}
+
+		assert.Equal(t, []string{"pod-x"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "x"))))
 	})
 }
 

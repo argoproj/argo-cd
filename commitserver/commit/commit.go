@@ -357,7 +357,7 @@ func (s *Service) initGitClient(ctx context.Context, logCtx *log.Entry, repo *v1
 	}
 
 	logCtx.Debugf("Fetching repo %s", repo.Repo)
-	err = gitClient.Fetch(ctx, "", 0)
+	err = gitClient.Fetch(ctx, "", 0, false)
 	if err != nil {
 		cleanupOrLog()
 		return nil, "", nil, fmt.Errorf("failed to clone repo: %w", err)
