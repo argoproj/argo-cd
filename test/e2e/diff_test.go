@@ -291,6 +291,23 @@ func TestHookDiff(t *testing.T) {
 		})
 }
 
+// make sure that "argocd app diff" fails when the external diff tool cannot be run
+func TestDiffFailsWhenExternalDiffIsMissing(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path("hook").
+		When().
+		CreateApp().
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		And(func(_ *Application) {
+			t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff-does-not-exist")
+			_, err := fixture.RunCli("app", "diff", ctx.AppQualifiedName(), "--exit-code=false")
+			require.ErrorContains(t, err, "diff-does-not-exist")
+			assert.ErrorContains(t, err, "executable file not found")
+		})
+}
+
 func TestDiff_DuplicatedResourcesAndNamespaceNormalization(t *testing.T) {
 	testDiffResultsAreEmptyWithoutChanges(t, "duplicated-resources", fixture.TestNamespace())
 }
