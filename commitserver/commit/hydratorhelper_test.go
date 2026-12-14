@@ -104,7 +104,11 @@ Argocd-reference-commit-sha: abc123
 	mockGitClient := gitmocks.NewClient(t)
 	mockGitClient.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(len(paths))
 
-	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, targetBranch, metadata, paths, mockGitClient, settings.DefaultManifestHydrationReadmeTemplate)
+	readmeTemplate := settings.DefaultManifestHydrationReadmeTemplate + `
+DRY commit: {{ .Subject }} by {{ .Author }} at {{ .Date }}
+{{ .Body }}Reference: {{ (index .References 0).Commit.SHA }}
+`
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, targetBranch, metadata, paths, mockGitClient, readmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit)
 
@@ -125,6 +129,8 @@ Argocd-reference-commit-sha: abc123
 	assert.Equal(t, metadata.Date.Format(time.RFC3339), topMetadata.Date)
 	assert.Equal(t, metadata.References, topMetadata.References)
 	assert.Equal(t, targetBranch, topMetadata.TargetBranch)
+	wantReadmeMetadata := fmt.Sprintf("DRY commit: %s by %s at %s\n%sReference: %s\n",
+		topMetadata.Subject, topMetadata.Author, topMetadata.Date, topMetadata.Body, metadata.References[0].Commit.SHA)
 
 	for _, p := range paths {
 		fullHydratePath := filepath.Join(root.Name(), p.Path)
@@ -143,11 +149,12 @@ Argocd-reference-commit-sha: abc123
 		wantMetadata := topMetadata
 		wantMetadata.Commands = p.Commands
 		assert.Equal(t, wantMetadata, readMetadata)
-		// Check if each path contains a README.md file and contains the repo URL
+		// Check if each path's README contains the repo URL and DRY commit metadata.
 		readmePath := path.Join(fullHydratePath, "README.md")
 		readmeBytes, err := os.ReadFile(readmePath)
 		require.NoError(t, err)
 		assert.Contains(t, string(readmeBytes), repoURL)
+		assert.Contains(t, string(readmeBytes), wantReadmeMetadata)
 
 		// Check if each path contains a manifest.yaml file and contains the word kind
 		manifestPath := path.Join(fullHydratePath, "manifest.yaml")
