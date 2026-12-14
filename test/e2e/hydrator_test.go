@@ -52,7 +52,7 @@ func TestSimpleHydrator(t *testing.T) {
 }
 
 func TestHydrateTo(t *testing.T) {
-	Given(t).
+	actions := Given(t).
 		DrySourcePath("guestbook").
 		DrySourceRevision("HEAD").
 		SyncSourcePath("guestbook").
@@ -76,9 +76,18 @@ func TestHydrateTo(t *testing.T) {
 		// Will now hydrate to the sync source branch.
 		AppSet("--hydrate-to-branch", "").
 		// a new git commit, that has a new revisionHistoryLimit.
-		PatchFile("guestbook/guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 10}]`).
+		PatchFile("guestbook/guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 10}]`)
+	dryRevision := fixture.Git(t, "rev-parse", "master")
+	actions.
 		Refresh(RefreshTypeNormal).
-		Wait("--hydrated").
+		Then().
+		// Not Wait("--hydrated"): the AppSet above starts a hydration of the previous dry commit, and its Hydrated
+		// status would satisfy the wait before the patch commit is hydrated.
+		Expect(App(func(app *Application) bool {
+			return app.Status.SourceHydrator.LastSuccessfulOperation != nil &&
+				app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA == dryRevision
+		})).
+		When().
 		Sync().
 		Wait("--operation").
 		Then().

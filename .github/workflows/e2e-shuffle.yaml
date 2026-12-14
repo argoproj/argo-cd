@@ -26,7 +26,7 @@ env:
   GOLANG_VERSION: '1.27.5'
   # Order dependence is not specific to a Kubernetes version, so pin one and spend the
   # runner budget on more orderings instead.
-  K3S_VERSION: v1.37.0
+  K3S_VERSION: v1.37.3
   STEP_SECURITY_HARDEN_RUNNER: ${{ vars.disable_harden_runner }}
 
 permissions:
