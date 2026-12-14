@@ -22,10 +22,10 @@ Tracking issue: [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 ## Open Questions
 
 1. **Do we agree on the spec?** Especially: destinations limited to the in-cluster cluster and the `default`
-   namespace, and kinds limited to `Deployment` and `Service` plus the `ReplicaSet` and `Pod` children they create.
-2. **Should the kind list be broader?** For example `ConfigMap`, `Secret`, `Ingress` or `ServiceAccount`. A wider
-   list makes more examples work, but every extra kind needs its own security review: `Secret`, `ServiceAccount`
-   and `RoleBinding` carry escalation risk.
+   namespace, and the ten namespaced kinds listed in "Implementation Details/Notes/Constraints".
+2. **Is the kind list right?** The list was chosen from what common Helm charts need (see "Choice of kinds"). It
+   leaves out `PersistentVolumeClaim`, `Ingress`, `Job`, `CronJob`, `HorizontalPodAutoscaler` and all RBAC kinds.
+   Should any of the non-RBAC kinds be added?
 3. **Which release?** Existing installs are not affected (see "Upgrade / Downgrade Strategy" below), but new users
    see different behavior. Should this ship in 4.0.0, or in a minor release?
 4. **Should we do anything for existing installs** that still have the unrestricted project? For example a warning
@@ -44,9 +44,11 @@ any resource kind, including cluster-scoped ones. Anyone who can create an Appli
 anything anywhere, including into the `argocd` namespace itself.
 
 This proposal changes the spec that Argo CD uses when it creates the `default` project. A newly created project
-allows only the in-cluster cluster, only the `default` namespace, and only `Deployment`, `Service`, `ReplicaSet` and
-`Pod` resources. That is enough for the guestbook example in the getting-started guide. Existing installs are not
-affected, because Argo CD only creates the `default` project when it does not exist.
+allows only the in-cluster cluster, only the `default` namespace, and only the namespaced kinds that common
+application charts use (`Deployment`, `StatefulSet`, `Service`, `ConfigMap`, `Secret`, `ServiceAccount` and a few
+more), with no RBAC and no cluster-scoped kinds. That is enough for the guestbook example in the getting-started
+guide and for common application charts. Existing installs are not affected, because Argo CD only creates the
+`default` project when it does not exist.
 
 ## Motivation
 
@@ -126,14 +128,30 @@ spec:
   - server: https://kubernetes.default.svc
     namespace: default
   namespaceResourceWhitelist:
+  # workloads and their children
   - group: apps
     kind: Deployment
-  - group: ''
-    kind: Service
+  - group: apps
+    kind: StatefulSet
   - group: apps
     kind: ReplicaSet
   - group: ''
     kind: Pod
+  # networking
+  - group: ''
+    kind: Service
+  - group: networking.k8s.io
+    kind: NetworkPolicy
+  # configuration and identity
+  - group: ''
+    kind: ConfigMap
+  - group: ''
+    kind: Secret
+  - group: ''
+    kind: ServiceAccount
+  # availability
+  - group: policy
+    kind: PodDisruptionBudget
   # clusterResourceWhitelist omitted: no cluster-scoped kinds are allowed
 ```
 
@@ -141,8 +159,42 @@ spec:
 |---|---|---|
 | `sourceRepos` | `*` | The risk comes from where things are deployed and which kinds, not from the repository. Restricting repositories would break the getting-started guide without a security gain. |
 | `destinations` | in-cluster, namespace `default` | Blocks deploying into `argocd`, `kube-system` and remote clusters. The getting-started guide already uses this destination. |
-| `namespaceResourceWhitelist` | `apps/Deployment`, `/Service`, `apps/ReplicaSet`, `/Pod` | What the guestbook example contains, plus the children Argo CD needs to show the resource tree and pod logs. |
+| `namespaceResourceWhitelist` | the ten kinds above | The kinds that common application charts use (see "Choice of kinds" below), plus the `ReplicaSet` and `Pod` children Argo CD needs to show the resource tree and pod logs. No RBAC kinds. |
 | `clusterResourceWhitelist` | none | No cluster-scoped kinds: no `ClusterRole`, `ClusterRoleBinding`, `CustomResourceDefinition`, `Namespace`, and so on. |
+
+#### Choice of kinds
+
+The guestbook example only needs `Deployment` and `Service`, but almost every Helm chart needs more. The kinds were
+chosen by rendering 11 popular charts with `helm template` and their default values, and checking what each one
+needs beyond `Deployment`, `Service`, `ReplicaSet` and `Pod`:
+
+| Chart | Additional kinds needed |
+|---|---|
+| podinfo | none |
+| `helm create` scaffold | `ServiceAccount` |
+| bitnami/nginx | `Secret`, `ServiceAccount`, `NetworkPolicy`, `PodDisruptionBudget` |
+| bitnami/postgresql | `Secret`, `ServiceAccount`, `StatefulSet`, `NetworkPolicy`, `PodDisruptionBudget` |
+| bitnami/redis, bitnami/mysql | `ConfigMap`, `Secret`, `ServiceAccount`, `StatefulSet`, `NetworkPolicy`, `PodDisruptionBudget` |
+| bitnami/wordpress | as bitnami/mysql, plus `PersistentVolumeClaim` |
+| grafana, ingress-nginx, cert-manager, prometheus | `ClusterRole` and `ClusterRoleBinding`, plus `Role`, `RoleBinding`, webhooks or `Job`s depending on the chart |
+
+How many of the 11 charts have all their resources permitted, depending on the allowed kinds:
+
+| Allowed kinds | Charts permitted |
+|---|---|
+| `Deployment`, `Service`, `ReplicaSet`, `Pod` | 1 |
+| + `ConfigMap`, `Secret` | 1 |
+| + `ServiceAccount` | 2 |
+| + `StatefulSet`, `NetworkPolicy`, `PodDisruptionBudget` (proposed) | 6 |
+| + `PersistentVolumeClaim` | 7 |
+
+`ConfigMap` and `Secret` alone do not permit any additional chart: `ServiceAccount` is the most common missing kind.
+A sync of bitnami/redis against a project with only `ConfigMap` and `Secret` added confirms this: it fails with
+`resource :ServiceAccount is not permitted in project`, followed by the same error for `StatefulSet`,
+`NetworkPolicy` and `PodDisruptionBudget`.
+
+The proposed list covers the common Bitnami application charts. The four charts that are still not permitted install
+cluster-wide components and need cluster-scoped RBAC, which a restricted default project should not allow.
 
 Constraints:
 
@@ -157,7 +209,10 @@ Constraints:
   the project does not permit, so with only `Deployment` and `Service` allowed the guestbook tree shows no
   `ReplicaSet` or `Pod`, and `argocd app logs` returns no output without an error. `apps/ReplicaSet` and `/Pod` are
   therefore in the whitelist. `Endpoints` and `EndpointSlice` are not needed because the default
-  `resource.exclusions` in `argocd-cm` already hide them.
+  `resource.exclusions` in `argocd-cm` already hide them. For a `StatefulSet`, the `ControllerRevision` and the
+  `PersistentVolumeClaim`s it creates are not shown in the tree; this does not affect the sync.
+- **A sync fails as a whole** when any resource is not permitted, and the error lists every denied kind, so a user
+  sees in one message what the project would need to allow.
 - **Core mode** creates the project through the same code path, so it gets the same spec.
 - **e2e tests** are not affected: the test fixture overwrites the `default` project spec.
 
@@ -174,6 +229,10 @@ An Application in the `default` project that deploys a `Deployment` into the `ar
 `serviceAccountName: argocd-application-controller` is rejected, because `argocd` is not a permitted destination.
 Today the same Application syncs, and the Deployment runs with the application controller's permissions.
 
+An Application in the `default` project that deploys a `RoleBinding` in the `default` namespace is rejected with
+`resource rbac.authorization.k8s.io:RoleBinding is not permitted in project default`. Today it syncs, whatever role
+it binds.
+
 ### Security Considerations
 
 This proposal reduces the default attack surface of a fresh install. The most important restriction is the
@@ -182,13 +241,24 @@ destination: restricting kinds alone is not enough. A project limited to `Deploy
 namespace can run as the application controller's service account, which has broad permissions on every managed
 cluster.
 
+Within the `default` namespace, the allowed kinds do not widen what an Application can already do with a
+`Deployment` or a `Pod`. Either can run as any `ServiceAccount` in the namespace and mount its token, so allowing
+`Secret` and `ServiceAccount` adds no new identity: a new `ServiceAccount` has no permissions until something binds a
+role to it. `ConfigMap`, `NetworkPolicy`, `PodDisruptionBudget` and `StatefulSet` only affect workloads in the same
+namespace.
+
+The kinds that would cross that boundary are the RBAC kinds, and they are left out on purpose. A single
+`RoleBinding` that references the `cluster-admin` `ClusterRole` gives full control of the namespace, and Argo CD
+can create it because the application controller has the permissions to grant it.
+
 Users who widen the `default` project again take on the same risk as today.
 
 ### Risks and Mitigations
 
-- **Users of a fresh install hit permission errors** when they deploy anything other than a `Deployment`,
-  `Service`, `ReplicaSet` or `Pod` to the `default` namespace. Mitigation: the error names the project and the
-  denied resource, and the documentation explains how to create a dedicated project or widen `default`.
+- **Users of a fresh install hit permission errors** when they deploy a kind outside the list, for example a chart
+  with `Role`/`RoleBinding`, a `PersistentVolumeClaim` or cluster-scoped resources. Mitigation: the error names the
+  project and every denied kind, and the documentation explains how to create a dedicated project or widen
+  `default`.
 - **Tools or tutorials that assume an unrestricted `default` project** stop working on fresh installs. Mitigation:
   release notes and an upgrade note.
 
