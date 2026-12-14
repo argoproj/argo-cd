@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
@@ -13,10 +14,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	apihttpstream "k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/transport/spdy"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/streaming/pkg/httpstream"
 
@@ -245,26 +249,46 @@ func (s *terminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// load balancers which may close an idle connection after some period of time
 	go session.StartKeepalives(time.Second * 5)
 
-	if slices.Contains(s.allowedShells, shell) {
-		cmd := []string{shell}
-		err = startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session)
-	} else {
-		// No shell given or the given shell was not allowed: try the configured shells until one succeeds or all fail.
-		for _, testShell := range s.allowedShells {
-			cmd := []string{testShell}
-			if err = startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session); err == nil {
-				break
-			}
-		}
-	}
+	err = execShells(s.allowedShells, shell, func(cmd []string) error {
+		return startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session)
+	})
 
 	if err != nil {
-		http.Error(w, "Failed to exec container", http.StatusBadRequest)
+		fieldLog.WithError(err).Error("Failed to exec container")
+		if writeErr := session.writeError(terminalExecError(err)); writeErr != nil {
+			fieldLog.WithError(writeErr).Error("Failed to report terminal error")
+		}
 		session.Close()
 		return
 	}
 
 	session.Close()
+}
+
+func execShells(allowedShells []string, shell string, run func([]string) error) error {
+	if slices.Contains(allowedShells, shell) {
+		return run([]string{shell})
+	}
+
+	// No shell given or the given shell was not allowed: try the configured shells until one succeeds or all fail.
+	var err error
+	for _, testShell := range allowedShells {
+		err = run([]string{testShell})
+		if err == nil || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			break
+		}
+	}
+	return err
+}
+
+func terminalExecError(err error) string {
+	if apierrors.IsForbidden(err) {
+		return "Kubernetes denied access to pods/exec. Grant the destination cluster identity permission to exec into pods."
+	}
+	if apierrors.IsUnauthorized(err) {
+		return "Kubernetes rejected the destination cluster credentials. Check the cluster connection."
+	}
+	return "Failed to exec container. Check that an allowed shell exists and that the destination cluster permits pod exec."
 }
 
 func podExists(treeNodes []appv1.ResourceNode, podName, namespace string) bool {
@@ -330,7 +354,11 @@ func startProcess(ctx context.Context, k8sClient kubernetes.Interface, cfg *rest
 		TTY:       true,
 	}, scheme.ParameterCodec)
 
-	exec, err := remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
+	transport, upgrader, err := spdy.RoundTripperFor(cfg)
+	if err != nil {
+		return err
+	}
+	exec, err := remotecommand.NewSPDYExecutorForTransports(transport, spdyStatusUpgrader{Upgrader: upgrader, podName: podName}, http.MethodPost, req.URL())
 	if err != nil {
 		return err
 	}
@@ -355,4 +383,25 @@ func startProcess(ctx context.Context, k8sClient kubernetes.Interface, cfg *rest
 		TerminalSizeQueue: ptyHandler,
 		Tty:               true,
 	})
+}
+
+// spdyStatusUpgrader retains the authorization status that the standard SPDY upgrader discards.
+type spdyStatusUpgrader struct {
+	spdy.Upgrader
+	podName string
+}
+
+func (u spdyStatusUpgrader) NewConnection(resp *http.Response) (apihttpstream.Connection, error) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+		return u.Upgrader.NewConnection(resp)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	message := strings.TrimSpace(string(body))
+	if err != nil || message == "" {
+		message = resp.Status
+	}
+	statusErr := apierrors.NewGenericServerResponse(resp.StatusCode, http.MethodPost, schema.GroupResource{Resource: "pods/exec"}, u.podName, message, 0, false)
+	statusErr.ErrStatus.Message = message
+	return nil, statusErr
 }
