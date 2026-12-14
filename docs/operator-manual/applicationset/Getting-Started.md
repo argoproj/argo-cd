@@ -74,16 +74,19 @@ There are no manual upgrade steps required between any release of ApplicationSet
 There are no breaking changes, however, a couple of behaviours have changed from v0.2.0 to v0.3.0. See the [v0.3.0 upgrade page](upgrading/v0.2.0-to-v0.3.0.md) for details. -->
 ## Enabling high availability mode
 
-To run the ApplicationSet controller in high availability mode, enable leader election and run more than one replica of the `argocd-applicationset-controller` Deployment. Only the elected leader reconciles ApplicationSets; the other replicas stand by and take over if the leader becomes unavailable.
+Only the elected leader reconciles ApplicationSets; the other replicas take over if it becomes unavailable.
 
-1. Enable leader election by setting `applicationsetcontroller.enable.leader.election` to `"true"` in the `argocd-cmd-params-cm` ConfigMap. Patch only this key, so that other settings in the ConfigMap (such as `redis.server` in HA installations) are preserved:
+> [!NOTE]
+> If you installed the standalone ApplicationSet controller into an Argo CD version earlier than v2.3 (option B above), its manifests do not read `argocd-cmd-params-cm`. In that case, add `--enable-leader-election=true` to the `argocd-applicationset-controller` container command instead, then increase the replicas.
+
+1. Set `applicationsetcontroller.enable.leader.election` to `"true"` in `argocd-cmd-params-cm`:
 
     ```bash
     kubectl patch configmap argocd-cmd-params-cm -n argocd --type merge \
       -p '{"data":{"applicationsetcontroller.enable.leader.election":"true"}}'
     ```
 
-2. Restart the controller so that it picks up the new setting, and wait for the rollout to finish before scaling up. Otherwise a new replica with leader election enabled can run alongside the old replica without it, and both reconcile ApplicationSets:
+2. Restart the controller and wait for the rollout to finish before scaling up:
 
     ```bash
     kubectl rollout restart deployment argocd-applicationset-controller -n argocd
@@ -96,7 +99,7 @@ To run the ApplicationSet controller in high availability mode, enable leader el
     kubectl scale deployment argocd-applicationset-controller -n argocd --replicas=2
     ```
 
-    If you manage your Argo CD installation with Kustomize, you can keep both settings in your manifests instead, so that they are version-controlled alongside the rest of your installation. Add patches like the following for the ConfigMap key from step 1 and for the replica count:
+    If you manage your Argo CD installation with Kustomize, you can keep both settings in your manifests instead, so that they are version-controlled alongside the rest of your installation. Apply the ConfigMap patch first and restart the controller as in step 2 before you add the replica patch, because changing `argocd-cmd-params-cm` does not restart the existing pod:
 
     ```yaml
     apiVersion: v1
@@ -115,10 +118,7 @@ To run the ApplicationSet controller in high availability mode, enable leader el
     ```
 
 > [!NOTE]
-> The ConfigMap setting is passed to the controller as the `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_LEADER_ELECTION` environment variable, which is equivalent to the `--enable-leader-election=true` command-line flag. Using the ConfigMap is recommended over editing the container command in `install.yaml`, because the setting is preserved when you upgrade Argo CD.
-
-> [!NOTE]
-> If you installed the standalone ApplicationSet controller into an Argo CD version earlier than v2.3 (option B above), its manifests do not read `argocd-cmd-params-cm`. In that case, add `--enable-leader-election=true` to the `argocd-applicationset-controller` container command instead, then increase the replicas.
+> The ConfigMap setting is passed to the controller as the `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_LEADER_ELECTION` environment variable, which is equivalent to the `--enable-leader-election=true` command-line flag.
 
 ### Optional: Additional Post-Upgrade Safeguards
 
