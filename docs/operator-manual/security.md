@@ -252,7 +252,9 @@ Resource events use the credentials Argo CD uses to reach the application's dest
 including impersonated service accounts when [impersonation](app-sync-using-impersonation.md) is
 configured. Those credentials must have permission to `create` `events` (core/v1) in the relevant
 namespace. If event creation is denied, the resource action still succeeds and Argo CD logs an
-error describing the missing permission.
+error describing the missing permission. For the in-cluster destination, the credentials are the
+`argocd-server` service account, whose ClusterRole in the cluster-wide install manifests grants
+`create` on `events`.
 
 Both events are created only when `argocd-server`'s
 [`--enable-k8s-event`](server-commands/argocd-server.md) flag is `all` (the default) or a list that
