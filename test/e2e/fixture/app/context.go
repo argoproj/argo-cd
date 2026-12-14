@@ -47,6 +47,7 @@ type Context struct {
 	localPath                string
 	project                  string
 	revision                 string
+	tagPrefix                string
 	force                    bool
 	applyOutOfSyncOnly       bool
 	directoryRecurse         bool
@@ -62,6 +63,8 @@ type Context struct {
 	syncSourceBranch         string
 	syncSourcePath           string
 	hydrateToBranch          string
+	directoryInclude         string
+	directoryExclude         string
 }
 
 type ContextArgs struct {
@@ -204,6 +207,11 @@ func (c *Context) HelmRepoAdded(name string) *Context {
 	return c
 }
 
+func (c *Context) HelmProvenanceRepoAdded(name string) *Context {
+	repos.AddHelmProvenanceRepo(c.T(), name)
+	return c
+}
+
 func (c *Context) HelmOCIRepoAdded(name string) *Context {
 	repos.AddHelmOCIRepo(c.T(), name)
 	return c
@@ -320,6 +328,16 @@ func (c *Context) Recurse() *Context {
 	return c
 }
 
+func (c *Context) DirectoryInclude(directoryInclude string) *Context {
+	c.directoryInclude = directoryInclude
+	return c
+}
+
+func (c *Context) DirectoryExclude(directoryExclude string) *Context {
+	c.directoryExclude = directoryExclude
+	return c
+}
+
 func (c *Context) Chart(chart string) *Context {
 	c.chart = chart
 	return c
@@ -332,6 +350,11 @@ func (c *Context) OCIRegistryPath(ociPath string) *Context {
 
 func (c *Context) Revision(revision string) *Context {
 	c.revision = revision
+	return c
+}
+
+func (c *Context) TagPrefix(tagPrefix string) *Context {
+	c.tagPrefix = tagPrefix
 	return c
 }
 

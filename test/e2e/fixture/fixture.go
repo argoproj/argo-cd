@@ -5,12 +5,14 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +22,9 @@ import (
 	jsonpatch "github.com/evanphx/json-patch"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -76,6 +81,9 @@ const (
 
 	// Account for batch events processing (set to 1ms in e2e tests)
 	WhenThenSleepInterval = 5 * time.Millisecond
+
+	// maximum length of log line
+	defaultLogLineMaxLen = 4096
 )
 
 const (
@@ -86,6 +94,7 @@ const (
 	EnvArgoCDRedisName         = "ARGOCD_E2E_REDIS_NAME"
 	EnvArgoCDRepoServerName    = "ARGOCD_E2E_REPO_SERVER_NAME"
 	EnvArgoCDAppControllerName = "ARGOCD_E2E_APPLICATION_CONTROLLER_NAME"
+	EnvLogLineMaxLen           = "ARGOCD_E2E_LOG_LINE_MAX_LEN"
 )
 
 var (
@@ -194,6 +203,8 @@ func IsLocal() bool {
 func init() {
 	// ensure we log all shell execs
 	log.SetLevel(log.DebugLevel)
+	// truncate eccessively long entries
+	log.SetFormatter(MakeTruncatingFormatter(env.ParseNumFromEnv(EnvLogLineMaxLen, defaultLogLineMaxLen, 0, math.MaxInt32)))
 	// set-up variables
 	config := getKubeConfig("", clientcmd.ConfigOverrides{})
 	AppClientset = appclientset.NewForConfigOrDie(config)
@@ -260,13 +271,49 @@ func init() {
 }
 
 func loginAs(username, password string) error {
-	closer, client, err := ArgoCDClientset.NewSessionClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, 5*time.Second)
+		err := tryLoginAs(attemptCtx, username, password)
+		cancelAttempt()
+		if !isLoginRetryable(err) || ctx.Err() != nil {
+			return err
+		}
+		log.Warnf("API server unavailable while logging in as %s, retrying: %v", username, err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func removeAllRetrying(path string) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := os.RemoveAll(path)
+		if !stderrors.Is(err, syscall.ENOTEMPTY) || time.Now().After(deadline) {
+			return err
+		}
+		log.Warnf("%s is still being written to, retrying removal: %v", path, err)
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func isLoginRetryable(err error) bool {
+	code := status.Code(err)
+	return code == codes.Unavailable || code == codes.DeadlineExceeded
+}
+
+func tryLoginAs(ctx context.Context, username, password string) error {
+	closer, client, err := ArgoCDClientset.NewSessionClientWithContext(ctx)
 	if err != nil {
-		return err
+		return status.Errorf(codes.Unavailable, "connecting to API server: %v", err)
 	}
 	defer utilio.Close(closer)
 
-	userInfoResponse, err := client.GetUserInfo(context.Background(), &sessionpkg.GetUserInfoRequest{})
+	userInfoResponse, err := client.GetUserInfo(ctx, &sessionpkg.GetUserInfoRequest{})
 	if err != nil {
 		return err
 	}
@@ -274,7 +321,7 @@ func loginAs(username, password string) error {
 		return nil
 	}
 
-	sessionResponse, err := client.Create(context.Background(), &sessionpkg.SessionCreateRequest{Username: username, Password: password})
+	sessionResponse, err := client.Create(ctx, &sessionpkg.SessionCreateRequest{Username: username, Password: password})
 	if err != nil {
 		return err
 	}
@@ -367,6 +414,10 @@ func RepoURL(urlType RepoURLType) string {
 	default:
 		return GetEnvWithDefault(EnvRepoURLDefault, "file://"+repoDirectory())
 	}
+}
+
+func LocalRepoRoot() string {
+	return repoDirectory()
 }
 
 func RepoBaseURL(urlType RepoURLType) string {
@@ -484,6 +535,13 @@ func SetImpersonationEnabled(impersonationEnabledFlag string) error {
 	})
 }
 
+func SetImpersonationEnforcement(value string) error {
+	return updateSettingConfigMap(func(cm *corev1.ConfigMap) error {
+		cm.Data["application.sync.impersonation.enforced"] = value
+		return nil
+	})
+}
+
 func SetResourceOverridesSplitKeys(overrides map[string]v1alpha1.ResourceOverride) error {
 	return updateSettingConfigMap(func(cm *corev1.ConfigMap) error {
 		for k, v := range overrides {
@@ -536,7 +594,6 @@ func SetAccounts(accounts map[string][]string) error {
 func SetPermissions(permissions []ACL, username string, roleName string) error {
 	return updateRBACConfigMap(func(cm *corev1.ConfigMap) error {
 		var aclstr strings.Builder
-
 		for _, permission := range permissions {
 			_, _ = fmt.Fprintf(&aclstr, "p, role:%s, %s, %s, %s, allow \n", roleName, permission.Resource, permission.Action, permission.Scope)
 		}
@@ -558,8 +615,13 @@ func SetResourceFilter(filters settings.ResourcesFilter) error {
 		if err != nil {
 			return err
 		}
+		selectors, err := yaml.Marshal(filters.ResourceSelectors)
+		if err != nil {
+			return err
+		}
 		cm.Data["resource.exclusions"] = string(exclusions)
 		cm.Data["resource.inclusions"] = string(inclusions)
+		cm.Data["resource.selectors"] = string(selectors)
 		return nil
 	})
 }
@@ -618,6 +680,10 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 	// Register this test after it has been run & was successful
 	t.Cleanup(func() {
 		RecordTestRun(t)
+	})
+
+	t.Cleanup(func() {
+		require.NoError(t, LoginAs(adminUsername), "could not restore the %s session after %s", adminUsername, t.Name())
 	})
 
 	// Create TestState to hold test-specific variables
@@ -786,7 +852,13 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 		},
 		func() error {
 			// delete old CRDs which were created by tests, doesn't seem to have kube api to get items
-			_, err := Run("", "kubectl", "delete", "crd", "-l", TestingLabel+"=true", "--wait=false")
+			_, err := Run("", "kubectl", "delete", "crd", "-l", TestingLabel+"=true", "--wait=true", "--timeout=60s")
+			return err
+		},
+		func() error {
+			// delete old aggregated APIServices created by tests. A dangling APIService
+			// backed by a deleted extension apiserver degrades cluster discovery.
+			_, err := Run("", "kubectl", "delete", "apiservice", "-l", TestingLabel+"=true", "--wait=false")
 			return err
 		},
 		func() error {
@@ -811,14 +883,37 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 			if err != nil {
 				return err
 			}
-			return updateGenericConfigMap(common.ArgoCDGPGKeysConfigMapName, func(cm *corev1.ConfigMap) error {
+			err = updateGenericConfigMap(common.ArgoCDGPGKeysConfigMapName, func(cm *corev1.ConfigMap) error {
 				cm.Data = map[string]string{}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			err = KubeClientset.CoreV1().ConfigMaps(TestNamespace()).Delete(t.Context(), common.ArgoCDClusterCAConfigMapName, metav1.DeleteOptions{})
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
 		},
 		func() error {
 			// We can switch user and as result in previous state we will have non-admin user, this case should be reset
 			return LoginAs(adminUsername)
+		},
+		func() error {
+			// If /tmp/argocd-e2e-env exists restart app controller with no environment variables
+			if _, err := os.Stat(e2eEnvVariableFilePath); err == nil {
+				return RestartProcess(ApplicationControllerProcName, nil)
+			}
+			return nil
+		},
+		func() error {
+			// Check processes running with goreman and ensure they are all running
+			need := []string{
+				ApplicationControllerProcName, ApplicationSetControllerProcName, RepoServerProcName, APIServerProcName,
+				RedisProcName, NotificationServerProcName, UIProcName,
+			}
+			return EnsureProcessesAreRunning(need)
 		},
 	})
 
@@ -839,15 +934,13 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 			_, err = AppClientset.ArgoprojV1alpha1().AppProjects(TestNamespace()).Create(
 				t.Context(),
 				&v1alpha1.AppProject{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "gpg",
-					},
+					Name: "gpg",
 					Spec: v1alpha1.AppProjectSpec{
 						OrphanedResources:        nil,
 						SourceRepos:              []string{"*"},
 						Destinations:             []v1alpha1.ApplicationDestination{{Namespace: "*", Server: "*"}},
 						ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
-						SignatureKeys:            []v1alpha1.SignatureKey{{KeyID: GpgGoodKeyID}},
+						SignatureKeys:            []v1alpha1.SignatureKey{{KeyID: GpgGoodKeyID}}, // nolint:staticcheck
 						SourceNamespaces:         []string{AppNamespace()},
 					},
 				},
@@ -857,9 +950,15 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 		},
 		func() error {
 			tmpDir := TmpDir()
-			err := os.RemoveAll(tmpDir)
+			entries, err := os.ReadDir(tmpDir)
 			if err != nil {
 				return err
+			}
+			for _, entry := range entries {
+				err := removeAllRetrying(filepath.Join(tmpDir, entry.Name()))
+				if err != nil {
+					return err
+				}
 			}
 			_, err = Run("", "mkdir", "-p", tmpDir)
 			if err != nil {
@@ -1072,7 +1171,64 @@ func RunPluginCli(stdin string, args ...string) (string, error) {
 	return RunWithStdin(stdin, "", "../../dist/argocd", args...)
 }
 
-func Patch(t *testing.T, path string, jsonPatch string) {
+func GitRevList(t *testing.T, args []string) string {
+	t.Helper()
+	log.WithFields(log.Fields{"args": args}).Info("rev-list")
+	gitArgs := append([]string{"rev-list"}, args...)
+
+	result, err := Run(repoDirectory(), "git", gitArgs...)
+	errors.NewHandler(t).FailOnErr(result, err)
+	return result
+}
+
+func Git(t *testing.T, args ...string) string {
+	t.Helper()
+	log.WithFields(log.Fields{"args": args}).Info("git")
+	result, err := Run(repoDirectory(), "git", args...)
+	errors.NewHandler(t).FailOnErr(result, err)
+	return strings.TrimSpace(result)
+}
+
+// PromoteBranch fast-forwards a target branch to a source branch, simulating an external promotion system.
+func PromoteBranch(t *testing.T, sourceBranch, targetBranch string) string {
+	t.Helper()
+
+	sourceRevision := sourceBranch
+	if IsRemote() {
+		Git(t, "fetch", "origin", sourceBranch)
+		sourceRevision = "origin/" + sourceBranch
+	}
+
+	revision := Git(t, "rev-parse", sourceRevision)
+	if IsRemote() {
+		Git(t, "push", "--force", "origin", revision+":refs/heads/"+targetBranch)
+	} else {
+		Git(t, "branch", "--force", targetBranch, revision)
+	}
+	return revision
+}
+
+func GitChangedFiles(t *testing.T, before, after string) []string {
+	t.Helper()
+	output := Git(t, "diff", "--name-only", before, after)
+	if output == "" {
+		return nil
+	}
+	return strings.Split(output, "\n")
+}
+
+func PushChanges(t *testing.T) {
+	t.Helper()
+	log.Info("pushing changes")
+
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", "push changes"))
+
+	if IsRemote() {
+		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
+	}
+}
+
+func WritePatch(t *testing.T, path, jsonPatch string) {
 	t.Helper()
 	log.WithFields(log.Fields{"path": path, "jsonPatch": jsonPatch}).Info("patching")
 
@@ -1102,6 +1258,12 @@ func Patch(t *testing.T, path string, jsonPatch string) {
 	}
 
 	require.NoError(t, os.WriteFile(filename, bytes, 0o644))
+}
+
+func Patch(t *testing.T, path string, jsonPatch string) {
+	t.Helper()
+	WritePatch(t, path, jsonPatch)
+
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "diff"))
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", "patch"))
 	if IsRemote() {

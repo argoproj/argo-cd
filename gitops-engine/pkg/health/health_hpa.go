@@ -3,15 +3,15 @@ package health
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	autoscalingv2beta1 "k8s.io/api/autoscaling/v2beta1"
-	autoscalingv2beta2 "k8s.io/api/autoscaling/v2beta2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 )
 
 var progressingStatus = &HealthStatus{
@@ -19,11 +19,20 @@ var progressingStatus = &HealthStatus{
 	Message: "Waiting to Autoscale",
 }
 
+// hpaMetricFailureGracePeriod is how long a failure to fetch metrics is reported as
+// Progressing before it is reported as Degraded. The HPA controller sets these
+// conditions transiently, for example while pods are being replaced during a rollout.
+const hpaMetricFailureGracePeriod = 2 * time.Minute
+
+// now returns the current time. It is a variable so that tests can override it.
+var now = time.Now
+
 type hpaCondition struct {
-	Type    string
-	Reason  string
-	Message string
-	Status  string
+	Type               string
+	Reason             string
+	Message            string
+	Status             string
+	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
 }
 
 func getHPAHealth(obj *unstructured.Unstructured) (*HealthStatus, error) {
@@ -38,20 +47,6 @@ func getHPAHealth(obj *unstructured.Unstructured) (*HealthStatus, error) {
 			return nil, fmt.Errorf(failedConversionMsg, err)
 		}
 		return getAutoScalingV1HPAHealth(&hpa)
-	case autoscalingv2beta1.SchemeGroupVersion.WithKind(kube.HorizontalPodAutoscalerKind):
-		var hpa autoscalingv2beta1.HorizontalPodAutoscaler
-		err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &hpa)
-		if err != nil {
-			return nil, fmt.Errorf(failedConversionMsg, err)
-		}
-		return getAutoScalingV2beta1HPAHealth(&hpa)
-	case autoscalingv2beta2.SchemeGroupVersion.WithKind(kube.HorizontalPodAutoscalerKind):
-		var hpa autoscalingv2beta2.HorizontalPodAutoscaler
-		err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &hpa)
-		if err != nil {
-			return nil, fmt.Errorf(failedConversionMsg, err)
-		}
-		return getAutoScalingV2beta2HPAHealth(&hpa)
 	case autoscalingv2.SchemeGroupVersion.WithKind(kube.HorizontalPodAutoscalerKind):
 		var hpa autoscalingv2.HorizontalPodAutoscaler
 		err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &hpa)
@@ -69,40 +64,11 @@ func getAutoScalingV2HPAHealth(hpa *autoscalingv2.HorizontalPodAutoscaler) (*Hea
 	conditions := make([]hpaCondition, 0, len(statusConditions))
 	for _, statusCondition := range statusConditions {
 		conditions = append(conditions, hpaCondition{
-			Type:    string(statusCondition.Type),
-			Reason:  statusCondition.Reason,
-			Message: statusCondition.Message,
-			Status:  string(statusCondition.Status),
-		})
-	}
-
-	return checkConditions(conditions, progressingStatus)
-}
-
-func getAutoScalingV2beta2HPAHealth(hpa *autoscalingv2beta2.HorizontalPodAutoscaler) (*HealthStatus, error) {
-	statusConditions := hpa.Status.Conditions
-	conditions := make([]hpaCondition, 0, len(statusConditions))
-	for _, statusCondition := range statusConditions {
-		conditions = append(conditions, hpaCondition{
-			Type:    string(statusCondition.Type),
-			Reason:  statusCondition.Reason,
-			Message: statusCondition.Message,
-			Status:  string(statusCondition.Status),
-		})
-	}
-
-	return checkConditions(conditions, progressingStatus)
-}
-
-func getAutoScalingV2beta1HPAHealth(hpa *autoscalingv2beta1.HorizontalPodAutoscaler) (*HealthStatus, error) {
-	statusConditions := hpa.Status.Conditions
-	conditions := make([]hpaCondition, 0, len(statusConditions))
-	for _, statusCondition := range statusConditions {
-		conditions = append(conditions, hpaCondition{
-			Type:    string(statusCondition.Type),
-			Reason:  statusCondition.Reason,
-			Message: statusCondition.Message,
-			Status:  string(statusCondition.Status),
+			Type:               string(statusCondition.Type),
+			Reason:             statusCondition.Reason,
+			Message:            statusCondition.Message,
+			Status:             string(statusCondition.Status),
+			LastTransitionTime: statusCondition.LastTransitionTime,
 		})
 	}
 
@@ -137,7 +103,22 @@ func checkConditions(conditions []hpaCondition, progressingStatus *HealthStatus)
 				Message: condition.Message,
 			}, nil
 		}
+	}
 
+	for _, condition := range conditions {
+		if isMetricFailure(&condition) {
+			status := HealthStatusDegraded
+			if !condition.LastTransitionTime.IsZero() && now().Sub(condition.LastTransitionTime.Time) < hpaMetricFailureGracePeriod {
+				status = HealthStatusProgressing
+			}
+			return &HealthStatus{
+				Status:  status,
+				Message: condition.Message,
+			}, nil
+		}
+	}
+
+	for _, condition := range conditions {
 		if isHealthy(&condition) {
 			return &HealthStatus{
 				Status:  HealthStatusHealthy,
@@ -153,11 +134,27 @@ func isDegraded(condition *hpaCondition) bool {
 	degraded_states := []hpaCondition{
 		{Type: "AbleToScale", Reason: "FailedGetScale"},
 		{Type: "AbleToScale", Reason: "FailedUpdateScale"},
-		{Type: "ScalingActive", Reason: "FailedGetResourceMetric"},
+		{Type: "ScalingActive", Reason: "FailedComputeMetricsReplicas"},
 		{Type: "ScalingActive", Reason: "InvalidSelector"},
 	}
 	for _, degraded_state := range degraded_states {
 		if condition.Type == degraded_state.Type && condition.Reason == degraded_state.Reason {
+			return true
+		}
+	}
+	return false
+}
+
+// isMetricFailure reports whether the condition is a failure to fetch metrics, which can be transient.
+func isMetricFailure(condition *hpaCondition) bool {
+	metricFailureReasons := []string{
+		"FailedGetResourceMetric",
+		"FailedGetObjectMetric",
+		"FailedGetPodsMetric",
+		"FailedGetExternalMetric",
+	}
+	for _, reason := range metricFailureReasons {
+		if condition.Type == "ScalingActive" && condition.Reason == reason {
 			return true
 		}
 	}

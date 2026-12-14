@@ -7,24 +7,26 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/argoproj/argo-cd/v3/common"
 	argoappv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test"
 	"github.com/argoproj/argo-cd/v3/util/rbac"
+	settings_util "github.com/argoproj/argo-cd/v3/util/settings"
 )
+
+func init() {
+	settings_util.ConfigureGoClientFeatures()
+}
 
 func newFakeProj() *argoappv1.AppProject {
 	jwtTokenByRole := make(map[string]argoappv1.JWTTokens)
 	jwtTokenByRole["my-role"] = argoappv1.JWTTokens{Items: []argoappv1.JWTToken{{IssuedAt: 1234}}}
 
 	return &argoappv1.AppProject{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-proj",
-			Namespace: test.FakeArgoCDNamespace,
-		},
+		Name:      "my-proj",
+		Namespace: test.FakeArgoCDNamespace,
 		Spec: argoappv1.AppProjectSpec{
 			Roles: []argoappv1.ProjectRole{
 				{
@@ -50,6 +52,7 @@ func newFakeProj() *argoappv1.AppProject {
 }
 
 func TestEnforceAllPolicies(t *testing.T) {
+	t.Parallel()
 	kubeclientset := fake.NewClientset(test.NewFakeConfigMap())
 	projLister := test.NewFakeProjLister(newFakeProj())
 	enf := rbac.NewEnforcer(kubeclientset, test.FakeArgoCDNamespace, common.ArgoCDConfigMapName, nil)
@@ -96,6 +99,7 @@ func TestEnforceAllPolicies(t *testing.T) {
 }
 
 func TestEnforceActionActions(t *testing.T) {
+	t.Parallel()
 	kubeclientset := fake.NewClientset(test.NewFakeConfigMap())
 	projLister := test.NewFakeProjLister(newFakeProj())
 	enf := rbac.NewEnforcer(kubeclientset, test.FakeArgoCDNamespace, common.ArgoCDConfigMapName, nil)
@@ -129,6 +133,7 @@ p, cam, applications, %s/argoproj.io/Rollout/resume, my-proj/*, allow
 }
 
 func TestInvalidatedCache(t *testing.T) {
+	t.Parallel()
 	kubeclientset := fake.NewClientset(test.NewFakeConfigMap())
 	projLister := test.NewFakeProjLister(newFakeProj())
 	enf := rbac.NewEnforcer(kubeclientset, test.FakeArgoCDNamespace, common.ArgoCDConfigMapName, nil)
@@ -171,7 +176,50 @@ func TestInvalidatedCache(t *testing.T) {
 	assert.False(t, enf.Enforce(claims, "exec", "create", "my-proj/my-app"))
 }
 
+func TestEnforceClaimsCaseInsensitiveSubjects(t *testing.T) {
+	t.Parallel()
+	proj := newFakeProj()
+	proj.Spec.Roles[0].Groups = []string{"user.name@example.org", "My-Org:My-Team"}
+	kubeclientset := fake.NewClientset(test.NewFakeConfigMap())
+	projLister := test.NewFakeProjLister(proj)
+	enf := rbac.NewEnforcer(kubeclientset, test.FakeArgoCDNamespace, common.ArgoCDConfigMapName, nil)
+	enf.EnableLog(true)
+	_ = enf.SetBuiltinPolicy(`p, alice, applications, create, my-proj/*, allow`)
+	rbacEnf := NewRBACPolicyEnforcer(enf, projLister)
+	rbacEnf.SetScopes([]string{"email", "groups"})
+	enf.SetClaimsEnforcerFunc(rbacEnf.EnforceClaims)
+
+	mixedCaseEmail := jwt.MapClaims{"sub": "some-id", "email": "User.Name@example.org"}
+	lowerCaseEmail := jwt.MapClaims{"sub": "some-id", "email": "user.name@example.org"}
+	lowerCaseGroup := jwt.MapClaims{"sub": "some-id", "groups": []string{"my-org:my-team"}}
+	mixedCaseSub := jwt.MapClaims{"sub": "Alice"}
+
+	// default: exact match only
+	assert.True(t, enf.Enforce(lowerCaseEmail, "applications", "create", "my-proj/my-app"))
+	assert.False(t, enf.Enforce(mixedCaseEmail, "applications", "create", "my-proj/my-app"))
+	assert.False(t, enf.Enforce(lowerCaseGroup, "applications", "create", "my-proj/my-app"))
+	assert.False(t, enf.Enforce(mixedCaseSub, "applications", "create", "my-proj/my-app"))
+
+	enf.SetCaseInsensitiveSubjects(true)
+
+	// user identifier, group claims and project role groups all match regardless of case
+	assert.True(t, enf.Enforce(lowerCaseEmail, "applications", "create", "my-proj/my-app"))
+	assert.True(t, enf.Enforce(mixedCaseEmail, "applications", "create", "my-proj/my-app"))
+	assert.True(t, enf.Enforce(mixedCaseEmail, "projects", "get", "my-proj"))
+	assert.True(t, enf.Enforce(lowerCaseGroup, "applications", "create", "my-proj/my-app"))
+	assert.True(t, enf.Enforce(mixedCaseSub, "applications", "create", "my-proj/my-app"))
+
+	// still no access to things the role does not grant
+	assert.False(t, enf.Enforce(mixedCaseEmail, "applications", "delete", "my-proj/my-app"))
+	assert.False(t, enf.Enforce(mixedCaseEmail, "applications", "create", "other-proj/my-app"))
+	assert.False(t, enf.Enforce(jwt.MapClaims{"sub": "some-id", "email": "Other.User@example.org"}, "applications", "create", "my-proj/my-app"))
+
+	enf.SetCaseInsensitiveSubjects(false)
+	assert.False(t, enf.Enforce(mixedCaseEmail, "applications", "create", "my-proj/my-app"))
+}
+
 func TestGetScopes_DefaultScopes(t *testing.T) {
+	t.Parallel()
 	rbacEnforcer := NewRBACPolicyEnforcer(nil, nil)
 
 	scopes := rbacEnforcer.GetScopes()
@@ -179,6 +227,7 @@ func TestGetScopes_DefaultScopes(t *testing.T) {
 }
 
 func TestGetScopes_CustomScopes(t *testing.T) {
+	t.Parallel()
 	rbacEnforcer := NewRBACPolicyEnforcer(nil, nil)
 	customScopes := []string{"custom"}
 	rbacEnforcer.SetScopes(customScopes)

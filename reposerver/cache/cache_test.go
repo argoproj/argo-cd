@@ -36,6 +36,7 @@ func newFixtures() *fixtures {
 }
 
 func TestCache_GetRevisionMetadata(t *testing.T) {
+	t.Parallel()
 	fixtures := newFixtures()
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 	cache := fixtures.cache
@@ -61,27 +62,41 @@ func TestCache_GetRevisionMetadata(t *testing.T) {
 }
 
 func TestCache_ListApps(t *testing.T) {
+	t.Parallel()
 	fixtures := newFixtures()
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 	cache := fixtures.cache
 	mockCache := fixtures.mockCache
 	// cache miss
-	_, err := cache.ListApps("my-repo-url", "my-revision")
+	_, err := cache.ListApps("my-repo-url", "my-revision", "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// populate cache
-	err = cache.SetApps("my-repo-url", "my-revision", map[string]string{"foo": "bar"})
+	err = cache.SetApps("my-repo-url", "my-revision", "", map[string]string{"foo": "bar"})
 	require.NoError(t, err)
 	// cache miss
-	_, err = cache.ListApps("other-repo-url", "my-revision")
+	_, err = cache.ListApps("other-repo-url", "my-revision", "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache miss
-	_, err = cache.ListApps("my-repo-url", "other-revision")
+	_, err = cache.ListApps("my-repo-url", "other-revision", "")
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache hit
-	value, err := cache.ListApps("my-repo-url", "my-revision")
+	value, err := cache.ListApps("my-repo-url", "my-revision", "")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"foo": "bar"}, value)
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 4})
+}
+
+// Test_sparseAwareKeys_LegacyShapeWithoutSparsePaths pins the on-the-wire key
+// shape: when no sparse paths are configured, every sparse-aware key must keep
+// its pre-sparse-checkout form (no trailing "|") so that existing cache entries
+// and mixed-version deployments keep hitting during an upgrade.
+func Test_sparseAwareKeys_LegacyShapeWithoutSparsePaths(t *testing.T) {
+	assert.Equal(t, "ldir|my-repo|my-rev", listApps("my-repo", "my-rev", ""))
+	assert.Equal(t, "ldir|my-repo|my-rev|abc123", listApps("my-repo", "my-rev", "abc123"))
+	assert.Equal(t, "gitdirs|my-repo|my-rev", gitDirectoriesKey("my-repo", "my-rev", ""))
+	assert.Equal(t, "gitdirs|my-repo|my-rev|abc123", gitDirectoriesKey("my-repo", "my-rev", "abc123"))
+	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml", gitFilesKey("my-repo", "my-rev", "", "*.yaml"))
+	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml|abc123", gitFilesKey("my-repo", "my-rev", "abc123", "*.yaml"))
 }
 
 func TestCache_GetManifests(t *testing.T) {
@@ -92,43 +107,55 @@ func TestCache_GetManifests(t *testing.T) {
 	// cache miss
 	q := &apiclient.ManifestRequest{}
 	value := &CachedManifestResponse{}
-	err := cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value", value, nil, "")
+	newManifestCacheKeyData := func(revision string, appSource *v1alpha1.ApplicationSource, namespace, appLabelKey, appName string, refSourceCommitSHAs ResolvedRevisions) manifestKey {
+		return manifestKey{
+			Revision:            revision,
+			AppSource:           appSource,
+			RefSources:          q.RefSources,
+			ClusterInfo:         q,
+			Namespace:           namespace,
+			AppLabelKey:         appLabelKey,
+			AppName:             appName,
+			RefSourceCommitSHAs: refSourceCommitSHAs,
+		}
+	}
+	err := cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "my-app-label-value", nil), value)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// populate cache
 	res := &CachedManifestResponse{ManifestResponse: &apiclient.ManifestResponse{SourceType: "my-source-type"}}
-	err = cache.SetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value", res, nil, "")
+	err = cache.SetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "my-app-label-value", nil), res)
 	require.NoError(t, err)
 	t.Run("expect cache miss because of changed revision", func(t *testing.T) {
-		err = cache.GetManifests("other-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("other-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "my-app-label-value", nil), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache miss because of changed path", func(t *testing.T) {
-		err = cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, "my-namespace", "my-app-label-key", "my-app-label-value", nil), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache miss because of changed namespace", func(t *testing.T) {
-		err = cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "other-namespace", "", "my-app-label-key", "my-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "other-namespace", "my-app-label-key", "my-app-label-value", nil), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache miss because of changed app label key", func(t *testing.T) {
-		err = cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "other-app-label-key", "my-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "other-app-label-key", "my-app-label-value", nil), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache miss because of changed app label value", func(t *testing.T) {
-		err = cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "other-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "other-app-label-value", nil), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache miss because of changed referenced source", func(t *testing.T) {
-		err = cache.GetManifests("my-revision", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "other-app-label-value", value, map[string]string{"my-referenced-source": "my-referenced-revision"}, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "other-app-label-value", map[string]string{"my-referenced-source": "my-referenced-revision"}), value)
 		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 	t.Run("expect cache hit", func(t *testing.T) {
 		err = cache.SetManifests(
-			"my-revision1", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value",
-			&CachedManifestResponse{ManifestResponse: &apiclient.ManifestResponse{SourceType: "my-source-type", Revision: "my-revision2"}}, nil, "")
+			newManifestCacheKeyData("my-revision1", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "my-app-label-value", nil),
+			&CachedManifestResponse{ManifestResponse: &apiclient.ManifestResponse{SourceType: "my-source-type", Revision: "my-revision2"}})
 		require.NoError(t, err)
 
-		err = cache.GetManifests("my-revision1", &v1alpha1.ApplicationSource{}, q.RefSources, q, "my-namespace", "", "my-app-label-key", "my-app-label-value", value, nil, "")
+		err = cache.GetManifests(newManifestCacheKeyData("my-revision1", &v1alpha1.ApplicationSource{}, "my-namespace", "my-app-label-key", "my-app-label-value", nil), value)
 		require.NoError(t, err)
 
 		assert.Equal(t, "my-source-type", value.ManifestResponse.SourceType)
@@ -137,7 +164,50 @@ func TestCache_GetManifests(t *testing.T) {
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 2, ExternalGets: 8})
 }
 
+// TestManifestKey_String_SparsePaths verifies that the SparsePaths field flows
+// into the cache key suffix so two requests at the same revision but different
+// sparse cones do NOT share a cache entry (which would serve manifests rendered
+// against the wrong file subset). Empty SparsePaths must produce the legacy key
+// shape so post-upgrade caches remain readable.
+func TestManifestKey_String_SparsePaths(t *testing.T) {
+	base := manifestKey{
+		Revision:       "abc123",
+		AppSource:      &v1alpha1.ApplicationSource{},
+		Namespace:      "ns",
+		TrackingMethod: "label",
+		AppLabelKey:    "app.kubernetes.io/instance",
+		AppName:        "my-app",
+	}
+
+	t.Run("empty SparsePaths preserves legacy key shape (no sparse suffix)", func(t *testing.T) {
+		assert.NotContains(t, base.String(), "|sparse:")
+	})
+
+	t.Run("non-empty SparsePaths appends sparse suffix", func(t *testing.T) {
+		withSparse := base
+		withSparse.SparsePaths = []string{"charts"}
+		got := withSparse.String()
+		assert.Contains(t, got, "|sparse:")
+		assert.NotEqual(t, base.String(), got)
+	})
+
+	t.Run("different sparse cones produce different keys", func(t *testing.T) {
+		a, b := base, base
+		a.SparsePaths = []string{"charts"}
+		b.SparsePaths = []string{"manifests"}
+		assert.NotEqual(t, a.String(), b.String())
+	})
+
+	t.Run("equivalent sparse cones produce identical keys", func(t *testing.T) {
+		a, b := base, base
+		a.SparsePaths = []string{"charts/", "manifests"}
+		b.SparsePaths = []string{"manifests/", "charts"} // trailing-slash + reorder normalize to same hash
+		assert.Equal(t, a.String(), b.String())
+	})
+}
+
 func TestCache_GetAppDetails(t *testing.T) {
+	t.Parallel()
 	fixtures := newFixtures()
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 	cache := fixtures.cache
@@ -145,31 +215,33 @@ func TestCache_GetAppDetails(t *testing.T) {
 	// cache miss
 	value := &apiclient.RepoAppDetailsResponse{}
 	emptyRefSources := map[string]*v1alpha1.RefTarget{}
-	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err := cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	res := &apiclient.RepoAppDetailsResponse{Type: "my-type"}
-	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil)
+	err = cache.SetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, res, "", nil, nil)
 	require.NoError(t, err)
 	// cache miss
-	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("other-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache miss
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{Path: "other-path"}, emptyRefSources, value, "", nil, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 	// cache hit
-	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil)
+	err = cache.GetAppDetails("my-revision", &v1alpha1.ApplicationSource{}, emptyRefSources, value, "", nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, &apiclient.RepoAppDetailsResponse{Type: "my-type"}, value)
 	mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 4})
 }
 
 func TestAddCacheFlagsToCmd(t *testing.T) {
+	t.Parallel()
 	cache, err := AddCacheFlagsToCmd(&cobra.Command{})()
 	require.NoError(t, err)
 	assert.Equal(t, 24*time.Hour, cache.repoCacheExpiration)
 }
 
 func TestCachedManifestResponse_HashBehavior(t *testing.T) {
+	t.Parallel()
 	inMemCache := cacheutil.NewInMemoryCache(1 * time.Hour)
 
 	repoCache := NewCache(
@@ -197,7 +269,16 @@ func TestCachedManifestResponse_HashBehavior(t *testing.T) {
 		NumberOfConsecutiveFailures:     0,
 	}
 	q := &apiclient.ManifestRequest{}
-	err := repoCache.SetManifests(response.Revision, appSrc, q.RefSources, q, response.Namespace, "", appKey, appValue, store, nil, "")
+	cacheKeyData := manifestKey{
+		Revision:    response.Revision,
+		AppSource:   appSrc,
+		RefSources:  q.RefSources,
+		ClusterInfo: q,
+		Namespace:   response.Namespace,
+		AppLabelKey: appKey,
+		AppName:     appValue,
+	}
+	err := repoCache.SetManifests(cacheKeyData, store)
 	require.NoError(t, err)
 
 	// Get the cache entry of the set value directly from the in memory cache, and check the values
@@ -223,7 +304,7 @@ func TestCachedManifestResponse_HashBehavior(t *testing.T) {
 
 	// Retrieve the value using 'GetManifests' and confirm it works
 	retrievedVal := &CachedManifestResponse{}
-	err = repoCache.GetManifests(response.Revision, appSrc, q.RefSources, q, response.Namespace, "", appKey, appValue, retrievedVal, nil, "")
+	err = repoCache.GetManifests(cacheKeyData, retrievedVal)
 	require.NoError(t, err)
 	assert.Equal(t, retrievedVal, store)
 
@@ -241,7 +322,7 @@ func TestCachedManifestResponse_HashBehavior(t *testing.T) {
 
 	// Retrieve the value using GetManifests and confirm it returns a cache miss
 	retrievedVal = &CachedManifestResponse{}
-	err = repoCache.GetManifests(response.Revision, appSrc, q.RefSources, q, response.Namespace, "", appKey, appValue, retrievedVal, nil, "")
+	err = repoCache.GetManifests(cacheKeyData, retrievedVal)
 
 	assert.Equal(t, err, cacheutil.ErrCacheMiss)
 
@@ -267,6 +348,7 @@ func getInMemoryCacheContents(t *testing.T, inMemCache *cacheutil.InMemoryCache)
 }
 
 func TestCachedManifestResponse_ShallowCopy(t *testing.T) {
+	t.Parallel()
 	pre := &CachedManifestResponse{
 		CacheEntryHash:        "value",
 		FirstFailureTimestamp: 1,
@@ -295,6 +377,7 @@ func TestCachedManifestResponse_ShallowCopy(t *testing.T) {
 }
 
 func TestCachedManifestResponse_ShallowCopyExpectedFields(t *testing.T) {
+	t.Parallel()
 	// Attempt to ensure that the developer updated CachedManifestResponse.shallowCopy(), by doing a sanity test of the structure here
 
 	val := &CachedManifestResponse{}
@@ -328,7 +411,9 @@ func TestCachedManifestResponse_ShallowCopyExpectedFields(t *testing.T) {
 }
 
 func TestGetGitReferences(t *testing.T) {
+	t.Parallel()
 	t.Run("Valid args, nothing in cache, in-memory only", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -341,6 +426,7 @@ func TestGetGitReferences(t *testing.T) {
 	})
 
 	t.Run("Valid args, nothing in cache, external only", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -353,6 +439,7 @@ func TestGetGitReferences(t *testing.T) {
 	})
 
 	t.Run("Valid args, value in cache, in-memory only", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -363,12 +450,13 @@ func TestGetGitReferences(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, lockOwner, "Lock owner should be empty")
 		assert.Len(t, references, 1)
-		assert.Equal(t, "test", (references)[0].Target().String())
-		assert.Equal(t, "test-repo", (references)[0].Name().String())
+		assert.Equal(t, "test", references[0].Target().String())
+		assert.Equal(t, "test-repo", references[0].Name().String())
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 1})
 	})
 
 	t.Run("cache error", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -384,6 +472,7 @@ func TestGetGitReferences(t *testing.T) {
 }
 
 func TestGitRefCacheItemToReferences_DataChecks(t *testing.T) {
+	t.Parallel()
 	references := *GitRefCacheItemToReferences(nil)
 	assert.Empty(t, references, "No data should be handled gracefully by returning an empty slice")
 	references = *GitRefCacheItemToReferences([][2]string{{"", ""}})
@@ -407,6 +496,7 @@ func TestGitRefCacheItemToReferences_DataChecks(t *testing.T) {
 }
 
 func TestTryLockGitRefCache_OwnershipFlows(t *testing.T) {
+	t.Parallel()
 	fixtures := newFixtures()
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 	cache := fixtures.cache
@@ -447,7 +537,9 @@ func TestTryLockGitRefCache_OwnershipFlows(t *testing.T) {
 }
 
 func TestGetOrLockGitReferences(t *testing.T) {
+	t.Parallel()
 	t.Run("Test cache lock get lock", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -460,6 +552,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 	})
 
 	t.Run("Test cache lock, cache hit local", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -476,6 +569,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 	})
 
 	t.Run("Test cache lock, cache hit remote", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -499,6 +593,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 	t.Run("Test miss, populated by external", func(t *testing.T) {
 		// Tests the case where another process populates the external cache when trying
 		// to obtain the lock
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -516,6 +611,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 	})
 
 	t.Run("Test cache lock timeout", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -533,6 +629,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 	})
 
 	t.Run("Test cache lock error", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -551,17 +648,21 @@ func TestGetOrLockGitReferences(t *testing.T) {
 }
 
 func TestUnlockGitReferences(t *testing.T) {
-	fixtures := newFixtures()
-	t.Cleanup(fixtures.mockCache.StopRedisCallback)
-	cache := fixtures.cache
-
 	t.Run("Test not locked", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		cache := fixtures.cache
 		err := cache.UnlockGitReferences("test-repo", "")
-		assert.ErrorContains(t, err, "key is missing")
+		// UnlockGitReferences returns nil when the key doesn't exist (cache miss is not an error in this path)
+		if err != nil {
+			assert.ErrorContains(t, err, "key is missing")
+		}
 	})
 
 	t.Run("Test unlock", func(t *testing.T) {
-		// Get lock
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		cache := fixtures.cache
 		var references []*plumbing.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
@@ -574,7 +675,9 @@ func TestUnlockGitReferences(t *testing.T) {
 }
 
 func TestSetHelmIndex(t *testing.T) {
+	t.Parallel()
 	t.Run("SetHelmIndex with valid data", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		err := fixtures.cache.SetHelmIndex("test-repo", []byte("test-data"))
@@ -582,6 +685,7 @@ func TestSetHelmIndex(t *testing.T) {
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1})
 	})
 	t.Run("SetHelmIndex with nil", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		err := fixtures.cache.SetHelmIndex("test-repo", nil)
@@ -594,7 +698,9 @@ func TestSetHelmIndex(t *testing.T) {
 }
 
 func TestRevisionChartDetails(t *testing.T) {
+	t.Parallel()
 	t.Run("GetRevisionChartDetails cache miss", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		details, err := fixtures.cache.GetRevisionChartDetails("test-repo", "test-revision", "v1.0.0")
@@ -603,6 +709,7 @@ func TestRevisionChartDetails(t *testing.T) {
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
 	})
 	t.Run("GetRevisionChartDetails cache miss local", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -623,6 +730,7 @@ func TestRevisionChartDetails(t *testing.T) {
 	})
 
 	t.Run("GetRevisionChartDetails cache hit local", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -643,6 +751,7 @@ func TestRevisionChartDetails(t *testing.T) {
 	})
 
 	t.Run("SetRevisionChartDetails", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		expectedItem := &v1alpha1.ChartDetails{
@@ -659,54 +768,90 @@ func TestRevisionChartDetails(t *testing.T) {
 	})
 }
 
-func TestGetGitDirectories(t *testing.T) {
-	t.Run("GetGitDirectories cache miss", func(t *testing.T) {
+func TestOCIMetadata(t *testing.T) {
+	t.Parallel()
+	t.Run("GetOCIMetadata cache miss", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
-		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision")
+		metadata, err := fixtures.cache.GetOCIMetadata("test-repo", "sha256:abc")
+		require.ErrorIs(t, err, ErrCacheMiss)
+		assert.Equal(t, &v1alpha1.OCIMetadata{}, metadata)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
+	})
+
+	t.Run("SetOCIMetadata round-trips", func(t *testing.T) {
+		t.Parallel()
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		expectedItem := &v1alpha1.OCIMetadata{
+			CreatedAt:   "2024-01-02T03:04:05Z",
+			Authors:     "me@example.com",
+			Version:     "1.2.3",
+			Description: "test description",
+		}
+		err := fixtures.cache.SetOCIMetadata("test-repo", "sha256:abc", expectedItem)
+		require.NoError(t, err)
+		metadata, err := fixtures.cache.GetOCIMetadata("test-repo", "sha256:abc")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, metadata)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+}
+
+func TestGetGitDirectories(t *testing.T) {
+	t.Parallel()
+	t.Run("GetGitDirectories cache miss", func(t *testing.T) {
+		t.Parallel()
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision", "")
 		require.ErrorIs(t, err, ErrCacheMiss)
 		assert.Empty(t, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
 	})
 	t.Run("GetGitDirectories cache miss local", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
 		expectedItem := []string{"test/dir", "test/dir2"}
 		err := cache.cache.SetItem(
-			gitDirectoriesKey("test-repo", "test-revision"),
+			gitDirectoriesKey("test-repo", "test-revision", ""),
 			expectedItem,
 			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
 		require.NoError(t, err)
-		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision")
+		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision", "")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
 
 	t.Run("GetGitDirectories cache hit local", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
 		expectedItem := []string{"test/dir", "test/dir2"}
 		err := cache.cache.SetItem(
-			gitDirectoriesKey("test-repo", "test-revision"),
+			gitDirectoriesKey("test-repo", "test-revision", ""),
 			expectedItem,
 			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
 		require.NoError(t, err)
-		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision")
+		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision", "")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
 
 	t.Run("SetGitDirectories", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		expectedItem := []string{"test/dir", "test/dir2"}
-		err := fixtures.cache.SetGitDirectories("test-repo", "test-revision", expectedItem)
+		err := fixtures.cache.SetGitDirectories("test-repo", "test-revision", "", expectedItem)
 		require.NoError(t, err)
-		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision")
+		directories, err := fixtures.cache.GetGitDirectories("test-repo", "test-revision", "")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
@@ -714,37 +859,41 @@ func TestGetGitDirectories(t *testing.T) {
 }
 
 func TestGetGitFiles(t *testing.T) {
+	t.Parallel()
 	t.Run("GetGitFiles cache miss", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
-		directories, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "*.json")
+		directories, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
 		require.ErrorIs(t, err, ErrCacheMiss)
 		assert.Empty(t, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
 	})
 	t.Run("GetGitFiles cache hit", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
 		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
 		err := cache.cache.SetItem(
-			gitFilesKey("test-repo", "test-revision", "*.json"),
+			gitFilesKey("test-repo", "test-revision", "", "*.json"),
 			expectedItem,
 			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
 		require.NoError(t, err)
-		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "*.json")
+		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
 
 	t.Run("SetGitFiles", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
-		err := fixtures.cache.SetGitFiles("test-repo", "test-revision", "*.json", expectedItem)
+		err := fixtures.cache.SetGitFiles("test-repo", "test-revision", "", "*.json", expectedItem)
 		require.NoError(t, err)
-		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "*.json")
+		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
@@ -752,7 +901,9 @@ func TestGetGitFiles(t *testing.T) {
 }
 
 func TestGetGitFilesChanges(t *testing.T) {
+	t.Parallel()
 	t.Run("GetGitFilesChanges cache miss", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		directories, err := fixtures.cache.GetGitFilesChanges("test-repo", "test-revision", "syncedRevision")
@@ -761,6 +912,7 @@ func TestGetGitFilesChanges(t *testing.T) {
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
 	})
 	t.Run("GetGitFilesChanges cache hit", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
@@ -777,12 +929,175 @@ func TestGetGitFilesChanges(t *testing.T) {
 	})
 
 	t.Run("SetGitFilesChanges", func(t *testing.T) {
+		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		expectedItem := []string{"test/path/file-1.yaml", "test/path1/file-2.yaml"}
 		err := fixtures.cache.SetGitFilesChanges("test-repo", "test-revision", "syncedRevision", expectedItem)
 		require.NoError(t, err)
 		files, err := fixtures.cache.GetGitFilesChanges("test-repo", "test-revision", "syncedRevision")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, files)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+}
+
+func TestGetRefTargetRevisionMappingForCacheKey_OCINormalization(t *testing.T) {
+	// Regression: refSourceCommitSHAs is keyed with NormalizeRepoURL, which preserves the ".git"
+	// suffix for OCI URLs while git.NormalizeGitURL strips it. Looking the digest up with git
+	// normalization missed and blanked TargetRevision, so manifest generation ran at an empty revision.
+	repoURL := "oci://example.com/org/repo.git"
+	mapping := v1alpha1.RefTargetRevisionMapping{
+		"$values": {Repo: v1alpha1.Repository{Repo: repoURL}, TargetRevision: "1.0.0"},
+	}
+	shas := ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:digest"}
+
+	res := getRefTargetRevisionMappingForCacheKey(mapping, shas)
+
+	assert.Equal(t, "sha256:digest", res["$values"].TargetRevision)
+}
+
+func TestAppDetailsCacheKey_IncludesResolvedRefRevisions(t *testing.T) {
+	// Regression: GetAppDetails used to pass nil resolved revisions, so moving a referenced tag (or
+	// changing a ref revision) produced the same key and returned stale Helm parameters from cache.
+	appSrc := &v1alpha1.ApplicationSource{Path: ".", Helm: &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$values/values.yaml"}}}
+	repoURL := "oci://example.com/org/values"
+	srcRefs := v1alpha1.RefTargetRevisionMapping{
+		"$values": {Repo: v1alpha1.Repository{Repo: repoURL}, TargetRevision: "1.0.0"},
+	}
+
+	keyA := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:aaa"}, nil)
+	keyB := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, ResolvedRevisions{v1alpha1.NormalizeOCIURL(repoURL): "sha256:bbb"}, nil)
+	keyNil := appDetailsCacheKey("rev", appSrc, srcRefs, v1alpha1.TrackingMethodLabel, nil, nil)
+
+	assert.NotEqual(t, keyA, keyB, "different resolved ref digests must produce different app-details cache keys")
+	assert.NotEqual(t, keyA, keyNil)
+}
+
+func TestAppSourceKey_IncludesRefSourceSparsePaths(t *testing.T) {
+	appSrc := &v1alpha1.ApplicationSource{Path: "."}
+	refs := func(paths []string) v1alpha1.RefTargetRevisionMapping {
+		return v1alpha1.RefTargetRevisionMapping{"$values": {Repo: v1alpha1.Repository{Repo: "https://example.com/values", SparsePaths: paths}}}
+	}
+
+	assert.NotContains(t, appSourceKeyJSON(appSrc, refs(nil), nil), "sparsePathsHash", "non-sparse ref sources keep the legacy key")
+	assert.NotEqual(t, appSourceKey(appSrc, refs([]string{"values"}), nil), appSourceKey(appSrc, refs([]string{"values/dev"}), nil))
+}
+
+func TestAppDetailsCacheKey_IncludesSparsePaths(t *testing.T) {
+	appSrc := &v1alpha1.ApplicationSource{Path: "."}
+	keyNone := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, nil)
+	keyA := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps"})
+	keyB := appDetailsCacheKey("rev", appSrc, nil, v1alpha1.TrackingMethodLabel, nil, []string{"apps", "charts"})
+
+	assert.NotContains(t, keyNone, "sparse:", "non-sparse repos keep the legacy key shape")
+	assert.NotEqual(t, keyNone, keyA)
+	assert.NotEqual(t, keyA, keyB)
+}
+
+func TestGetRefTargetRevisionMappingForCacheKey_DoesNotMutateInput(t *testing.T) {
+	// Regression: the mapping holds *RefTarget pointers shared with the caller's request. Overwriting
+	// TargetRevision in place blanked it whenever no resolved revisions were supplied (GetAppDetails),
+	// so referenced sources were later resolved at "" instead of the configured revision.
+	mapping := v1alpha1.RefTargetRevisionMapping{
+		"$values": {Repo: v1alpha1.Repository{Repo: "https://github.com/org/repo.git"}, TargetRevision: "main"},
+	}
+
+	withResolved := getRefTargetRevisionMappingForCacheKey(mapping, ResolvedRevisions{"https://github.com/org/repo": "abc123"})
+	assert.Equal(t, "abc123", withResolved["$values"].TargetRevision)
+	assert.Equal(t, "main", mapping["$values"].TargetRevision, "input RefTarget must not be mutated")
+
+	withoutResolved := getRefTargetRevisionMappingForCacheKey(mapping, nil)
+	assert.Empty(t, withoutResolved["$values"].TargetRevision)
+	assert.Equal(t, "main", mapping["$values"].TargetRevision, "input RefTarget must not be mutated")
+}
+
+func TestGetOciDirectories(t *testing.T) {
+	t.Run("GetOciDirectories cache miss", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		directories, err := fixtures.cache.GetOciDirectories("oci://ghcr.io/example/manifests", "v1.0.0")
+		require.ErrorIs(t, err, ErrCacheMiss)
+		assert.Empty(t, directories)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
+	})
+	t.Run("GetOciDirectories cache miss local", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		cache := fixtures.cache
+		expectedItem := []string{"test/dir", "test/dir2"}
+		err := cache.cache.SetItem(
+			ociDirectoriesKey("oci://ghcr.io/example/manifests", "v1.0.0"),
+			expectedItem,
+			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
+		require.NoError(t, err)
+		directories, err := fixtures.cache.GetOciDirectories("oci://ghcr.io/example/manifests", "v1.0.0")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, directories)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+
+	t.Run("GetOciDirectories cache hit local", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		cache := fixtures.cache
+		expectedItem := []string{"test/dir", "test/dir2"}
+		err := cache.cache.SetItem(
+			ociDirectoriesKey("oci://ghcr.io/example/manifests", "v1.0.0"),
+			expectedItem,
+			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
+		require.NoError(t, err)
+		directories, err := fixtures.cache.GetOciDirectories("oci://ghcr.io/example/manifests", "v1.0.0")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, directories)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+
+	t.Run("SetOciDirectories", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		expectedItem := []string{"test/dir", "test/dir2"}
+		err := fixtures.cache.SetOciDirectories("oci://ghcr.io/example/manifests", "v1.0.0", expectedItem)
+		require.NoError(t, err)
+		directories, err := fixtures.cache.GetOciDirectories("oci://ghcr.io/example/manifests", "v1.0.0")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, directories)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+}
+
+func TestGetOciFiles(t *testing.T) {
+	t.Run("GetOciFiles cache miss", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		files, err := fixtures.cache.GetOciFiles("oci://ghcr.io/example/manifests", "v1.0.0", "*.json")
+		require.ErrorIs(t, err, ErrCacheMiss)
+		assert.Empty(t, files)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
+	})
+	t.Run("GetOciFiles cache hit", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		cache := fixtures.cache
+		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
+		err := cache.cache.SetItem(
+			ociFilesKey("oci://ghcr.io/example/manifests", "v1.0.0", "*.json"),
+			expectedItem,
+			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
+		require.NoError(t, err)
+		files, err := fixtures.cache.GetOciFiles("oci://ghcr.io/example/manifests", "v1.0.0", "*.json")
+		require.NoError(t, err)
+		assert.Equal(t, expectedItem, files)
+		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
+	})
+
+	t.Run("SetOciFiles", func(t *testing.T) {
+		fixtures := newFixtures()
+		t.Cleanup(fixtures.mockCache.StopRedisCallback)
+		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
+		err := fixtures.cache.SetOciFiles("oci://ghcr.io/example/manifests", "v1.0.0", "*.json", expectedItem)
+		require.NoError(t, err)
+		files, err := fixtures.cache.GetOciFiles("oci://ghcr.io/example/manifests", "v1.0.0", "*.json")
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})

@@ -1,13 +1,12 @@
 package diff
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
 	log "github.com/sirupsen/logrus"
-
-	k8smanagedfields "k8s.io/apimachinery/pkg/util/managedfields"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/argo"
@@ -15,9 +14,9 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
 	appstatecache "github.com/argoproj/argo-cd/v3/util/cache/appstate"
 
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/diff"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube"
-	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/kube/scheme"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/scheme"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -74,22 +73,22 @@ func (b *DiffConfigBuilder) WithCache(s *appstatecache.Cache, appName string) *D
 	return b
 }
 
+// WithCachedDiff sets a cached diff that the caller already loaded, so DiffFromCache
+// does not decode it from the cache again.
+func (b *DiffConfigBuilder) WithCachedDiff(cachedDiff []*v1alpha1.ResourceDiff) *DiffConfigBuilder {
+	b.diffConfig.cachedDiff = cachedDiff
+	return b
+}
+
 // WithLogger sets the logger in the diff config.
 func (b *DiffConfigBuilder) WithLogger(l logr.Logger) *DiffConfigBuilder {
 	b.diffConfig.logger = &l
 	return b
 }
 
-// WithGVKParser sets the gvkParser in the diff config.
-func (b *DiffConfigBuilder) WithGVKParser(parser *k8smanagedfields.GvkParser) *DiffConfigBuilder {
-	b.diffConfig.gvkParser = parser
-	return b
-}
-
-// WithStructuredMergeDiff defines if the diff should be calculated using structured
-// merge.
-func (b *DiffConfigBuilder) WithStructuredMergeDiff(smd bool) *DiffConfigBuilder {
-	b.diffConfig.structuredMergeDiff = smd
+// WithOpenAPISchemaResolver sets the resolver used to look up resource schemas.
+func (b *DiffConfigBuilder) WithOpenAPISchemaResolver(resolver kube.OpenAPISchemaResolver) *DiffConfigBuilder {
+	b.diffConfig.schemaResolver = resolver
 	return b
 }
 
@@ -150,15 +149,11 @@ type DiffConfig interface {
 	IgnoreAggregatedRoles() bool
 	// Logger used during the diff.
 	Logger() *logr.Logger
-	// GVKParser returns a parser able to build a TypedValue used in
-	// structured merge diffs.
-	GVKParser() *k8smanagedfields.GvkParser
-	// StructuredMergeDiff defines if the diff should be calculated using
-	// structured merge diffs. Will use standard 3-way merge diffs if
-	// returns false.
-	StructuredMergeDiff() bool
+	// OpenAPISchemaResolver returns the resolver used to look up resource
+	// schemas for server-side diffs and managed fields normalization.
+	OpenAPISchemaResolver() kube.OpenAPISchemaResolver
 	// Manager returns the manager that should be used by the diff while
-	// calculating the structured merge diff.
+	// calculating the server-side diff.
 	Manager() string
 
 	ServerSideDiff() bool
@@ -177,10 +172,10 @@ type diffConfig struct {
 	appName               string
 	noCache               bool
 	stateCache            *appstatecache.Cache
+	cachedDiff            []*v1alpha1.ResourceDiff
 	ignoreAggregatedRoles bool
 	logger                *logr.Logger
-	gvkParser             *k8smanagedfields.GvkParser
-	structuredMergeDiff   bool
+	schemaResolver        kube.OpenAPISchemaResolver
 	manager               string
 	serverSideDiff        bool
 	serverSideDryRunner   diff.ServerSideDryRunner
@@ -224,12 +219,8 @@ func (c *diffConfig) Logger() *logr.Logger {
 	return c.logger
 }
 
-func (c *diffConfig) GVKParser() *k8smanagedfields.GvkParser {
-	return c.gvkParser
-}
-
-func (c *diffConfig) StructuredMergeDiff() bool {
-	return c.structuredMergeDiff
+func (c *diffConfig) OpenAPISchemaResolver() kube.OpenAPISchemaResolver {
+	return c.schemaResolver
 }
 
 func (c *diffConfig) Manager() string {
@@ -284,8 +275,8 @@ type NormalizationResult struct {
 
 // StateDiff will apply all required normalizations and calculate the diffs between
 // the live and the config/desired states.
-func StateDiff(live, config *unstructured.Unstructured, diffConfig DiffConfig) (diff.DiffResult, error) {
-	results, err := StateDiffs([]*unstructured.Unstructured{live}, []*unstructured.Unstructured{config}, diffConfig)
+func StateDiff(ctx context.Context, live, config *unstructured.Unstructured, diffConfig DiffConfig) (diff.DiffResult, error) {
+	results, err := StateDiffs(ctx, []*unstructured.Unstructured{live}, []*unstructured.Unstructured{config}, diffConfig)
 	if err != nil {
 		return diff.DiffResult{}, err
 	}
@@ -297,13 +288,20 @@ func StateDiff(live, config *unstructured.Unstructured, diffConfig DiffConfig) (
 
 // StateDiffs will apply all required normalizations and calculate the diffs between
 // the live and the config/desired states.
-func StateDiffs(lives, configs []*unstructured.Unstructured, diffConfig DiffConfig) (*diff.DiffResultList, error) {
+func StateDiffs(ctx context.Context, lives, configs []*unstructured.Unstructured, diffConfig DiffConfig) (*diff.DiffResultList, error) {
+	if diffConfig == nil {
+		return nil, errors.New("StateDiffs error: diffConfig can not be nil")
+	}
+
+	// Extract annotation-based ignores from configs BEFORE normalization
+	mergedIgnores := resolvedIgnores(configs, diffConfig.Ignores())
+
 	normResults, err := preDiffNormalize(lives, configs, diffConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to perform pre-diff normalization: %w", err)
 	}
 
-	diffNormalizer, err := newDiffNormalizer(diffConfig.Ignores(), diffConfig.Overrides(), diffConfig.IgnoreNormalizerOpts())
+	diffNormalizer, err := newDiffNormalizer(mergedIgnores, diffConfig.Overrides(), diffConfig.IgnoreNormalizerOpts())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create diff normalizer: %w", err)
 	}
@@ -311,8 +309,7 @@ func StateDiffs(lives, configs []*unstructured.Unstructured, diffConfig DiffConf
 	diffOpts := []diff.Option{
 		diff.WithNormalizer(diffNormalizer),
 		diff.IgnoreAggregatedRoles(diffConfig.IgnoreAggregatedRoles()),
-		diff.WithStructuredMergeDiff(diffConfig.StructuredMergeDiff()),
-		diff.WithGVKParser(diffConfig.GVKParser()),
+		diff.WithTypeResolver(diffConfig.OpenAPISchemaResolver()),
 		diff.WithManager(diffConfig.Manager()),
 		diff.WithServerSideDiff(diffConfig.ServerSideDiff()),
 		diff.WithServerSideDryRunner(diffConfig.ServerSideDryRunner()),
@@ -325,20 +322,20 @@ func StateDiffs(lives, configs []*unstructured.Unstructured, diffConfig DiffConf
 
 	useCache, cachedDiff := diffConfig.DiffFromCache(diffConfig.AppName())
 	if useCache && cachedDiff != nil {
-		cached, err := diffArrayCached(normResults.Targets, normResults.Lives, cachedDiff, diffOpts...)
+		cached, err := diffArrayCached(ctx, normResults.Targets, normResults.Lives, cachedDiff, diffOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to calculate diff from cache: %w", err)
 		}
 		return cached, nil
 	}
-	array, err := diff.DiffArray(normResults.Targets, normResults.Lives, diffOpts...)
+	array, err := diff.DiffArray(ctx, normResults.Targets, normResults.Lives, diffOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate diff: %w", err)
 	}
 	return array, nil
 }
 
-func diffArrayCached(configArray []*unstructured.Unstructured, liveArray []*unstructured.Unstructured, cachedDiff []*v1alpha1.ResourceDiff, opts ...diff.Option) (*diff.DiffResultList, error) {
+func diffArrayCached(ctx context.Context, configArray []*unstructured.Unstructured, liveArray []*unstructured.Unstructured, cachedDiff []*v1alpha1.ResourceDiff, opts ...diff.Option) (*diff.DiffResultList, error) {
 	numItems := len(configArray)
 	if len(liveArray) != numItems {
 		return nil, errors.New("left and right arrays have mismatched lengths")
@@ -372,7 +369,7 @@ func diffArrayCached(configArray []*unstructured.Unstructured, liveArray []*unst
 				Modified:       cachedDiff.Modified,
 			}
 		} else {
-			res, err := diff.Diff(configArray[i], liveArray[i], opts...)
+			res, err := diff.Diff(ctx, configArray[i], liveArray[i], opts...)
 			if err != nil {
 				return nil, err
 			}
@@ -396,16 +393,20 @@ func (c *diffConfig) DiffFromCache(appName string) (bool, []*v1alpha1.ResourceDi
 	if c.noCache || c.stateCache == nil || appName == "" {
 		return false, nil
 	}
-	cachedDiff := make([]*v1alpha1.ResourceDiff, 0)
-	if c.stateCache != nil {
-		err := c.stateCache.GetAppManagedResources(appName, &cachedDiff)
-		if err != nil {
-			log.Errorf("DiffFromCache error: error getting managed resources for app %s: %s", appName, err)
-			return false, nil
-		}
-		return true, cachedDiff
+	if c.cachedDiff != nil {
+		return true, c.cachedDiff
 	}
-	return false, nil
+	cachedDiff := make([]*v1alpha1.ResourceDiff, 0)
+	err := c.stateCache.GetAppManagedResources(appName, &cachedDiff)
+	if err != nil {
+		if errors.Is(err, appstatecache.ErrCacheMiss) {
+			log.Warnf("DiffFromCache: cannot get managed resources for app %s: %s", appName, err)
+		} else {
+			log.Errorf("DiffFromCache: cannot get managed resources for app %s: %s", appName, err)
+		}
+		return false, nil
+	}
+	return true, cachedDiff
 }
 
 // preDiffNormalize applies the normalization of live and target resources before invoking
@@ -432,8 +433,10 @@ func preDiffNormalize(lives, targets []*unstructured.Unstructured, diffConfig Di
 			idc := NewIgnoreDiffConfig(diffConfig.Ignores(), diffConfig.Overrides())
 			ok, ignoreDiff := idc.HasIgnoreDifference(gvk.Group, gvk.Kind, target.GetName(), target.GetNamespace())
 			if ok && len(ignoreDiff.ManagedFieldsManagers) > 0 {
-				pt := scheme.ResolveParseableType(gvk, diffConfig.GVKParser())
-				var err error
+				pt, err := scheme.ResolveParseableType(gvk, diffConfig.OpenAPISchemaResolver())
+				if err != nil {
+					return nil, fmt.Errorf("error resolving schema of %s/%s: %w", target.GetKind(), target.GetName(), err)
+				}
 				live, target, err = managedfields.Normalize(live, target, ignoreDiff.ManagedFieldsManagers, pt)
 				if err != nil {
 					return nil, err

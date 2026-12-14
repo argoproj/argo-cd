@@ -19,6 +19,8 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/rbac"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
+	fakeapps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
+	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
 	"github.com/argoproj/argo-cd/v3/server/extension"
 	"github.com/argoproj/argo-cd/v3/server/extension/mocks"
 	dbmocks "github.com/argoproj/argo-cd/v3/util/db/mocks"
@@ -320,9 +322,7 @@ func TestCallExtension(t *testing.T) {
 			destinations = append(destinations, destination)
 		}
 		return &v1alpha1.AppProject{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: prjName,
-			},
+			Name: prjName,
 			Spec: v1alpha1.AppProjectSpec{
 				Destinations: destinations,
 			},
@@ -544,6 +544,47 @@ func TestCallExtension(t *testing.T) {
 		actual = strings.TrimSuffix(string(body), "\n")
 		assert.Equal(t, response2, actual)
 		assert.Equal(t, "Bearer another-bearer-token", resp2.Header.Get("Authorization"))
+	})
+	t.Run("will return 401 if subject lacks namespaced application permission", func(t *testing.T) {
+		// Security property (GHSA-g3ff-q88g-chrj): when the Application lives outside
+		// the control-plane namespace, authorize must evaluate RBAC against the
+		// 3-segment object project/namespace/name. Using the application namespace
+		// as RBACName's defaultNS collapses to project/name and incorrectly
+		// allows subjects who only have the control-plane-shaped permission.
+		t.Parallel()
+		f := setup()
+		extName := "some-extension"
+		appNS := "team-ns"
+		appName := "app-name"
+		twoSegmentRBACName := defaultProjectName + "/" + appName
+		threeSegmentRBACName := defaultProjectName + "/" + appNS + "/" + appName
+
+		f.rbacMock.EXPECT().EnforceErr(mock.Anything, rbac.ResourceApplications, rbac.ActionGet, threeSegmentRBACName).
+			Return(errors.New("no namespaced app permission")).Maybe()
+		f.rbacMock.EXPECT().EnforceErr(mock.Anything, rbac.ResourceApplications, rbac.ActionGet, twoSegmentRBACName).
+			Return(nil).Maybe()
+		f.rbacMock.EXPECT().EnforceErr(mock.Anything, rbac.ResourceExtensions, rbac.ActionInvoke, extName).
+			Return(nil).Maybe()
+
+		backendSrv := startBackendTestSrv("should-not-be-reached")
+		defer backendSrv.Close()
+		withExtensionConfig(getExtensionConfig(extName, backendSrv.URL), f)
+		withMetrics(f)
+		withUser(f, "some-user-id", "some-user", []string{"group1"})
+		clusterName := "cluster1"
+		f.appGetterMock.EXPECT().Get(appNS, appName).Return(getApp(clusterName, "", defaultProjectName), nil).Maybe()
+		withProject(getProjectWithDestinations(defaultProjectName, []string{clusterName}, nil), f)
+
+		ts := startTestServer(t, f)
+		defer ts.Close()
+		r := newExtensionRequest(t, "Get", fmt.Sprintf("%s/extensions/%s/", ts.URL, extName))
+		r.Header.Set(extension.HeaderArgoCDApplicationName, appNS+":"+appName)
+
+		resp, err := http.DefaultClient.Do(r)
+
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	})
 	t.Run("will return 401 if sub has no access to get application", func(t *testing.T) {
 		// given
@@ -873,4 +914,23 @@ extensions:
       headers:
       - name: some-header-name
 `
+}
+
+// Extensions only read one application per request, so the getter returns copies: nothing done
+// with the application can reach the informer's cache.
+func TestDefaultApplicationGetterReturnsCopies(t *testing.T) {
+	app := &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Project: "default"}}
+	app.Name = "app"
+	app.Namespace = "ns"
+	appsInformer := appinformer.NewSharedInformerFactory(fakeapps.NewSimpleClientset(), 0).Argoproj().V1alpha1().Applications()
+	require.NoError(t, appsInformer.Informer().GetStore().Add(app))
+
+	getter := extension.NewDefaultApplicationGetter(appsInformer.Lister())
+
+	cached, err := appsInformer.Lister().Applications("ns").Get("app")
+	require.NoError(t, err)
+	got, err := getter.Get("ns", "app")
+	require.NoError(t, err)
+	assert.Equal(t, cached, got)
+	assert.NotSame(t, cached, got, "the getter returned the informer's own object")
 }
