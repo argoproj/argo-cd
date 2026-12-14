@@ -47,8 +47,8 @@ allows only the in-cluster cluster, only a dedicated `argocd-apps` namespace, an
 common application charts use (`Deployment`, `StatefulSet`, `Service`, `ConfigMap`, `Secret`, `ServiceAccount` and a
 few more), with no RBAC kinds. The only cluster-scoped resource it allows is the `argocd-apps` `Namespace` itself, so
 that `CreateNamespace=true` works. That is enough for the guestbook example in the getting-started guide and for
-common application charts. Existing installs are not affected, because Argo CD only creates the
-`default` project when it does not exist.
+common application charts. Existing installs are not affected, because Argo CD only creates the `default` project
+when it does not exist.
 
 ## Motivation
 
@@ -104,8 +104,8 @@ Earlier discussion on [#11058](https://github.com/argoproj/argo-cd/issues/11058)
 
 #### Use case 1:
 As an admin installing Argo CD, I want a user who can create Applications in the `default` project to be unable to
-deploy into the `argocd` namespace or create cluster-scoped resources, without having to lock down the project
-myself after installing.
+deploy into the `argocd` namespace or create cluster-scoped resources other than the namespace it deploys to,
+without having to lock down the project myself after installing.
 
 #### Use case 2:
 As a new user following the getting-started guide, I want to deploy the guestbook example to the local cluster
@@ -220,8 +220,9 @@ A sync of bitnami/redis against a project with only `ConfigMap` and `Secret` add
 `resource :ServiceAccount is not permitted in project`, followed by the same error for `StatefulSet`,
 `NetworkPolicy` and `PodDisruptionBudget`.
 
-The proposed list covers the common Bitnami application charts. The four charts that are still not permitted install
-cluster-wide components and need cluster-scoped RBAC, which a restricted default project should not allow.
+The proposed list permits four of the five Bitnami charts tested; bitnami/wordpress also needs
+`PersistentVolumeClaim` (see "Open Questions"). The four charts that need cluster-scoped RBAC install cluster-wide
+components, which a restricted default project should not allow.
 
 Constraints:
 
