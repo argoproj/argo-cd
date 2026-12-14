@@ -535,6 +535,10 @@ func (a *ClientApp) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// logCtx is captured by reference so the username and claims are included once they are known
 	fail := func(err error, msg string, code int) {
 		logCtx.WithError(err).Warn("Login failed")
+		if errors.Is(err, ErrInvalidStateCookie) {
+			// cookie and crypto details stay in the log; the browser only needs to know to log in again
+			msg = ErrInvalidStateCookie.Error()
+		}
 		http.Error(w, msg, code)
 	}
 	oauth2Config, err := a.getOauth2ConfigForRedirectURI(a.getRedirectURIForRequest(r))

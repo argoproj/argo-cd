@@ -225,6 +225,29 @@ func TestHandleCallback(t *testing.T) {
 	assert.Equal(t, "login-failed: &lt;script&gt;alert(&#39;hello&#39;)&lt;/script&gt;\n", w.Body.String())
 }
 
+// A reloaded callback must show only the "log in again" message, not the underlying cookie error (#9076).
+func TestHandleCallback_InvalidStateCookie(t *testing.T) {
+	app := ClientApp{provider: &fakeProvider{}, settings: &settings.ArgoCDSettings{}}
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie missing":    nil,
+		"cookie left empty": {{Name: common.StateCookieName, Value: ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/auth/callback?code=abc&state=xyz", http.NoBody)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			w := httptest.NewRecorder()
+
+			app.HandleCallback(w, req)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Equal(t, ErrInvalidStateCookie.Error()+"\n", w.Body.String())
+		})
+	}
+}
+
 func TestClientApp_HandleLogin(t *testing.T) {
 	oidcTestServer := test.GetOIDCTestServer(t, nil)
 	t.Cleanup(oidcTestServer.Close)
