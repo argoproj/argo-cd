@@ -6,11 +6,13 @@ import {
     HealthStatus,
     HealthStatuses,
     OperationPhases,
+    ResourceRef,
     ResourceResult,
     ResultCodes,
     State,
     SyncStatuses
 } from '../../shared/models';
+import {formatTimestamp} from '../../shared/components/timestamp';
 import * as jsYaml from 'js-yaml';
 import {
     appRBACName,
@@ -33,6 +35,7 @@ import {
     formatCreationTimestamp,
     nameConfirmationError,
     OperationState,
+    ResourceActionConfirmation,
     ResourceResultIcon,
     toggleFavorite
 } from './utils';
@@ -684,6 +687,79 @@ describe('getPodStateReason', () => {
             expect(reason).toBe('Init:0/1');
     });
 
+    it('TestGetPodInfoWithFailedInitContainer', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            reason: OOMKilled
+            exitCode: 137
+            message: out of memory
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:OOMKilled');
+        expect(message).toBe('out of memory');
+    });
+
+    it('TestGetPodInfoWithFailedInitContainerWithoutReason', () => {
+        const podYaml = `
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: test8
+  spec:
+    initContainers:
+      - name: init-container
+    containers:
+      - name: main-container
+    nodeName: minikube
+  status:
+    phase: Pending
+    initContainerStatuses:
+      - name: init-container
+        ready: false
+        restartCount: 0
+        state:
+          terminated:
+            exitCode: 2
+            message: boom
+    containerStatuses:
+      - ready: false
+        restartCount: 0
+        state:
+          waiting:
+            reason: PodInitializing
+`;
+        const pod = jsYaml.load(podYaml);
+
+        const {reason, message} = getPodStateReason(pod as State);
+        expect(reason).toBe('Init:ExitCode:2');
+        expect(message).toBe('boom');
+    });
+
     it('TestPodConditionSucceeded', () => {
         const podYaml = `
 apiVersion: v1
@@ -1141,6 +1217,22 @@ describe('nameConfirmationError', () => {
     });
 });
 
+describe('ResourceActionConfirmation', () => {
+    it('shows the namespace of a namespaced resource', () => {
+        const resource = {kind: 'Deployment', name: 'guestbook-ui', namespace: 'default'} as ResourceRef;
+        const markup = renderMarkup(<ResourceActionConfirmation actionLabel='restart' resource={resource} />);
+
+        expect(markup).toBe('<div>Are you sure you want to perform the <strong>restart</strong> action on <strong>Deployment</strong> <kbd>guestbook-ui</kbd> in namespace default?</div>');
+    });
+
+    it('marks a resource without a namespace as cluster-scoped', () => {
+        const resource = {kind: 'ClusterRole', name: 'viewer', namespace: ''} as ResourceRef;
+        const markup = renderMarkup(<ResourceActionConfirmation actionLabel='restart' resource={resource} />);
+
+        expect(markup).toBe('<div>Are you sure you want to perform the <strong>restart</strong> action on <strong>ClusterRole</strong> <kbd>viewer</kbd> (cluster-scoped)?</div>');
+    });
+});
+
 describe('getAppSpecDefaultSource', () => {
     it('returns sync source for hydrator apps', () => {
         expect(
@@ -1352,6 +1444,12 @@ describe('formatCreationTimestamp', () => {
         expect(html).toMatch(/2020/);
         expect(html).toMatch(/ago/i);
         expect(html).not.toContain('<time');
+    });
+
+    it('formats the creation time in the browser locale', () => {
+        const date = '2026-09-03T12:00:00Z';
+        const html = renderMarkup(formatCreationTimestamp(date) as React.ReactElement);
+        expect(html).toContain(formatTimestamp(date));
     });
 });
 

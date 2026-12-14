@@ -33,7 +33,7 @@ metadata:
 data:
   # add an additional local user with apiKey and login capabilities
   #   apiKey - allows generating API keys
-  #   login - allows to login using UI
+  #   login - allows logging in using UI
   accounts.alice: apiKey, login
   # disables user. User is enabled by default
   accounts.alice.enabled: "false"
@@ -42,7 +42,7 @@ data:
 Each user might have two capabilities:
 
 * apiKey - allows generating authentication tokens for API access
-* login - allows to login using UI
+* login - allows logging in using UI
 
 ### Delete user
 
@@ -157,6 +157,51 @@ There are two ways that SSO can be configured:
 * [Existing OIDC provider](#existing-oidc-provider) - use this if you already have an OIDC provider which you are using (e.g.
   [Okta](okta.md), [OneLogin](onelogin.md), [Auth0](auth0.md), [Microsoft](microsoft.md), [Keycloak](keycloak.md),
   [Google (G Suite)](google.md)), where you manage your users, groups, and memberships.
+
+### Automatic SSO login
+
+> [!WARNING]
+> **Beta Feature (Since v3.7.0)**
+>
+> This is a [beta-quality](https://github.com/argoproj/argoproj/blob/main/community/feature-status.md#beta)
+> feature. The common cases work, but how the login page decides when to redirect may still change.
+
+By default, the login page shows an SSO login button that users have to click. To send users to the SSO provider as soon as
+they open the login page, set `sso.autoLogin` to `"true"` in the `argocd-cm` ConfigMap:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  sso.autoLogin: "true"
+```
+
+The setting only takes effect when an OIDC provider or at least one Dex connector is configured. If more than one Dex
+connector is configured and `dex.auth.connectorId` is not set, users land on the Dex connector selection page. If
+anonymous access is enabled with `users.anonymous.enabled`, visitors who open the UI are not redirected and browse as the
+anonymous user. Clicking **Log in** takes them to the SSO provider, unless one of the cases below applies.
+
+The login page does not redirect automatically in the following cases:
+
+* Dex failed with a server error during the previous SSO attempt. The login page shows the error instead of redirecting
+  again, to avoid a redirect loop when Dex is not available. With an OIDC provider configured directly, a failed
+  login stops on an error page and does not return to the login page.
+* The user logged out, either from the Argo CD UI or by opening `/auth/logout`, or last logged in with a local account
+  such as `admin`. Without this, a user whose session with the identity provider is still active would be signed straight
+  back in, and a local account user whose session expired would be moved to their SSO identity. Auto-login resumes in that
+  browser after the next SSO login.
+* The browser blocks local storage. Argo CD needs it to remember logouts and local account logins, so it does not redirect
+  without it.
+* The login page URL contains `sso_auto_login=false`, for example `https://argocd.example.com/login?sso_auto_login=false`.
+  Use this to reach the username and password form, for instance to log in as the local `admin` user while SSO is not available.
+  If local logins are disabled, the page shows only the SSO login button.
+
+> [!NOTE]
+> Logging out of Argo CD does not end the session with the identity provider. To end both, also configure a
+> [logout URL for your OIDC provider](#configuring-a-custom-logout-url-for-your-oidc-provider).
 
 ## Dex
 
@@ -935,20 +980,22 @@ data:
 
 ### Skipping certificate verification on OIDC provider connections
 
-By default, all connections made by the API server to OIDC providers (either external providers or the bundled Dex
-instance) must pass certificate validation. These connections occur when getting the OIDC provider's well-known
-configuration, when getting the OIDC provider's keys, and  when exchanging an authorization code or verifying an ID 
-token as part of an OIDC login flow.
+By default, all connections made by the API server to an external OIDC provider must pass certificate validation.
+These connections occur when getting the OIDC provider's well-known configuration, when getting the OIDC provider's
+keys, and when exchanging an authorization code or verifying an ID token as part of an OIDC login flow.
 
-Disabling certificate verification might make sense if:
-* You are using the bundled Dex instance **and** your Argo CD instance has TLS configured with a self-signed certificate
-  **and** you understand and accept the risks of skipping OIDC provider cert verification.
-* You are using an external OIDC provider **and** that provider uses an invalid certificate **and** you cannot solve
-  the problem by setting `oidcConfig.rootCA` **and** you understand and accept the risks of skipping OIDC provider cert 
-  verification.
+Disabling certificate verification might make sense if you are using an external OIDC provider **and** that provider
+uses an invalid certificate **and** you cannot solve the problem by setting `oidcConfig.rootCA` **and** you understand
+and accept the risks of skipping OIDC provider cert verification.
 
-If either of those two applies, then you can disable OIDC provider certificate verification by setting
+If that applies, then you can disable OIDC provider certificate verification by setting
 `oidc.tls.insecure.skip.verify` to `"true"` in the `argocd-cm` ConfigMap.
+
+> [!NOTE]
+> `oidc.tls.insecure.skip.verify` does not apply to the bundled Dex instance. The API server connects to
+> `argocd-dex-server` directly and, unless strict TLS is turned on for that connection, does not verify its
+> certificate, so a self-signed certificate needs no extra setting. See
+> [Configuring TLS to argocd-dex-server](../tls.md#configuring-tls-to-argocd-dex-server).
 
 ## Dex Storage Backend
 

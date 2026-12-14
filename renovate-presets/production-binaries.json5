@@ -19,12 +19,15 @@
       ]
     },
     {
-      "description": "Refresh helm checksum files and regenerate redis-ha manifests after version bump",
+      "description": "Refresh helm checksum files and regenerate redis-ha manifests after version bump. hack/helm-rendering is deliberately NOT regenerated here: a Helm bump that changes how the reference charts render must fail the codegen CI job, so that the change is reviewed and documented in the upgrade notes.",
       "matchDatasources": [
         "github-releases"
       ],
       "matchPackageNames": [
         "helm/helm"
+      ],
+      "prBodyNotes": [
+        "> [!IMPORTANT]\n> **Helm rendering check:** this PR does not regenerate `hack/helm-rendering/`. If the codegen CI job fails on the *Check Helm rendering of the reference charts has not changed* step, this Helm version renders charts differently, which can make user applications OutOfSync after upgrading Argo CD. Before merging, a maintainer must:\n>\n> 1. Check out this branch, run `make codegen`, and commit the regenerated `hack/helm-rendering/*/rendered.yaml`.\n> 2. Describe each rendering change in the upgrade notes of the next release in `docs/operator-manual/upgrading/`: before and after examples, whether applications become OutOfSync, and what users should do.\n>\n> See `hack/helm-rendering/README.md`."
       ],
       "postUpgradeTasks": {
         "commands": [

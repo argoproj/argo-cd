@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -198,6 +201,58 @@ func TestAppCreation(t *testing.T) {
 		})
 }
 
+// The HTTP API passes its "fields" selection on to the server, which then builds only the selected
+// fields. HTTP responses are the same with and without that, except in one case, which is what
+// shows that the selection reached the server: a watch that selects spec.sources used to get an
+// empty spec.source too, added by the gateway's filter when the server sent whole applications.
+func TestAppListAndWatchWithFields(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Then().
+		And(func(app *Application) {
+			var list struct {
+				Items []map[string]any `json:"items"`
+			}
+			err := fixture.DoHttpJsonRequest(http.MethodGet, "/api/v1/applications?name="+app.Name+"&fields=items.metadata.name", &list)
+			require.NoError(t, err)
+			require.Len(t, list.Items, 1)
+			assert.Equal(t, map[string]any{"metadata": map[string]any{"name": app.Name}}, list.Items[0])
+
+			require.NotNil(t, app.Spec.Source, "the test needs an application with spec.source set")
+			// The request returns only once the server sends its first event, so the timeout has
+			// to cover the request as well as reading the event.
+			type result struct {
+				event string
+				err   error
+			}
+			firstEvent := make(chan result, 1)
+			go func() {
+				resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/stream/applications?name="+app.Name+"&fields=result.type,result.application.spec.sources", "")
+				if err != nil {
+					firstEvent <- result{err: err}
+					return
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					firstEvent <- result{err: fmt.Errorf("unexpected status %s", resp.Status)}
+					return
+				}
+				line, err := bufio.NewReader(resp.Body).ReadString('\n')
+				firstEvent <- result{event: line, err: err}
+			}()
+			select {
+			case res := <-firstEvent:
+				require.NoError(t, res.err)
+				assert.Contains(t, res.event, `"result"`)
+				assert.NotContains(t, res.event, `"source"`)
+			case <-time.After(30 * time.Second):
+				require.Fail(t, "the watch sent no event")
+			}
+		})
+}
+
 func TestAppCreationWithoutForceUpdate(t *testing.T) {
 	ctx := Given(t)
 
@@ -302,6 +357,44 @@ func TestGetAppResource(t *testing.T) {
 			out, err := fixture.RunCli("app", "get-resource", ctx.GetName(), "--kind", "Deployment", "--group", "apps", "--resource-name", "guestbook-ui")
 			require.NoError(t, err)
 			assert.Contains(t, out, "guestbook-ui")
+		})
+}
+
+func TestAppEvents(t *testing.T) {
+	ctx := Given(t)
+
+	// guestbook-logs runs one replica, so the deployment controller records a ScalingReplicaSet event for the Deployment
+	ctx.
+		Path("guestbook-logs").
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(HealthIs(health.HealthStatusHealthy)).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName())
+				require.NoError(c, err)
+				assert.Contains(c, out, "OperationCompleted")
+				assert.Contains(c, out, "Application/"+ctx.GetName())
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				out, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--group", "apps", "--resource-name", "guestbook-ui")
+				require.NoError(c, err)
+				assert.Contains(c, out, "ScalingReplicaSet")
+				assert.Contains(c, out, "Deployment/guestbook-ui")
+			}, 30*time.Second, time.Second)
+		}).
+		And(func(_ *Application) {
+			out, err := fixture.RunCli("app", "events", ctx.GetName(), "-o", "json")
+			require.NoError(t, err)
+			assert.Contains(t, out, `"reason": "OperationCompleted"`)
+		}).
+		And(func(_ *Application) {
+			_, err := fixture.RunCli("app", "events", ctx.GetName(), "--kind", "Deployment", "--resource-name", "missing")
+			require.ErrorContains(t, err, "resource Deployment/missing not found in application "+ctx.GetName())
 		})
 }
 
@@ -811,6 +904,35 @@ func TestOldStyleResourceAction(t *testing.T) {
 		})
 }
 
+func TestResourceActionCreatesAuditEvents(t *testing.T) {
+	ctx := Given(t)
+	deploymentNamespace := ctx.DeploymentNamespace()
+	ctx.Path(guestbookPath).
+		ResourceOverrides(map[string]ResourceOverride{"apps/Deployment": {Actions: actionsConfig}}).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		And(func(app *Application) {
+			closer, client, err := fixture.ArgoCDClientset.NewApplicationClient()
+			require.NoError(t, err)
+			defer utilio.Close(closer)
+
+			_, err = client.RunResourceActionV2(t.Context(), &applicationpkg.ResourceActionRunRequestV2{
+				Name:         &app.Name,
+				Group:        new("apps"),
+				Kind:         new("Deployment"),
+				Version:      new("v1"),
+				Namespace:    new(deploymentNamespace),
+				ResourceName: new("guestbook-ui"),
+				Action:       new("sample"),
+			})
+			require.NoError(t, err)
+		}).
+		Expect(ResourceEvent(deploymentNamespace, "guestbook-ui", argo.EventReasonResourceActionRan, "ran action sample")).
+		Expect(Event(argo.EventReasonResourceActionRan, "ran action sample on resource apps/Deployment/guestbook-ui"))
+}
+
 const newStyleActionsConfig = `discovery.lua: return { sample = {} }
 definitions:
 - name: sample
@@ -1031,6 +1153,43 @@ func TestNewStyleResourceActionMixedOk(t *testing.T) {
 			cronJob, err := fixture.KubeClientset.BatchV1().CronJobs(ctx.DeploymentNamespace()).Get(t.Context(), "hello", metav1.GetOptions{})
 			assert.Equal(t, "aValue", cronJob.Labels["aKey"])
 			require.NoError(t, err)
+		})
+}
+
+func TestScaleDeploymentActionWithParam(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		And(func(app *Application) {
+			// Scale to 2 replicas using the --param flag
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=2")
+			require.NoError(t, err)
+
+			deployment, err := fixture.KubeClientset.AppsV1().Deployments(app.Spec.Destination.Namespace).Get(t.Context(), "guestbook-ui", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, *deployment.Spec.Replicas)
+		}).
+		And(func(app *Application) {
+			// Missing --param flag should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment")
+			assert.ErrorContains(t, err, "replicas parameter is required")
+		}).
+		And(func(app *Application) {
+			// Non-numeric values should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas=notanumber")
+			assert.ErrorContains(t, err, "invalid number")
+		}).
+		And(func(app *Application) {
+			// Malformed param (no = separator) should fail
+			_, err := fixture.RunCli("app", "actions", "run", app.Name, "scale",
+				"--kind", "Deployment", "--param", "replicas")
+			assert.ErrorContains(t, err, "invalid parameter format")
 		})
 }
 
@@ -1666,6 +1825,32 @@ func TestResourceSelector(t *testing.T) {
 		// ... but is still running in the cluster
 		Expect(Pod(isDeploymentPodInCluster)).
 		Expect(HealthIs(health.HealthStatusHealthy))
+}
+
+// TestResourceSelectorExcludesManagedResource makes sure a managed resource that does not match
+// resource.selectors is excluded like resource.exclusions, rather than left OutOfSync forever (#31038).
+func TestResourceSelectorExcludesManagedResource(t *testing.T) {
+	ctx := Given(t)
+	ctx.Path(guestbookPath).
+		ResourceFilter(settings.ResourcesFilter{
+			ResourceSelectors: []settings.FilteredResource{{
+				APIGroups: []string{""},
+				Kinds:     []string{kube.ServiceKind},
+				Selector:  "my-label=whatever",
+			}},
+		}).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(Condition(ApplicationConditionExcludedResourceWarning, `Resource /Service guestbook-ui does not match the resource selector "my-label=whatever" in the settings and is excluded`)).
+		And(func(app *Application) {
+			require.Len(t, app.Status.Resources, 1)
+			_, err := fixture.KubeClientset.CoreV1().Services(ctx.DeploymentNamespace()).Get(t.Context(), "guestbook-ui", metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "excluded service must not be applied, got %v", err)
+		})
 }
 
 func TestRevisionHistoryLimit(t *testing.T) {
