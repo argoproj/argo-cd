@@ -3250,7 +3250,9 @@ func matchAllForEmpty(patterns []string, matchAll string) []string {
 }
 
 // matchFilePatterns expands every include pattern with match and then drops
-// anything an exclude pattern matches. The returned paths are sorted and
+// anything an exclude pattern matches. An excluded directory excludes every path
+// beneath it, as a git pathspec does: a glob can match a directory, while the
+// includes hold only the files under it. The returned paths are sorted and
 // deduplicated. Matching happens before any file is read, so excluded files
 // never hit the disk or the response.
 func matchFilePatterns(includePatterns, excludePatterns []string, match func(pattern string) ([]string, error)) ([]string, error) {
@@ -3265,17 +3267,37 @@ func matchFilePatterns(includePatterns, excludePatterns []string, match func(pat
 		}
 	}
 
+	excluded := make(map[string]struct{})
 	for _, pattern := range excludePatterns {
 		paths, err := match(pattern)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range paths {
-			delete(included, p)
+			excluded[path.Clean(p)] = struct{}{}
+		}
+	}
+	if len(excluded) > 0 {
+		for p := range included {
+			if underExcludedPath(p, excluded) {
+				delete(included, p)
+			}
 		}
 	}
 
 	return slices.Sorted(maps.Keys(included)), nil
+}
+
+// underExcludedPath reports whether p, or any directory above it, is in excluded.
+func underExcludedPath(p string, excluded map[string]struct{}) bool {
+	for p = path.Clean(p); ; p = path.Dir(p) {
+		if _, ok := excluded[p]; ok {
+			return true
+		}
+		if parent := path.Dir(p); parent == p {
+			return false
+		}
+	}
 }
 
 // GetGitFiles serves the deprecated single-pattern RPC by treating its path as the only
@@ -3294,7 +3316,9 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 
 func (s *Service) GetGitFilesByPatterns(ctx context.Context, request *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
 	// GitFilesByPatternsRequest has no verifyCommit field. Clients of GetGitFiles set it
-	// whenever they set sourceIntegrity, so derive it the same way.
+	// whenever they set sourceIntegrity, so derive it the same way: switching RPCs must not
+	// drop the legacy commit signature check. Projects that still use signatureKeys rely on
+	// it, and the RPC switch happens implicitly on upgrade.
 	return s.getGitFiles(ctx, request, request.GetSourceIntegrity() != nil)
 }
 
@@ -3359,35 +3383,11 @@ func (s *Service) getGitFiles(ctx context.Context, request *apiclient.GitFilesBy
 	}
 
 	lsFiles := func(pattern string) ([]string, error) {
-		// "." is the match-all an empty pattern becomes. New globbing would expand it to
-		// the repo root directory itself, so list tracked files with git in both modes.
-		matchAll := pattern == "."
-		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing && !matchAll)
+		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "unable to list files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, pattern, err)
 		}
-		if !enableNewGitFileGlobbing || !matchAll {
-			return files, nil
-		}
-		// git ls-files lists symlinks without resolving them, so apply the out-of-root
-		// check that new globbing promises (see nativeGitClient.LsFiles).
-		realRoot, err := filepath.EvalSymlinks(gitClient.Root())
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "unable to resolve repo root for %s: %v", repo.Repo, err)
-		}
-		inRoot := files[:0]
-		for _, file := range files {
-			resolved, err := filepath.EvalSymlinks(filepath.Join(realRoot, file))
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "unable to resolve %s in repo %s: %v", file, repo.Repo, err)
-			}
-			if resolved != realRoot && !strings.HasPrefix(resolved, realRoot+string(filepath.Separator)) {
-				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
-				continue
-			}
-			inRoot = append(inRoot, file)
-		}
-		return inRoot, nil
+		return files, nil
 	}
 
 	// Match and subtract before reading any contents, so excluded files are never read.

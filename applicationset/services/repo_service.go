@@ -81,14 +81,15 @@ func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclie
 
 // unsupportedRPCError returns an explanatory error when err is the Unimplemented status
 // of a repo-server older than the pattern-set RPCs, and nil otherwise. Generation fails
-// rather than working around the old repo-server, so the controller never acts on a
-// partial file list (which would delete Applications); the error clears once the
-// repo-server is upgraded.
+// rather than working around the old repo-server, so neither the ApplicationSet
+// controller nor the ApplicationSet preview in argocd-server acts on a partial file list
+// (the controller would delete Applications); the error clears once the repo-server is
+// upgraded.
 func unsupportedRPCError(rpc string, err error) error {
 	if status.Code(err) != codes.Unimplemented {
 		return nil
 	}
-	return fmt.Errorf("the repo-server does not support %s and must be upgraded to the same version as the ApplicationSet controller: %w", rpc, err)
+	return fmt.Errorf("the repo-server does not support %s and must be upgraded to the same Argo CD version: %w", rpc, err)
 }
 
 func (a *argoCDService) GetFiles(ctx context.Context, repoURL, revision, project string, includePatterns, excludePatterns []string, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity) (map[string][]byte, error) {
