@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	log "github.com/sirupsen/logrus"
 
@@ -16,7 +17,7 @@ import (
 
 type gitFunc func(ctx context.Context, gitClient git.Client, verifiedRevision string) (result *v1alpha1.SourceIntegrityCheckResult, legacyDescription string, err error)
 
-var _gpgDisabledLoggedAlready bool
+var gpgDisabledWarned atomic.Bool
 
 // HasCriteria determines if any of the sources have some criteria declared
 func HasCriteria(si *v1alpha1.SourceIntegrity, sources ...v1alpha1.ApplicationSource) bool {
@@ -57,7 +58,7 @@ func VerifyGit(ctx context.Context, si *v1alpha1.SourceIntegrity, gitClient git.
 }
 
 func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
-	policies := findMatchingGitPolicies(si.Git, repoURL)
+	policies := FindMatchingGitPolicies(si.Git, repoURL)
 	nPolicies := len(policies)
 	if nPolicies == 0 {
 		log.Infof("No git source integrity policies found for repo URL: %s", repoURL)
@@ -80,9 +81,10 @@ func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
 			return nil
 		}
 
-		if !_gpgDisabledLoggedAlready && !IsGPGEnabled() {
-			log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
-			_gpgDisabledLoggedAlready = true
+		if !IsGPGEnabled() {
+			if gpgDisabledWarned.CompareAndSwap(false, true) {
+				log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
+			}
 			return nil
 		}
 
@@ -95,7 +97,7 @@ func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
 	return nil
 }
 
-func findMatchingGitPolicies(si *v1alpha1.SourceIntegrityGit, repoURL string) (policies []*v1alpha1.SourceIntegrityGitPolicy) {
+func FindMatchingGitPolicies(si *v1alpha1.SourceIntegrityGit, repoURL string) (policies []*v1alpha1.SourceIntegrityGitPolicy) {
 	for _, p := range si.Policies {
 		include := false
 		for _, r := range p.Repos {
@@ -239,15 +241,26 @@ func keyAllowed(keys []string, keyID string) bool {
 // gpgProblemMessage generates a message describing GPG verification issues for a specific revision signature and the configured policy.
 // When an empty string is returned, it means there is no problem - the validation has passed.
 func gpgProblemMessage(g *v1alpha1.SourceIntegrityGitPolicyGPG, signatureInfo git.RevisionSignatureInfo) string {
+	msg, valid := VerifyGPGSignatureInfo(g, signatureInfo)
+	if valid {
+		return ""
+	}
+
+	return fmt.Sprintf(
+		"Failed verifying revision %s by '%s': %s",
+		signatureInfo.Revision, signatureInfo.AuthorIdentity, msg,
+	)
+}
+
+// VerifyGPGSignatureInfo verifies the signature result and checks if the key used for the signature is allowed by the policy.
+// Returns a message describing the result and a boolean indicating if the signature is valid and allowed by the policy.
+func VerifyGPGSignatureInfo(g *v1alpha1.SourceIntegrityGitPolicyGPG, signatureInfo git.RevisionSignatureInfo) (string, bool) {
 	if signatureInfo.VerificationResult != git.GPGVerificationResultGood {
-		return fmt.Sprintf(
-			"Failed verifying revision %s by '%s': %s (key_id=%s)",
-			signatureInfo.Revision, signatureInfo.AuthorIdentity, signatureInfo.VerificationResult, signatureInfo.SignatureKeyID,
-		)
+		return fmt.Sprintf("%s (key_id=%s)", signatureInfo.VerificationResult, signatureInfo.SignatureKeyID), false
 	}
 
 	if keyAllowed(g.Keys, signatureInfo.SignatureKeyID) {
-		return ""
+		return fmt.Sprintf("%s (key_id=%s)", signatureInfo.VerificationResult, signatureInfo.SignatureKeyID), true
 	}
 
 	// git signs with a dedicated signing subkey when the key has one, but operators normally
@@ -259,14 +272,11 @@ func gpgProblemMessage(g *v1alpha1.SourceIntegrityGitPolicyGPG, signatureInfo gi
 		if primaryKeyID, err := lookupPrimaryKeyID(signatureInfo.SignatureKeyID); err != nil {
 			log.Debugf("could not resolve primary key for signing key %s: %v", signatureInfo.SignatureKeyID, err)
 		} else if primaryKeyID != signatureInfo.SignatureKeyID && keyAllowed(g.Keys, primaryKeyID) {
-			return ""
+			return fmt.Sprintf("%s (key_id=%s)", signatureInfo.VerificationResult, signatureInfo.SignatureKeyID), true
 		}
 	}
 
-	return fmt.Sprintf(
-		"Failed verifying revision %s by '%s': signed with unallowed key (key_id=%s)",
-		signatureInfo.Revision, signatureInfo.AuthorIdentity, signatureInfo.SignatureKeyID,
-	)
+	return fmt.Sprintf("signed with unallowed key (key_id=%s)", signatureInfo.SignatureKeyID), false
 }
 
 // IsGPGEnabled returns true if the GPG feature is enabled

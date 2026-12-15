@@ -1262,10 +1262,16 @@ func WritePatch(t *testing.T, path, jsonPatch string) {
 
 func Patch(t *testing.T, path string, jsonPatch string) {
 	t.Helper()
+	PatchWithMessage(t, path, jsonPatch, "patch")
+}
+
+// PatchWithMessage applies a JSON patch to a file of the test repository and commits it with the given message
+func PatchWithMessage(t *testing.T, path string, jsonPatch string, message string) {
+	t.Helper()
 	WritePatch(t, path, jsonPatch)
 
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "diff"))
-	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", "patch"))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", message))
 	if IsRemote() {
 		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
 	}
@@ -1314,6 +1320,18 @@ func AddSignedFile(t *testing.T, path, contents string) {
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "add", "."))
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "-c", "user.signingkey="+GpgGoodKeyID, "commit", "-S", "-am", "add file"))
 	t.Setenv("GNUPGHOME", prevGnuPGHome)
+	if IsRemote() {
+		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
+	}
+}
+
+func AddSignedSealCommit(t *testing.T) {
+	t.Helper()
+
+	prevGnuPGHome := os.Getenv("GNUPGHOME")
+	t.Setenv("GNUPGHOME", TmpDir()+"/gpg")
+	defer t.Setenv("GNUPGHOME", prevGnuPGHome)
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "-c", "user.signingkey="+GpgGoodKeyID, "commit", "-S", "--trailer=Argocd-gpg-seal: Trusting this now", "--allow-empty", "-m", "seal commit"))
 	if IsRemote() {
 		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
 	}
