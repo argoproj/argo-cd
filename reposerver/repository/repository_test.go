@@ -6345,6 +6345,36 @@ func TestFindCommitWithTrailer(t *testing.T) {
 		assert.Empty(t, res.Revision)
 	})
 
+	shallowRequest := func(since, revision string, depth int64) *apiclient.FindCommitWithTrailerRequest {
+		req := request(since, revision, code)
+		req.Repo.Depth = depth
+		return req
+	}
+
+	t.Run("finds a trailer on the current commit when the depth does not reach the rolled back revision", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), shallowRequest(rolledBack, fixed, 1))
+		require.NoError(t, err)
+		assert.Equal(t, fixed, res.Revision)
+	})
+
+	t.Run("misses a trailer on an earlier commit outside the depth", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), shallowRequest(rolledBack, head, 1))
+		require.NoError(t, err)
+		assert.Empty(t, res.Revision)
+	})
+
+	t.Run("finds a trailer on an earlier commit once the depth reaches it", func(t *testing.T) {
+		s, _ := newTestService(t)
+
+		res, err := s.FindCommitWithTrailer(t.Context(), shallowRequest(rolledBack, head, 2))
+		require.NoError(t, err)
+		assert.Equal(t, fixed, res.Revision)
+	})
+
 	t.Run("answers from the cache", func(t *testing.T) {
 		s, cacheMocks := newTestService(t)
 		since := strings.Repeat("a", 40)
