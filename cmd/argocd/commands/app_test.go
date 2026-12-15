@@ -869,6 +869,17 @@ func TestPrintRollbackPause(t *testing.T) {
 		assert.Equal(t, "\nAutomated sync is paused for revision 1.0.1, 1.2.0 until a new revision is available.\n", out.String())
 	})
 
+	t.Run("names the sync path a hydrated application waits on", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{
+			Spec: v1alpha1.ApplicationSpec{SourceHydrator: &v1alpha1.SourceHydrator{
+				SyncSource: v1alpha1.SyncSource{TargetBranch: "env/prod", Path: "envs/prod"},
+			}},
+			Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack},
+		})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab until a new revision changes the files under path \"envs/prod\".\n", out.String())
+	})
+
 	t.Run("prints nothing when the rollback recorded no revision", func(t *testing.T) {
 		var out bytes.Buffer
 		printRollbackPause(&out, &v1alpha1.Application{})

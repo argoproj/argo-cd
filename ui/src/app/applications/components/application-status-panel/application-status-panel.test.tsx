@@ -395,6 +395,18 @@ describe('ApplicationStatusPanel rolled back revision', () => {
         expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592 until a new revision is available.');
     });
 
+    it('names the sync path a hydrated application waits on, even with a leftover resume code', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp'});
+        const sourceHydrator: models.SourceHydrator = {
+            drySource: {repoURL: 'https://example.com/repo.git', targetRevision: 'main', path: 'apps'},
+            syncSource: {targetBranch: 'env/prod', path: 'envs/prod'}
+        };
+        const hydrated: models.Application = {...app, spec: {...app.spec, sourceHydrator}};
+        const {container} = render(<ApplicationStatusPanel application={hydrated} />);
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592 until a new revision changes the files under path envs/prod.');
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
     it('keeps the full revisions in the tooltip', () => {
         const revision = '9639592aa0f1e2d3c4b5a6978899aabbccddeeff';
         const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [revision]})} />);

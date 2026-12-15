@@ -766,6 +766,10 @@ func printRollbackPause(w io.Writer, app *argoappv1.Application) {
 	if rolledBack == "" {
 		return
 	}
+	if app.Spec.SourceHydrator != nil {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision changes the files under path %q.\n", rolledBack, app.Spec.SourceHydrator.SyncSource.Path)
+		return
+	}
 	if app.Status.AutoSyncResumeCode == "" {
 		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision is available.\n", rolledBack)
 		return
