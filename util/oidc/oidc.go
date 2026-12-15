@@ -44,6 +44,9 @@ import (
 
 var ErrInvalidRedirectURL = errors.New("invalid return URL")
 
+// ErrInvalidStateCookie is returned when the OAuth state cookie is missing or unreadable, e.g. when the callback page is reloaded.
+var ErrInvalidStateCookie = errors.New("login session expired or was already used, please log in again")
+
 // OpenTelemetry tracer for this package
 var tracer trace.Tracer
 
@@ -335,15 +338,15 @@ func (a *ClientApp) generateAppState(returnURL string, pkceVerifier string, w ht
 func (a *ClientApp) verifyAppState(r *http.Request, w http.ResponseWriter, state string) (string, string, error) {
 	c, err := r.Cookie(common.StateCookieName)
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidStateCookie, err)
 	}
 	val, err := hex.DecodeString(c.Value)
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidStateCookie, err)
 	}
 	val, err = crypto.Decrypt(val, a.encryptionKey)
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidStateCookie, err)
 	}
 	cookieVal := string(val)
 	redirectURL := a.baseHRef
@@ -367,10 +370,11 @@ func (a *ClientApp) verifyAppState(r *http.Request, w http.ResponseWriter, state
 	if parts[0] != state {
 		return "", "", fmt.Errorf("invalid state in '%s' cookie", common.AuthCookieName)
 	}
-	// set empty cookie to clear it
+	// delete the cookie; an empty value alone leaves it in the browser and breaks a reload of the callback
 	http.SetCookie(w, &http.Cookie{
 		Name:     common.StateCookieName,
 		Value:    "",
+		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   a.secureCookie,
@@ -527,6 +531,10 @@ func (a *ClientApp) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// logCtx is captured by reference so the username and claims are included once they are known
 	fail := func(err error, msg string, code int) {
 		logCtx.WithError(err).Warn("Login failed")
+		if errors.Is(err, ErrInvalidStateCookie) {
+			// cookie and crypto details stay in the log; the browser only needs to know to log in again
+			msg = ErrInvalidStateCookie.Error()
+		}
 		http.Error(w, msg, code)
 	}
 	oauth2Config, err := a.getOauth2ConfigForRedirectURI(a.getRedirectURIForRequest(r))
