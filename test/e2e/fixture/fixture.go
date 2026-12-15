@@ -1262,10 +1262,16 @@ func WritePatch(t *testing.T, path, jsonPatch string) {
 
 func Patch(t *testing.T, path string, jsonPatch string) {
 	t.Helper()
+	PatchWithMessage(t, path, jsonPatch, "patch")
+}
+
+// PatchWithMessage applies a JSON patch to a file of the test repository and commits it with the given message
+func PatchWithMessage(t *testing.T, path string, jsonPatch string, message string) {
+	t.Helper()
 	WritePatch(t, path, jsonPatch)
 
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "diff"))
-	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", "patch"))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", message))
 	if IsRemote() {
 		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
 	}

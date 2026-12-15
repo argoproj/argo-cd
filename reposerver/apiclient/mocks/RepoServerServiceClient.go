@@ -50,6 +50,93 @@ func (_m *RepoServerServiceClient) EXPECT() *RepoServerServiceClient_Expecter {
 	return &RepoServerServiceClient_Expecter{mock: &_m.Mock}
 }
 
+// FindCommitWithTrailer provides a mock function for the type RepoServerServiceClient
+func (_mock *RepoServerServiceClient) FindCommitWithTrailer(ctx context.Context, in *apiclient.FindCommitWithTrailerRequest, opts ...grpc.CallOption) (*apiclient.FindCommitWithTrailerResponse, error) {
+	// grpc.CallOption
+	_va := make([]any, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []any
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindCommitWithTrailer")
+	}
+
+	var r0 *apiclient.FindCommitWithTrailerResponse
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.FindCommitWithTrailerRequest, ...grpc.CallOption) (*apiclient.FindCommitWithTrailerResponse, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.FindCommitWithTrailerRequest, ...grpc.CallOption) *apiclient.FindCommitWithTrailerResponse); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*apiclient.FindCommitWithTrailerResponse)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *apiclient.FindCommitWithTrailerRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RepoServerServiceClient_FindCommitWithTrailer_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindCommitWithTrailer'
+type RepoServerServiceClient_FindCommitWithTrailer_Call struct {
+	*mock.Call
+}
+
+// FindCommitWithTrailer is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *apiclient.FindCommitWithTrailerRequest
+//   - opts ...grpc.CallOption
+func (_e *RepoServerServiceClient_Expecter) FindCommitWithTrailer(ctx any, in any, opts ...any) *RepoServerServiceClient_FindCommitWithTrailer_Call {
+	return &RepoServerServiceClient_FindCommitWithTrailer_Call{Call: _e.mock.On("FindCommitWithTrailer",
+		append([]any{ctx, in}, opts...)...)}
+}
+
+func (_c *RepoServerServiceClient_FindCommitWithTrailer_Call) Run(run func(ctx context.Context, in *apiclient.FindCommitWithTrailerRequest, opts ...grpc.CallOption)) *RepoServerServiceClient_FindCommitWithTrailer_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *apiclient.FindCommitWithTrailerRequest
+		if args[1] != nil {
+			arg1 = args[1].(*apiclient.FindCommitWithTrailerRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *RepoServerServiceClient_FindCommitWithTrailer_Call) Return(findCommitWithTrailerResponse *apiclient.FindCommitWithTrailerResponse, err error) *RepoServerServiceClient_FindCommitWithTrailer_Call {
+	_c.Call.Return(findCommitWithTrailerResponse, err)
+	return _c
+}
+
+func (_c *RepoServerServiceClient_FindCommitWithTrailer_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.FindCommitWithTrailerRequest, opts ...grpc.CallOption) (*apiclient.FindCommitWithTrailerResponse, error)) *RepoServerServiceClient_FindCommitWithTrailer_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GenerateManifest provides a mock function for the type RepoServerServiceClient
 func (_mock *RepoServerServiceClient) GenerateManifest(ctx context.Context, in *apiclient.ManifestRequest, opts ...grpc.CallOption) (*apiclient.ManifestResponse, error) {
 	// grpc.CallOption
@@ -997,6 +1084,93 @@ func (_c *RepoServerServiceClient_GetRevisionMetadata_Call) Return(revisionMetad
 }
 
 func (_c *RepoServerServiceClient_GetRevisionMetadata_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.RepoServerRevisionMetadataRequest, opts ...grpc.CallOption) (*v1alpha1.RevisionMetadata, error)) *RepoServerServiceClient_GetRevisionMetadata_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// HasPathChanges provides a mock function for the type RepoServerServiceClient
+func (_mock *RepoServerServiceClient) HasPathChanges(ctx context.Context, in *apiclient.HasPathChangesRequest, opts ...grpc.CallOption) (*apiclient.HasPathChangesResponse, error) {
+	// grpc.CallOption
+	_va := make([]any, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []any
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for HasPathChanges")
+	}
+
+	var r0 *apiclient.HasPathChangesResponse
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.HasPathChangesRequest, ...grpc.CallOption) (*apiclient.HasPathChangesResponse, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.HasPathChangesRequest, ...grpc.CallOption) *apiclient.HasPathChangesResponse); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*apiclient.HasPathChangesResponse)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *apiclient.HasPathChangesRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RepoServerServiceClient_HasPathChanges_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'HasPathChanges'
+type RepoServerServiceClient_HasPathChanges_Call struct {
+	*mock.Call
+}
+
+// HasPathChanges is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *apiclient.HasPathChangesRequest
+//   - opts ...grpc.CallOption
+func (_e *RepoServerServiceClient_Expecter) HasPathChanges(ctx any, in any, opts ...any) *RepoServerServiceClient_HasPathChanges_Call {
+	return &RepoServerServiceClient_HasPathChanges_Call{Call: _e.mock.On("HasPathChanges",
+		append([]any{ctx, in}, opts...)...)}
+}
+
+func (_c *RepoServerServiceClient_HasPathChanges_Call) Run(run func(ctx context.Context, in *apiclient.HasPathChangesRequest, opts ...grpc.CallOption)) *RepoServerServiceClient_HasPathChanges_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *apiclient.HasPathChangesRequest
+		if args[1] != nil {
+			arg1 = args[1].(*apiclient.HasPathChangesRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *RepoServerServiceClient_HasPathChanges_Call) Return(hasPathChangesResponse *apiclient.HasPathChangesResponse, err error) *RepoServerServiceClient_HasPathChanges_Call {
+	_c.Call.Return(hasPathChangesResponse, err)
+	return _c
+}
+
+func (_c *RepoServerServiceClient_HasPathChanges_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.HasPathChangesRequest, opts ...grpc.CallOption) (*apiclient.HasPathChangesResponse, error)) *RepoServerServiceClient_HasPathChanges_Call {
 	_c.Call.Return(run)
 	return _c
 }

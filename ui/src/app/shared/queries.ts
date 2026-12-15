@@ -93,7 +93,15 @@ export const gpgkeyQueries = {
 
 export const accountQueries = {
     list: () => queryOptions({queryKey: ['accounts', 'list'], queryFn: () => services.accounts.list()}),
-    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)})
+    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)}),
+    canI: (resource: string, action: string, subresource: string) =>
+        queryOptions({
+            queryKey: ['account', 'can-i', resource, action, subresource],
+            queryFn: () => services.accounts.canI(resource, action, subresource),
+            staleTime: Infinity,
+            // callers swallow failures today; without this, newQueryClient would toast every failed check
+            meta: {silent: true}
+        })
 };
 
 export const userQueries = {
