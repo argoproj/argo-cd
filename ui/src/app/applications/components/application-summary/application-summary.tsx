@@ -34,7 +34,9 @@ import {
     getAppSpecDefaultSource,
     getClusterOptions,
     getHydratorSyncSourceRepoURL,
-    appRBACName
+    appRBACName,
+    isRollbackAwareAutoSync,
+    updatedAutomatedSyncPolicy
 } from '../utils';
 import {ApplicationRetryOptions} from '../application-retry-options/application-retry-options';
 import {ApplicationRetryView} from '../application-retry-view/application-retry-view';
@@ -640,12 +642,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                     if (!updatedApp.spec.syncPolicy) {
                         updatedApp.spec.syncPolicy = {};
                     }
-                    const existingAutomated = updatedApp.spec.syncPolicy.automated;
-                    updatedApp.spec.syncPolicy.automated = {
-                        prune: existingAutomated?.prune ?? false,
-                        selfHeal: existingAutomated?.selfHeal ?? false,
-                        enabled: !isEnabled
-                    };
+                    updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {enabled: !isEnabled});
                     await updateApp(updatedApp, {validate: false});
                 } else {
                     await services.applications.runResourceAction(
@@ -684,11 +681,38 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                     updatedApp.spec.syncPolicy = {};
                 }
 
-                updatedApp.spec.syncPolicy.automated = {prune, selfHeal, enabled: enable};
+                updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {prune, selfHeal, enabled: enable});
                 await updateApp(updatedApp, {validate: false});
             } catch (e) {
                 ctx.notifications.show({
                     content: <ErrorNotification title={`Unable to "${confirmationTitle.replace(/\?/g, '')}"`} e={e} />,
+                    type: NotificationType.Error
+                });
+            } finally {
+                setChangeSync(false);
+            }
+        }
+    }
+
+    async function setRollbackAware(ctx: ContextApis, rollbackAware: boolean) {
+        const title = rollbackAware ? 'Enable Pause After Rollback?' : 'Disable Pause After Rollback?';
+        const text = rollbackAware
+            ? 'Are you sure you want auto-sync to pause after a rollback? Rollbacks are then allowed while auto-sync is enabled, and auto-sync skips the rolled back revision until it can resume.'
+            : 'Are you sure you want to stop pausing auto-sync after a rollback? Rollbacks are then rejected while auto-sync is enabled.';
+        const confirmed = await ctx.popup.confirm(title, text);
+        if (confirmed) {
+            try {
+                setChangeSync(true);
+                const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
+                if (!updatedApp.spec.syncPolicy) {
+                    updatedApp.spec.syncPolicy = {};
+                }
+                const autoSyncEnabled = !!(updatedApp.spec.syncPolicy.automated && updatedApp.spec.syncPolicy.automated.enabled !== false);
+                updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {rollbackAware, enabled: autoSyncEnabled});
+                await updateApp(updatedApp, {validate: false});
+            } catch (e) {
+                ctx.notifications.show({
+                    content: <ErrorNotification title={`Unable to "${title.replace(/\?/g, '')}"`} e={e} />,
                     type: NotificationType.Error
                 });
             } finally {
@@ -899,6 +923,21 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                                             id='self-heal'
                                         />
                                         <label htmlFor='self-heal'>SELF HEAL</label>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className='row white-box__details-row'>
+                                <div className='columns small-12'>
+                                    <div className='checkbox-container'>
+                                        <Checkbox
+                                            onChange={async (rollbackAware: boolean) => {
+                                                await setRollbackAware(ctx, rollbackAware);
+                                            }}
+                                            checked={isRollbackAwareAutoSync(app, useAuthSettingsCtx?.rollbackAwareAutoSyncEnabled)}
+                                            id='rollback-aware'
+                                        />
+                                        <label htmlFor='rollback-aware'>PAUSE AFTER ROLLBACK</label>
+                                        <HelpIcon title='If checked, the application can be rolled back while auto-sync is enabled, and auto-sync then skips the rolled back revision. Git sources resume when a commit carries the resume trailer, Helm and OCI sources on any new revision, and hydrated applications when a new revision changes their sync path.' />
                                     </div>
                                 </div>
                             </div>
