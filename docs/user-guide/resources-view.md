@@ -7,10 +7,11 @@ applications without opening each application individually.
 
 !!! warning
 
-    Only managed resources are listed, that is, the resources directly declared in Git and deployed by Argo CD.
+    The Resources view lists resources directly defined in the application and deployed by Argo CD.
     Dependent resources created by controllers on the cluster (for example, the `ReplicaSet` and `Pod` objects
-    generated from a `Deployment`) are not shown, because Argo CD does not deploy them directly. To inspect those
-    child resources, open the owning application and use its resource tree.
+    generated from a `Deployment`) are not shown here, because Argo CD does not deploy them directly. The application
+    view also shows resources created on behalf of those defined resources. To inspect them, open the owning
+    application's resource tree.
 
 In the UI, a persistent **Children of managed resources are excluded** warning banner appears at the top of the
 **List** and **Summary** views whenever resources or active filters are shown. The banner is collapsed by default;

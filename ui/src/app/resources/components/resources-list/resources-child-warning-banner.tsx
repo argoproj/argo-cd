@@ -21,9 +21,10 @@ export const ResourcesChildWarningBanner = ({expanded, onToggle}: ResourcesChild
             {expanded && (
                 <div id={detailsId} className='resources-list__child-warning-details'>
                     <p>
-                        Only managed resources are listed, that is, the resources directly declared in Git and deployed by Argo CD. Dependent resources created by controllers on
-                        the cluster (for example, the <code>ReplicaSet</code> and <code>Pod</code> objects generated from a <code>Deployment</code>) are not shown, because Argo CD
-                        does not deploy them directly. To inspect those child resources, open the owning application and use its resource tree.
+                        The Resources view lists resources directly defined in the application and deployed by Argo CD. Dependent resources created by controllers on the cluster
+                        (for example, the <code>ReplicaSet</code> and <code>Pod</code> objects generated from a <code>Deployment</code>) are not shown here, because Argo CD does
+                        not deploy them directly. The application view also shows resources created on behalf of those defined resources. To inspect them, open the owning
+                        application's resource tree.
                     </p>
                     <p>
                         For more information, see{' '}

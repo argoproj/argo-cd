@@ -18,7 +18,7 @@ describe('ResourcesChildWarningBanner', () => {
 
         const toggle = screen.getByRole('button', {name: /Children of managed resources are excluded/i});
         expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByText(/Only managed resources are listed/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/The Resources view lists resources/i)).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Resources view documentation'})).not.toBeInTheDocument();
 
         fireEvent.click(toggle);
@@ -28,11 +28,12 @@ describe('ResourcesChildWarningBanner', () => {
         expect(detailsId).toBeTruthy();
         const details = document.getElementById(detailsId as string);
         expect(details).toBeInTheDocument();
-        expect(details).toHaveTextContent(/Only managed resources are listed/i);
+        expect(details).toHaveTextContent(/resources directly defined in the application/i);
         expect(details).toHaveTextContent(/ReplicaSet/i);
         expect(details).toHaveTextContent(/Pod/i);
         expect(details).toHaveTextContent(/Deployment/i);
-        expect(details).toHaveTextContent(/open the owning application and use its resource tree/i);
+        expect(details).toHaveTextContent(/The application view also shows resources created on behalf of those defined resources/i);
+        expect(details).toHaveTextContent(/open the owning application's resource tree/i);
 
         const docsLink = screen.getByRole('link', {name: 'Resources view documentation'});
         expect(docsLink).toHaveAttribute('href', 'https://argo-cd.readthedocs.io/en/stable/user-guide/resources-view/#resources-view');
@@ -43,6 +44,6 @@ describe('ResourcesChildWarningBanner', () => {
         fireEvent.click(toggle);
 
         expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByText(/Only managed resources are listed/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/The Resources view lists resources/i)).not.toBeInTheDocument();
     });
 });
