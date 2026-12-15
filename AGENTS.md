@@ -18,7 +18,7 @@ Never hand-edit generated files. Change the source, then run the generator:
 | Resource icons | `make resourceiconsgen` |
 | CLI commands or flags | `make clidocsgen` |
 | `manifests/base/` or other kustomizations | `make manifests-local` |
-| UI code | `pnpm run lint` and `pnpm test` (in `ui/`) |
+| UI code | `make lint-ui-local` (lint and `knip`) and `pnpm test` in `ui/` |
 
 Generated files include: `*.pb.go`, `*.pb.gw.go`, `pkg/apis/application/v1alpha1/{zz_generated.deepcopy.go,openapi_generated.go,generated.proto}`, `pkg/client/`, `assets/swagger.json`, `manifests/install*.yaml`, `manifests/*-install*.yaml`, `manifests/crds/*-crd.yaml`, `**/mocks/*.go`, `docs/user-guide/commands/*.md`, `docs/operator-manual/resource_actions_builtin.md` and `ui/src/app/applications/components/resource-customizations.ts`. If your diff changes one of them, the change must come from the generator.
 
