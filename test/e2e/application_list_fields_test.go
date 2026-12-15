@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,22 +22,29 @@ import (
 
 const appListSiblingFields = "items.metadata.name,items.metadata.namespace,items.metadata.ownerReferences,items.metadata.annotations,items.metadata.labels"
 
-func listAppsForSiblings(t *testing.T) map[string]v1alpha1.Application {
-	t.Helper()
+func listAppsForSiblings() (map[string]v1alpha1.Application, error) {
 	resp, err := fixture.DoHttpRequest(http.MethodGet, "/api/v1/applications?fields="+appListSiblingFields, "")
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %s: %s", resp.Status, body)
+	}
 
 	var list v1alpha1.ApplicationList
-	require.NoError(t, json.Unmarshal(body, &list))
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, err
+	}
 	apps := map[string]v1alpha1.Application{}
 	for _, app := range list.Items {
 		apps[app.Name] = app
 	}
-	return apps
+	return apps, nil
 }
 
 // TestApplicationListReturnsSiblingFields covers what the app details dropdown relies on to group sibling
@@ -47,19 +56,29 @@ func TestApplicationListReturnsSiblingFields(t *testing.T) {
 	childName := "app-of-apps-child-" + ctx.ShortID()
 	trackingID := "parent:argoproj.io/Application:" + fixture.TestNamespace() + "/" + childName
 
-	assertSiblingFields := func(t *testing.T) {
+	// The list is served from the informer cache, so the apps show up asynchronously.
+	assertSiblingFields := func() {
 		t.Helper()
-		apps := listAppsForSiblings(t)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			apps, err := listAppsForSiblings()
+			if !assert.NoError(c, err) {
+				return
+			}
 
-		generated, ok := apps["my-cluster-guestbook"]
-		require.True(t, ok, "the generated app is missing from the list")
-		require.Len(t, generated.OwnerReferences, 1)
-		assert.Equal(t, "ApplicationSet", generated.OwnerReferences[0].Kind)
-		assert.Equal(t, ctx.GetName(), generated.OwnerReferences[0].Name)
+			generated, ok := apps["my-cluster-guestbook"]
+			if !assert.True(c, ok, "the generated app is missing from the list") {
+				return
+			}
+			if assert.Len(c, generated.OwnerReferences, 1) {
+				assert.Equal(c, "ApplicationSet", generated.OwnerReferences[0].Kind)
+				assert.Equal(c, ctx.GetName(), generated.OwnerReferences[0].Name)
+			}
 
-		child, ok := apps[childName]
-		require.True(t, ok, "the app-of-apps child is missing from the list")
-		assert.Equal(t, trackingID, child.Annotations[common.AnnotationKeyAppInstance])
+			child, ok := apps[childName]
+			if assert.True(c, ok, "the app-of-apps child is missing from the list") {
+				assert.Equal(c, trackingID, child.Annotations[common.AnnotationKeyAppInstance])
+			}
+		}, 30*time.Second, 500*time.Millisecond)
 	}
 
 	ctx.
@@ -88,8 +107,6 @@ func TestApplicationListReturnsSiblingFields(t *testing.T) {
 				}},
 			},
 		}).
-		Then().
-		Expect(ApplicationsExistAndNotBeingDeleted([]string{"my-cluster-guestbook"})).
 		And(func() {
 			_, err := fixture.AppClientset.ArgoprojV1alpha1().Applications(fixture.TestNamespace()).Create(t.Context(), &v1alpha1.Application{
 				Name:        childName,
@@ -110,7 +127,7 @@ func TestApplicationListReturnsSiblingFields(t *testing.T) {
 			require.NoError(t, err)
 		}).
 		And(func() {
-			assertSiblingFields(t)
+			assertSiblingFields()
 
 			accountFixture.GivenWithSameState(ctx).
 				Name("sibling-viewer").
@@ -123,6 +140,6 @@ func TestApplicationListReturnsSiblingFields(t *testing.T) {
 			waitForRBACPermission(t, "get", "applications", "*", true)
 			waitForRBACPermission(t, "get", "applicationsets", "*", false)
 
-			assertSiblingFields(t)
+			assertSiblingFields()
 		})
 }
