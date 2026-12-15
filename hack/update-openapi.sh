@@ -21,5 +21,9 @@ openapi-gen \
   --report-filename "${PROJECT_ROOT}/pkg/apis/api-rules/violation_exceptions.list" \
   "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}"
 
+# openapi-gen prints default values with %#v, which spells the empty interface
+# as interface{}. Rewrite it to any to match the rest of the codebase.
+gofmt -r 'interface{} -> any' -w "${PROJECT_ROOT}/pkg/apis/application/${VERSION}/openapi_generated.go"
+
 go build -o ./dist/gen-crd-spec "${PROJECT_ROOT}/hack/gen-crd-spec"
 ./dist/gen-crd-spec
