@@ -20,6 +20,7 @@ import {BadgePanel} from '../../../shared/components';
 import {AuthSettingsCtx, Consumer, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {accountQueries} from '../../../shared/queries';
 import {isValidURL} from '../../../shared/utils';
 
 import {ApplicationSyncOptionsField} from '../application-sync-options/application-sync-options';
@@ -636,7 +637,10 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
         if (confirmed) {
             try {
                 setChangeSync(true);
-                const canUpdate = await services.accounts.canI('applications', 'update', appRBACName(app)).catch(() => false);
+                const canUpdate = await ctx.queryClient
+                    // Picks the write path, so don't trust a cached answer.
+                    .fetchQuery({...accountQueries.canI('applications', 'update', appRBACName(app)), staleTime: 0})
+                    .catch(() => false);
                 if (canUpdate) {
                     const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
                     if (!updatedApp.spec.syncPolicy) {

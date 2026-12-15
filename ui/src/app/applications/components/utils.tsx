@@ -29,6 +29,7 @@ import {
 } from '../../shared/components/app-utils';
 import * as appModels from '../../shared/models';
 import {services} from '../../shared/services';
+import {accountQueries} from '../../shared/queries';
 
 require('./utils.scss');
 
@@ -703,8 +704,8 @@ function getActionItems(
     }
 
     const logsAction = isApp(application)
-        ? services.accounts
-              .canI('logs', 'get', appRBACName(application))
+        ? apis.queryClient
+              .fetchQuery(accountQueries.canI('logs', 'get', appRBACName(application)))
               .then(async allowed => {
                   if (allowed && (isPod || findChildPod(resource, tree as appModels.ApplicationTree))) {
                       return [
@@ -731,7 +732,7 @@ function getActionItems(
         ? services.authService
               .settings()
               .then(async settings => {
-                  const execAllowed = settings.execEnabled && (await services.accounts.canI('exec', 'create', appRBACName(application)));
+                  const execAllowed = settings.execEnabled && (await apis.queryClient.fetchQuery(accountQueries.canI('exec', 'create', appRBACName(application))));
                   if (isPod && execAllowed) {
                       return [
                           {
