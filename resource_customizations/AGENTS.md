@@ -19,7 +19,7 @@ Each customized resource lives in `<group>/<Kind>/` (use `_` in place of `*` in 
 
 ## Health checks
 * `health.lua` receives the resource as `obj` and must return a table with `status` (`Healthy`, `Progressing`, `Degraded`, `Suspended`, `Missing`, `Unknown`) and a human-readable `message`.
-* Guard every field access: `if obj.status ~= nil and obj.status.conditions ~= nil then ... end`. Missing `status` must give `Progressing` (or the right default), never a Lua error.
+* Guard every field access: `if obj.status ~= nil and obj.status.conditions ~= nil then ... end`. Missing `status` must give `Progressing` (or the right default), never a Lua error. `TestLuaHealthScriptWithoutStatus` in `util/lua/health_test.go` checks this for every script.
 * Golden example: `cert-manager.io/Certificate/health.lua` with `health_test.yaml` and `testdata/`.
 
 ## Tests

@@ -10,9 +10,11 @@ These rules add to the root `AGENTS.md`. They apply to everything under `ui/`.
 * `src/app/applications/components/resource-customizations.ts` is generated (`make resourceiconsgen`); do not hand-edit.
 
 ## Patterns
-* Write function components with hooks. Do not add new class components.
-* Fetch data with `useQuery(...)` using an entry from `shared/queries.ts`; add a new entry there rather than calling a service inside a component. Handle loading and error states with `loading` / `loadFailed` from `shared/query-client`. Older code uses `DataLoader`; do not spread it to new code.
+* Write function components with hooks. ESLint already rejects new class components (`react-x/no-class-component`).
+* Fetch data with `useQuery(...)` using an entry from `shared/queries.ts`; add a new entry there rather than calling a service inside a component. Handle loading and error states with `loading` / `loadFailed` from `shared/query-client`. Older code uses `DataLoader`; ESLint rejects new imports of it.
 * Reuse `argo-ui` components (`Checkbox`, `Select`, `Tooltip`, `DropDownMenu`, ...) and existing styles before writing new ones. Co-locate component styles in a `.scss` file next to the component.
+* Failed queries already show a notification (the `QueryCache` `onError` in `shared/query-client.tsx`, unless the query sets `meta.silent`). Don't add another for a query. Mutations have no global handler, so report their errors yourself.
+* A modal that submits awaits the mutation before closing, shows that it is in progress, and disables the submit button while the mutation is pending.
 * Keep permissions and validation on the server. The UI may hide controls, but must not be the only enforcement.
 
 ## Golden example
@@ -20,7 +22,7 @@ These rules add to the root `AGENTS.md`. They apply to everything under `ui/`.
 
 ## Tests
 * Jest + React Testing Library, files named `*.test.ts(x)` next to the code.
-* Test behaviour the user sees (`screen.getByText`, `fireEvent`, `findBy...`), not implementation details. Mock only `shared/services`, not the component under test.
+* Test behaviour the user sees (`screen.getByText`, `fireEvent`, `findBy...`), not implementation details. Mock `shared/services` (and `argo-ui` where a widget needs it), never the component under test.
 
 ## Commands (run from `ui/`)
 ```bash

@@ -17,7 +17,7 @@ PROJECT_ROOT=$(
 PATH="${PROJECT_ROOT}/dist:${PATH}"
 # The generators write to <output-dir>/github.com/argoproj/argo-cd/... Point them at a private tree that links
 # back to this checkout, so output lands here even when the checkout is not at
-# $(go env GOPATH)/src/github.com/argoproj/argo-cd (for example, a git worktree), and nothing in GOPATH is touched.
+# $(go env GOPATH)/src/github.com/argoproj/argo-cd (for example, a git worktree), and this script writes nothing into GOPATH.
 PROTOGEN_TMP=$(mktemp -d)
 trap 'rm -rf "${PROTOGEN_TMP}"' EXIT
 GEN_SRC=${PROTOGEN_TMP}/src

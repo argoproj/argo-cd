@@ -11,6 +11,7 @@ PROJECT_ROOT=$(
 )
 PATH="${PROJECT_ROOT}/dist:${PATH}"
 # openapi-gen writes into --output-dir itself. Use a temp dir so nothing is written into GOPATH.
+# No input package is passed, so nothing generated here is kept: openapi_generated.go is not regenerated.
 GEN_TMP=$(mktemp -d)
 trap 'rm -rf "${GEN_TMP}"' EXIT
 

@@ -46,7 +46,7 @@ linters:
 
       - linters:
           - forbidigo
-        path: (^(cmd|hack|tools|test|util/cli)/|_test\.go$)
+        path: (^(cmd/argocd|hack|tools|test|util/cli)/|_test\.go$)
 
     presets:
       - comments
