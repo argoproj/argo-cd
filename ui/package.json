@@ -19,7 +19,7 @@
     "@fortawesome/fontawesome-free": "^6.7.2",
     "@tanstack/react-query": "5.104.0",
     "ansi-to-react": "^6.1.6",
-    "argo-ui": "git+https://github.com/argoproj/argo-ui.git#b179d542ad350b0727ad03c2fe393f5b708f7ea8",
+    "argo-ui": "git+https://github.com/argoproj/argo-ui.git#5ba1b3343c486ea7ee0feb07fa7cd5f493391af0",
     "classnames": "^2.2.5",
     "color": "^3.2.1",
     "dagre": "^0.8.5",

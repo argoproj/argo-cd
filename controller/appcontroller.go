@@ -71,8 +71,10 @@ import (
 	appstatecache "github.com/argoproj/argo-cd/v3/util/cache/appstate"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/errors"
+	"github.com/argoproj/argo-cd/v3/util/git"
 	"github.com/argoproj/argo-cd/v3/util/glob"
 	"github.com/argoproj/argo-cd/v3/util/helm"
+	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	logutils "github.com/argoproj/argo-cd/v3/util/log"
 	settings_util "github.com/argoproj/argo-cd/v3/util/settings"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
@@ -147,6 +149,7 @@ type ApplicationController struct {
 	selfHealBackoff               *wait.Backoff
 	syncTimeout                   time.Duration
 	db                            db.ArgoDB
+	repoClientset                 apiclient.Clientset
 	settingsMgr                   *settings_util.SettingsManager
 	refreshRequestedApps          map[string]CompareWith
 	refreshRequestedAppsMutex     *sync.Mutex
@@ -233,6 +236,7 @@ func NewApplicationController(
 		appHydrateQueue:                   workqueue.NewTypedRateLimitingQueueWithConfig(ratelimiter.NewCustomAppControllerRateLimiter[string](rateLimiterConfig), workqueue.TypedRateLimitingQueueConfig[string]{Name: "app_hydration_queue"}),
 		hydrationQueue:                    workqueue.NewTypedRateLimitingQueueWithConfig(ratelimiter.NewCustomAppControllerRateLimiter[hydratortypes.HydrationQueueKey](rateLimiterConfig), workqueue.TypedRateLimitingQueueConfig[hydratortypes.HydrationQueueKey]{Name: "manifest_hydration_queue"}),
 		db:                                db,
+		repoClientset:                     repoClientset,
 		statusRefreshTimeout:              appResyncPeriod,
 		statusHardRefreshTimeout:          appHardResyncPeriod,
 		statusRefreshJitter:               appResyncJitter,
@@ -2357,19 +2361,17 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 
 	canSync, _ := project.Spec.SyncWindows.Matches(app).CanSync(false, nil)
 	if canSync {
-		syncErrCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
+		autoSyncCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
 		setOpDuration = opDuration
-		if syncErrCond != nil {
-			app.Status.SetConditions(
-				[]appv1.ApplicationCondition{*syncErrCond},
-				map[appv1.ApplicationConditionType]bool{appv1.ApplicationConditionSyncError: true},
-			)
-		} else {
-			app.Status.SetConditions(
-				[]appv1.ApplicationCondition{},
-				map[appv1.ApplicationConditionType]bool{appv1.ApplicationConditionSyncError: true},
-			)
+		autoSyncConditions := []appv1.ApplicationCondition{}
+		if autoSyncCond != nil {
+			autoSyncConditions = append(autoSyncConditions, *autoSyncCond)
 		}
+		// autoSync owns both condition types: whichever it did not return this round is cleared.
+		app.Status.SetConditions(autoSyncConditions, map[appv1.ApplicationConditionType]bool{
+			appv1.ApplicationConditionSyncError:             true,
+			appv1.ApplicationConditionAutoSyncPausedWarning: true,
+		})
 	} else {
 		logCtx.Info("Sync prevented by sync window")
 	}
@@ -3040,6 +3042,11 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 		return nil, 0
 	}
 
+	checkedRollback := rolledBackRecord{app.Status.RolledBackRevision, slices.Clone(app.Status.RolledBackRevisions), app.Status.AutoSyncResumeCode}
+	if skip, cond := ctrl.skipRolledBackRevision(ctx, app, syncStatus, logCtx); skip {
+		return cond, 0
+	}
+
 	// Only perform auto-sync if we detect OutOfSync status. This is to prevent us from attempting
 	// a sync when application is already in a Synced or Unknown state
 	if syncStatus.Status != appv1.SyncStatusCodeOutOfSync {
@@ -3143,10 +3150,24 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	appIf := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace)
 	ts.AddCheckpoint("get_applications_ms")
 	start := time.Now()
-	updatedApp, err := argo.SetAppOperation(appIf, app.Name, &op)
+	var rolledBackSkip *appv1.ApplicationCondition
+	updatedApp, err := argo.SetAppOperationChecked(appIf, app.Name, &op, func(fresh *appv1.Application) error {
+		if checkedRollback.equal(fresh) {
+			return nil
+		}
+		if skip, cond := ctrl.skipRolledBackRevision(ctx, fresh, syncStatus, logCtx); skip {
+			rolledBackSkip = cond
+			return errSkipRolledBackRevision
+		}
+		return nil
+	})
 	ts.AddCheckpoint("set_app_operation_ms")
 	setOpTime := time.Since(start)
 	if err != nil {
+		if stderrors.Is(err, errSkipRolledBackRevision) {
+			logCtx.Infof("Skipping auto-sync to %s: the application was rolled back while it was being refreshed", desiredRevisions)
+			return rolledBackSkip, 0
+		}
 		if stderrors.Is(err, argo.ErrAnotherOperationInProgress) {
 			// skipping auto-sync because another operation is in progress and was not noticed due to stale data in informer
 			// it is safe to skip auto-sync because it is already running
@@ -3164,6 +3185,190 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ctrl.logAppEvent(context.TODO(), app, argo.EventInfo{Reason: argo.EventReasonOperationStarted, Type: corev1.EventTypeNormal}, message)
 	logCtx.Info(message)
 	return nil, setOpTime
+}
+
+var errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
+
+type rolledBackRecord struct {
+	revision  string
+	revisions []string
+	code      string
+}
+
+func (r rolledBackRecord) equal(app *appv1.Application) bool {
+	return r.revision == app.Status.RolledBackRevision && slices.Equal(r.revisions, app.Status.RolledBackRevisions) && r.code == app.Status.AutoSyncResumeCode
+}
+
+// skipRolledBackRevision implements rollback-aware automated sync. It reports whether automated sync has to be
+// skipped, along with the condition explaining why when there is one worth surfacing. Automated sync is skipped
+// while the desired revision is still the revision the application was rolled back from, and also while the
+// desired revision cannot be established at all. A different desired revision that leaves the application
+// OutOfSync ends the pause only when autoSyncResumed says so: for a Git source that takes a commit carrying the
+// code generated by the rollback. The record and the code are then cleared in place (persisted with the rest of
+// the status by the caller) and automated sync proceeds. Applications without the feature enabled never consult
+// the record.
+func (ctrl *ApplicationController) skipRolledBackRevision(ctx context.Context, app *appv1.Application, syncStatus *appv1.SyncStatus, logCtx *log.Entry) (bool, *appv1.ApplicationCondition) {
+	if app.Status.RolledBackRevision == "" && len(app.Status.RolledBackRevisions) == 0 {
+		return false, nil
+	}
+	rollbackAwareDefault, err := ctrl.settingsMgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		if !app.Spec.SyncPolicy.HasExplicitRollbackAware() {
+			logCtx.WithError(err).Warn("Skipping auto-sync: cannot tell whether rollback-aware automated sync is enabled, and a rolled back revision is recorded")
+			return true, nil
+		}
+		rollbackAwareDefault = false
+	}
+	if !app.Spec.SyncPolicy.IsRollbackAwareAutoSync(rollbackAwareDefault) {
+		return false, nil
+	}
+
+	var rolledBack, desired []string
+	if app.Spec.HasMultipleSources() {
+		rolledBack, desired = app.Status.RolledBackRevisions, syncStatus.Revisions
+	} else {
+		rolledBack, desired = []string{app.Status.RolledBackRevision}, []string{syncStatus.Revision}
+	}
+
+	// The sync status only carries the revision the manifests were generated from when the comparison itself
+	// succeeded. A comparison that failed to load the target state reports Unknown and leaves the unresolved
+	// target revision of the application source in syncStatus.Revision (or no revision at all in
+	// syncStatus.Revisions), which is neither a match for the rolled back revision nor evidence that the source
+	// moved on. Fail closed there and keep the record: clearing it would let the next healthy reconciliation
+	// deploy the rolled back revision again, and syncing an unresolved revision would resolve straight back to
+	// it. The comparison error is already reported as its own condition, so do not add a misleading one here.
+	if syncStatus.Status == appv1.SyncStatusCodeUnknown || len(desired) == 0 || slices.Contains(desired, "") {
+		logCtx.Infof("Skipping auto-sync: cannot tell whether the application source still points at rolled back revision %s (sync status %s, desired revision %q)",
+			strings.Join(rolledBack, ", "), syncStatus.Status, strings.Join(desired, ", "))
+		return true, nil
+	}
+
+	paused := rollbackPauseCondition(app, rolledBack)
+	if slices.Equal(rolledBack, desired) {
+		// The source still points at the rolled-back revision. Pause while the application is OutOfSync, and
+		// otherwise leave the record alone: a comparison that reports the rolled-back revision as Synced can
+		// simply predate the rollback, and clearing on it would let the next sync deploy that revision again.
+		// A deliberate sync of the rolled-back revision clears the record through persistRevisionHistory.
+		if syncStatus.Status != appv1.SyncStatusCodeOutOfSync {
+			return false, nil
+		}
+		logCtx.Info(paused.Message)
+		return true, paused
+	}
+
+	if syncStatus.Status == appv1.SyncStatusCodeOutOfSync {
+		resumed, err := ctrl.autoSyncResumed(ctx, app, rolledBack, desired)
+		if err != nil {
+			logCtx.WithError(err).Warnf("Skipping auto-sync: cannot tell whether auto-sync can resume after rolled back revision %s", strings.Join(rolledBack, ", "))
+			return true, paused
+		}
+		if !resumed {
+			logCtx.Infof("%s (desired revision is now %s)", paused.Message, strings.Join(desired, ", "))
+			return true, paused
+		}
+	}
+
+	logCtx.Infof("Clearing rolled back revision %s: desired revision is now %s and the application is %s", strings.Join(rolledBack, ", "), strings.Join(desired, ", "), syncStatus.Status)
+	app.Status.RolledBackRevision = ""
+	app.Status.RolledBackRevisions = nil
+	app.Status.AutoSyncResumeCode = ""
+	return false, nil
+}
+
+func (ctrl *ApplicationController) autoSyncResumed(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if app.Spec.SourceHydrator != nil {
+		return ctrl.hydratedPathChanged(ctx, app, rolledBack, desired)
+	}
+	sources := app.Spec.GetSources()
+	if !resumesWithTrailer(app) || len(sources) != len(rolledBack) || len(sources) != len(desired) {
+		return true, nil
+	}
+
+	var changed []int
+	for i := range sources {
+		if rolledBack[i] == desired[i] {
+			continue
+		}
+		if !sources[i].HasCommitMessages() || !git.IsCommitSHA(rolledBack[i]) || !git.IsCommitSHA(desired[i]) {
+			return true, nil
+		}
+		changed = append(changed, i)
+	}
+
+	conn, repoClient, err := ctrl.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to connect to the repo server: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	var errs []error
+	for _, i := range changed {
+		repo, err := ctrl.db.GetRepository(ctx, sources[i].RepoURL, app.Spec.Project)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(sources[i].RepoURL), err))
+			continue
+		}
+		res, err := repoClient.FindCommitWithTrailer(ctx, &apiclient.FindCommitWithTrailerRequest{
+			Repo:          repo,
+			SinceRevision: rolledBack[i],
+			Revision:      desired[i],
+			Key:           appv1.AutoSyncResumeTrailerKey,
+			Value:         app.Status.AutoSyncResumeCode,
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to search the commits of repo %q: %w", git.SanitizeRepoURL(sources[i].RepoURL), err))
+			continue
+		}
+		if res.GetRevision() != "" {
+			return true, nil
+		}
+	}
+	return false, stderrors.Join(errs...)
+}
+
+func (ctrl *ApplicationController) hydratedPathChanged(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if len(rolledBack) != 1 || len(desired) != 1 || !git.IsCommitSHA(rolledBack[0]) || !git.IsCommitSHA(desired[0]) {
+		return true, nil
+	}
+	source := app.Spec.SourceHydrator.GetSyncSource()
+	repo, err := ctrl.db.GetRepository(ctx, source.RepoURL, app.Spec.Project)
+	if err != nil {
+		return false, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(source.RepoURL), err)
+	}
+
+	conn, repoClient, err := ctrl.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to connect to the repo server: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	res, err := repoClient.HasPathChanges(ctx, &apiclient.HasPathChangesRequest{
+		Repo:          repo,
+		SinceRevision: rolledBack[0],
+		Revision:      desired[0],
+		Paths:         []string{source.Path},
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to compare path %q of repo %q: %w", source.Path, git.SanitizeRepoURL(source.RepoURL), err)
+	}
+	return res.GetChanged(), nil
+}
+
+func resumesWithTrailer(app *appv1.Application) bool {
+	return app.Status.AutoSyncResumeCode != "" && app.Spec.AutoSyncResumesWithTrailer()
+}
+
+func rollbackPauseCondition(app *appv1.Application, rolledBack []string) *appv1.ApplicationCondition {
+	waitingFor := "a new revision"
+	if app.Spec.SourceHydrator != nil {
+		waitingFor = fmt.Sprintf("a new revision that changes path %q", app.Spec.SourceHydrator.SyncSource.Path)
+	} else if resumesWithTrailer(app) {
+		waitingFor = fmt.Sprintf("a commit with the trailer '%s: %s'", appv1.AutoSyncResumeTrailerKey, app.Status.AutoSyncResumeCode)
+	}
+	return &appv1.ApplicationCondition{
+		Type:    appv1.ApplicationConditionAutoSyncPausedWarning,
+		Message: fmt.Sprintf("Skipping auto-sync: revision %s was rolled back; waiting for %s", strings.Join(rolledBack, ", "), waitingFor),
+	}
 }
 
 // alreadyAttemptedSync returns whether the most recently synced revision(s) exactly match the given desiredRevisions

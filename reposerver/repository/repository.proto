@@ -336,6 +336,40 @@ message UpdateRevisionForPathsResponse {
     string revision = 2;
 }
 
+message FindCommitWithTrailerRequest {
+    // the repo
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
+    // the commit SHA the search stops at; this commit and its ancestors are not searched
+    string sinceRevision = 2;
+    // the commit SHA the search starts from
+    string revision = 3;
+    // the trailer key, matched case-insensitively
+    string key = 4;
+    // the trailer value, matched exactly
+    string value = 5;
+}
+
+message FindCommitWithTrailerResponse {
+    // the newest commit carrying the trailer, empty when no commit in the range carries it
+    string revision = 1;
+}
+
+message HasPathChangesRequest {
+    // the repo
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
+    // the commit SHA the comparison starts from
+    string sinceRevision = 2;
+    // the commit SHA the comparison ends at
+    string revision = 3;
+    // the paths to look for changes in, relative to the repository root
+    repeated string paths = 4;
+}
+
+message HasPathChangesResponse {
+    // whether any file under the paths differs between the two revisions
+    bool changed = 1;
+}
+
 // ManifestService
 service RepoServerService {
 
@@ -409,5 +443,13 @@ service RepoServerService {
 
     // UpdateRevisionForPaths will compare two revisions and update the cache with the new revision if no changes are detected in the provided paths
     rpc UpdateRevisionForPaths(UpdateRevisionForPathsRequest) returns (UpdateRevisionForPathsResponse) {
+    }
+
+    // FindCommitWithTrailer searches the commits between two revisions for a commit message trailer
+    rpc FindCommitWithTrailer(FindCommitWithTrailerRequest) returns (FindCommitWithTrailerResponse) {
+    }
+
+    // HasPathChanges reports whether any file under the given paths differs between two revisions
+    rpc HasPathChanges(HasPathChangesRequest) returns (HasPathChangesResponse) {
     }
 }

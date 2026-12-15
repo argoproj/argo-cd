@@ -1,0 +1,10 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-errors
+  namespace: foo-namespace
+spec:
+  name: "[prod] [foo] has {{value}} errors"
+  type: log alert
+  query: logs("service:foo status:error env:prod").index("*").rollup("count").last("1h") > 10
+  message: "@slack-foo"
