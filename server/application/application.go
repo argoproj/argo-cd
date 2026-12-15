@@ -174,7 +174,7 @@ func NewServer(
 		kubectl:                kubectl,
 		enf:                    enf,
 		projectLock:            projectLock,
-		auditLogger:            argo.NewAuditLogger(kubeclientset, namespace, "argocd-server", enableK8sEvent),
+		auditLogger:            argo.NewAuditLogger(kubeclientset, "argocd-server", enableK8sEvent),
 		settingsMgr:            settingsMgr,
 		projInformer:           projInformer,
 		enabledNamespaces:      enabledNamespaces,
@@ -738,6 +738,11 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			return fmt.Errorf("error getting kustomize settings: %w", err)
 		}
 
+		installationID, err := s.settingsMgr.GetInstallationID()
+		if err != nil {
+			return fmt.Errorf("error getting installation ID: %w", err)
+		}
+
 		req := &apiclient.ManifestRequest{
 			Repo:                            repo,
 			Revision:                        source.TargetRevision,
@@ -752,6 +757,7 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			HelmRepoCreds:                   helmCreds,
 			HelmOptions:                     helmOptions,
 			TrackingMethod:                  trackingMethod,
+			InstallationID:                  installationID,
 			EnabledSourceTypes:              enableGenerateManifests,
 			ProjectName:                     proj.Name,
 			ProjectSourceRepos:              proj.Spec.SourceRepos,
@@ -847,12 +853,14 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 	})
 	defer unsubscribe()
 
+	// Request hydration only for apps that use the source hydrator. The hydrate annotations are consumed
+	// by the hydrator alone, so on any other app they would never be removed.
 	var hydrateType *v1alpha1.HydrateType
-	if refreshType == v1alpha1.RefreshTypeHard {
-		ht := v1alpha1.HydrateTypeHard
-		hydrateType = &ht
-	} else {
+	if a.Spec.SourceHydrator != nil {
 		ht := v1alpha1.HydrateTypeNormal
+		if refreshType == v1alpha1.RefreshTypeHard {
+			ht = v1alpha1.HydrateTypeHard
+		}
 		hydrateType = &ht
 	}
 
@@ -1329,7 +1337,11 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		// Inferring resource health reads the application's resource tree from Redis, so skip it
+		// when the projection leaves out status.resources, the only field it changes.
+		if projection.Keeps("status.resources") {
+			a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		}
 		a = projection.Apply(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
@@ -2110,58 +2122,58 @@ func (s *Server) PodLogs(q *application.ApplicationPodLogsQuery, ws application.
 	}
 }
 
-// from all of the treeNodes, get the pod who meets the criteria or whose parents meets the criteria
+// getSelectedPods returns the pods in treeNodes that match the query themselves or that have an
+// ancestor (following parentRefs) that matches it.
+//
+// Rather than walking up from every pod, it walks down from every matching node to its
+// descendants. The walk keeps a visited set, so cycles in parentRefs, such as a resource that
+// lists itself in metadata.ownerReferences, cannot cause unbounded recursion.
 func getSelectedPods(treeNodes []v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) []v1alpha1.ResourceNode {
-	var pods []v1alpha1.ResourceNode
-	isTheOneMap := make(map[string]bool)
-	for _, treeNode := range treeNodes {
-		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" {
-			if isTheSelectedOne(&treeNode, q, treeNodes, isTheOneMap) {
-				pods = append(pods, treeNode)
+	// index each node by the parents it references
+	childrenByParent := make(map[kube.ResourceKey][]kube.ResourceKey)
+	var queue []kube.ResourceKey
+	selected := make(map[kube.ResourceKey]bool)
+	for i := range treeNodes {
+		node := &treeNodes[i]
+		key := kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)
+		for _, parentRef := range node.ParentRefs {
+			parentKey := kube.NewResourceKey(parentRef.Group, parentRef.Kind, parentRef.Namespace, parentRef.Name)
+			childrenByParent[parentKey] = append(childrenByParent[parentKey], key)
+		}
+		if isPodLogsQueryMatch(node, q) && !selected[key] {
+			selected[key] = true
+			queue = append(queue, key)
+		}
+	}
+
+	// everything reachable from a matching node through child links is selected
+	for len(queue) > 0 {
+		key := queue[0]
+		queue = queue[1:]
+		for _, childKey := range childrenByParent[key] {
+			if !selected[childKey] {
+				selected[childKey] = true
+				queue = append(queue, childKey)
 			}
+		}
+	}
+
+	var pods []v1alpha1.ResourceNode
+	for _, treeNode := range treeNodes {
+		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" &&
+			selected[kube.NewResourceKey(treeNode.Group, treeNode.Kind, treeNode.Namespace, treeNode.Name)] {
+			pods = append(pods, treeNode)
 		}
 	}
 	return pods
 }
 
-// check is currentNode is matching with group, kind, and name, or if any of its parents matches
-func isTheSelectedOne(currentNode *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery, resourceNodes []v1alpha1.ResourceNode, isTheOneMap map[string]bool) bool {
-	exist, value := isTheOneMap[currentNode.UID]
-	if exist {
-		return value
-	}
-
-	if (q.GetResourceName() == "" || currentNode.Name == q.GetResourceName()) &&
-		(q.GetKind() == "" || currentNode.Kind == q.GetKind()) &&
-		(q.GetGroup() == "" || currentNode.Group == q.GetGroup()) &&
-		(q.GetNamespace() == "" || currentNode.Namespace == q.GetNamespace()) {
-		isTheOneMap[currentNode.UID] = true
-		return true
-	}
-
-	if len(currentNode.ParentRefs) == 0 {
-		isTheOneMap[currentNode.UID] = false
-		return false
-	}
-
-	for _, parentResource := range currentNode.ParentRefs {
-		// look up parentResource from resourceNodes
-		// then check if the parent isTheSelectedOne
-		for _, resourceNode := range resourceNodes {
-			if resourceNode.Namespace == parentResource.Namespace &&
-				resourceNode.Name == parentResource.Name &&
-				resourceNode.Group == parentResource.Group &&
-				resourceNode.Kind == parentResource.Kind {
-				if isTheSelectedOne(&resourceNode, q, resourceNodes, isTheOneMap) {
-					isTheOneMap[currentNode.UID] = true
-					return true
-				}
-			}
-		}
-	}
-
-	isTheOneMap[currentNode.UID] = false
-	return false
+// isPodLogsQueryMatch reports whether node matches the group, kind, namespace and name of the query
+func isPodLogsQueryMatch(node *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) bool {
+	return (q.GetResourceName() == "" || node.Name == q.GetResourceName()) &&
+		(q.GetKind() == "" || node.Kind == q.GetKind()) &&
+		(q.GetGroup() == "" || node.Group == q.GetGroup()) &&
+		(q.GetNamespace() == "" || node.Namespace == q.GetNamespace())
 }
 
 // effectiveSyncRequestDryRun returns the dry-run value that will be used for this sync:
@@ -2716,14 +2728,19 @@ func (s *Server) logAppEvent(ctx context.Context, a *v1alpha1.Application, reaso
 	s.auditLogger.LogAppEvent(a, eventInfo, message, user, eventLabels)
 }
 
-func (s *Server) logResourceEvent(ctx context.Context, res *v1alpha1.ResourceNode, reason string, action string) {
+func (s *Server) logResourceEvent(ctx context.Context, config *rest.Config, res *v1alpha1.ResourceNode, reason string, action string) {
 	eventInfo := argo.EventInfo{Type: corev1.EventTypeNormal, Reason: reason}
 	user := session.Username(ctx)
 	if user == "" {
 		user = "Unknown user"
 	}
 	message := fmt.Sprintf("%s %s", user, action)
-	s.auditLogger.LogResourceEvent(res, eventInfo, message, user)
+	kubeClientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		log.WithError(err).Warn("Unable to create kube client for resource audit event")
+		return
+	}
+	s.auditLogger.LogResourceEvent(kubeClientset, res, eventInfo, message, user)
 }
 
 func (s *Server) ListResourceActions(ctx context.Context, q *application.ApplicationResourceRequest) (*application.ResourceActionsListResponse, error) {
@@ -2938,7 +2955,7 @@ func (s *Server) RunResourceActionV2(ctx context.Context, q *application.Resourc
 		s.logAppEvent(ctx, a, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
 	} else {
 		s.logAppEvent(ctx, a, argo.EventReasonResourceActionRan, fmt.Sprintf("ran action %s on resource %s/%s/%s", q.GetAction(), res.Group, res.Kind, res.Name))
-		s.logResourceEvent(ctx, res, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
+		s.logResourceEvent(ctx, config, res, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
 	}
 	return &application.ApplicationResponse{}, nil
 }
@@ -3105,10 +3122,13 @@ func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncW
 		var windows []*application.ApplicationSyncWindow
 		for _, w := range *w {
 			nw := &application.ApplicationSyncWindow{
-				Kind:       &w.Kind,
-				Schedule:   &w.Schedule,
-				Duration:   &w.Duration,
-				ManualSync: &w.ManualSync,
+				Kind:        &w.Kind,
+				Schedule:    &w.Schedule,
+				Duration:    &w.Duration,
+				ManualSync:  &w.ManualSync,
+				TimeZone:    &w.TimeZone,
+				SyncOverrun: &w.SyncOverrun,
+				Description: &w.Description,
 			}
 			windows = append(windows, nw)
 		}

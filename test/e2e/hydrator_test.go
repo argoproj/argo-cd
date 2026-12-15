@@ -18,6 +18,7 @@ import (
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 	. "github.com/argoproj/argo-cd/v3/test/e2e/fixture/app"
+	"github.com/argoproj/argo-cd/v3/util/hydrator"
 
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 )
@@ -39,11 +40,12 @@ func permissiveDefaultProjectSpec() AppProjectSpec {
 }
 
 func TestSimpleHydrator(t *testing.T) {
+	const syncBranch = "env/test"
 	Given(t).
 		DrySourcePath("guestbook").
 		DrySourceRevision("HEAD").
 		SyncSourcePath("guestbook").
-		SyncSourceBranch("env/test").
+		SyncSourceBranch(syncBranch).
 		When().
 		CreateApp().
 		Refresh(RefreshTypeNormal).
@@ -51,11 +53,32 @@ func TestSimpleHydrator(t *testing.T) {
 		Sync().
 		Then().
 		Expect(OperationPhaseIs(OperationSucceeded)).
-		Expect(SyncStatusIs(SyncStatusCodeSynced))
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			operation := app.Status.SourceHydrator.LastSuccessfulOperation
+			require.NotNil(t, operation)
+			if fixture.IsRemote() {
+				fixture.Git(t, "fetch", "origin", syncBranch)
+			}
+			read := func(path string) hydrator.HydratorCommitMetadata {
+				t.Helper()
+				raw := fixture.Git(t, "show", operation.HydratedSHA+":"+path)
+				var metadata hydrator.HydratorCommitMetadata
+				require.NoError(t, json.Unmarshal([]byte(raw), &metadata))
+				return metadata
+			}
+			root := read("hydrator.metadata")
+			path := read("guestbook/hydrator.metadata")
+			require.Equal(t, operation.DrySHA, path.DrySHA)
+			require.NotEmpty(t, root.Author)
+			require.NotEmpty(t, root.Subject)
+			require.Equal(t, root.Author, path.Author)
+			require.Equal(t, root.Subject, path.Subject)
+		})
 }
 
 func TestHydrateTo(t *testing.T) {
-	Given(t).
+	actions := Given(t).
 		DrySourcePath("guestbook").
 		DrySourceRevision("HEAD").
 		SyncSourcePath("guestbook").
@@ -79,9 +102,18 @@ func TestHydrateTo(t *testing.T) {
 		// Will now hydrate to the sync source branch.
 		AppSet("--hydrate-to-branch", "").
 		// a new git commit, that has a new revisionHistoryLimit.
-		PatchFile("guestbook/guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 10}]`).
+		PatchFile("guestbook/guestbook-ui-deployment.yaml", `[{"op": "replace", "path": "/spec/revisionHistoryLimit", "value": 10}]`)
+	dryRevision := fixture.Git(t, "rev-parse", "master")
+	actions.
 		Refresh(RefreshTypeNormal).
-		Wait("--hydrated").
+		Then().
+		// Not Wait("--hydrated"): the AppSet above starts a hydration of the previous dry commit, and its Hydrated
+		// status would satisfy the wait before the patch commit is hydrated.
+		Expect(App(func(app *Application) bool {
+			return app.Status.SourceHydrator.LastSuccessfulOperation != nil &&
+				app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA == dryRevision
+		})).
+		When().
 		Sync().
 		Wait("--operation").
 		Then().
@@ -265,16 +297,29 @@ func TestHydratorWebhookNoOpSyncRevisionFastForward(t *testing.T) {
 }
 
 func TestHydratorNormalRefreshRecoversFailedHydration(t *testing.T) {
-	Given(t).
-		Name("test-normal-refresh-recovery").
-		DrySourcePath("guestbook").
-		DrySourceRevision("HEAD").
-		SyncSourcePath("guestbook").
-		SyncSourceBranch("env/test").
-		When().
-		CreateApp("--validate=false").
+	ctx := Given(t).
+		Name("test-normal-refresh-recovery")
+	ctx.When().
 		And(func() {
+			// Restrict the project before the app exists: the controller starts hydrating a new app
+			// right away, and could hydrate it before a later restriction takes effect. The API server
+			// refuses to create an app its project does not permit, so create it with the Kubernetes API.
 			require.NoError(t, fixture.SetProjectSpec("default", restrictedDefaultProjectSpec()))
+			_, err := fixture.AppClientset.ArgoprojV1alpha1().Applications(ctx.AppNamespace()).Create(t.Context(), &Application{
+				Name: ctx.AppName(),
+				Spec: ApplicationSpec{
+					Project: "default",
+					Destination: ApplicationDestination{
+						Server:    KubernetesInternalAPIServerAddr,
+						Namespace: ctx.DeploymentNamespace(),
+					},
+					SourceHydrator: &SourceHydrator{
+						DrySource:  DrySource{RepoURL: fixture.RepoURL(fixture.RepoURLTypeFile), TargetRevision: "HEAD", Path: "guestbook"},
+						SyncSource: SyncSource{TargetBranch: "env/test", Path: "guestbook"},
+					},
+				},
+			}, metav1.CreateOptions{})
+			require.NoError(t, err)
 		}).
 		Refresh(RefreshTypeNormal).
 		Then().

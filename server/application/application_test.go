@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	goruntime "runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -3621,6 +3623,34 @@ func TestRevisionMetadata_NegativeSourceIndexWithoutHydrator(t *testing.T) {
 	require.ErrorContains(t, err, "source index -1 is only valid for applications using the source hydrator")
 }
 
+func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
+	const installationID = "test-installation-id"
+	testApp := newTestApp()
+	f := func(enf *rbac.Enforcer) {
+		_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+		enf.SetDefaultRole("role:admin")
+	}
+	appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{"installationID": installationID}, testApp)
+
+	var sentRequest *apiclient.ManifestRequest
+	mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+	mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+		if req := part.GetRequest(); req != nil {
+			sentRequest = req
+		}
+	}).Return(nil)
+	mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+
+	mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+	mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+	appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+	err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+	require.NoError(t, err)
+	require.NotNil(t, sentRequest, "the manifest request must be sent to the repo server")
+	assert.Equal(t, installationID, sentRequest.InstallationID)
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
@@ -3996,6 +4026,45 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, active.ActiveWindows, 1)
 	})
+	t.Run("WindowFields", func(t *testing.T) {
+		testApp := newTestApp()
+		testApp.Spec.Project = "proj-tz"
+		proj := &v1alpha1.AppProject{
+			Name: "proj-tz", Namespace: "default",
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:  []string{"*"},
+				Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SyncWindows: v1alpha1.SyncWindows{
+					{Kind: "allow", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}, TimeZone: "Asia/Seoul", SyncOverrun: true, Description: "daily maintenance"},
+					{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}},
+				},
+			},
+		}
+		appServer := newTestAppServer(t, testApp, proj)
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+
+		for name, list := range map[string][]*application.ApplicationSyncWindow{
+			"assignedWindows": windows.AssignedWindows,
+			"activeWindows":   windows.ActiveWindows,
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.Len(t, list, 2)
+
+				zoned := list[0]
+				assert.Equal(t, "Asia/Seoul", zoned.GetTimeZone())
+				assert.True(t, zoned.GetSyncOverrun())
+				assert.Equal(t, "daily maintenance", zoned.GetDescription())
+
+				unzoned := list[1]
+				require.NotNil(t, unzoned.TimeZone, "an unset time zone must be sent as an empty string, not omitted")
+				assert.Empty(t, unzoned.GetTimeZone())
+				require.NotNil(t, unzoned.SyncOverrun)
+				assert.False(t, unzoned.GetSyncOverrun())
+			})
+		}
+	})
 	t.Run("Inactive", func(t *testing.T) {
 		testApp := newTestApp()
 		testApp.Spec.Project = "default"
@@ -4173,6 +4242,95 @@ func TestLogsGetSelectedPod(t *testing.T) {
 		}
 		pods := getSelectedPods(treeNodes, &podQuery)
 		assert.Empty(t, pods)
+	})
+}
+
+func podNames(pods []v1alpha1.ResourceNode) []string {
+	names := make([]string, 0, len(pods))
+	for _, p := range pods {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func podLogsQuery(appName, group, kind, name string) *application.ApplicationPodLogsQuery {
+	return &application.ApplicationPodLogsQuery{Name: &appName, Group: &group, Kind: &kind, ResourceName: &name}
+}
+
+// Regression test: a cycle in parentRefs (for example a resource that lists itself in
+// metadata.ownerReferences) must not cause unbounded recursion in getSelectedPods.
+func TestLogsGetSelectedPodWithCyclicParentRefs(t *testing.T) {
+	// Fail fast with a stack overflow instead of growing the stack to 1 GB if the recursion is unbounded.
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+
+	t.Run("SelfOwnedAncestor", func(t *testing.T) {
+		cr := v1alpha1.ResourceRef{Group: "example.com", Version: "v1", Kind: "Widget", Namespace: "ns", Name: "widget", UID: "cr"}
+		deploy := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "ns", Name: "deploy", UID: "d"}
+		rs := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: cr, ParentRefs: []v1alpha1.ResourceRef{cr}}, // self-ownerReference
+			{ResourceRef: deploy, ParentRefs: []v1alpha1.ResourceRef{cr}},
+			{ResourceRef: rs, ParentRefs: []v1alpha1.ResourceRef{deploy}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{rs}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "some-other-pod")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "Widget", "widget"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "deploy"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "pod"))))
+	})
+
+	t.Run("TwoNodeCycle", func(t *testing.T) {
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		b := v1alpha1.ResourceRef{Group: "example.com", Kind: "B", Namespace: "ns", Name: "b", UID: "b"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{b}},
+			{ResourceRef: b, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{b}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Service", "svc")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "A", "a"))))
+	})
+
+	t.Run("MatchReachedThroughCycle", func(t *testing.T) {
+		// A has parents [D, C], D has parent A, and only C matches the query. Both A and D
+		// descend from C, so the pods under both must be selected regardless of walk order.
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		c := v1alpha1.ResourceRef{Group: "example.com", Kind: "C", Namespace: "ns", Name: "c", UID: "c"}
+		d := v1alpha1.ResourceRef{Group: "example.com", Kind: "D", Namespace: "ns", Name: "d", UID: "d"}
+		podA := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-a", UID: "pa"}
+		podD := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-d", UID: "pd"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: podA, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: podD, ParentRefs: []v1alpha1.ResourceRef{d}},
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{d, c}},
+			{ResourceRef: c},
+			{ResourceRef: d, ParentRefs: []v1alpha1.ResourceRef{a}},
+		}
+
+		assert.Equal(t, []string{"pod-a", "pod-d"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "C", "c"))))
+	})
+
+	t.Run("ParentsWithoutUID", func(t *testing.T) {
+		// Parent lookup matches on group/kind/namespace/name, so the memo must not conflate
+		// distinct nodes that share an empty UID. pod-x must come before pod-y: once x is
+		// cached as matching under the empty UID, an implementation keyed on UID wrongly
+		// selects pod-y too.
+		x := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "x"}
+		y := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "y"}
+		podX := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-x", UID: "px"}
+		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: x},
+			{ResourceRef: y},
+			{ResourceRef: podX, ParentRefs: []v1alpha1.ResourceRef{x}},
+			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
+		}
+
+		assert.Equal(t, []string{"pod-x"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "x"))))
 	})
 }
 
@@ -4397,6 +4555,94 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 		assert.Equal(t, int32(1), atomic.LoadInt32(&patched))
 	case <-time.After(10 * time.Second):
 		assert.Fail(t, "Out of time ( 10 seconds )")
+	}
+}
+
+// refreshAnnotationCapturer waits until the refresh annotation shows up on the app, sends the annotations it found
+// to ch and removes them, like the application controller would.
+func refreshAnnotationCapturer(t *testing.T, ctx context.Context, appServer *Server, appName string, ch chan map[string]string) {
+	t.Helper()
+	for ctx.Err() == nil {
+		aName, appNs := argo.ParseFromQualifiedName(appName, appServer.ns)
+		a, err := appServer.appLister.Applications(appNs).Get(aName)
+		require.NoError(t, err)
+		if a.GetAnnotations()[v1alpha1.AnnotationKeyRefresh] != "" {
+			found := maps.Clone(a.GetAnnotations())
+			a = a.DeepCopy()
+			a.SetAnnotations(map[string]string{})
+			a.SetResourceVersion("999")
+			_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(a.Namespace).Update(
+				t.Context(), a, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			ch <- found
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestGetAppRefresh_HydrateAnnotations(t *testing.T) {
+	sourceHydrator := &v1alpha1.SourceHydrator{
+		DrySource: v1alpha1.DrySource{
+			RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+			Path:           "guestbook",
+			TargetRevision: "HEAD",
+		},
+		SyncSource: v1alpha1.SyncSource{
+			TargetBranch: "env/test",
+			Path:         "guestbook",
+		},
+	}
+
+	testCases := []struct {
+		name            string
+		sourceHydrator  *v1alpha1.SourceHydrator
+		refreshType     v1alpha1.RefreshType
+		expectedHydrate string
+	}{
+		{name: "normal refresh without source hydrator", refreshType: v1alpha1.RefreshTypeNormal},
+		{name: "hard refresh without source hydrator", refreshType: v1alpha1.RefreshTypeHard},
+		{name: "normal refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeNormal, expectedHydrate: string(v1alpha1.HydrateTypeNormal)},
+		{name: "hard refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeHard, expectedHydrate: string(v1alpha1.HydrateTypeHard)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			testApp := newTestApp()
+			testApp.ResourceVersion = "1"
+			testApp.Spec.SourceHydrator = tc.sourceHydrator
+			appServer := newTestAppServer(t, testApp)
+
+			mockRepoServiceClient := &mocks.RepoServerServiceClient{}
+			mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+			appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+			ch := make(chan map[string]string, 1)
+			go refreshAnnotationCapturer(t, ctx, appServer, testApp.Name, ch)
+
+			_, err := appServer.Get(t.Context(), &application.ApplicationQuery{
+				Name:    &testApp.Name,
+				Refresh: new(string(tc.refreshType)),
+			})
+			require.NoError(t, err)
+
+			select {
+			case annotations := <-ch:
+				assert.Equal(t, string(tc.refreshType), annotations[v1alpha1.AnnotationKeyRefresh])
+				assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyRefreshTimestamp])
+				if tc.expectedHydrate == "" {
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrate)
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrateTimestamp)
+				} else {
+					assert.Equal(t, tc.expectedHydrate, annotations[v1alpha1.AnnotationKeyHydrate])
+					assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyHydrateTimestamp])
+				}
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "Out of time ( 10 seconds )")
+			}
+		})
 	}
 }
 
@@ -6818,4 +7064,60 @@ func TestRollbackRBACPermissions_ProjectScoped(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "permission denied")
 	})
+}
+
+// Watch infers the health of the application's resources from the resource tree only when the
+// caller's field selection keeps status.resources.
+func TestWatchInfersResourceHealthOnlyWhenResourcesSelected(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+	// Only the initial listing should send an event, whichever of it and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+	cacheClient := &countingCacheClient{InMemoryCache: cache.NewInMemoryCache(time.Hour)}
+	appStateCache := appstate.NewCache(cache.NewCache(cacheClient), time.Minute)
+	require.NoError(t, appStateCache.SetAppResourcesTree(testApp.Name, &v1alpha1.ApplicationTree{Nodes: []v1alpha1.ResourceNode{{
+		Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default",
+		Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded},
+	}}}))
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	watch := func(fields *string) v1alpha1.Application {
+		t.Helper()
+		cacheClient.gets = 0
+		ctx, cancel := context.WithCancel(context.Background())
+		// Cancel immediately so Watch returns after the initial ADDED events.
+		cancel()
+		ws := &mockApplicationWatchServer{ctx: ctx}
+		require.NoError(t, appServer.Watch(&application.ApplicationQuery{Fields: fields}, ws))
+		require.Len(t, ws.sent, 1)
+		return ws.sent[0].Application
+	}
+
+	for _, fields := range []*string{
+		nil,
+		ptr.To("result.type,result.application.metadata.name,result.application.status.resources"),
+		ptr.To("result.type,result.application.status"),
+	} {
+		app := watch(fields)
+		require.Len(t, app.Status.Resources, 1)
+		require.NotNil(t, app.Status.Resources[0].Health, fields)
+		assert.Equal(t, health.HealthStatusDegraded, app.Status.Resources[0].Health.Status)
+	}
+	app := watch(ptr.To("result.type,result.application.metadata.name,result.application.status.health"))
+	assert.Empty(t, app.Status.Resources)
+	assert.Zero(t, cacheClient.gets, "Watch read the resource tree for a selection without status.resources")
+}
+
+// countingCacheClient counts the reads of an in-memory cache.
+type countingCacheClient struct {
+	*cache.InMemoryCache
+	gets int
+}
+
+func (c *countingCacheClient) Get(key string, obj any) error {
+	c.gets++
+	return c.InMemoryCache.Get(key, obj)
 }

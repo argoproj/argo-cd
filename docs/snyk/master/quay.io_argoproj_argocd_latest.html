@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Snyk test report</title>
-  <meta name="description" content="43 known vulnerabilities found in 169 vulnerable dependency paths.">
+  <meta name="description" content="58 known vulnerabilities found in 184 vulnerable dependency paths.">
   <base target="_blank">
   <link rel="icon" type="image/png" href="https://res.cloudinary.com/snyk/image/upload/v1468845142/favicon/favicon.png"
     sizes="194x194">
@@ -492,7 +492,7 @@
               <div class="header-wrap">
                   <h1 class="project__header__title">Snyk test report</h1>
     
-                <p class="timestamp">December 6th 2026, 12:21:30 am (UTC+00:00)</p>
+                <p class="timestamp">December 13th 2026, 12:24:47 am (UTC+00:00)</p>
               </div>
               <div class="source-panel">
                 <span>Scanned the following paths:</span>
@@ -507,9 +507,9 @@
               </div>
     
               <div class="meta-counts">
-                <div class="meta-count"><span>43</span> <span>known vulnerabilities</span></div>
-                <div class="meta-count"><span>169 vulnerable dependency paths</span></div>
-                <div class="meta-count"><span>2593</span> <span>dependencies</span></div>
+                <div class="meta-count"><span>58</span> <span>known vulnerabilities</span></div>
+                <div class="meta-count"><span>184 vulnerable dependency paths</span></div>
+                <div class="meta-count"><span>2601</span> <span>dependencies</span></div>
               </div><!-- .meta-counts -->
             </div><!-- .layout-container--short -->
           </header><!-- .project__header -->
@@ -517,6 +517,82 @@
 
     <div class="layout-container" style="padding-top: 35px;">
       <div class="cards--vuln filter--patch filter--ignore">
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Asymmetric Resource Consumption (Amplification)</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/crypto/tls">std/crypto/tls</a> is a Go standard library package std/crypto/tls</p>
+        <p>Affected versions of this package are vulnerable to Asymmetric Resource Consumption (Amplification). <br><br><strong>Go Vulnerability Report:</strong><br>Multiple ECH outer extension references are not permitted under RFC 9849; previously, a client could send a well-crafted packet that could trigger memory exhaustion in the server process by specifying multiple references. We now reject these as malformed and curb the memory amplification vector as a result.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/crypto/tls</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6607">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847312">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81855">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDCRYPTOTLS-24026113">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
         <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
             <h2 class="card__title">Improper Check for Certificate Revocation</h2>
             <div class="card__section">
@@ -592,6 +668,1084 @@
         
             <div class="cta card__cta">
                 <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDCRYPTOX509-21400137">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Improper Check for Certificate Revocation</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="None">std/crypto/x509</a> is a Go standard library package std/crypto/x509</p>
+        <p>Affected versions of this package are vulnerable to Improper Check for Certificate Revocation. <br><br><strong>Go Vulnerability Report:</strong><br>On most platforms, Go uses the given system root certificates. However, in some narrower cases, the system trust stores may not be updated without further action. To defend against the narrower set of cases that may remain affected, a denylist was added in crypto/x509 to return an error when calling Verify with any of the known intermediate certificates that are no longer considered to be trustworthy.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/crypto/x509</code> to version 1.26.10, 1.27.3 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6809">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/851047">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/82345">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/66pojueaQek">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDCRYPTOX509-24026116">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Allocation of Resources Without Limits or Throttling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/mime/multipart">std/mime/multipart</a> is a Go standard library package std/mime/multipart</p>
+        <p>Affected versions of this package are vulnerable to Allocation of Resources Without Limits or Throttling. <br><br><strong>Go Vulnerability Report:</strong><br>Parsing a multipart form can bypass memory limits and read an arbitrarily long line into memory when the remaining limit at the start of a part is less than 400 bytes.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/mime/multipart</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6608">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847307">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81741">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDMIMEMULTIPART-24025425">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">HTTP Request Smuggling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http">std/net/http</a> is a Go standard library package std/net/http</p>
+        <p>Affected versions of this package are vulnerable to HTTP Request Smuggling. <br><br><strong>Go Vulnerability Report:</strong><br>When an HTTP server handler sends a 2xx response to an HTTP/1 CONNECT request and returns without hijacking the connection, the server improperly continues to read and serve requests from the connection. Since a 2xx response to an HTTP/1 CONNECT converts the connection into a tunnel, the server should not treat the connection as continuing to contain HTTP. The impact of this misbehavior is mostly limited to potential request smuggling, where an intermediate proxy considers the data on the connection to be tunneled and the server considers it to be HTTP.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6613">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847311">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81744">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTP-24025029">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">HTTP Request Smuggling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http">std/net/http</a> is a Go standard library package std/net/http</p>
+        <p>Affected versions of this package are vulnerable to HTTP Request Smuggling. <br><br><strong>Go Vulnerability Report:</strong><br>When http.Transport sends an HTTP/1 CONNECT request with a non-empty Request.Body, it writes the body directly to the connection without framing after the request headers. If the server rejects the CONNECT request with a non-2xx keep-alive response, Transport returns the connection to the idle pool. Because CONNECT requests do not have a request body, the server may interpret the trailing body bytes as a subsequent pipelined HTTP/1.1 request on the connection, leaving the pooled connection desynchronized and causing the next caller that reuses it to read the response to the injected request. In reverse proxies (including httputil.ReverseProxy) that forward CONNECT requests through a shared Transport, this can lead to cross-user response poisoning.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6605">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847306">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81740">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTP-24026114">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">HTTP Request Smuggling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http/httputil">std/net/http/httputil</a> is a Go standard library package std/net/http/httputil</p>
+        <p>Affected versions of this package are vulnerable to HTTP Request Smuggling. <br><br><strong>Go Vulnerability Report:</strong><br>When http.Transport sends an HTTP/1 CONNECT request with a non-empty Request.Body, it writes the body directly to the connection without framing after the request headers. If the server rejects the CONNECT request with a non-2xx keep-alive response, Transport returns the connection to the idle pool. Because CONNECT requests do not have a request body, the server may interpret the trailing body bytes as a subsequent pipelined HTTP/1.1 request on the connection, leaving the pooled connection desynchronized and causing the next caller that reuses it to read the response to the injected request. In reverse proxies (including httputil.ReverseProxy) that forward CONNECT requests through a shared Transport, this can lead to cross-user response poisoning.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http/httputil</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6605">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847306">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81740">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTPHTTPUTIL-24026115">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Allocation of Resources Without Limits or Throttling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http/internal/http2">std/net/http/internal/http2</a> is a Go standard library package std/net/http/internal/http2</p>
+        <p>Affected versions of this package are vulnerable to Allocation of Resources Without Limits or Throttling. <br><br><strong>Go Vulnerability Report:</strong><br>When &quot;Trailer&quot; headers are sent by a client, the HTTP server internally uses the header values to populate the Request.Trailer map passed to the server handler. Because Request.Trailer is a map, each entry incurs memory overhead. For HTTP/2 servers, a malicious client can exploit this by sending a &quot;Trailer&quot; header that declares a large number of fields, causing the server to allocate a disproportionate amount of memory while bypassing Server.MaxHeaderValueCount and Server.MaxHeaderBytes limits. This exploit is not applicable for HTTP/1 servers, which do not support multiplexing a large number of requests over one TCP connection, and whose Server.MaxHeaderBytes are calculated differently.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http/internal/http2</code> to version 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6603">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847185">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847314">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81857">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTPINTERNALHTTP2-24025019">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Race Condition</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http/internal/http2">std/net/http/internal/http2</a> is a Go standard library package std/net/http/internal/http2</p>
+        <p>Affected versions of this package are vulnerable to Race Condition. <br><br><strong>Go Vulnerability Report:</strong><br>HTTP/2 servers could end up crashing due to inadvertently modifying its HPACK encoder concurrently. This happens because the server modifies the HPACK encoder from two goroutines without synchronization: one uses the encoder to encode a HEADERS frame as part of a response sent to a client and the other modifies the encoder&#39;s table size when handling a SETTINGS frame containing SETTINGS_HEADER_TABLE_SIZE that a client sends. A malicious client can repeatedly send a request while changing the header table size to crash the server.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http/internal/http2</code> to version 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6617">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847188">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847313">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81867">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTPINTERNALHTTP2-24025025">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Asymmetric Resource Consumption (Amplification)</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http/internal/http2">std/net/http/internal/http2</a> is a Go standard library package std/net/http/internal/http2</p>
+        <p>Affected versions of this package are vulnerable to Asymmetric Resource Consumption (Amplification). <br><br><strong>Go Vulnerability Report:</strong><br>A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http/internal/http2</code> to version 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6611">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847186">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847308">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81742">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTPINTERNALHTTP2-24025031">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">HTTP Request Smuggling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/http/internal/http2">std/net/http/internal/http2</a> is a Go standard library package std/net/http/internal/http2</p>
+        <p>Affected versions of this package are vulnerable to HTTP Request Smuggling. <br><br><strong>Go Vulnerability Report:</strong><br>Historically, we have been rather lax about malformed framing-related headers in our HTTP/2 implementation, as they cannot interfere with HTTP/2 framing. However, this makes it possible for our HTTP/2 implementation to forward responses containing such headers to an HTTP/1 client when acting as a reverse proxy. If the HTTP/1 client also does not behave strictly enough, this can result in response smuggling.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/http/internal/http2</code> to version 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6610">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/835145">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/836385">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81115">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETHTTPINTERNALHTTP2-24025421">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Allocation of Resources Without Limits or Throttling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/kustomize
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            stdlib
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and stdlib@1.27.1
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        stdlib@1.27.1
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/net/textproto">std/net/textproto</a> is a Go standard library package std/net/textproto</p>
+        <p>Affected versions of this package are vulnerable to Allocation of Resources Without Limits or Throttling. <br><br><strong>Go Vulnerability Report:</strong><br>Parsing a multipart form can bypass memory limits and read an arbitrarily long line into memory when the remaining limit at the start of a part is less than 400 bytes.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>std/net/textproto</code> to version 1.26.9, 1.27.2 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6608">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847307">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81741">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-STDNETTEXTPROTO-24025424">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Allocation of Resources Without Limits or Throttling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            golang.org/x/net/http2
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and golang.org/x/net/http2@v0.57.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        golang.org/x/net/http2@v0.57.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/golang.org/x/net/http2">golang.org/x/net/http2</a> is a work-in-progress HTTP/2 implementation for Go.</p>
+        <p>Affected versions of this package are vulnerable to Allocation of Resources Without Limits or Throttling. <br><br><strong>Go Vulnerability Report:</strong><br>When &quot;Trailer&quot; headers are sent by a client, the HTTP server internally uses the header values to populate the Request.Trailer map passed to the server handler. Because Request.Trailer is a map, each entry incurs memory overhead. For HTTP/2 servers, a malicious client can exploit this by sending a &quot;Trailer&quot; header that declares a large number of fields, causing the server to allocate a disproportionate amount of memory while bypassing Server.MaxHeaderValueCount and Server.MaxHeaderBytes limits. This exploit is not applicable for HTTP/1 servers, which do not support multiplexing a large number of requests over one TCP connection, and whose Server.MaxHeaderBytes are calculated differently.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>golang.org/x/net/http2</code> to version 0.60.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6603">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847185">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847314">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81857">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOLANGORGXNETHTTP2-24025021">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Race Condition</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            golang.org/x/net/http2
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and golang.org/x/net/http2@v0.57.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        golang.org/x/net/http2@v0.57.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/golang.org/x/net/http2">golang.org/x/net/http2</a> is a work-in-progress HTTP/2 implementation for Go.</p>
+        <p>Affected versions of this package are vulnerable to Race Condition. <br><br><strong>Go Vulnerability Report:</strong><br>HTTP/2 servers could end up crashing due to inadvertently modifying its HPACK encoder concurrently. This happens because the server modifies the HPACK encoder from two goroutines without synchronization: one uses the encoder to encode a HEADERS frame as part of a response sent to a client and the other modifies the encoder&#39;s table size when handling a SETTINGS frame containing SETTINGS_HEADER_TABLE_SIZE that a client sends. A malicious client can repeatedly send a request while changing the header table size to crash the server.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>golang.org/x/net/http2</code> to version 0.60.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6617">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847188">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847313">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81867">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOLANGORGXNETHTTP2-24025027">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">Asymmetric Resource Consumption (Amplification)</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            golang.org/x/net/http2
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and golang.org/x/net/http2@v0.57.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        golang.org/x/net/http2@v0.57.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/golang.org/x/net/http2">golang.org/x/net/http2</a> is a work-in-progress HTTP/2 implementation for Go.</p>
+        <p>Affected versions of this package are vulnerable to Asymmetric Resource Consumption (Amplification). <br><br><strong>Go Vulnerability Report:</strong><br>A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>golang.org/x/net/http2</code> to version 0.60.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6611">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/847186">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/847308">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81742">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/ZPwCyRUuGBs">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOLANGORGXNETHTTP2-24025040">More about this vulnerability</a></p>
+            </div>
+        
+        </div><!-- .card -->
+        <div class="card card--vuln  disclosure--not-new severity--high" data-snyk-test="high">
+            <h2 class="card__title">HTTP Request Smuggling</h2>
+            <div class="card__section">
+        
+                <div class="card__labels">
+                    <div class="label label--high">
+                        <span class="label__text">high severity</span>
+                    </div>
+                    <div class="label label--exploit">
+                        <span class="label__text">Exploit: Not Defined</span>
+                    </div>
+                </div>
+        
+                <hr/>
+        
+                <ul class="card__meta">
+                    <li class="card__meta__item">
+                        Manifest file: quay.io/argoproj/argocd:latest <span class="list-paths__item__arrow">›</span> /usr/local/bin/git-lfs
+                    </li>
+                    <li class="card__meta__item">
+                        Package Manager: golang
+                    </li>
+                    <li class="card__meta__item">
+                            Vulnerable module:
+        
+                            golang.org/x/net/http2
+                    </li>
+        
+                    <li class="card__meta__item">Introduced through:
+        
+                                go-distribution@command-line-arguments@* and golang.org/x/net/http2@v0.57.0
+        
+                    </li>
+                </ul>
+        
+                <hr/>
+        
+        
+                        <h3 class="card__section__title">Detailed paths</h3>
+        
+                    <ul class="card__meta__paths">
+                                <li>
+                                <span class="list-paths__item__introduced"><em>Introduced through</em>:
+                                        go-distribution@command-line-arguments@*
+                                         <span class="list-paths__item__arrow">›</span> 
+                                        golang.org/x/net/http2@v0.57.0
+                                        
+                                </span>
+        
+                            </li>
+                    </ul><!-- .list-paths -->
+        
+            </div><!-- .card__section -->
+        
+              <hr/>
+              <!-- Overview -->
+              <h2 id="overview">Overview</h2>
+        <p><a href="https://pkg.go.dev/golang.org/x/net/http2">golang.org/x/net/http2</a> is a work-in-progress HTTP/2 implementation for Go.</p>
+        <p>Affected versions of this package are vulnerable to HTTP Request Smuggling. <br><br><strong>Go Vulnerability Report:</strong><br>Historically, we have been rather lax about malformed framing-related headers in our HTTP/2 implementation, as they cannot interfere with HTTP/2 framing. However, this makes it possible for our HTTP/2 implementation to forward responses containing such headers to an HTTP/1 client when acting as a reverse proxy. If the HTTP/1 client also does not behave strictly enough, this can result in response smuggling.</p>
+        <h2 id="remediation">Remediation</h2>
+        <p>Upgrade <code>golang.org/x/net/http2</code> to version 0.60.0 or higher.</p>
+        <h2 id="references">References</h2>
+        <ul>
+        <li><a href="https://pkg.go.dev/vuln/GO-2026-6610">Go Advisory</a></li>
+        <li><a href="https://go.dev/cl/835145">Go Commit</a></li>
+        <li><a href="https://go.dev/cl/836385">Go Commit</a></li>
+        <li><a href="https://go.dev/issue/81115">Go Issue</a></li>
+        <li><a href="https://groups.google.com/g/golang-announce/c/U2fTuyDJznI">Google Groups Forum</a></li>
+        </ul>
+        
+              <hr/>
+        
+            <div class="cta card__cta">
+                <p><a href="https://snyk.io/vuln/SNYK-GOLANG-GOLANGORGXNETHTTP2-24025423">More about this vulnerability</a></p>
             </div>
         
         </div><!-- .card -->
@@ -1635,7 +2789,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@latest and tar@1.35+dfsg-4ubuntu0.4
+                                docker-image|quay.io/argoproj/argocd@latest and tar@1.35+dfsg-4ubuntu0.5
         
                     </li>
                 </ul>
@@ -1650,7 +2804,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        tar@1.35+dfsg-4ubuntu0.4
+                                        tar@1.35+dfsg-4ubuntu0.5
                                         
                                 </span>
         
@@ -1661,7 +2815,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         dpkg@1.23.7ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        tar@1.35+dfsg-4ubuntu0.4
+                                        tar@1.35+dfsg-4ubuntu0.5
                                         
                                 </span>
         
@@ -1728,7 +2882,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@latest and tar@1.35+dfsg-4ubuntu0.4
+                                docker-image|quay.io/argoproj/argocd@latest and tar@1.35+dfsg-4ubuntu0.5
         
                     </li>
                 </ul>
@@ -1743,7 +2897,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        tar@1.35+dfsg-4ubuntu0.4
+                                        tar@1.35+dfsg-4ubuntu0.5
                                         
                                 </span>
         
@@ -1754,7 +2908,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         dpkg@1.23.7ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        tar@1.35+dfsg-4ubuntu0.4
+                                        tar@1.35+dfsg-4ubuntu0.5
                                         
                                 </span>
         
@@ -1845,7 +2999,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -1900,9 +3054,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt/libapt-pkg7.0@3.2.1ubuntu0.1
+                                        apt/libapt-pkg7.0@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -1943,11 +3097,11 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         pam/libpam-modules@1.7.0-5ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1960,11 +3114,11 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         pam/libpam-modules@1.7.0-5ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -1999,9 +3153,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt/libapt-pkg7.0@3.2.1ubuntu0.1
+                                        apt/libapt-pkg7.0@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libudev1@259.9-0ubuntu0.1
                                         
@@ -2057,6 +3211,9 @@
         <li><a href="https://access.redhat.com/errata/RHSA-2026:102168">https://access.redhat.com/errata/RHSA-2026:102168</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:104032">https://access.redhat.com/errata/RHSA-2026:104032</a></li>
         <li><a href="https://access.redhat.com/errata/RHSA-2026:104044">https://access.redhat.com/errata/RHSA-2026:104044</a></li>
+        <li><a href="https://access.redhat.com/errata/RHSA-2026:109533">https://access.redhat.com/errata/RHSA-2026:109533</a></li>
+        <li><a href="https://access.redhat.com/errata/RHSA-2026:113828">https://access.redhat.com/errata/RHSA-2026:113828</a></li>
+        <li><a href="https://access.redhat.com/errata/RHSA-2026:113830">https://access.redhat.com/errata/RHSA-2026:113830</a></li>
         </ul>
         
               <hr/>
@@ -3573,7 +4730,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@latest and glibc/libc-bin@2.43-2ubuntu2.7
+                                docker-image|quay.io/argoproj/argocd@latest and glibc/libc-bin@2.43-2ubuntu2.8
         
                     </li>
                 </ul>
@@ -3588,7 +4745,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        glibc/libc-bin@2.43-2ubuntu2.7
+                                        glibc/libc-bin@2.43-2ubuntu2.8
                                         
                                 </span>
         
@@ -3597,7 +4754,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        glibc/libc-gconv-modules-extra@2.43-2ubuntu2.7
+                                        glibc/libc-gconv-modules-extra@2.43-2ubuntu2.8
                                         
                                 </span>
         
@@ -3606,7 +4763,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        glibc/libc6@2.43-2ubuntu2.7
+                                        glibc/libc6@2.43-2ubuntu2.8
                                         
                                 </span>
         
@@ -4310,7 +5467,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.4
+                                        expat/libexpat1@2.7.4-1ubuntu0.5
                                         
                                 </span>
         
@@ -4390,7 +5547,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.4
+                                        expat/libexpat1@2.7.4-1ubuntu0.5
                                         
                                 </span>
         
@@ -4473,7 +5630,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.4
+                                        expat/libexpat1@2.7.4-1ubuntu0.5
                                         
                                 </span>
         
@@ -4555,7 +5712,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         git@1:2.53.0-1ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        expat/libexpat1@2.7.4-1ubuntu0.4
+                                        expat/libexpat1@2.7.4-1ubuntu0.5
                                         
                                 </span>
         
@@ -4789,7 +5946,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        openldap/libldap2@2.6.10+dfsg-1ubuntu5
+                                        openldap/libldap2@2.6.13+dfsg-0ubuntu0.26.04.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
@@ -4806,7 +5963,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         curl/libcurl3t64-gnutls@8.18.0-1ubuntu2.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        openldap/libldap2@2.6.10+dfsg-1ubuntu5
+                                        openldap/libldap2@2.6.13+dfsg-0ubuntu0.26.04.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         cyrus-sasl2/libsasl2-2@2.1.28+dfsg1-9ubuntu3.1
                                         
@@ -4832,6 +5989,7 @@
         <li><a href="https://bugzilla.redhat.com/show_bug.cgi?id=2460420">https://bugzilla.redhat.com/show_bug.cgi?id=2460420</a></li>
         <li><a href="http://www.openwall.com/lists/oss-security/2026/10/09/20">http://www.openwall.com/lists/oss-security/2026/10/09/20</a></li>
         <li><a href="https://lists.debian.org/debian-lts-announce/2026/10/msg00064.html">https://lists.debian.org/debian-lts-announce/2026/10/msg00064.html</a></li>
+        <li><a href="https://cert-portal.siemens.com/productcert/html/ssa-457936.html">https://cert-portal.siemens.com/productcert/html/ssa-457936.html</a></li>
         </ul>
         
               <hr/>
@@ -4895,7 +6053,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -4950,9 +6108,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt/libapt-pkg7.0@3.2.1ubuntu0.1
+                                        apt/libapt-pkg7.0@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libsystemd0@259.9-0ubuntu0.1
                                         
@@ -4993,11 +6151,11 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         pam/libpam-modules@1.7.0-5ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5010,11 +6168,11 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         pam/libpam-modules@1.7.0-5ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
@@ -5049,9 +6207,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt/libapt-pkg7.0@3.2.1ubuntu0.1
+                                        apt/libapt-pkg7.0@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         systemd/libudev1@259.9-0ubuntu0.1
                                         
@@ -5127,7 +6285,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@latest and shadow/login.defs@1:4.17.4-2ubuntu3
+                                docker-image|quay.io/argoproj/argocd@latest and shadow/login.defs@1:4.17.4-2ubuntu3.1
         
                     </li>
                 </ul>
@@ -5142,7 +6300,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/login.defs@1:4.17.4-2ubuntu3
+                                        shadow/login.defs@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5153,7 +6311,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         util-linux/login@1:4.16.0-2+really2.41.3-3ubuntu2.4
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/login.defs@1:4.17.4-2ubuntu3
+                                        shadow/login.defs@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5162,13 +6320,13 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/login.defs@1:4.17.4-2ubuntu3
+                                        shadow/login.defs@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5177,7 +6335,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5188,7 +6346,7 @@
                                          <span class="list-paths__item__arrow">›</span> 
                                         openssh/openssh-client@1:10.2p1-2ubuntu3.8
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5197,11 +6355,11 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
                                         adduser@3.153ubuntu1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        shadow/passwd@1:4.17.4-2ubuntu3
+                                        shadow/passwd@1:4.17.4-2ubuntu3.1
                                         
                                 </span>
         
@@ -5264,7 +6422,7 @@
         
                     <li class="card__meta__item">Introduced through:
         
-                                docker-image|quay.io/argoproj/argocd@latest and gnupg2/gpgv@2.4.8-4ubuntu3.1
+                                docker-image|quay.io/argoproj/argocd@latest and gnupg2/gpgv@2.4.8-4ubuntu3.2
         
                     </li>
                 </ul>
@@ -5279,7 +6437,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpgv@2.4.8-4ubuntu3.1
+                                        gnupg2/gpgv@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
@@ -5288,9 +6446,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        apt@3.2.1ubuntu0.1
+                                        apt@3.2.2ubuntu0.1
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpgv@2.4.8-4ubuntu3.1
+                                        gnupg2/gpgv@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
@@ -5299,9 +6457,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpg@2.4.8-4ubuntu3.1
+                                        gnupg2/gpg@2.4.8-4ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpgconf@2.4.8-4ubuntu3.1
+                                        gnupg2/gpgconf@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
@@ -5310,9 +6468,9 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpg-agent@2.4.8-4ubuntu3.1
+                                        gnupg2/gpg-agent@2.4.8-4ubuntu3.2
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpgconf@2.4.8-4ubuntu3.1
+                                        gnupg2/gpgconf@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
@@ -5321,7 +6479,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpg@2.4.8-4ubuntu3.1
+                                        gnupg2/gpg@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
@@ -5330,7 +6488,7 @@
                                 <span class="list-paths__item__introduced"><em>Introduced through</em>:
                                         docker-image|quay.io/argoproj/argocd@latest
                                          <span class="list-paths__item__arrow">›</span> 
-                                        gnupg2/gpg-agent@2.4.8-4ubuntu3.1
+                                        gnupg2/gpg-agent@2.4.8-4ubuntu3.2
                                         
                                 </span>
         
