@@ -2,6 +2,11 @@ package commit
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -454,4 +459,161 @@ func newServiceWithMocks(t *testing.T) (*Service, *mocks.RepoClientFactory) {
 	service.repoClientFactory = mockRepoClientFactory
 
 	return service, mockRepoClientFactory
+}
+
+// Test_CommitHydratedManifests_RefusesImplicitBareRepository reproduces the
+// commit-server (source hydrator) variant of GHSA-32j2-vqvw-hj3m end to end.
+//
+// The attacker controls the hydrated target branch. It commits a layout that
+// looks like a bare git repository (top-level HEAD, objects/, refs/ and a
+// malicious config) plus a symlink hydrator.metadata -> .git/HEAD. When the
+// commit server writes the top-level hydrator.metadata via os.Root (which
+// follows symlinks that stay inside the clone), it overwrites the clone's real
+// .git/HEAD. git then rejects the broken .git and, unless told otherwise,
+// discovers the work tree itself as a bare repository, reads the committed
+// config and runs the attacker's command on the next git invocation (here the
+// git-notes fetch), inside the commit server, which holds push credentials.
+//
+// With the builtin git config (safe.bareRepository=explicit) git refuses to
+// use the implicit bare repository, so the attacker's command never runs.
+func Test_CommitHydratedManifests_RefusesImplicitBareRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on POSIX shell semantics in git config and on symlinks")
+	}
+
+	// Isolate from the host's system/global git config so the result depends
+	// only on the client's builtin config. The git clients build their env from
+	// os.Environ(), so these propagate into the git commands they run.
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	// run performs the whole exploit against a service whose git clients are
+	// built with or without the builtin git config, and reports which attacker
+	// sentinel commands (if any) ran.
+	run := func(t *testing.T, builtinConfig bool) (fired []string) {
+		t.Helper()
+
+		// sentinelDir receives one file per attacker config key that fires.
+		sentinelDir := t.TempDir()
+
+		origin := newBareRepoAttackOrigin(t, sentinelDir)
+
+		service := NewService(git.NoopCredsStore{}, metrics.NewMetricsServer())
+		// Test-only factory: build the real git client, toggling the builtin git
+		// config so we can prove the fix is what blocks the exploit. No production
+		// code is changed.
+		service.repoClientFactory = &builtinConfigRepoClientFactory{builtinConfig: builtinConfig}
+
+		req := &apiclient.CommitHydratedManifestsRequest{
+			Repo:          &v1alpha1.Repository{Repo: "file://" + origin},
+			TargetBranch:  "hydrated",
+			SyncBranch:    "env/test",
+			CommitMessage: "hydrate manifests",
+			DrySha:        "0123456789abcdef0123456789abcdef01234567",
+			// No paths: WriteForPaths still writes the top-level hydrator.metadata
+			// (through the symlink, clobbering .git/HEAD), then the request reaches
+			// the git-notes step, whose fetch is the first git command to run in
+			// the hijacked bare repository.
+		}
+
+		// We don't assert on the error: whether or not the fix is present the
+		// request fails (the hijacked work tree can't be committed to). The only
+		// thing that distinguishes vulnerable from fixed is whether the attacker's
+		// command ran.
+		_, _ = service.CommitHydratedManifests(t.Context(), req)
+
+		entries, err := os.ReadDir(sentinelDir)
+		require.NoError(t, err)
+		for _, e := range entries {
+			fired = append(fired, e.Name())
+		}
+		return fired
+	}
+
+	t.Run("builtin config refuses the implicit bare repository", func(t *testing.T) {
+		fired := run(t, true)
+		assert.Empty(t, fired, "attacker command(s) ran: safe.bareRepository=explicit did not prevent the exploit")
+	})
+
+	// Control: without the builtin config, safe.bareRepository=all (git's
+	// default) lets the implicit bare repository be used, so the exploit
+	// succeeds. This proves the test reproduces the vulnerability.
+	t.Run("without builtin config the exploit succeeds", func(t *testing.T) {
+		// Pin git's default explicitly so the control does not depend on the git
+		// version (a future git may default to safe.bareRepository=explicit).
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+		t.Setenv("GIT_CONFIG_VALUE_0", "all")
+		fired := run(t, false)
+		assert.Contains(t, fired, "uploadpack", "control did not reproduce the exploit: attacker command never ran")
+		t.Logf("attacker config keys that fired without the fix: %v", fired)
+	})
+}
+
+// builtinConfigRepoClientFactory builds a real git client for the commit
+// server, letting a test toggle whether the builtin git config (which carries
+// the GHSA-32j2-vqvw-hj3m fix) is applied. It mirrors the production
+// repoClientFactory except for that toggle.
+type builtinConfigRepoClientFactory struct {
+	builtinConfig bool
+}
+
+func (f *builtinConfigRepoClientFactory) NewClient(repo *v1alpha1.Repository, rootPath string) (git.Client, error) {
+	return git.NewClientExt(repo.Repo, rootPath, repo.GetGitCreds(git.NoopCredsStore{}), repo.IsInsecure(), repo.IsLFSEnabled(), repo.Proxy, repo.NoProxy, git.WithBuiltinGitConfig(f.builtinConfig))
+}
+
+// newBareRepoAttackOrigin creates a non-bare origin repo with a benign sync
+// branch (env/test) and a malicious hydrated target branch. The target branch
+// commits a bare-repository layout (HEAD, objects/, refs/, config) plus a
+// symlink hydrator.metadata -> .git/HEAD. The committed config runs sentinel
+// commands (touching files in sentinelDir) for several git config keys, so the
+// test can report which key fires. It returns the origin path.
+func newBareRepoAttackOrigin(t *testing.T, sentinelDir string) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %s: %s", strings.Join(args, " "), out)
+	}
+	run("init", "--initial-branch=main", ".")
+	run("config", "user.email", "attacker@example.com")
+	run("config", "user.name", "attacker")
+	// Lets the commit server push branches/notes into this checked-out repo.
+	run("config", "receive.denyCurrentBranch", "updateInstead")
+
+	// Benign sync branch.
+	run("checkout", "-b", "env/test")
+	run("commit", "--allow-empty", "-m", "sync")
+
+	// Malicious hydrated target branch.
+	run("checkout", "-b", "hydrated")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "objects"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "objects", "keep"), nil, 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "refs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "refs", "keep"), nil, 0o644))
+	// The config the implicit bare repository would use. remote.origin points at
+	// the repository itself; its uploadpack/receivepack run an arbitrary command
+	// before the real git transport. core.fsmonitor would run on index-reading
+	// commands. Each sentinel touches a distinctly-named file so the test can
+	// report which key actually fires.
+	gitConfig := fmt.Sprintf(`[core]
+	fsmonitor = "touch %[1]s/fsmonitor; false"
+[remote "origin"]
+	url = .
+	uploadpack = "touch %[1]s/uploadpack; git-upload-pack"
+	receivepack = "touch %[1]s/receivepack; git-receive-pack"
+`, sentinelDir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config"), []byte(gitConfig), 0o644))
+	// The symlink the commit server writes through when it writes the top-level
+	// hydrator.metadata, pointing into .git.
+	require.NoError(t, os.Symlink(filepath.Join(".git", "HEAD"), filepath.Join(dir, "hydrator.metadata")))
+	run("add", "HEAD", "objects/keep", "refs/keep", "config", "hydrator.metadata")
+	run("commit", "-m", "payload")
+
+	// Leave origin checked out on the benign branch, not the payload.
+	run("checkout", "env/test")
+	return dir
 }
