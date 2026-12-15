@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/kubectl/pkg/cmd/replace"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/kubectl/pkg/scheme"
+	"k8s.io/kubectl/pkg/validation"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/io"
@@ -150,9 +152,53 @@ type kubectlResourceOperations struct {
 	fact          cmdutil.Factory
 	optionsRunner KubectlOptionsRunner
 	outputMode    outputMode
+
+	// validators holds one kubectl validator per validation directive. A validator remembers which
+	// kinds it has already asked the server about, so sharing it between the objects of a sync
+	// spares fetching and parsing the group's OpenAPI document again for every object.
+	validatorsLock sync.Mutex
+	validators     map[string]validation.Schema
 }
 
-type commandExecutor func(ioStreams genericiooptions.IOStreams, fileName string) error
+// validator returns the validator for the given validation directive, creating it on first use.
+func (k *kubectlResourceOperations) validator(validationDirective string) (validation.Schema, error) {
+	k.validatorsLock.Lock()
+	defer k.validatorsLock.Unlock()
+	if v, ok := k.validators[validationDirective]; ok {
+		return v, nil
+	}
+	v, err := k.fact.Validator(validationDirective)
+	if err != nil {
+		return nil, err
+	}
+	v = &serializedSchema{schema: v}
+	if k.validators == nil {
+		k.validators = map[string]validation.Schema{}
+	}
+	k.validators[validationDirective] = v
+	return v, nil
+}
+
+// serializedSchema lets the goroutines of a sync share a kubectl validator, which is written for
+// kubectl's single goroutine: its lookup of the cluster's CRDs caches its result without a lock.
+//
+// Holding the lock for the whole call also means that when several objects of a kind are applied
+// at once, one of them asks the server about the kind and the others wait for its answer instead
+// of each asking. Once a kind is known, a call only decodes the object and looks the kind up,
+// unless the server lacks server-side field validation: then objects are validated here, one at
+// a time.
+type serializedSchema struct {
+	lock   sync.Mutex
+	schema validation.Schema
+}
+
+func (s *serializedSchema) ValidateBytes(data []byte) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.schema.ValidateBytes(data)
+}
+
+type commandExecutor func(ioStreams genericiooptions.IOStreams, fileName string, warningHandler rest.WarningHandler) error
 
 func maybeLogManifest(manifestBytes []byte, log logr.Logger) error {
 	// log manifest
@@ -210,12 +256,17 @@ func (k *kubectlResourceOperations) handleJSONOutput(stdout, stderr string) (str
 	return stdout, nil
 }
 
-func (k *kubectlResourceOperations) handleLogOutput(stdout, stderr string) (string, error) {
+// handleLogOutput builds the per-resource message shown in the Argo CD UI. It
+// contains kubectl's stdout and any API server warnings (delivered through the
+// warning handler). kubectl's client-side stderr is intentionally excluded, so
+// kubectl client-side warnings such as the "missing last-applied-configuration"
+// message emitted during create-then-apply are not misreported as warnings in the UI.
+func (k *kubectlResourceOperations) handleLogOutput(stdout, warnings string) (string, error) {
 	var out []string
 	if buf := strings.TrimSpace(stdout); buf != "" {
 		out = append(out, buf)
 	}
-	if buf := strings.TrimSpace(stderr); buf != "" {
+	if buf := strings.TrimSpace(warnings); buf != "" {
 		out = append(out, buf)
 	}
 	return strings.Join(out, ". "), nil
@@ -230,6 +281,7 @@ func (k *kubectlResourceOperations) runResourceCommand(_ context.Context, obj *u
 
 	stdoutBuf := &bytes.Buffer{}
 	stderrBuf := &bytes.Buffer{}
+	warningBuf := &bytes.Buffer{}
 
 	// Run kubectl command
 	ioStreams := genericiooptions.IOStreams{
@@ -237,19 +289,65 @@ func (k *kubectlResourceOperations) runResourceCommand(_ context.Context, obj *u
 		Out:    stdoutBuf,
 		ErrOut: stderrBuf,
 	}
-	err = executor(ioStreams, manifestFile.Name())
+
+	// Keep API server warnings separate from kubectl's stderr.
+	var warningHandler rest.WarningHandler
+	if k.outputMode == outputModeLog {
+		warningHandler = rest.NewWarningWriter(warningBuf, rest.WarningWriterOptions{Deduplicate: true})
+	}
+
+	err = executor(ioStreams, manifestFile.Name(), warningHandler)
 	if err != nil {
 		return "", errors.New(cleanKubectlOutput(err.Error()))
 	}
 
 	stdout := stdoutBuf.String()
 	stderr := stderrBuf.String()
+	warnings := warningBuf.String()
 
-	// Delegate to appropriate handler based on output mode
 	if k.outputMode == outputModeJSON {
 		return k.handleJSONOutput(stdout, stderr)
 	}
-	return k.handleLogOutput(stdout, stderr)
+	return k.handleLogOutput(stdout, warnings)
+}
+
+// warningRESTClientGetter attaches a per-operation warning handler to REST configs.
+type warningRESTClientGetter struct {
+	genericclioptions.RESTClientGetter
+	warningHandler rest.WarningHandler
+}
+
+// ToRESTConfig returns a copy when it needs to attach a warning handler.
+func (g *warningRESTClientGetter) ToRESTConfig() (*rest.Config, error) {
+	config, err := g.RESTClientGetter.ToRESTConfig()
+	if err != nil {
+		return nil, err
+	}
+	if g.warningHandler == nil {
+		return config, nil
+	}
+	config = rest.CopyConfig(config)
+	config.WarningHandler = g.warningHandler
+	// Clear WarningHandlerWithContext so that client-go uses the per-operation
+	// WarningHandler; it would otherwise take precedence.
+	config.WarningHandlerWithContext = nil
+	return config, nil
+}
+
+// warningClients returns clients configured with the given warning handler.
+// Discovery and REST mapper caches still come from the shared factory.
+func (k *kubectlResourceOperations) warningClients(warningHandler rest.WarningHandler) (cmdutil.Factory, *rest.Config) {
+	if warningHandler == nil {
+		return k.fact, k.config
+	}
+	getter := &warningRESTClientGetter{RESTClientGetter: k.fact, warningHandler: warningHandler}
+	fact := cmdutil.NewFactory(getter)
+	cfg := rest.CopyConfig(k.config)
+	cfg.WarningHandler = warningHandler
+	// Clear WarningHandlerWithContext so that client-go uses the per-operation
+	// WarningHandler; it would otherwise take precedence.
+	cfg.WarningHandlerWithContext = nil
+	return fact, cfg
 }
 
 // rbacReconcile will perform reconciliation for RBAC resources. It will run
@@ -267,7 +365,7 @@ func (k *kubectlResourceOperations) rbacReconcile(ctx context.Context, obj *unst
 	span.SetBaggageItem("kind", gvk.Kind)
 	span.SetBaggageItem("name", obj.GetName())
 	defer span.Finish()
-	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string) error {
+	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string, _ rest.WarningHandler) error {
 		kubeClient, err := k.getClientFunc()
 		if err != nil {
 			return fmt.Errorf("error creating kube client: %w", err)
@@ -325,13 +423,14 @@ func (k *kubectlResourceOperations) ReplaceResource(ctx context.Context, obj *un
 	span.SetBaggageItem("name", obj.GetName())
 	defer span.Finish()
 	k.log.Info(fmt.Sprintf("Replacing resource %s/%s in cluster: %s, namespace: %s", obj.GetKind(), obj.GetName(), k.config.Host, obj.GetNamespace()))
-	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string) error {
-		replaceOptions, err := k.newReplaceOptions(k.config, k.fact, ioStreams, fileName, obj.GetNamespace(), force, dryRunStrategy)
+	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string, warningHandler rest.WarningHandler) error {
+		replaceFact, replaceConfig := k.warningClients(warningHandler)
+		replaceOptions, err := k.newReplaceOptions(replaceConfig, replaceFact, ioStreams, fileName, obj.GetNamespace(), force, dryRunStrategy)
 		if err != nil {
 			return err
 		}
 
-		return k.optionsRunner.Replace(replaceOptions, k.fact)
+		return k.optionsRunner.Replace(replaceOptions, replaceFact)
 	})
 }
 
@@ -341,7 +440,7 @@ func (k *kubectlResourceOperations) CreateResource(ctx context.Context, obj *uns
 	span.SetBaggageItem("kind", gvk.Kind)
 	span.SetBaggageItem("name", obj.GetName())
 	defer span.Finish()
-	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string) error {
+	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string, warningHandler rest.WarningHandler) error {
 		createOptions, err := k.newCreateOptions(ioStreams, fileName, dryRunStrategy)
 		if err != nil {
 			return err
@@ -360,7 +459,8 @@ func (k *kubectlResourceOperations) CreateResource(ctx context.Context, obj *uns
 			_ = command.Flags().Set("validate", "true")
 		}
 
-		return k.optionsRunner.Create(createOptions, k.fact, command)
+		createFact, _ := k.warningClients(warningHandler)
+		return k.optionsRunner.Create(createOptions, createFact, command)
 	})
 }
 
@@ -422,8 +522,11 @@ func (k *kubectlResourceOperations) ApplyResource(ctx context.Context, obj *unst
 		outReconcile = out
 	}
 
-	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string) error {
-		applyOpts, err := k.newApplyOptions(ioStreams, obj, fileName, validate, force, serverSideApply, dryRunStrategy, manager)
+	return k.runResourceCommand(ctx, obj, func(ioStreams genericiooptions.IOStreams, fileName string, warningHandler rest.WarningHandler) error {
+		// Admission warnings for RBAC resources with client-side apply are captured here during apply,
+		// not during rbacReconcile above.
+		applyFact, applyConfig := k.warningClients(warningHandler)
+		applyOpts, err := k.newApplyOptions(applyFact, applyConfig, ioStreams, obj, fileName, validate, force, serverSideApply, dryRunStrategy, manager)
 		if err != nil {
 			return err
 		}
@@ -435,7 +538,10 @@ func (k *kubectlResourceOperations) ApplyResource(ctx context.Context, obj *unst
 	})
 }
 
-func (k *kubectlResourceOperations) newApplyOptions(ioStreams genericiooptions.IOStreams, obj *unstructured.Unstructured, fileName string, validate bool, force, serverSideApply bool, dryRunStrategy cmdutil.DryRunStrategy, manager string) (*apply.ApplyOptions, error) {
+// newApplyOptions builds kubectl apply options for obj. applyFact and applyConfig come from
+// warningClients and carry the per-operation warning handler so API server warnings from apply
+// and prune requests are captured.
+func (k *kubectlResourceOperations) newApplyOptions(applyFact cmdutil.Factory, applyConfig *rest.Config, ioStreams genericiooptions.IOStreams, obj *unstructured.Unstructured, fileName string, validate bool, force, serverSideApply bool, dryRunStrategy cmdutil.DryRunStrategy, manager string) (*apply.ApplyOptions, error) {
 	if k.outputMode == outputModeJSON {
 		if dryRunStrategy != cmdutil.DryRunServer {
 			return nil, fmt.Errorf("invalid dry run strategy used with JSON output. : %d, expected %d", dryRunStrategy, cmdutil.DryRunServer)
@@ -462,7 +568,9 @@ func (k *kubectlResourceOperations) newApplyOptions(ioStreams genericiooptions.I
 		OpenAPIPatch:      openAPIPatch,
 		ServerSideApply:   serverSideApply,
 	}
-	dynamicClient, err := dynamic.NewForConfig(k.config)
+	// The dynamic client is used for pruning/deletion. applyConfig carries the
+	// per-operation warning handler so warnings from those requests are captured too.
+	dynamicClient, err := dynamic.NewForConfig(applyConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
@@ -478,11 +586,16 @@ func (k *kubectlResourceOperations) newApplyOptions(ioStreams genericiooptions.I
 	if validate {
 		validateDirective = metav1.FieldValidationStrict
 	}
-	o.Validator, err = k.fact.Validator(validateDirective)
+	o.Validator, err = k.validator(validateDirective)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create validator: %w", err)
 	}
-	o.Builder = k.fact.NewBuilder()
+	// Use the per-apply factory for the builder so its REST client carries the
+	// per-operation warning handler. The factory wraps the shared RESTClientGetter,
+	// so the builder still reuses the shared discovery/mapper caches; only the
+	// per-request REST config carries the handler. The remaining fields (validator,
+	// mapper, openapi) do not issue apply requests and stay cached on k.fact.
+	o.Builder = applyFact.NewBuilder()
 	o.Mapper, err = k.fact.ToRESTMapper()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create restmapper: %w", err)

@@ -20,8 +20,8 @@ Verify that commits in the source repository are correctly signed with one of th
 > Keys configured in `signatureKeys` will continue to be supported, but they cannot be used together with `sourceIntegrity`.
 > See below on how to convert the legacy `signatureKeys` configuration to `sourceIntegrity`.
 
-Verification of GnuPG signatures is only supported with Git repositories. It is
-not possible when using Helm or OCI application sources.
+Verification of GnuPG commit signatures is only supported with Git repositories.
+For signed Helm charts, see [Helm chart provenance verification](./source-integrity-helm-provenance.md).
 
 The GnuPG verification requires populating the Argo CD GnuPG keyring, and configuring source integrity policies for your repositories.
 
@@ -202,6 +202,16 @@ There are situations where verifying the entire history is not practical - typic
 This happens when GnuPG verification is introduced later to the git repository, or when formerly accepted keys get removed, revoked, or rotated.
 While this can be addressed by re-signing with git rebase, there is a better way that does not require rewriting the Git history.
 
+> [!TIP]
+> To check whether an application would pass **strict** Git/GPG verification, or to prepare a seal commit, inspect it without syncing:
+> ```bash
+> argocd proj source-integrity git inspect-repo PROJECT APPNAME
+> ```
+> The command simulates strict verification (even when the project uses `head` or `none`), lists problematic commits for each Git source (Helm and OCI sources are skipped), and prints `git` hints for reviewing commits and creating a seal commit.
+> See the [command reference](./commands/argocd_proj_source-integrity_git_inspect-repo.md).
+>
+> On very large repositories the history walk can exceed the default timeouts. Raise `ARGOCD_EXEC_TIMEOUT` on the repo-server, and raise the calling component's repo-server RPC timeout: `server.repo.server.timeout.seconds` for this inspect command, or `controller.repo.server.timeout.seconds` for `strict` verification during reconciliation. See [High Availability](../operator-manual/high_availability.md) for details on configuring timeouts.
+
 ###### Commit seal-signing with `strict` mode
 
 A sealing commit is a GnuPG signed commit that works as a "seal of approval" attesting that all its ancestor commits were either signed by a trusted key, or reviewed and trusted by the author of the sealing commit.
@@ -316,10 +326,10 @@ the web UI, in the Project configuration. Navigate to the **Settings** page
 and select the **Projects** module, then click on the project you want to
 configure.
 
-From the project's details page, click **Edit** and find the
-**Required signature keys** section, where you can add or remove the key IDs
-for signature verification. After you have modified your project, click
-**Update** to save the changes.
+From the project's details page, navigate to the **Source Integrity** tab and find
+the **[DEPRECATED] GPG SIGNATURE KEYS** section. Click on the Edit button to enable
+the Form view where you can add or remove the key IDs for signature verification.
+After you have modified your project, click **Save** to save the changes.
 
 ## Troubleshooting
 

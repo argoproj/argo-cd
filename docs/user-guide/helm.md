@@ -704,6 +704,50 @@ is stable between each comparison. For example:
 argocd app set redis -p password=abc123
 ```
 
+## Chart Dependencies
+
+When Helm reports that a dependency is missing from the `charts/` directory, Argo CD runs
+`helm dependency build` in the directory of the chart the Application points to. This only resolves the
+dependencies listed in that chart's `Chart.yaml`. Helm does not build the dependencies of a dependency.
+
+This matters when a dependency is itself a chart in the same Git repository, either referenced with
+`file://` or unpacked under `charts/`, and that chart has dependencies of its own. For example:
+
+```text
+helm/
+├── app/
+│   └── Chart.yaml        # depends on middleware via file://../middleware
+└── middleware/
+    └── Chart.yaml        # depends on an external chart, e.g. traefik
+```
+
+Helm packages `middleware` as it is in Git. If `middleware/charts/` does not contain the archive of its own
+dependency, the dependency is skipped without an error, and the Application renders without those
+resources. When `middleware` is unpacked under `app/charts/` instead, Helm does not report anything as
+missing, so Argo CD does not run `helm dependency build` at all, with the same result. Depending on the
+chart, the Application can be `Synced` and `Healthy` with fewer resources than expected, or with none at
+all.
+
+`helm template` behaves the same way on a fresh clone of the repository. Running it on a machine where
+`helm dependency build` has already been run for `middleware` can hide the problem, because the archive is
+already in `middleware/charts/`.
+
+To render these charts in Argo CD, use one of the following:
+
+* Run `helm dependency build` in each nested chart, starting from the deepest one and then each parent in
+  turn, and commit the resulting archives under each chart's `charts/` directory. A parent built before its
+  children packages them without their dependencies. Check that `.gitignore` does not exclude `*.tgz` for
+  those directories. If you use `argocd app diff --local --server-side-generate`, add `*.tgz` to
+  `--local-include` along with the default patterns, otherwise the archives are not sent.
+* Publish the nested chart to a Helm repository or an OCI registry after building its dependencies, and
+  reference it from there instead of with `file://`. A packaged chart includes its `charts/` directory.
+* Use a [Config Management Plugin](../operator-manual/config-management-plugins.md) that builds the
+  dependencies of each nested chart, starting from the deepest one, before rendering.
+
+> [!NOTE]
+> Argo CD does not show a warning or a condition on the Application when a nested chart has unresolved
+> dependencies.
+
 ## Build Environment
 
 Helm apps have access to the [standard build environment](build-environment.md) via substitution as parameters.

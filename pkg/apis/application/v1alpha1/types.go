@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,6 +54,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/helm"
 	utilhttp "github.com/argoproj/argo-cd/v3/util/http"
+	"github.com/argoproj/argo-cd/v3/util/oci"
 	"github.com/argoproj/argo-cd/v3/util/security"
 )
 
@@ -299,6 +301,19 @@ func (spec *ApplicationSpec) HasMultipleSources() bool {
 	return spec.SourceHydrator == nil && len(spec.Sources) > 0
 }
 
+// AutoSyncResumesWithTrailer reports whether automated sync that a rollback paused waits for a commit carrying the
+// resume trailer. Helm chart repository and OCI sources have no commit message to carry it, so such applications
+// resume on any new revision. Applications that use the source hydrator resume when a new revision changes the files
+// under their sync path instead.
+func (spec *ApplicationSpec) AutoSyncResumesWithTrailer() bool {
+	if spec.SourceHydrator != nil {
+		return false
+	}
+	return slices.ContainsFunc(spec.GetSources(), func(source ApplicationSource) bool {
+		return source.HasCommitMessages()
+	})
+}
+
 // GetSourcePtrByPosition returns the source pointer by position.
 // The position is 1-based index.
 // If the source is using hydrator, use 0 to return the dry source or 1 for the sync source.
@@ -338,8 +353,30 @@ func (source *ApplicationSource) AllowsConcurrentProcessing() bool {
 	return true
 }
 
+// IsOCIURL returns true if the URL is an OCI registry URL.
+func IsOCIURL(url string) bool {
+	return strings.HasPrefix(url, oci.URLPrefix)
+}
+
+// NormalizeOCIURL returns a canonical representation of an OCI repository URL, suitable
+// for map keys and equality checks. Only a lowercase oci:// scheme is recognized. The host
+// is lowercased; the repository path is preserved as-is because OCI repository names are
+// case-sensitive. The oci:// prefix is kept to avoid collisions with Git
+// repository URLs. Non-OCI URLs are returned unchanged.
+func NormalizeOCIURL(repoURL string) string {
+	if !IsOCIURL(repoURL) {
+		return repoURL
+	}
+	host, repoPath, hasPath := strings.Cut(repoURL[len(oci.URLPrefix):], "/")
+	normalized := oci.URLPrefix + strings.ToLower(host)
+	if hasPath {
+		normalized += "/" + repoPath
+	}
+	return normalized
+}
+
 func (source *ApplicationSource) IsOCI() bool {
-	return strings.HasPrefix(source.RepoURL, "oci://")
+	return IsOCIURL(source.RepoURL)
 }
 
 // IsRef returns true when the application source is of type Ref
@@ -350,6 +387,12 @@ func (source *ApplicationSource) IsRef() bool {
 // IsHelm returns true when the application source is of type Helm
 func (source *ApplicationSource) IsHelm() bool {
 	return source.Chart != ""
+}
+
+// HasCommitMessages returns true when the revisions of the application source are Git commits, which is every
+// source other than a Helm chart repository or an OCI artifact
+func (source *ApplicationSource) HasCommitMessages() bool {
+	return !source.IsHelm() && !source.IsOCI()
 }
 
 // IsHelmOci returns true when the application source is of type Helm OCI
@@ -493,13 +536,14 @@ func (in DrySource) Equals(other DrySource) bool {
 	if !in.Plugin.Equals(other.Plugin) {
 		return false
 	}
-	// reflect.DeepEqual works fine for the other fields. Since the plugin fields are equal, set them to null so they're
-	// not considered in the DeepEqual comparison.
+	// A semantic DeepEqual works for the other fields. Since the plugin fields are equal, set them to null so they're
+	// not considered in the comparison. The comparison is semantic so that an empty list or map equals a missing one:
+	// the hydrator compares the spec with a copy stored in the status, and the copy loses empty fields (omitempty).
 	sourceCopy := in
 	otherCopy := other
 	sourceCopy.Plugin = nil
 	otherCopy.Plugin = nil
-	return reflect.DeepEqual(sourceCopy, otherCopy)
+	return apiequality.Semantic.DeepEqual(sourceCopy, otherCopy)
 }
 
 // SyncSource specifies a location from which hydrated manifests may be synced. If RepoURL is not set, it is assumed
@@ -1165,7 +1209,8 @@ func (c *ApplicationSourcePlugin) Equals(other *ApplicationSourcePlugin) bool {
 	rightCopy := other.DeepCopy()
 	leftCopy.Parameters = nil
 	rightCopy.Parameters = nil
-	return reflect.DeepEqual(leftCopy, rightCopy)
+	// Semantic, so that an empty env equals a missing one.
+	return apiequality.Semantic.DeepEqual(leftCopy, rightCopy)
 }
 
 // IsZero returns true if the ApplicationSourcePlugin is considered empty
@@ -1251,6 +1296,17 @@ type ApplicationStatus struct {
 	ControllerNamespace string `json:"controllerNamespace,omitempty" protobuf:"bytes,13,opt,name=controllerNamespace"`
 	// SourceHydrator stores information about the current state of source hydration
 	SourceHydrator SourceHydratorStatus `json:"sourceHydrator,omitempty" protobuf:"bytes,14,opt,name=sourceHydrator"`
+	// RolledBackRevision is the revision that was deployed before the most recent rollback. When rollback-aware
+	// automated sync is enabled, automated sync skips this revision. A Git source resumes on a commit that carries
+	// AutoSyncResumeCode in an Argocd-Resume trailer, any other source on a different revision.
+	// It is cleared when any other revision is successfully synced.
+	RolledBackRevision string `json:"rolledBackRevision,omitempty" protobuf:"bytes,15,opt,name=rolledBackRevision"`
+	// RolledBackRevisions is the multi-source equivalent of RolledBackRevision
+	RolledBackRevisions []string `json:"rolledBackRevisions,omitempty" protobuf:"bytes,16,opt,name=rolledBackRevisions"`
+	// AutoSyncResumeCode is the code generated by the most recent rollback. While the rolled back revision is
+	// recorded, automated sync resumes for a Git source only when a commit made after the rolled back revision
+	// carries the code in an Argocd-Resume trailer. It is set and cleared together with RolledBackRevision.
+	AutoSyncResumeCode string `json:"autoSyncResumeCode,omitempty" protobuf:"bytes,17,opt,name=autoSyncResumeCode"`
 }
 
 // SourceHydratorStatus contains information about the current state of source hydration
@@ -1453,6 +1509,27 @@ type SyncOperation struct {
 	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,11,opt,name=revisions"`
 	// SelfHealAttemptsCount contains the number of auto-heal attempts
 	SelfHealAttemptsCount int64 `json:"autoHealAttemptsCount,omitempty" protobuf:"bytes,12,opt,name=autoHealAttemptsCount"`
+	// RolledBackFromRevision is the revision that was deployed when a rollback operation was initiated.
+	// It is only set by rollback operations when rollback-aware automated sync is enabled, and is recorded in
+	// the application status once the rollback succeeds so that automated sync can skip that revision.
+	RolledBackFromRevision string `json:"rolledBackFromRevision,omitempty" protobuf:"bytes,13,opt,name=rolledBackFromRevision"`
+	// RolledBackFromRevisions is the multi-source equivalent of RolledBackFromRevision
+	RolledBackFromRevisions []string `json:"rolledBackFromRevisions,omitempty" protobuf:"bytes,14,opt,name=rolledBackFromRevisions"`
+}
+
+const (
+	// AutoSyncResumeTrailerKey is the key of the commit message trailer that carries the code generated by a
+	// rollback. Automated sync resumes when a commit made after the rolled back revision has this trailer with
+	// the recorded code as its value.
+	AutoSyncResumeTrailerKey = "Argocd-Resume"
+	// AutoSyncResumeCodeLength is the length of the code generated by a rollback
+	AutoSyncResumeCodeLength = 16
+)
+
+// IsRollback returns true if the sync operation was initiated by a rollback that recorded the revision it
+// rolled back from.
+func (o *SyncOperation) IsRollback() bool {
+	return o != nil && (o.RolledBackFromRevision != "" || len(o.RolledBackFromRevisions) > 0)
 }
 
 // IsApplyStrategy returns true if the sync strategy is "apply"
@@ -1548,6 +1625,21 @@ func (p *SyncPolicy) IsAutomatedSyncEnabled() bool {
 		return true
 	}
 	return false
+}
+
+// IsRollbackAwareAutoSync returns whether rollback-aware automated sync applies to this policy. An explicit
+// per-application value wins; otherwise the given instance-wide default applies.
+func (p *SyncPolicy) IsRollbackAwareAutoSync(defaultValue bool) bool {
+	if p != nil && p.Automated != nil && p.Automated.RollbackAware != nil {
+		return *p.Automated.RollbackAware
+	}
+	return defaultValue
+}
+
+// HasExplicitRollbackAware returns whether this policy sets rollback-aware automated sync explicitly, rather than
+// leaving it to the instance-wide default.
+func (p *SyncPolicy) HasExplicitRollbackAware() bool {
+	return p != nil && p.Automated != nil && p.Automated.RollbackAware != nil
 }
 
 // GetPrune returns whether manual syncs should prune by default.
@@ -1741,6 +1833,11 @@ type SyncPolicyAutomated struct {
 	AllowEmpty *bool `json:"allowEmpty,omitempty" protobuf:"bytes,3,opt,name=allowEmpty"`
 	// Enable allows apps to explicitly control automated sync
 	Enabled *bool `json:"enabled,omitempty" protobuf:"bytes,4,opt,name=enabled"`
+	// RollbackAware allows rollbacks while automated sync is enabled. After a rollback, automated sync skips the
+	// rolled-back revision until a commit carries the Argocd-Resume trailer generated by the rollback, or until a
+	// different revision is available for sources that have no commit messages. When unset, the value of the
+	// `application.rollbackAwareAutoSyncEnabled` key in the argocd-cm ConfigMap applies (default: false).
+	RollbackAware *bool `json:"rollbackAware,omitempty" protobuf:"bytes,5,opt,name=rollbackAware"`
 }
 
 // GetPrune returns the value of Prune, defaulting to false if nil.
@@ -2031,6 +2128,8 @@ const (
 	ApplicationConditionComparisonError = "ComparisonError"
 	// ApplicationConditionSyncError indicates controller failed to automatically sync the application
 	ApplicationConditionSyncError = "SyncError"
+	// ApplicationConditionAutoSyncPausedWarning indicates that automated sync is skipping a revision that was rolled back
+	ApplicationConditionAutoSyncPausedWarning = "AutoSyncPausedWarning"
 	// ApplicationConditionUnknownError indicates an unknown controller error
 	ApplicationConditionUnknownError = "UnknownError"
 	// ApplicationConditionSharedResourceWarning indicates that controller detected resources which belongs to more than one application
@@ -2041,6 +2140,8 @@ const (
 	ApplicationConditionExcludedResourceWarning = "ExcludedResourceWarning"
 	// ApplicationConditionOrphanedResourceWarning indicates that application has orphaned resources
 	ApplicationConditionOrphanedResourceWarning = "OrphanedResourceWarning"
+	// ApplicationConditionSyncWarning indicates that the last successful sync reported resource warnings
+	ApplicationConditionSyncWarning = "SyncWarning"
 )
 
 // ApplicationCondition contains details about an application condition, which is usually an error or warning
