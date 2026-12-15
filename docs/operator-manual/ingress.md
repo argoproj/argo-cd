@@ -523,16 +523,26 @@ spec:
   type: NodePort # Required for default target-type: instance; ClusterIP works with target-type: ip
 ```
 
-Next, add HTTP/1 health-check annotations to the existing `argocd-server` Service. Do not replace the Service with a new manifest, because that can overwrite settings from your installation. For a Service managed by Helm or another deployment tool, add these annotations in that tool's configuration so they persist across upgrades. The following command updates an existing Service directly:
+Next, update the existing `argocd-server` Service with its HTTP/1 health-check annotations. With the default ALB `target-type: instance`, it must also be a `NodePort` Service. Save the following merge patch as `argocd-server-alb.patch.yaml`; it preserves the Service's installed ports, selector, and other settings:
+
+```yaml
+metadata:
+  annotations:
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/success-codes: '200'
+spec:
+  type: NodePort
+```
+
+Apply the patch to the existing Service:
 
 ```bash
-kubectl -n argocd annotate service argocd-server \
-  alb.ingress.kubernetes.io/backend-protocol=HTTPS \
-  alb.ingress.kubernetes.io/healthcheck-protocol=HTTPS \
-  alb.ingress.kubernetes.io/healthcheck-path=/healthz \
-  alb.ingress.kubernetes.io/success-codes=200 \
-  --overwrite
+kubectl -n argocd patch service argocd-server --type merge --patch-file argocd-server-alb.patch.yaml
 ```
+
+If you use `target-type: ip`, omit `spec.type` from the patch so the Service can stay `ClusterIP`. For a Service managed by Helm or another deployment tool, set these annotations and the appropriate Service type in that tool's configuration so they persist across upgrades.
 
 > [!NOTE]
 > By default, `argocd-server` serves TLS on port `8080` and redirects plain HTTP requests to HTTPS (`307`), so both Services require `backend-protocol: HTTPS` and `healthcheck-protocol: HTTPS`. Only change these annotations to `HTTP` if you run `argocd-server` with TLS disabled (`--insecure` or `server.insecure: "true"` in `argocd-cmd-params-cm`).
