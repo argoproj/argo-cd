@@ -28,7 +28,7 @@ pnpm install --frozen-lockfile          # once
 pnpm exec jest src/app/path/to/file.test.tsx   # single test file
 pnpm exec jest -t 'name of test'               # single test by name
 pnpm test                                       # all UI tests
-pnpm run lint                                   # tsc --noEmit + eslint (required)
+pnpm run lint                                   # tsc --noEmit + eslint
 pnpm run lint:fix                               # auto-fix formatting
 ```
 From the repository root (there is no Makefile in `ui/`), `make lint-ui` (or `make lint-ui-local`) must pass before committing.
