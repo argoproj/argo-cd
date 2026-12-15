@@ -32,6 +32,12 @@ with at least one value for `hostname` or `IP`.
 * Otherwise, the HPA is "Healthy" if an `AbleToScale` or `ScalingLimited` condition has status `True`, and "Progressing" (`Waiting to Autoscale`) if not.
 
 > [!NOTE]
+> The 2-minute Progressing window for metric retrieval failures is in the `v3.5.11` and `v3.6.5`
+> source tags. Neither tag was published. The first published releases with the window are
+> [v3.5.12](https://github.com/argoproj/argo-cd/releases/tag/v3.5.12) and
+> [v3.6.6](https://github.com/argoproj/argo-cd/releases/tag/v3.6.6). Earlier published 3.5 and 3.6
+> releases mark the HPA "Degraded" immediately for these failures.
+>
 > Application health is re-evaluated when the resource changes or the application is refreshed. A lasting metric
 > failure can therefore turn the application "Degraded" up to one reconciliation later than 2 minutes.
 > The HPA's own node in the resource tree is only re-evaluated when the HPA object changes, and the HPA controller
