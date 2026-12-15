@@ -523,42 +523,21 @@ spec:
   type: NodePort # Required for default target-type: instance; ClusterIP works with target-type: ip
 ```
 
-Next, annotate the `argocd-server` Service with its own HTTP/1 health-check settings so it does not rely on defaults or inherit gRPC settings from an `Ingress` or `IngressGroup`:
+Next, add HTTP/1 health-check annotations to the existing `argocd-server` Service. Do not replace the Service with a new manifest, because that can overwrite settings from your installation. For a Service managed by Helm or another deployment tool, add these annotations in that tool's configuration so they persist across upgrades. The following command updates an existing Service directly:
 
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  annotations:
-    alb.ingress.kubernetes.io/backend-protocol: HTTPS
-    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
-    alb.ingress.kubernetes.io/healthcheck-path: /healthz
-    alb.ingress.kubernetes.io/success-codes: '200'
-  labels:
-    app.kubernetes.io/name: argocd-server
-    app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/component: server
-  name: argocd-server
-  namespace: argocd
-spec:
-  ports:
-  - name: http
-    protocol: TCP
-    port: 80
-    targetPort: 8080
-  - name: https
-    protocol: TCP
-    port: 443
-    targetPort: 8080
-  selector:
-    app.kubernetes.io/name: argocd-server
-  type: NodePort # Required for default target-type: instance; ClusterIP works with target-type: ip
+```bash
+kubectl -n argocd annotate service argocd-server \
+  alb.ingress.kubernetes.io/backend-protocol=HTTPS \
+  alb.ingress.kubernetes.io/healthcheck-protocol=HTTPS \
+  alb.ingress.kubernetes.io/healthcheck-path=/healthz \
+  alb.ingress.kubernetes.io/success-codes=200 \
+  --overwrite
 ```
 
 > [!NOTE]
 > By default, `argocd-server` serves TLS on port `8080` and redirects plain HTTP requests to HTTPS (`307`), so both Services require `backend-protocol: HTTPS` and `healthcheck-protocol: HTTPS`. Only change these annotations to `HTTP` if you run `argocd-server` with TLS disabled (`--insecure` or `server.insecure: "true"` in `argocd-cmd-params-cm`).
 >
-> On older Argo CD releases prior to the unauthenticated gRPC health-check fix (PR `#30474`, e.g., `v3.2.3`), `/grpc.health.v1.Health/Check` returns gRPC status `16` (`Unauthenticated`) when authentication is enabled. On those versions, either set `alb.ingress.kubernetes.io/success-codes: '0,16'` on `argogrpc` (which logs each probe) or omit `healthcheck-path` and `success-codes` on `argogrpc` to use the AWS LBC default (`/AWS.ALB/healthcheck` expecting `12`).
+> If your Argo CD release includes the unauthenticated gRPC health-check fix ([#30474](https://github.com/argoproj/argo-cd/pull/30474)), use `success-codes: '0'` on `argogrpc` as shown above; the `0,16` workaround is no longer needed. If your release does not include the fix, `/grpc.health.v1.Health/Check` returns gRPC status `16` (`Unauthenticated`) when authentication is enabled. For those releases, either set `alb.ingress.kubernetes.io/success-codes: '0,16'` on `argogrpc` (which logs each probe) or omit `healthcheck-path` and `success-codes` on `argogrpc` to use the AWS LBC default (`/AWS.ALB/healthcheck` expecting `12`).
 
 Finally, configure the `Ingress` to conditionally route `Content-Type: application/grpc` traffic to `argogrpc` using `alb.ingress.kubernetes.io/conditions.<service-name>` (where the suffix after `.` must match the target `Service` name):
 
