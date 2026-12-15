@@ -3231,21 +3231,11 @@ func (s *Service) ResolveRevision(ctx context.Context, q *apiclient.ResolveRevis
 	}, nil
 }
 
-// requestedFilePatterns returns the include and exclude glob patterns to apply to a
-// file request. Callers that predate multi-pattern support send a single pattern in
-// singlePattern instead.
-//
-// An empty pattern means "everything", so it is replaced with matchAll wherever it
-// appears. Passing one through would not just fail to match: git rejects an empty
-// pathspec outright, and a glob matches nothing, which would turn a generator that
-// used to select every file into an error or an empty result.
-func requestedFilePatterns(includePatterns, excludePatterns []string, singlePattern, matchAll string) ([]string, []string) {
-	if len(includePatterns) == 0 {
-		includePatterns = []string{singlePattern}
-	}
-	return matchAllForEmpty(includePatterns, matchAll), matchAllForEmpty(excludePatterns, matchAll)
-}
-
+// matchAllForEmpty replaces every empty pattern with matchAll, leaving the caller's
+// slice untouched. An empty pattern means "everything": passing one through would not
+// just fail to match, since git rejects an empty pathspec outright and a glob matches
+// nothing, which would turn a generator that used to select every file into an error
+// or an empty result.
 func matchAllForEmpty(patterns []string, matchAll string) []string {
 	if !slices.Contains(patterns, "") {
 		return patterns
@@ -3288,15 +3278,40 @@ func matchFilePatterns(includePatterns, excludePatterns []string, match func(pat
 	return slices.Sorted(maps.Keys(included)), nil
 }
 
+// GetGitFiles serves the deprecated single-pattern RPC by treating its path as the only
+// include pattern.
 func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+	return s.getGitFiles(ctx, &apiclient.GitFilesByPatternsRequest{
+		Repo:                      request.GetRepo(),
+		SubmoduleEnabled:          request.GetSubmoduleEnabled(),
+		Revision:                  request.GetRevision(),
+		NewGitFileGlobbingEnabled: request.GetNewGitFileGlobbingEnabled(),
+		NoRevisionCache:           request.GetNoRevisionCache(),
+		SourceIntegrity:           request.GetSourceIntegrity(),
+		IncludePatterns:           []string{request.GetPath()},
+	}, request.VerifyCommit) //nolint:staticcheck // SA1019: still honoured for clients of the deprecated RPC.
+}
+
+func (s *Service) GetGitFilesByPatterns(ctx context.Context, request *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
+	// GitFilesByPatternsRequest has no verifyCommit field. Clients of GetGitFiles set it
+	// whenever they set sourceIntegrity, so derive it the same way.
+	return s.getGitFiles(ctx, request, request.GetSourceIntegrity() != nil)
+}
+
+func (s *Service) getGitFiles(ctx context.Context, request *apiclient.GitFilesByPatternsRequest, verifyCommit bool) (*apiclient.GitFilesResponse, error) {
 	repo := request.GetRepo()
 	revision := request.GetRevision()
 	noRevisionCache := request.GetNoRevisionCache()
 	enableNewGitFileGlobbing := request.GetNewGitFileGlobbingEnabled()
-	includePatterns, excludePatterns := requestedFilePatterns(request.GetIncludePatterns(), request.GetExcludePatterns(), request.GetPath(), ".")
+	includePatterns := matchAllForEmpty(request.GetIncludePatterns(), ".")
+	excludePatterns := matchAllForEmpty(request.GetExcludePatterns(), ".")
 
 	if repo == nil {
 		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	// Excludes only subtract from what the includes matched.
+	if len(includePatterns) == 0 {
+		return &apiclient.GitFilesResponse{Map: map[string][]byte{}}, nil
 	}
 
 	gitClient, revision, err := s.newClientResolveRevision(repo, revision, git.WithCache(s.cache, !noRevisionCache))
@@ -3338,7 +3353,7 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 
 	if sourceIntegrityResult != nil {
-		if err := sourceintegrity.CommitSignatureError(ctx, request.VerifyCommit, gitClient, revision, repo); err != nil { // nolint:staticcheck
+		if err := sourceintegrity.CommitSignatureError(ctx, verifyCommit, gitClient, revision, repo); err != nil {
 			return nil, err
 		}
 	}
@@ -3860,14 +3875,30 @@ func (s *Service) updateCachedRevision(logCtx *log.Entry, oldRev string, newRev 
 	return nil
 }
 
+// GetOciFiles serves the deprecated single-pattern RPC by treating its glob as the only
+// include pattern.
 func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+	return s.GetOciFilesByPatterns(ctx, &apiclient.OciFilesByPatternsRequest{
+		Repo:            request.GetRepo(),
+		Revision:        request.GetRevision(),
+		NoRevisionCache: request.GetNoRevisionCache(),
+		IncludePatterns: []string{request.GetGlob()},
+	})
+}
+
+func (s *Service) GetOciFilesByPatterns(ctx context.Context, request *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
 	repo := request.GetRepo()
 	revision := request.GetRevision()
 	noRevisionCache := request.GetNoRevisionCache()
-	includePatterns, excludePatterns := requestedFilePatterns(request.GetIncludePatterns(), request.GetExcludePatterns(), request.GetGlob(), "**")
+	includePatterns := matchAllForEmpty(request.GetIncludePatterns(), "**")
+	excludePatterns := matchAllForEmpty(request.GetExcludePatterns(), "**")
 
 	if repo == nil {
 		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	// Excludes only subtract from what the includes matched.
+	if len(includePatterns) == 0 {
+		return &apiclient.OciFilesResponse{Files: map[string][]byte{}}, nil
 	}
 
 	ociClient, digest, err := s.newOCIClientResolveRevision(ctx, repo, revision, noRevisionCache)

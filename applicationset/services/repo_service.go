@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/util/db"
@@ -14,9 +17,9 @@ type argoCDService struct {
 	getRepository                   func(ctx context.Context, url, project string) (*v1alpha1.Repository, error)
 	submoduleEnabled                bool
 	newFileGlobbingEnabled          bool
-	getGitFilesFromRepoServer       func(ctx context.Context, req *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error)
+	getGitFilesFromRepoServer       func(ctx context.Context, req *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error)
 	getGitDirectoriesFromRepoServer func(ctx context.Context, req *apiclient.GitDirectoriesRequest) (*apiclient.GitDirectoriesResponse, error)
-	getOciFilesFromRepoServer       func(ctx context.Context, req *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error)
+	getOciFilesFromRepoServer       func(ctx context.Context, req *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error)
 	getOciDirectoriesFromRepoServer func(ctx context.Context, req *apiclient.OciDirectoriesRequest) (*apiclient.OciDirectoriesResponse, error)
 }
 
@@ -41,13 +44,13 @@ func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclie
 		getRepository:          db.GetRepository,
 		submoduleEnabled:       submoduleEnabled,
 		newFileGlobbingEnabled: newFileGlobbingEnabled,
-		getGitFilesFromRepoServer: func(ctx context.Context, fileRequest *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+		getGitFilesFromRepoServer: func(ctx context.Context, fileRequest *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
 			closer, client, err := repoClientset.NewRepoServerClient()
 			if err != nil {
 				return nil, fmt.Errorf("error initializing new repo server client: %w", err)
 			}
 			defer utilio.Close(closer)
-			return client.GetGitFiles(ctx, fileRequest)
+			return client.GetGitFilesByPatterns(ctx, fileRequest)
 		},
 		getGitDirectoriesFromRepoServer: func(ctx context.Context, dirRequest *apiclient.GitDirectoriesRequest) (*apiclient.GitDirectoriesResponse, error) {
 			closer, client, err := repoClientset.NewRepoServerClient()
@@ -57,13 +60,13 @@ func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclie
 			defer utilio.Close(closer)
 			return client.GetGitDirectories(ctx, dirRequest)
 		},
-		getOciFilesFromRepoServer: func(ctx context.Context, fileRequest *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+		getOciFilesFromRepoServer: func(ctx context.Context, fileRequest *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
 			closer, client, err := repoClientset.NewRepoServerClient()
 			if err != nil {
 				return nil, fmt.Errorf("error initializing new repo server client: %w", err)
 			}
 			defer utilio.Close(closer)
-			return client.GetOciFiles(ctx, fileRequest)
+			return client.GetOciFilesByPatterns(ctx, fileRequest)
 		},
 		getOciDirectoriesFromRepoServer: func(ctx context.Context, dirRequest *apiclient.OciDirectoriesRequest) (*apiclient.OciDirectoriesResponse, error) {
 			closer, client, err := repoClientset.NewRepoServerClient()
@@ -76,19 +79,16 @@ func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclie
 	}
 }
 
-// firstPattern populates the single-pattern field kept on the request for repo-servers
-// that predate includePatterns. Such a repo-server honours only this pattern: the other
-// includes are dropped, and so are the excludes, so the files it returns are neither a
-// subset nor a superset of the correct answer. An ApplicationSet can therefore generate
-// the wrong set of Applications while the appset controller and the repo-server are on
-// different versions. Sending the first include keeps that window as small as it can be
-// made without version negotiation -- omitting the field entirely would make an old
-// repo-server return every file in the repo instead.
-func firstPattern(includePatterns []string) string {
-	if len(includePatterns) == 0 {
-		return ""
+// unsupportedRPCError returns an explanatory error when err is the Unimplemented status
+// of a repo-server older than the pattern-set RPCs, and nil otherwise. Generation fails
+// rather than working around the old repo-server, so the controller never acts on a
+// partial file list (which would delete Applications); the error clears once the
+// repo-server is upgraded.
+func unsupportedRPCError(rpc string, err error) error {
+	if status.Code(err) != codes.Unimplemented {
+		return nil
 	}
-	return includePatterns[0]
+	return fmt.Errorf("the repo-server does not support %s and must be upgraded to the same version as the ApplicationSet controller: %w", rpc, err)
 }
 
 func (a *argoCDService) GetFiles(ctx context.Context, repoURL, revision, project string, includePatterns, excludePatterns []string, noRevisionCache bool, sourceIntegrity *v1alpha1.SourceIntegrity) (map[string][]byte, error) {
@@ -97,21 +97,22 @@ func (a *argoCDService) GetFiles(ctx context.Context, repoURL, revision, project
 		return nil, fmt.Errorf("error in GetRepository: %w", err)
 	}
 
-	fileRequest := &apiclient.GitFilesRequest{
+	fileRequest := &apiclient.GitFilesByPatternsRequest{
 		Repo:                      repo,
 		SubmoduleEnabled:          a.submoduleEnabled,
 		Revision:                  revision,
-		Path:                      firstPattern(includePatterns),
 		NewGitFileGlobbingEnabled: a.newFileGlobbingEnabled,
 		NoRevisionCache:           noRevisionCache,
 		SourceIntegrity:           sourceIntegrity,
-		VerifyCommit:              sourceIntegrity != nil, // nolint:staticcheck
 		IncludePatterns:           includePatterns,
 		ExcludePatterns:           excludePatterns,
 	}
 
 	fileResponse, err := a.getGitFilesFromRepoServer(ctx, fileRequest)
 	if err != nil {
+		if unsupported := unsupportedRPCError("GetGitFilesByPatterns", err); unsupported != nil {
+			return nil, unsupported
+		}
 		return nil, fmt.Errorf("error retrieving Git files: %w", err)
 	}
 	return fileResponse.GetMap(), nil
@@ -146,16 +147,18 @@ func (a *argoCDService) GetOciFiles(ctx context.Context, repoURL, revision, proj
 		return nil, fmt.Errorf("error in GetRepository: %w", err)
 	}
 
-	fileRequest := &apiclient.OciFilesRequest{
+	fileRequest := &apiclient.OciFilesByPatternsRequest{
 		Repo:            repo,
 		Revision:        revision,
-		Glob:            firstPattern(includePatterns),
 		NoRevisionCache: noRevisionCache,
 		IncludePatterns: includePatterns,
 		ExcludePatterns: excludePatterns,
 	}
 	fileResponse, err := a.getOciFilesFromRepoServer(ctx, fileRequest)
 	if err != nil {
+		if unsupported := unsupportedRPCError("GetOciFilesByPatterns", err); unsupported != nil {
+			return nil, unsupported
+		}
 		return nil, fmt.Errorf("error retrieving OCI files: %w", err)
 	}
 	return fileResponse.GetFiles(), nil

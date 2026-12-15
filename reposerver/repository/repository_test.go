@@ -5491,7 +5491,7 @@ func TestGetGitFilesIncludeExcludePatterns(t *testing.T) {
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
 	}, root)
 
-	fileResponse, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
+	fileResponse, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
 		Repo:            &v1alpha1.Repository{Repo: "a-url.com"},
 		Revision:        "HEAD",
 		IncludePatterns: []string{"**/config.yaml", "app/**/*.yaml"},
@@ -5547,7 +5547,7 @@ func TestGetGitFilesEmptyPatternMatchesAll(t *testing.T) {
 
 			request := func(include, exclude []string) []string {
 				t.Helper()
-				res, err := s.GetGitFiles(t.Context(), &apiclient.GitFilesRequest{
+				res, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
 					Repo:                      &v1alpha1.Repository{Repo: "file://" + repoPath},
 					Revision:                  "HEAD",
 					IncludePatterns:           include,
@@ -5580,14 +5580,14 @@ func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 	}, ".")
 
-	filesRequest := &apiclient.OciFilesRequest{
+	filesRequest := &apiclient.OciFilesByPatternsRequest{
 		Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
 		Revision:        "v1.0.0",
 		IncludePatterns: []string{"config/*.json", "config/*.yaml"},
 		ExcludePatterns: []string{"config/staging.json"},
 	}
 
-	fileResponse, err := s.GetOciFiles(t.Context(), filesRequest)
+	fileResponse, err := s.GetOciFilesByPatterns(t.Context(), filesRequest)
 	require.NoError(t, err)
 
 	files := fileResponse.GetFiles()
@@ -5595,7 +5595,7 @@ func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
 	assert.JSONEq(t, `{"cluster": "production"}`, string(files["config/prod.json"]))
 
 	// The whole set is cached under one key, so a repeat request needs no second extraction.
-	fileResponse2, err := s.GetOciFiles(t.Context(), filesRequest)
+	fileResponse2, err := s.GetOciFilesByPatterns(t.Context(), filesRequest)
 	require.NoError(t, err)
 	assert.Equal(t, files, fileResponse2.GetFiles())
 	cacheMocks.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{
@@ -5604,43 +5604,53 @@ func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
 	})
 }
 
-func TestRequestedFilePatterns(t *testing.T) {
+// With no include pattern there is nothing for the excludes to subtract from, so the
+// request is answered without resolving or fetching anything.
+func TestGetFilesByPatternsWithoutIncludes(t *testing.T) {
+	// No expectations are set on the git or OCI client, so any use of them fails the test.
+	s, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, _ *iomocks.TempPaths) {}, ".")
+
+	gitRes, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "a-url.com"},
+		Revision:        "HEAD",
+		ExcludePatterns: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, gitRes.GetMap())
+
+	ociRes, err := s.GetOciFilesByPatterns(t.Context(), &apiclient.OciFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
+		Revision:        "v1.0.0",
+		ExcludePatterns: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, ociRes.GetFiles())
+}
+
+func TestMatchAllForEmpty(t *testing.T) {
 	t.Parallel()
 
-	t.Run("include patterns are used as given", func(t *testing.T) {
+	t.Run("non-empty patterns are used as given", func(t *testing.T) {
 		t.Parallel()
-		include, exclude := requestedFilePatterns([]string{"a/*", "b/*"}, []string{"c/*"}, "ignored", "**")
-		assert.Equal(t, []string{"a/*", "b/*"}, include)
-		assert.Equal(t, []string{"c/*"}, exclude)
+		assert.Equal(t, []string{"a/*", "b/*"}, matchAllForEmpty([]string{"a/*", "b/*"}, "**"))
 	})
 
-	t.Run("falls back to the single pattern of an older client", func(t *testing.T) {
-		t.Parallel()
-		include, exclude := requestedFilePatterns(nil, nil, "a/*", "**")
-		assert.Equal(t, []string{"a/*"}, include)
-		assert.Empty(t, exclude)
-	})
-
-	t.Run("an empty single pattern matches everything", func(t *testing.T) {
-		t.Parallel()
-		include, _ := requestedFilePatterns(nil, nil, "", "**")
-		assert.Equal(t, []string{"**"}, include)
-	})
-
-	t.Run("an empty pattern in a set matches everything", func(t *testing.T) {
+	t.Run("an empty pattern matches everything", func(t *testing.T) {
 		t.Parallel()
 		// git rejects an empty pathspec and a glob matches nothing, so an empty entry
 		// has to keep meaning "everything" as it did when requests carried one pattern.
-		include, exclude := requestedFilePatterns([]string{"a/*", ""}, []string{""}, "", "**")
-		assert.Equal(t, []string{"a/*", "**"}, include)
-		assert.Equal(t, []string{"**"}, exclude)
+		assert.Equal(t, []string{"a/*", "**"}, matchAllForEmpty([]string{"a/*", ""}, "**"))
+	})
+
+	t.Run("no patterns stay empty", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, matchAllForEmpty(nil, "**"))
 	})
 
 	t.Run("patterns are not normalized in place", func(t *testing.T) {
 		t.Parallel()
 		given := []string{""}
-		include, _ := requestedFilePatterns(given, nil, "", "**")
-		assert.Equal(t, []string{"**"}, include)
+		assert.Equal(t, []string{"**"}, matchAllForEmpty(given, "**"))
 		assert.Equal(t, []string{""}, given, "the caller's slice must be left alone")
 	})
 }
@@ -7890,14 +7900,22 @@ func TestGetOciFiles(t *testing.T) {
 					paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 				}, ".")
 
-				req := &apiclient.OciFilesRequest{
-					Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
-					Revision:        "v1.0.0",
-					Glob:            tc.glob,
-					IncludePatterns: tc.includePatterns,
+				repo := &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"}
+				var resp *apiclient.OciFilesResponse
+				var err error
+				if tc.includePatterns != nil {
+					resp, err = s.GetOciFilesByPatterns(t.Context(), &apiclient.OciFilesByPatternsRequest{
+						Repo:            repo,
+						Revision:        "v1.0.0",
+						IncludePatterns: tc.includePatterns,
+					})
+				} else {
+					resp, err = s.GetOciFiles(t.Context(), &apiclient.OciFilesRequest{
+						Repo:     repo,
+						Revision: "v1.0.0",
+						Glob:     tc.glob,
+					})
 				}
-
-				resp, err := s.GetOciFiles(t.Context(), req)
 				require.NoError(t, err)
 				require.NotNil(t, resp)
 
