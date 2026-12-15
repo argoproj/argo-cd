@@ -26,7 +26,6 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/storage/memory"
@@ -116,8 +115,8 @@ type Refs struct {
 }
 
 type gitRefCache interface {
-	SetGitReferences(repo string, references []*plumbing.Reference) error
-	GetOrLockGitReferences(repo string, lockId string, references *[]*plumbing.Reference) (string, error)
+	SetGitReferences(repo string, references []*Reference) error
+	GetOrLockGitReferences(repo string, lockId string, references *[]*Reference) (string, error)
 	UnlockGitReferences(repo string, lockId string) error
 }
 
@@ -469,7 +468,64 @@ func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int6
 		args = append(args, "--tags")
 	}
 	args = append(args, "--force", "--prune")
+	err := m.runCredentialedCmd(ctx, args...)
+	if err == nil || (!isObjectFormatMismatchError(err) && !m.isRevisionInOtherObjectFormat(ctx, revision)) {
+		return err
+	}
+	if err := m.switchObjectFormat(ctx); err != nil {
+		return err
+	}
 	return m.runCredentialedCmd(ctx, args...)
+}
+
+// isRevisionInOtherObjectFormat returns whether the revision is a full commit ID in the object format used by
+// the remote, but not by the local repository. Git reports such a revision as a missing ref rather than as a
+// format mismatch. The remote is checked so that an invalid revision never discards a usable clone.
+func (m *nativeGitClient) isRevisionInOtherObjectFormat(ctx context.Context, revision string) bool {
+	if !IsCommitSHA(revision) {
+		return false
+	}
+	local, err := m.runCmd(ctx, "rev-parse", "--show-object-format")
+	if err != nil || (strings.TrimSpace(local) == "sha256") == (len(revision) == sha256HexLength) {
+		return false
+	}
+	refs, err := m.lsRemoteCLI(ctx)
+	if err != nil {
+		return false
+	}
+	for _, ref := range refs {
+		if !ref.IsSymbolic() {
+			return len(ref.Hash()) == len(revision)
+		}
+	}
+	return false
+}
+
+// switchObjectFormat recreates the local repository using the other object format. The format of a
+// repository cannot be changed in place, and Init does not know the format used by the remote.
+func (m *nativeGitClient) switchObjectFormat(ctx context.Context) error {
+	current, err := m.runCmd(ctx, "rev-parse", "--show-object-format")
+	if err != nil {
+		return fmt.Errorf("failed to get object format: %w", err)
+	}
+	format := "sha256"
+	if strings.TrimSpace(current) == format {
+		format = "sha1"
+	}
+	log.Infof("Reinitializing %s at %s with object format %s", m.repoURL, m.root, format)
+	if err := os.RemoveAll(m.root); err != nil {
+		return fmt.Errorf("unable to clean repo at %s: %w", m.root, err)
+	}
+	if err := os.MkdirAll(m.root, 0o755); err != nil {
+		return err
+	}
+	if _, err := m.runCmd(ctx, "init", "--object-format="+format, "."); err != nil {
+		return fmt.Errorf("failed to initialize repository: %w", err)
+	}
+	if _, err := m.runCmd(ctx, "remote", "add", "origin", m.repoURL); err != nil {
+		return fmt.Errorf("failed to add remote: %w", err)
+	}
+	return nil
 }
 
 // IsRevisionPresent checks to see if the given revision already exists locally.
@@ -621,7 +677,7 @@ func (m *nativeGitClient) Checkout(revision string, submoduleEnabled bool, clean
 	return "", nil
 }
 
-func (m *nativeGitClient) getRefs() ([]*plumbing.Reference, error) {
+func (m *nativeGitClient) getRefs() ([]*Reference, error) {
 	myLockUUID, err := uuid.NewRandom()
 	myLockId := ""
 	if err != nil {
@@ -632,7 +688,7 @@ func (m *nativeGitClient) getRefs() ([]*plumbing.Reference, error) {
 	// Prevent an additional get call to cache if we know our state isn't stale
 	needsUnlock := true
 	if m.gitRefCache != nil && m.loadRefFromCache {
-		var res []*plumbing.Reference
+		var res []*Reference
 		foundLockId, err := m.gitRefCache.GetOrLockGitReferences(m.repoURL, myLockId, &res)
 		isLockOwner := myLockId == foundLockId
 		if !isLockOwner && err == nil {
@@ -674,7 +730,14 @@ func (m *nativeGitClient) getRefs() ([]*plumbing.Reference, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := listRemote(remote, &git.ListOptions{Auth: auth}, m.insecure, m.creds, m.proxy, m.noProxy)
+	var res []*Reference
+	plumbingRefs, err := listRemote(remote, &git.ListOptions{Auth: auth}, m.insecure, m.creds, m.proxy, m.noProxy)
+	if isSHA256AdvertisementError(err) {
+		// go-git v5 cannot decode SHA-256 object IDs, but the git CLI can
+		res, err = m.lsRemoteCLI(context.Background())
+	} else if err == nil {
+		res = fromPlumbingReferences(plumbingRefs)
+	}
 	if err == nil && m.gitRefCache != nil {
 		if err := m.gitRefCache.SetGitReferences(m.repoURL, res); err != nil {
 			log.Warnf("Failed to store git references to cache: %v", err)
@@ -685,6 +748,15 @@ func (m *nativeGitClient) getRefs() ([]*plumbing.Reference, error) {
 		return res, nil
 	}
 	return res, err
+}
+
+// lsRemoteCLI lists the remote references using the git CLI. Like listRemote, it does not need a local clone.
+func (m *nativeGitClient) lsRemoteCLI(ctx context.Context) ([]*Reference, error) {
+	out, err := m.runCredentialedCmdOutput(ctx, os.TempDir(), "ls-remote", "--symref", "--", m.repoURL)
+	if err != nil {
+		return nil, err
+	}
+	return parseLsRemote(out), nil
 }
 
 func (m *nativeGitClient) LsRefs() (*Refs, error) {
@@ -740,7 +812,7 @@ func (m *nativeGitClient) LsRemote(revision string) (res string, err error) {
 	return res, err
 }
 
-func getGitTags(refs []*plumbing.Reference) []string {
+func getGitTags(refs []*Reference) []string {
 	var tags []string
 	for _, ref := range refs {
 		if ref.Name().IsTag() {
@@ -782,17 +854,17 @@ func (m *nativeGitClient) lsRemote(revision string) (string, error) {
 
 	for _, ref := range refs {
 		refName := ref.Name().String()
-		hash := ref.Hash().String()
-		if ref.Type() == plumbing.HashReference {
+		hash := ref.Hash()
+		if !ref.IsSymbolic() {
 			refToHash[refName] = hash
 		}
 		// log.Debugf("%s\t%s", hash, refName)
 		if (isShortRef && ref.Name().Short() == revision) || refName == revision {
-			if ref.Type() == plumbing.HashReference {
+			if !ref.IsSymbolic() {
 				log.Debugf("revision '%s' resolved to '%s'", revision, hash)
 				return hash, nil
 			}
-			if ref.Type() == plumbing.SymbolicReference {
+			if ref.IsSymbolic() {
 				refToResolve = ref.Target().String()
 			}
 		}
@@ -1255,9 +1327,15 @@ func (m *nativeGitClient) runCmd(ctx context.Context, args ...string) (string, e
 
 // runCredentialedCmd is a convenience function to run a git command with username/password credentials
 func (m *nativeGitClient) runCredentialedCmd(ctx context.Context, args ...string) error {
+	_, err := m.runCredentialedCmdOutput(ctx, m.root, args...)
+	return err
+}
+
+// runCredentialedCmdOutput is like runCredentialedCmd, but runs in the given directory and returns the output
+func (m *nativeGitClient) runCredentialedCmdOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	closer, environ, err := m.creds.Environ()
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = closer.Close() }()
 
@@ -1272,13 +1350,15 @@ func (m *nativeGitClient) runCredentialedCmd(ctx context.Context, args ...string
 	}
 
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
 	cmd.Env = append(cmd.Env, environ...)
-	_, err = m.runCmdOutput(cmd, runOpts{})
-	return err
+	return m.runCmdOutput(cmd, runOpts{})
 }
 
 func (m *nativeGitClient) runCmdOutput(cmd *exec.Cmd, ropts runOpts) (string, error) {
-	cmd.Dir = m.root
+	if cmd.Dir == "" {
+		cmd.Dir = m.root
+	}
 	cmd.Env = append(os.Environ(), cmd.Env...)
 	// Set $HOME to nowhere, so we can execute Git regardless of any external
 	// authentication keys (e.g. in ~/.ssh) -- this is especially important for

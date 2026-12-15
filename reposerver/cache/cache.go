@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/pkg/utils/text"
-	"github.com/go-git/go-git/v5/plumbing"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
@@ -222,7 +221,7 @@ func gitRefsKey(repo string) string {
 }
 
 // SetGitReferences saves resolved Git repository references to cache
-func (c *Cache) SetGitReferences(repo string, references []*plumbing.Reference) error {
+func (c *Cache) SetGitReferences(repo string, references []*git.Reference) error {
 	var input [][2]string
 	for i := range references {
 		input = append(input, references[i].Strings())
@@ -230,13 +229,13 @@ func (c *Cache) SetGitReferences(repo string, references []*plumbing.Reference) 
 	return c.cache.SetItem(gitRefsKey(repo), input, &cacheutil.CacheActionOpts{Expiration: c.revisionCacheExpiration})
 }
 
-// Converts raw cache items to plumbing.Reference objects
-func GitRefCacheItemToReferences(cacheItem [][2]string) *[]*plumbing.Reference {
-	var res []*plumbing.Reference
+// Converts raw cache items to git.Reference objects
+func GitRefCacheItemToReferences(cacheItem [][2]string) *[]*git.Reference {
+	var res []*git.Reference
 	for i := range cacheItem {
 		// Skip empty data
 		if cacheItem[i][0] != "" || cacheItem[i][1] != "" {
-			res = append(res, plumbing.NewReferenceFromStrings(cacheItem[i][0], cacheItem[i][1]))
+			res = append(res, git.NewReferenceFromStrings(cacheItem[i][0], cacheItem[i][1]))
 		}
 	}
 	return &res
@@ -244,7 +243,7 @@ func GitRefCacheItemToReferences(cacheItem [][2]string) *[]*plumbing.Reference {
 
 // TryLockGitRefCache attempts to lock the key for the Git repository references if the key doesn't exist, returns the value of
 // GetGitReferences after calling the SET
-func (c *Cache) TryLockGitRefCache(repo string, lockId string, references *[]*plumbing.Reference) (string, error) {
+func (c *Cache) TryLockGitRefCache(repo string, lockId string, references *[]*git.Reference) (string, error) {
 	// This try set with DisableOverwrite is important for making sure that only one process is able to claim ownership
 	// A normal get + set, or just set would cause ownership to go to whoever the last writer was, and during race conditions
 	// leads to duplicate requests
@@ -260,7 +259,7 @@ func (c *Cache) TryLockGitRefCache(repo string, lockId string, references *[]*pl
 }
 
 // Retrieves the cache item for git repo references. Returns foundLockId, error
-func (c *Cache) GetGitReferences(repo string, references *[]*plumbing.Reference) (string, error) {
+func (c *Cache) GetGitReferences(repo string, references *[]*git.Reference) (string, error) {
 	var input [][2]string
 	err := c.cache.GetItem(gitRefsKey(repo), &input)
 	valueExists := len(input) > 0 && len(input[0]) > 0
@@ -284,7 +283,7 @@ func (c *Cache) GetGitReferences(repo string, references *[]*plumbing.Reference)
 
 // GetOrLockGitReferences retrieves the git references if they exist, otherwise creates a lock and returns so the caller can populate the cache
 // Returns isLockOwner, localLockId, error
-func (c *Cache) GetOrLockGitReferences(repo string, lockId string, references *[]*plumbing.Reference) (string, error) {
+func (c *Cache) GetOrLockGitReferences(repo string, lockId string, references *[]*git.Reference) (string, error) {
 	// Value matches the ttl on the lock in TryLockGitRefCache
 	waitUntil := time.Now().Add(c.revisionCacheLockTimeout)
 	// Wait only the maximum amount of time configured for the lock

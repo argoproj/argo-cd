@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -16,6 +15,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/cache/mocks"
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
+	"github.com/argoproj/argo-cd/v3/util/git"
 )
 
 type MockedCache struct {
@@ -332,7 +332,7 @@ func TestGetGitReferences(t *testing.T) {
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockOwner, err := cache.GetGitReferences("test-repo", &references)
 		require.NoError(t, err, "Error is cache miss handled inside function")
 		assert.Empty(t, lockOwner, "Lock owner should be empty")
@@ -344,7 +344,7 @@ func TestGetGitReferences(t *testing.T) {
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockOwner, err := cache.GetGitReferences("test-repo", &references)
 		require.NoError(t, err, "Error is cache miss handled inside function")
 		assert.Empty(t, lockOwner, "Lock owner should be empty")
@@ -358,7 +358,7 @@ func TestGetGitReferences(t *testing.T) {
 		cache := fixtures.cache
 		err := cache.SetGitReferences("test-repo", *GitRefCacheItemToReferences([][2]string{{"test-repo", "ref: test"}}))
 		require.NoError(t, err)
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockOwner, err := cache.GetGitReferences("test-repo", &references)
 		require.NoError(t, err)
 		assert.Empty(t, lockOwner, "Lock owner should be empty")
@@ -374,7 +374,7 @@ func TestGetGitReferences(t *testing.T) {
 		cache := fixtures.cache
 		fixtures.mockCache.RedisClient.On("Get", mock.Anything, mock.Anything).Unset()
 		fixtures.mockCache.RedisClient.On("Get", mock.Anything, mock.Anything).Return(errors.New("test cache error"))
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockOwner, err := cache.GetGitReferences("test-repo", &references)
 		require.ErrorContains(t, err, "test cache error", "Error should be propagated")
 		assert.Empty(t, lockOwner, "Lock owner should be empty")
@@ -411,7 +411,7 @@ func TestTryLockGitRefCache_OwnershipFlows(t *testing.T) {
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 	cache := fixtures.cache
 	utilCache := cache.cache
-	var references []*plumbing.Reference
+	var references []*git.Reference
 	// Test setting the lock
 	_, err := cache.TryLockGitRefCache("my-repo-url", "my-lock-id", &references)
 	fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalSets: 1, ExternalGets: 1})
@@ -451,7 +451,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		cache := fixtures.cache
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.Equal(t, "test-lock-id", lockId)
@@ -465,7 +465,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 		cache := fixtures.cache
 		err := cache.SetGitReferences("test-repo", *GitRefCacheItemToReferences([][2]string{{"test-repo", "ref: test"}}))
 		require.NoError(t, err)
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.NotEqual(t, "test-lock-id", lockId)
@@ -486,7 +486,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 				Expiration: 30 * time.Second,
 			})
 		require.NoError(t, err)
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.NotEqual(t, "test-lock-id", lockId)
@@ -507,7 +507,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 			err := cache.SetGitReferences("test-repo", *GitRefCacheItemToReferences([][2]string{{"test-repo", "ref: test"}}))
 			require.NoError(t, err)
 		}).On("Get", mock.Anything, mock.Anything).Return(nil)
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.NotEqual(t, "test-lock-id", lockId)
@@ -523,7 +523,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 		err := cache.SetGitReferences("test-repo", *GitRefCacheItemToReferences([][2]string{{"test-repo", "ref: test"}}))
 		require.NoError(t, err)
 		cache.revisionCacheLockTimeout = -1 * time.Second
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.Equal(t, "test-lock-id", lockId)
@@ -540,7 +540,7 @@ func TestGetOrLockGitReferences(t *testing.T) {
 		fixtures.mockCache.RedisClient.On("Set", mock.Anything).Unset()
 		fixtures.mockCache.RedisClient.On("Set", mock.Anything).Return(errors.New("test cache error")).Once().
 			On("Set", mock.Anything).Return(nil)
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.Equal(t, "test-lock-id", lockId)
@@ -562,7 +562,7 @@ func TestUnlockGitReferences(t *testing.T) {
 
 	t.Run("Test unlock", func(t *testing.T) {
 		// Get lock
-		var references []*plumbing.Reference
+		var references []*git.Reference
 		lockId, err := cache.GetOrLockGitReferences("test-repo", "test-lock-id", &references)
 		require.NoError(t, err)
 		assert.Equal(t, "test-lock-id", lockId)
