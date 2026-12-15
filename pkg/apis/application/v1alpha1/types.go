@@ -2441,7 +2441,7 @@ type ResourceNode struct {
 // FullName returns a resource node's full name in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (n *ResourceNode) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", n.Group, n.Kind, n.Namespace, n.Name)
+	return n.Group + "/" + n.Kind + "/" + n.Namespace + "/" + n.Name
 }
 
 // GroupKindVersion returns the GVK schema type for given resource node
@@ -2521,7 +2521,7 @@ type ResourceDiff struct {
 // FullName returns full name of a node that was used for diffing in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (r *ResourceDiff) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", r.Group, r.Kind, r.Namespace, r.Name)
+	return r.Group + "/" + r.Kind + "/" + r.Namespace + "/" + r.Name
 }
 
 // ConnectionStatus represents the status indicator for a connection to a remote resource

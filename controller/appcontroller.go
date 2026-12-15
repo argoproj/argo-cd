@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -1103,13 +1104,12 @@ func (ctrl *ApplicationController) processAppOperationQueueItem() (processNext b
 		log.WithField("appkey", appKey).Warn("Key in index is not an application")
 		return processNext
 	}
-	app := origApp.DeepCopy()
-
-	if !ctrl.shouldProcessOperation(app) {
+	if !ctrl.shouldProcessOperation(origApp) {
 		// Exit early if the app was added to the operation queue,
 		// but it does not need to process an operation.
 		return processNext
 	}
+	app := origApp.DeepCopy()
 
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 	ts := stats.NewTimingStats()
@@ -2464,7 +2464,10 @@ func (ctrl *ApplicationController) processAppHydrateQueueItem() (processNext boo
 		return processNext
 	}
 
-	ctrl.hydrator.ProcessAppHydrateQueueItem(origApp.DeepCopy())
+	// Apps without a source hydrator have nothing to hydrate, so they are not copied.
+	if origApp.Spec.SourceHydrator != nil {
+		ctrl.hydrator.ProcessAppHydrateQueueItem(origApp.DeepCopy())
+	}
 
 	log.WithFields(applog.GetAppLogFields(origApp)).Debug("Successfully processed app hydrate queue item")
 	return processNext
@@ -2501,7 +2504,7 @@ func (ctrl *ApplicationController) processHydrationQueueItem() (processNext bool
 }
 
 func resourceStatusKey(res appv1.ResourceStatus) string {
-	return strings.Join([]string{res.Group, res.Kind, res.Namespace, res.Name}, "/")
+	return res.Group + "/" + res.Kind + "/" + res.Namespace + "/" + res.Name
 }
 
 func currentSourceEqualsSyncedSource(app *appv1.Application) bool {
@@ -2559,7 +2562,7 @@ func (ctrl *ApplicationController) needRefreshAppStatus(app *appv1.Application, 
 				reason = fmt.Sprintf("comparison expired, requesting hard refresh. reconciledAt: %v, expiry: %v", reconciledAtStr, statusHardRefreshTimeout)
 				refreshType = appv1.RefreshTypeHard
 			}
-		} else if !reflect.DeepEqual(app.Spec.Destination, app.Status.Sync.ComparedTo.Destination) {
+		} else if app.Spec.Destination != app.Status.Sync.ComparedTo.Destination {
 			reason = "spec.destination differs"
 		} else if app.HasChangedManagedNamespaceMetadata() {
 			reason = "spec.syncPolicy.managedNamespaceMetadata differs"
@@ -2703,7 +2706,8 @@ func (ctrl *ApplicationController) refreshAppConditions(ctx context.Context, app
 
 // normalizeApplication normalizes an application.spec and additionally persists updates if it changed
 func (ctrl *ApplicationController) normalizeApplication(app *appv1.Application) {
-	origSpec := app.Spec.DeepCopy()
+	// NormalizeApplicationSpec returns a modified copy, so the original spec is left as it was.
+	origSpec := app.Spec
 	app.Spec = *argo.NormalizeApplicationSpec(&app.Spec)
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 
@@ -2711,7 +2715,7 @@ func (ctrl *ApplicationController) normalizeApplication(app *appv1.Application) 
 	// whole application. status.resources and status.history would otherwise be marshaled twice
 	// on every refresh.
 	patch, modified, err := diff.CreateTwoWayMergePatch(
-		appv1.Application{Spec: *origSpec},
+		appv1.Application{Spec: origSpec},
 		appv1.Application{Spec: app.Spec},
 		appv1.Application{})
 
@@ -2735,6 +2739,9 @@ func createMergePatch(orig, newV any) ([]byte, bool, error) {
 	newBytes, err := json.Marshal(newV)
 	if err != nil {
 		return nil, false, err
+	}
+	if bytes.Equal(origBytes, newBytes) {
+		return []byte("{}"), false, nil
 	}
 	patch, err := jsonpatch.CreateMergePatch(origBytes, newBytes)
 	if err != nil {
