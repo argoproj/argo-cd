@@ -595,7 +595,7 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 		warnOrphaned = proj.Spec.OrphanedResources.IsWarn()
 	}
 	ts.AddCheckpoint("get_orphaned_resources_ms")
-	managedResourcesKeys := make([]kube.ResourceKey, 0)
+	managedResourcesKeys := make([]kube.ResourceKey, 0, len(managedResources))
 	for i := range managedResources {
 		managedResource := managedResources[i]
 		delete(orphanedNodesMap, kube.NewResourceKey(managedResource.Group, managedResource.Kind, managedResource.Namespace, managedResource.Name))
@@ -644,20 +644,25 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 	}
 	ts.AddCheckpoint("process_managed_resources_ms")
 	orphanedNodes := make([]appv1.ResourceNode, 0)
-	orphanedNodesKeys := make([]kube.ResourceKey, 0)
+	orphanedNodesKeys := make([]kube.ResourceKey, 0, len(orphanedNodesMap))
 	for k := range orphanedNodesMap {
 		if k.Namespace != "" && proj.IsGroupKindNamePermitted(k.GroupKind(), k.Name, true) && !isKnownOrphanedResourceExclusion(k, proj) {
 			orphanedNodesKeys = append(orphanedNodesKeys, k)
 		}
 	}
+	// Many resources in a namespace carry the same app name, so each name is looked up once.
+	appExists := map[string]bool{}
 	// Process orphaned resources
 	err = ctrl.stateCache.IterateHierarchyV2(destCluster, orphanedNodesKeys, func(child appv1.ResourceNode, appName string) bool {
 		belongToAnotherApp := false
 		if appName != "" {
-			appKey := ctrl.toAppKey(appName)
-			if _, exists, err := ctrl.appInformer.GetIndexer().GetByKey(appKey); exists && err == nil {
-				belongToAnotherApp = true
+			exists, checked := appExists[appName]
+			if !checked {
+				_, found, err := ctrl.appInformer.GetIndexer().GetByKey(ctrl.toAppKey(appName))
+				exists = found && err == nil
+				appExists[appName] = exists
 			}
+			belongToAnotherApp = exists
 		}
 
 		if belongToAnotherApp {
