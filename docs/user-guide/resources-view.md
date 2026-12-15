@@ -12,6 +12,10 @@ applications without opening each application individually.
     generated from a `Deployment`) are not shown, because Argo CD does not deploy them directly. To inspect those
     child resources, open the owning application and use its resource tree.
 
+In the UI, a persistent **Children of managed resources are excluded** warning banner appears at the top of the
+**List** and **Summary** views whenever resources or active filters are shown. The banner is collapsed by default;
+select it to expand the full warning details and open a link to this section.
+
 ## Disabling the Resources view
 
 Operators can disable the Resources view for an entire Argo CD instance. This is useful when the aggregated view is
