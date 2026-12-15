@@ -7755,3 +7755,34 @@ func TestGenerateManifest_HelmProvenance(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "chart has no provenance file (.prov)")
 }
+
+func TestFetchSyncedRevisionReleasesLockOnPanic(t *testing.T) {
+	s, _, _ := newServiceWithMocks(t, ".")
+	revision := "0123456789012345678901234567890123456789"
+	root := t.TempDir()
+
+	panicking := &gitmocks.Client{}
+	panicking.EXPECT().Root().Return(root)
+	panicking.EXPECT().IsRevisionPresent(mock.Anything, revision).Return(false)
+	panicking.EXPECT().Fetch(mock.Anything, revision, int64(1), false).RunAndReturn(func(context.Context, string, int64, bool) error {
+		panic("fetch failed")
+	})
+	require.Panics(t, func() {
+		_ = s.fetchSyncedRevision(t.Context(), panicking, revision, 1, false)
+	})
+
+	healthy := &gitmocks.Client{}
+	healthy.EXPECT().Root().Return(root)
+	healthy.EXPECT().IsRevisionPresent(mock.Anything, revision).Return(false)
+	healthy.EXPECT().Fetch(mock.Anything, revision, int64(1), false).Return(nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- s.fetchSyncedRevision(t.Context(), healthy, revision, 1, false)
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetch lock is still held after a panic in an earlier fetch")
+	}
+}

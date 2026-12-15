@@ -2922,6 +2922,12 @@ func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisio
 	return err
 }
 
+func (s *Service) fetchSyncedRevision(ctx context.Context, gitClient git.Client, revision string, depth int64, usePartialClone bool) error {
+	syncedRevisionFetchLock.Lock(gitClient.Root())
+	defer syncedRevisionFetchLock.Unlock(gitClient.Root())
+	return s.fetch(ctx, gitClient, []string{revision}, depth, usePartialClone)
+}
+
 func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64, usePartialClone bool) error {
 	revisionPresent := true
 	for _, revision := range targetRevisions {
@@ -3413,9 +3419,7 @@ func (s *Service) gitFilesChanges(ctx context.Context, gitClient git.Client, rep
 	// fetches into one repo fail on .git/shallow.lock. Later holders find it present and skip.
 	// Checked before locking so callers don't queue when it is already present.
 	if !gitClient.IsRevisionPresent(ctx, syncedRevision) {
-		syncedRevisionFetchLock.Lock(gitClient.Root())
-		err = s.fetch(ctx, gitClient, []string{syncedRevision}, repo.Depth, len(repo.SparsePaths) > 0)
-		syncedRevisionFetchLock.Unlock(gitClient.Root())
+		err = s.fetchSyncedRevision(ctx, gitClient, syncedRevision, repo.Depth, len(repo.SparsePaths) > 0)
 		if err != nil {
 			return nil, fmt.Errorf("unable to fetch synced revision %s of repo %s: %w", syncedRevision, repo.Repo, err), nil
 		}
@@ -3505,9 +3509,7 @@ func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCo
 	defer utilio.Close(closer)
 
 	if !gitClient.IsRevisionPresent(ctx, q.SinceRevision) {
-		syncedRevisionFetchLock.Lock(gitClient.Root())
-		err = s.fetch(ctx, gitClient, []string{q.SinceRevision}, repo.Depth, len(repo.SparsePaths) > 0)
-		syncedRevisionFetchLock.Unlock(gitClient.Root())
+		err = s.fetchSyncedRevision(ctx, gitClient, q.SinceRevision, repo.Depth, len(repo.SparsePaths) > 0)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "unable to fetch revision %s of repo %s: %v", q.SinceRevision, repo.Repo, err)
 		}
