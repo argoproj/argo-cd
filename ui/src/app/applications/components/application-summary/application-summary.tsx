@@ -635,7 +635,10 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
         if (confirmed) {
             try {
                 setChangeSync(true);
-                const canUpdate = await ctx.queryClient.fetchQuery(accountQueries.canI('applications', 'update', appRBACName(app))).catch(() => false);
+                const canUpdate = await ctx.queryClient
+                    // Picks the write path, so don't trust a cached answer.
+                    .fetchQuery({...accountQueries.canI('applications', 'update', appRBACName(app)), staleTime: 0})
+                    .catch(() => false);
                 if (canUpdate) {
                     const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
                     if (!updatedApp.spec.syncPolicy) {

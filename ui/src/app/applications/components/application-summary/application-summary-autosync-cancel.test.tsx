@@ -6,6 +6,7 @@ import {MemoryRouter} from 'react-router';
 
 import {Provider} from '../../../shared/context';
 import {Application} from '../../../shared/models';
+import {accountQueries} from '../../../shared/queries';
 import {services} from '../../../shared/services';
 import {ApplicationSummary} from './application-summary';
 
@@ -49,8 +50,8 @@ const baseApp = {
     }
 } as Application;
 
-const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock) => (
-    <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}, queryClient: new QueryClient()} as any}>
+const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock, queryClient = new QueryClient()) => (
+    <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}, queryClient} as any}>
         <MemoryRouter>
             <ApplicationSummary app={app} updateApp={updateApp} />
         </MemoryRouter>
@@ -93,5 +94,25 @@ describe('ApplicationSummary enable auto-sync checkbox', () => {
         // Simulate the parent applying the update: the checkbox then shows enabled.
         rerender(summaryJsx(updated, popupConfirm, updateApp));
         expect((document.querySelector('#enable-auto-sync') as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('rechecks the update permission instead of using a cached answer', async () => {
+        const queryClient = new QueryClient();
+        queryClient.setQueryData(accountQueries.canI('applications', 'update', 'default/argocd/my-app').queryKey, false);
+        const updateApp = jest.fn(() => Promise.resolve({}));
+        render(
+            summaryJsx(
+                baseApp,
+                jest.fn(() => Promise.resolve(true)),
+                updateApp,
+                queryClient
+            )
+        );
+
+        fireEvent.click(document.querySelector('#enable-auto-sync'));
+
+        await waitFor(() => expect(updateApp).toHaveBeenCalled());
+        expect(services.accounts.canI).toHaveBeenCalledWith('applications', 'update', 'default/argocd/my-app');
+        expect(services.applications.runResourceAction).not.toHaveBeenCalled();
     });
 });
