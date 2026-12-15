@@ -5371,7 +5371,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 	}
 	type args struct {
 		ctx     context.Context
-		request *apiclient.GitFilesRequest
+		request *apiclient.GitFilesRequest //nolint:staticcheck // SA1019: tests the deprecated RPC.
 	}
 	tests := []struct {
 		name    string
@@ -5382,7 +5382,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 	}{
 		{name: "InvalidRepo", fields: fields{service: newService(t, ".")}, args: args{
 			ctx: t.Context(),
-			request: &apiclient.GitFilesRequest{
+			request: &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 				Repo:             nil,
 				SubmoduleEnabled: false,
 				Revision:         "HEAD",
@@ -5400,7 +5400,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 			return s
 		}()}, args: args{
 			ctx: t.Context(),
-			request: &apiclient.GitFilesRequest{
+			request: &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 				Repo:             &v1alpha1.Repository{Repo: "not-a-valid-url"},
 				SubmoduleEnabled: false,
 				Revision:         "sadfsadf",
@@ -5438,7 +5438,7 @@ func TestGetGitFiles(t *testing.T) {
 		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
 	}, root)
-	filesRequest := &apiclient.GitFilesRequest{
+	filesRequest := &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 		Repo:             &v1alpha1.Repository{Repo: "a-url.com"},
 		SubmoduleEnabled: false,
 		Revision:         "HEAD",
@@ -7747,7 +7747,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 	}
 	type args struct {
 		ctx     context.Context
-		request *apiclient.OciFilesRequest
+		request *apiclient.OciFilesRequest //nolint:staticcheck // SA1019: tests the deprecated RPC.
 	}
 	tests := []struct {
 		name    string
@@ -7761,7 +7761,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			fields: fields{service: newService(t, ".")},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     nil,
 					Revision: "v1.0.0",
 					Glob:     "*.json",
@@ -7782,7 +7782,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			}()},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     &v1alpha1.Repository{Repo: "ghcr.io/example/invalid"},
 					Revision: "invalid-tag",
 					Glob:     "*.json",
@@ -7804,7 +7804,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			}()},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
 					Revision: "v1.0.0",
 					Glob:     "*.json",
@@ -7845,7 +7845,7 @@ func TestGetOciFiles(t *testing.T) {
 			paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 		}, ".")
 
-		filesRequest := &apiclient.OciFilesRequest{
+		filesRequest := &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 			Repo:     &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
 			Revision: "v1.0.0",
 			Glob:     "config/*.json",
@@ -7910,7 +7910,7 @@ func TestGetOciFiles(t *testing.T) {
 						IncludePatterns: tc.includePatterns,
 					})
 				} else {
-					resp, err = s.GetOciFiles(t.Context(), &apiclient.OciFilesRequest{
+					resp, err = s.GetOciFiles(t.Context(), &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 						Repo:     repo,
 						Revision: "v1.0.0",
 						Glob:     tc.glob,

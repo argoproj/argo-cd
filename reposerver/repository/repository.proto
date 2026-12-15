@@ -245,7 +245,9 @@ message HelmChartsResponse {
     repeated HelmChart items = 1;
 }
 
+// Deprecated: use GitFilesByPatternsRequest with GetGitFilesByPatterns instead. It will be removed in a future release.
 message GitFilesRequest {
+    option deprecated = true;
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
     bool submoduleEnabled = 2;
     string revision = 3;
@@ -296,7 +298,9 @@ message GitDirectoriesResponse {
     repeated string paths = 1;
 }
 
+// Deprecated: use OciFilesByPatternsRequest with GetOciFilesByPatterns instead. It will be removed in a future release.
 message OciFilesRequest {
+    option deprecated = true;
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
     string revision = 2;
     // glob is the file glob pattern used to match files within the OCI artifact.

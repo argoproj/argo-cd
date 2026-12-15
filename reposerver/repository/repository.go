@@ -3280,7 +3280,7 @@ func matchFilePatterns(includePatterns, excludePatterns []string, match func(pat
 
 // GetGitFiles serves the deprecated single-pattern RPC by treating its path as the only
 // include pattern.
-func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) { //nolint:staticcheck // SA1019: serves the deprecated RPC until it is removed.
 	return s.getGitFiles(ctx, &apiclient.GitFilesByPatternsRequest{
 		Repo:                      request.GetRepo(),
 		SubmoduleEnabled:          request.GetSubmoduleEnabled(),
@@ -3877,7 +3877,7 @@ func (s *Service) updateCachedRevision(logCtx *log.Entry, oldRev string, newRev 
 
 // GetOciFiles serves the deprecated single-pattern RPC by treating its glob as the only
 // include pattern.
-func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) { //nolint:staticcheck // SA1019: serves the deprecated RPC until it is removed.
 	return s.GetOciFilesByPatterns(ctx, &apiclient.OciFilesByPatternsRequest{
 		Repo:            request.GetRepo(),
 		Revision:        request.GetRevision(),
