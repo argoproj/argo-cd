@@ -10,6 +10,83 @@
     }
     min-height: 88vh;
 
+    &__child-warning {
+        margin-bottom: 0.75em;
+        border-radius: 6px;
+        border: 1px solid mix($argo-status-warning-color, white, 55%);
+        border-left: 5px solid $argo-status-warning-color;
+
+        @media screen and (max-width: 1024px) {
+            margin: 0.5em 0.5em 0.75em;
+        }
+    }
+
+    &__child-warning-toggle {
+        display: flex;
+        align-items: center;
+        gap: 0.6em;
+        width: 100%;
+        padding: 0.55em 0.9em;
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        color: inherit;
+        font: inherit;
+        font-size: 0.9em;
+        font-weight: 600;
+        line-height: 1.4;
+        text-align: left;
+        cursor: pointer;
+
+        &:focus-visible {
+            outline: 2px solid $argo-color-teal-5;
+            outline-offset: -2px;
+        }
+    }
+
+    &__child-warning-icon,
+    &__child-warning-chevron {
+        flex: 0 0 auto;
+    }
+
+    &__child-warning-chevron {
+        font-size: 0.85em;
+        opacity: 0.8;
+    }
+
+    &__child-warning-title {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    &__child-warning-details {
+        padding: 0 0.9em 0.7em 2.4em;
+        font-size: 0.875em;
+        line-height: 1.5;
+
+        p {
+            margin: 0;
+        }
+
+        p + p {
+            margin-top: 0.45em;
+        }
+
+        code {
+            padding: 0.1em 0.35em;
+            border-radius: 3px;
+            border: none;
+            font-size: 0.92em;
+            color: inherit;
+        }
+
+        a {
+            color: inherit;
+            font-weight: 600;
+            text-decoration: underline;
+        }
+    }
+
     &__accordion {
         cursor: pointer;
         text-align: center;
@@ -150,6 +227,41 @@ i.menu_icon {
     i {
         @media screen and (max-width: map-get($breakpoints, large)) {
             margin: 0 auto !important;
+        }
+    }
+}
+
+.theme-light {
+    .resources-list__child-warning {
+        background-color: mix($argo-status-warning-color, white, 18%);
+        border-color: mix($argo-status-warning-color, white, 55%);
+        border-left-color: $argo-status-warning-color;
+        color: darken($argo-status-warning-color, 38%);
+
+        &-icon {
+            color: darken($argo-status-warning-color, 12%);
+        }
+
+        &-details code {
+            background-color: rgba($argo-status-warning-color, 0.18);
+        }
+    }
+}
+
+.theme-dark {
+    .resources-list__child-warning {
+        background-color: rgba($argo-status-warning-color, 0.12);
+        border-color: rgba($argo-status-warning-color, 0.35);
+        border-left-color: $argo-status-warning-color;
+        color: $argo-color-gray-2;
+
+        &-icon {
+            color: $argo-status-warning-color;
+        }
+
+        &-details code {
+            background-color: rgba($argo-status-warning-color, 0.16);
+            color: $white-color;
         }
     }
 }

@@ -5,8 +5,7 @@ import {EmptyState, Page} from '../../shared/components';
 import {AuthSettingsCtx} from '../../shared/context';
 
 import {ResourcesList} from './resources-list/resources-list';
-
-const RESOURCES_VIEW_DOCS_URL = 'https://argo-cd.readthedocs.io/en/stable/user-guide/resources-view/';
+import {RESOURCES_VIEW_DOCS_URL} from './utils';
 
 const ResourcesDisabled = () => (
     <Page title='Resources' useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'Resources', path: '/resources'}]}}>
