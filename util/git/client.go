@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,6 +175,10 @@ type Client interface {
 	// If deep==false, examines the revision only. Checking the annotated tag signature if the revision is an annotated tag, commit signature otherwise.
 	LsSignatures(ctx context.Context, revision string, deep bool) ([]RevisionSignatureInfo, string, error)
 	ChangedFiles(ctx context.Context, revision string, targetRevision string) ([]string, error)
+	// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+	// sinceRevision and carries a trailer with the given key and value. It returns an empty string when no such
+	// commit exists. Both revisions must be commit SHAs. Trailer keys are matched case-insensitively.
+	FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error)
 	IsRevisionPresent(ctx context.Context, revision string) bool
 	// SetAuthor sets the author name and email in the git configuration.
 	SetAuthor(ctx context.Context, name, email string) (string, error)
@@ -1811,6 +1814,7 @@ type (
 		SignatureKeyID     string
 		Date               string
 		AuthorIdentity     string
+		Subject            string
 	}
 )
 
@@ -1901,6 +1905,9 @@ func (m *nativeGitClient) ensureLocalTagRef(ctx context.Context, tagRevision str
 }
 
 func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) (*RevisionSignatureInfo, error) {
+	const zeroByte = "\x00"
+	const gitFormatZeroByte = "%00"
+
 	// On partial clones, fetches skip --tags so refs/tags/<x> may be missing.
 	// Fault it in before reading from the local refdb. A fetch failure here
 	// is non-fatal: the subsequent for-each-ref will report "no tag found"
@@ -1910,7 +1917,7 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	}
 	// Unlike for commits, there is no elegant way to slurp all signature info for tag. So this extracts details needed
 	// for RevisionSignatureInfo from 2 different git invocations.
-	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate),%(taggername) "%(taggeremail)"`)
+	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate:rfc2822)`+gitFormatZeroByte+`%(taggername) %(taggeremail)`+gitFormatZeroByte+`%(subject)`)
 	tagOut, err := m.runCmdOutput(cmd, runOpts{})
 	if err != nil {
 		return nil, err
@@ -1918,8 +1925,8 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	if tagOut == "" {
 		return nil, fmt.Errorf("no tag found: %q", tagRevision)
 	}
-	tagInfo := strings.Split(tagOut, ",")
-	if len(tagInfo) != 2 {
+	tagInfo := strings.SplitN(tagOut, zeroByte, 3)
+	if len(tagInfo) != 3 {
 		return nil, fmt.Errorf("failed to parse tag %q for revisions %q", tagOut, tagRevision)
 	}
 
@@ -1932,7 +1939,14 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	if err != nil {
 		return nil, fmt.Errorf("gpg failed verifying git tag %q: %s", tagRevision, err.Error())
 	}
-	info, err := newRevisionSignatureInfo(tagRevision, status, keyId, tagInfo[0], tagInfo[1])
+	info, err := validateRevisionSignatureInfo(&RevisionSignatureInfo{
+		Revision:           tagRevision,
+		VerificationResult: status,
+		SignatureKeyID:     keyId,
+		Date:               tagInfo[0],
+		AuthorIdentity:     tagInfo[1],
+		Subject:            tagInfo[2],
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed building revision gpg signature info for tag %q: %s", tagRevision, err.Error())
 	}
@@ -2038,19 +2052,17 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		return nil, "", err
 	}
 
+	const zeroByte = "\x00"
+
 	// Final LF will be cut by executil
-	csvR := csv.NewReader(strings.NewReader(commitSignaturesRawOut))
-	for {
-		r, err := csvR.Read()
-		// EOF means parsing had ended
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, "", err
+	for line := range strings.SplitSeq(commitSignaturesRawOut, "\n") {
+		if line == "" {
+			continue
 		}
 
-		if len(r) < 5 {
+		r := strings.SplitN(line, zeroByte, 6)
+
+		if len(r) < 6 {
 			return nil, "", fmt.Errorf("invalid rev-list output for %q (fields=%d)", unresolvedRevision, len(r))
 		}
 
@@ -2059,7 +2071,14 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		if err != nil {
 			return nil, "", err
 		}
-		signatureInfo, err := newRevisionSignatureInfo(revision, result, r[2], r[3], r[4])
+		signatureInfo, err := validateRevisionSignatureInfo(&RevisionSignatureInfo{
+			Revision:           revision,
+			VerificationResult: result,
+			SignatureKeyID:     r[2],
+			Date:               r[3],
+			AuthorIdentity:     r[4],
+			Subject:            r[5],
+		})
 		if err != nil {
 			return nil, "", fmt.Errorf("failed building revision gpg signature info for %q at %q: %s", unresolvedRevision, revision, err.Error())
 		}
@@ -2114,37 +2133,32 @@ func (m *nativeGitClient) resolveSemverRevisionForSignature(ctx context.Context,
 	return resolvedRevision, nil
 }
 
-// newRevisionSignatureInfo builds valid RevisionSignatureInfo
-func newRevisionSignatureInfo(revision string, verificationResult GPGVerificationResult, signatureKeyID string, date string, authorIdentity string) (*RevisionSignatureInfo, error) {
-	if revision == "" {
+// validateRevisionSignatureInfo makes sure the RevisionSignatureInfo is valid
+func validateRevisionSignatureInfo(info *RevisionSignatureInfo) (*RevisionSignatureInfo, error) {
+	if info.Revision == "" {
 		return nil, errors.New("no revision specified")
 	}
-	if date == "" {
+	if info.Date == "" {
 		return nil, errors.New("no date specified")
 	}
-	if authorIdentity == "" {
+	if info.AuthorIdentity == "" {
 		return nil, errors.New("no author specified")
 	}
 	// Unsigned have no key ID, other states must have key ID
-	if verificationResult == GPGVerificationResultUnsigned {
-		if signatureKeyID != "" {
-			return nil, fmt.Errorf("a gpg signing key id %q specified for unsigned commit", signatureKeyID)
+	if info.VerificationResult == GPGVerificationResultUnsigned {
+		if info.SignatureKeyID != "" {
+			return nil, fmt.Errorf("a gpg signing key id %q specified for unsigned commit", info.SignatureKeyID)
 		}
 	} else {
-		if !gpgKeyIdRegexp.MatchString(signatureKeyID) {
-			return nil, fmt.Errorf("invalid gpg signing key %q", signatureKeyID)
+		if !gpgKeyIdRegexp.MatchString(info.SignatureKeyID) {
+			return nil, fmt.Errorf("invalid gpg signing key %q", info.SignatureKeyID)
 		}
 	}
 
-	return &RevisionSignatureInfo{
-		Revision:           revision,
-		VerificationResult: verificationResult,
-		SignatureKeyID:     signatureKeyID,
-		Date:               date,
-		AuthorIdentity:     authorIdentity,
-	}, nil
+	return info, nil
 }
 
+// returns raw output of the git rev-list command with zero byte separated fields
 func (m *nativeGitClient) listRawSignatures(ctx context.Context, deep bool) (string, error) {
 	revisionSha, err := m.CommitSHA(ctx)
 	if err != nil {
@@ -2181,8 +2195,10 @@ func (m *nativeGitClient) listRawSignatures(ctx context.Context, deep bool) (str
 		commitFilterArgs = []string{revisionSha, "-1", "--"}
 	}
 
+	const gitPrettyFormatZeroByte = "%x00"
+
 	// Find all commits until the criteria, including
-	lsArgs := append([]string{"rev-list", `--pretty=format:%H,%G?,%GK,"%aD","%an <%ae>"`, "--no-commit-header"}, commitFilterArgs...)
+	lsArgs := append([]string{"rev-list", `--pretty=format:%H` + gitPrettyFormatZeroByte + `%G?` + gitPrettyFormatZeroByte + `%GK` + gitPrettyFormatZeroByte + `%aD` + gitPrettyFormatZeroByte + `%an <%ae>` + gitPrettyFormatZeroByte + `%s`, "--no-commit-header"}, commitFilterArgs...)
 	commitSignaturesRawOut, err := m.runCmdOutput(m.cmdWithGPG(ctx, "git", lsArgs...), runOpts{})
 	if err != nil {
 		return "", err
@@ -2269,6 +2285,36 @@ func (m *nativeGitClient) ChangedFiles(ctx context.Context, revision string, tar
 
 	files := strings.Split(out, "\n")
 	return files, nil
+}
+
+var trailerKeyRegex = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+// sinceRevision and carries a trailer with the given key and value
+func (m *nativeGitClient) FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error) {
+	if !IsCommitSHA(sinceRevision) || !IsCommitSHA(revision) {
+		return "", errors.New("invalid revision provided, must be SHA")
+	}
+	if !trailerKeyRegex.MatchString(key) {
+		return "", fmt.Errorf("invalid trailer key %q", key)
+	}
+	if value == "" {
+		return "", errors.New("trailer value must not be empty")
+	}
+
+	format := "--format=%H %(trailers:key=" + key + ",valueonly,unfold,separator=%x1F)"
+	out, err := m.runCmd(ctx, "log", format, fmt.Sprintf("%s..%s", sinceRevision, revision))
+	if err != nil {
+		return "", fmt.Errorf("failed to list commits in %s..%s: %w", sinceRevision, revision, err)
+	}
+
+	for line := range strings.SplitSeq(out, "\n") {
+		sha, values, _ := strings.Cut(line, " ")
+		if slices.Contains(strings.Split(values, "\x1f"), value) {
+			return sha, nil
+		}
+	}
+	return "", nil
 }
 
 // config runs a git config command.

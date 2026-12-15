@@ -174,7 +174,7 @@ func NewServer(
 		kubectl:                kubectl,
 		enf:                    enf,
 		projectLock:            projectLock,
-		auditLogger:            argo.NewAuditLogger(kubeclientset, namespace, "argocd-server", enableK8sEvent),
+		auditLogger:            argo.NewAuditLogger(kubeclientset, "argocd-server", enableK8sEvent),
 		settingsMgr:            settingsMgr,
 		projInformer:           projInformer,
 		enabledNamespaces:      enabledNamespaces,
@@ -738,6 +738,11 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			return fmt.Errorf("error getting kustomize settings: %w", err)
 		}
 
+		installationID, err := s.settingsMgr.GetInstallationID()
+		if err != nil {
+			return fmt.Errorf("error getting installation ID: %w", err)
+		}
+
 		req := &apiclient.ManifestRequest{
 			Repo:                            repo,
 			Revision:                        source.TargetRevision,
@@ -752,6 +757,7 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			HelmRepoCreds:                   helmCreds,
 			HelmOptions:                     helmOptions,
 			TrackingMethod:                  trackingMethod,
+			InstallationID:                  installationID,
 			EnabledSourceTypes:              enableGenerateManifests,
 			ProjectName:                     proj.Name,
 			ProjectSourceRepos:              proj.Spec.SourceRepos,
@@ -847,12 +853,14 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 	})
 	defer unsubscribe()
 
+	// Request hydration only for apps that use the source hydrator. The hydrate annotations are consumed
+	// by the hydrator alone, so on any other app they would never be removed.
 	var hydrateType *v1alpha1.HydrateType
-	if refreshType == v1alpha1.RefreshTypeHard {
-		ht := v1alpha1.HydrateTypeHard
-		hydrateType = &ht
-	} else {
+	if a.Spec.SourceHydrator != nil {
 		ht := v1alpha1.HydrateTypeNormal
+		if refreshType == v1alpha1.RefreshTypeHard {
+			ht = v1alpha1.HydrateTypeHard
+		}
 		hydrateType = &ht
 	}
 
@@ -1329,7 +1337,11 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 		if !permitted {
 			return
 		}
-		a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		// Inferring resource health reads the application's resource tree from Redis, so skip it
+		// when the projection leaves out status.resources, the only field it changes.
+		if projection.Keeps("status.resources") {
+			a.Status.Resources = s.resourcesWithInferredHealth(&a)
+		}
 		a = projection.Apply(&a)
 		err := ws.Send(&v1alpha1.ApplicationWatchEvent{
 			Type:        eventType,
@@ -1763,7 +1775,7 @@ func (s *Server) RevisionMetadata(ctx context.Context, q *application.RevisionMe
 		Revision:        q.GetRevision(),
 		SourceIntegrity: sourceIntegrity,
 		// TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
-		CheckSignature: sourceIntegrity != nil, // nolint:staticcheck
+		CheckSignature: sourceIntegrity != nil && sourceIntegrity.Git != nil, // nolint:staticcheck
 	})
 }
 
@@ -1854,23 +1866,146 @@ func getAppSourceBySourceIndexAndVersionId(a *v1alpha1.Application, sourceIndexM
 		}
 	}
 
-	// Start by assuming we want the first source.
-	sourceIndex := 0
-
-	// If the user specified a source index, use that instead.
-	if sourceIndexMaybe != nil {
-		sourceIndex = int(*sourceIndexMaybe)
-		if sourceIndex >= len(sources) {
-			if len(sources) == 1 {
-				return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there is only 1 source", sourceIndex)
-			}
-			return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there are only %d sources", sourceIndex, len(sources))
-		}
+	sources, err := filterAppSourcesBySourceIndex(sources, sourceIndexMaybe)
+	if err != nil {
+		return v1alpha1.ApplicationSource{}, err
 	}
 
-	source := sources[sourceIndex]
+	// if the user did not specify a source index, default to the first source
+	// if the source index is specified sources contains only the one source
+	return sources[0], nil
+}
 
-	return source, nil
+func getAppSourcesBySourceIndex(a *v1alpha1.Application, sourceIndexMaybe *int32) ([]v1alpha1.ApplicationSource, error) {
+	return filterAppSourcesBySourceIndex(a.Spec.GetSources(), sourceIndexMaybe)
+}
+
+func filterAppSourcesBySourceIndex(sources []v1alpha1.ApplicationSource, sourceIndexMaybe *int32) ([]v1alpha1.ApplicationSource, error) {
+	// If the user specified a source index, return only the source at that index.
+	if sourceIndexMaybe != nil {
+		sourceIndex := int(*sourceIndexMaybe)
+		if sourceIndex < 0 {
+			return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d is negative", sourceIndex)
+		}
+		if sourceIndex >= len(sources) {
+			if len(sources) == 1 {
+				return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there is only 1 source", sourceIndex)
+			}
+			return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there are only %d sources", sourceIndex, len(sources))
+		}
+
+		sources = []v1alpha1.ApplicationSource{sources[sourceIndex]}
+	}
+
+	return sources, nil
+}
+
+func (s *Server) InspectGitSourceIntegrity(ctx context.Context, q *application.InspectGitSourceIntegrityQuery) (*application.InspectGitSourceIntegrityListResponse, error) {
+	a, proj, err := s.getApplicationEnforceRBACInformer(ctx, rbac.ActionGet, q.GetProject(), q.GetAppNamespace(), q.GetName())
+	if err != nil {
+		return nil, err
+	}
+
+	sources, err := getAppSourcesBySourceIndex(a, nil)
+	if err != nil {
+		return nil, fmt.Errorf("error getting app sources by source index: %w", err)
+	}
+
+	conn, repoClient, err := s.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return nil, fmt.Errorf("error creating repo server client: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	sourceIntegrity := proj.EffectiveSourceIntegrity()
+	if sourceIntegrity == nil || sourceIntegrity.Git == nil {
+		return nil, fmt.Errorf("no git source integrity configured for project %s", proj.Name)
+	}
+
+	items := make([]*application.InspectGitSourceIntegrityResponse, 0, len(sources))
+
+	for _, source := range sources {
+		item := &application.InspectGitSourceIntegrityResponse{
+			RepoUrl:          &source.RepoURL,
+			ResolvedRevision: &source.TargetRevision,
+			TargetRevision:   &source.TargetRevision,
+			GitPolicy:        nil,
+			Commits:          make([]*application.GitCommitInfo, 0),
+			ErrorMessage:     nil,
+		}
+
+		if source.IsZero() || source.IsOCI() || source.IsHelm() {
+			// skip non-git sources in output
+			continue
+		}
+
+		gitPolicy, err := selectGitPolicy(sourceIntegrity, source)
+		if err != nil {
+			// cannot select policy, therefore cannot inspect repository
+			// include the problematic source in the output
+			msg := err.Error()
+			item.ErrorMessage = &msg
+			items = append(items, item)
+			continue
+		}
+
+		strictPolicy := gitPolicy.DeepCopy()
+		strictPolicy.GPG.Mode = v1alpha1.SourceIntegrityGitPolicyGPGModeStrict // always use strict mode for inspection
+
+		repo, err := s.db.GetRepository(ctx, source.RepoURL, proj.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error getting repository by URL for source %s: %w", git.SanitizeRepoURL(source.RepoURL), err)
+		}
+
+		resp, err := repoClient.InspectGitSourceIntegrity(ctx, &apiclient.InspectGitSourceIntegrityRequest{
+			Repo:      repo,
+			Revision:  source.TargetRevision,
+			Policy:    strictPolicy,
+			TagPrefix: source.TagPrefix,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect git source integrity for source %s: %w", git.SanitizeRepoURL(source.RepoURL), err)
+		}
+
+		commits := make([]*application.GitCommitInfo, 0, len(resp.Commits))
+		for _, commit := range resp.Commits {
+			commits = append(commits, &application.GitCommitInfo{
+				Revision:           &commit.Revision,
+				Author:             &commit.Author,
+				Date:               &commit.Date,
+				Subject:            &commit.Subject,
+				KeyId:              &commit.KeyId,
+				VerificationResult: &commit.VerificationResult,
+			})
+		}
+
+		item.ResolvedRevision = &resp.ResolvedRevision
+		item.GitPolicy = gitPolicy
+		item.Commits = commits
+		item.ErrorMessage = nil
+
+		items = append(items, item)
+	}
+
+	return &application.InspectGitSourceIntegrityListResponse{Items: items}, nil
+}
+
+func selectGitPolicy(sourceIntegrity *v1alpha1.SourceIntegrity, source v1alpha1.ApplicationSource) (*v1alpha1.SourceIntegrityGitPolicy, error) {
+	gitPolicies := sourceintegrity.FindMatchingGitPolicies(sourceIntegrity.Git, source.RepoURL)
+	nPolicies := len(gitPolicies)
+	if nPolicies == 0 {
+		return nil, fmt.Errorf("no matching git policy found for source %s", git.SanitizeRepoURL(source.RepoURL))
+	}
+	if nPolicies > 1 {
+		return nil, fmt.Errorf("multiple (%d) git policies found for source %s, invalid configuration", nPolicies, git.SanitizeRepoURL(source.RepoURL))
+	}
+
+	gitPolicy := gitPolicies[0] // there is only one matching policy for the source
+	if gitPolicy.GPG == nil {
+		return nil, fmt.Errorf("the git policy for source %s is not a gpg policy", git.SanitizeRepoURL(source.RepoURL))
+	}
+
+	return gitPolicy, nil
 }
 
 // getRevisionHistoryByVersionId returns the revision history for a specific version ID.
@@ -2110,58 +2245,58 @@ func (s *Server) PodLogs(q *application.ApplicationPodLogsQuery, ws application.
 	}
 }
 
-// from all of the treeNodes, get the pod who meets the criteria or whose parents meets the criteria
+// getSelectedPods returns the pods in treeNodes that match the query themselves or that have an
+// ancestor (following parentRefs) that matches it.
+//
+// Rather than walking up from every pod, it walks down from every matching node to its
+// descendants. The walk keeps a visited set, so cycles in parentRefs, such as a resource that
+// lists itself in metadata.ownerReferences, cannot cause unbounded recursion.
 func getSelectedPods(treeNodes []v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) []v1alpha1.ResourceNode {
-	var pods []v1alpha1.ResourceNode
-	isTheOneMap := make(map[string]bool)
-	for _, treeNode := range treeNodes {
-		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" {
-			if isTheSelectedOne(&treeNode, q, treeNodes, isTheOneMap) {
-				pods = append(pods, treeNode)
+	// index each node by the parents it references
+	childrenByParent := make(map[kube.ResourceKey][]kube.ResourceKey)
+	var queue []kube.ResourceKey
+	selected := make(map[kube.ResourceKey]bool)
+	for i := range treeNodes {
+		node := &treeNodes[i]
+		key := kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)
+		for _, parentRef := range node.ParentRefs {
+			parentKey := kube.NewResourceKey(parentRef.Group, parentRef.Kind, parentRef.Namespace, parentRef.Name)
+			childrenByParent[parentKey] = append(childrenByParent[parentKey], key)
+		}
+		if isPodLogsQueryMatch(node, q) && !selected[key] {
+			selected[key] = true
+			queue = append(queue, key)
+		}
+	}
+
+	// everything reachable from a matching node through child links is selected
+	for len(queue) > 0 {
+		key := queue[0]
+		queue = queue[1:]
+		for _, childKey := range childrenByParent[key] {
+			if !selected[childKey] {
+				selected[childKey] = true
+				queue = append(queue, childKey)
 			}
+		}
+	}
+
+	var pods []v1alpha1.ResourceNode
+	for _, treeNode := range treeNodes {
+		if treeNode.Kind == kube.PodKind && treeNode.Group == "" && treeNode.UID != "" &&
+			selected[kube.NewResourceKey(treeNode.Group, treeNode.Kind, treeNode.Namespace, treeNode.Name)] {
+			pods = append(pods, treeNode)
 		}
 	}
 	return pods
 }
 
-// check is currentNode is matching with group, kind, and name, or if any of its parents matches
-func isTheSelectedOne(currentNode *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery, resourceNodes []v1alpha1.ResourceNode, isTheOneMap map[string]bool) bool {
-	exist, value := isTheOneMap[currentNode.UID]
-	if exist {
-		return value
-	}
-
-	if (q.GetResourceName() == "" || currentNode.Name == q.GetResourceName()) &&
-		(q.GetKind() == "" || currentNode.Kind == q.GetKind()) &&
-		(q.GetGroup() == "" || currentNode.Group == q.GetGroup()) &&
-		(q.GetNamespace() == "" || currentNode.Namespace == q.GetNamespace()) {
-		isTheOneMap[currentNode.UID] = true
-		return true
-	}
-
-	if len(currentNode.ParentRefs) == 0 {
-		isTheOneMap[currentNode.UID] = false
-		return false
-	}
-
-	for _, parentResource := range currentNode.ParentRefs {
-		// look up parentResource from resourceNodes
-		// then check if the parent isTheSelectedOne
-		for _, resourceNode := range resourceNodes {
-			if resourceNode.Namespace == parentResource.Namespace &&
-				resourceNode.Name == parentResource.Name &&
-				resourceNode.Group == parentResource.Group &&
-				resourceNode.Kind == parentResource.Kind {
-				if isTheSelectedOne(&resourceNode, q, resourceNodes, isTheOneMap) {
-					isTheOneMap[currentNode.UID] = true
-					return true
-				}
-			}
-		}
-	}
-
-	isTheOneMap[currentNode.UID] = false
-	return false
+// isPodLogsQueryMatch reports whether node matches the group, kind, namespace and name of the query
+func isPodLogsQueryMatch(node *v1alpha1.ResourceNode, q *application.ApplicationPodLogsQuery) bool {
+	return (q.GetResourceName() == "" || node.Name == q.GetResourceName()) &&
+		(q.GetKind() == "" || node.Kind == q.GetKind()) &&
+		(q.GetGroup() == "" || node.Group == q.GetGroup()) &&
+		(q.GetNamespace() == "" || node.Namespace == q.GetNamespace())
 }
 
 // effectiveSyncRequestDryRun returns the dry-run value that will be used for this sync:
@@ -2396,7 +2531,16 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 	if a.DeletionTimestamp != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
 	}
-	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() {
+	rollbackAwareDefault, err := s.settingsMgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		automatedSyncEnabled := a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled()
+		if automatedSyncEnabled && !a.Spec.SyncPolicy.HasExplicitRollbackAware() {
+			return nil, fmt.Errorf("error getting application.rollbackAwareAutoSyncEnabled config: %w", err)
+		}
+		rollbackAwareDefault = false
+	}
+	rollbackAware := a.Spec.SyncPolicy.IsRollbackAwareAutoSync(rollbackAwareDefault)
+	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !rollbackAware {
 		return nil, status.Errorf(codes.FailedPrecondition, "rollback cannot be initiated when auto-sync is enabled")
 	}
 
@@ -2435,6 +2579,30 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 			Sources:      deploymentInfo.Sources,
 		},
 		InitiatedBy: v1alpha1.OperationInitiator{Username: session.Username(ctx)},
+	}
+	if rollbackAware {
+		// Record the revision that is currently deployed so that, once the rollback succeeds, automated sync
+		// skips it until a commit carries the resume trailer. The deployed revision is the most
+		// recent history entry, not status.sync.revision: the latter is the revision the comparison was performed
+		// against, which may already be a newer revision that has never been deployed. The rollback moves away
+		// from the deployed revision, and the search for the resume trailer starts after it. Rolling back to
+		// the revision that is already deployed is not a rollback away from anything, so there is nothing new to
+		// record, and any existing record is carried forward rather than dropped: dropping it would let the next
+		// automated sync deploy the revision the earlier rollback was escaping.
+		deployed := a.Status.History.LastRevisionHistory()
+		switch {
+		case a.Spec.HasMultipleSources():
+			switch {
+			case len(deployed.Revisions) > 0 && !slices.Equal(deployed.Revisions, deploymentInfo.Revisions):
+				op.Sync.RolledBackFromRevisions = deployed.Revisions
+			case len(a.Status.RolledBackRevisions) > 0:
+				op.Sync.RolledBackFromRevisions = a.Status.RolledBackRevisions
+			}
+		case deployed.Revision != "" && deployed.Revision != deploymentInfo.Revision:
+			op.Sync.RolledBackFromRevision = deployed.Revision
+		case a.Status.RolledBackRevision != "":
+			op.Sync.RolledBackFromRevision = a.Status.RolledBackRevision
+		}
 	}
 	appName := rollbackReq.GetName()
 	appNs := s.appNamespaceOrDefault(rollbackReq.GetAppNamespace())
@@ -2683,14 +2851,19 @@ func (s *Server) logAppEvent(ctx context.Context, a *v1alpha1.Application, reaso
 	s.auditLogger.LogAppEvent(a, eventInfo, message, user, eventLabels)
 }
 
-func (s *Server) logResourceEvent(ctx context.Context, res *v1alpha1.ResourceNode, reason string, action string) {
+func (s *Server) logResourceEvent(ctx context.Context, config *rest.Config, res *v1alpha1.ResourceNode, reason string, action string) {
 	eventInfo := argo.EventInfo{Type: corev1.EventTypeNormal, Reason: reason}
 	user := session.Username(ctx)
 	if user == "" {
 		user = "Unknown user"
 	}
 	message := fmt.Sprintf("%s %s", user, action)
-	s.auditLogger.LogResourceEvent(res, eventInfo, message, user)
+	kubeClientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		log.WithError(err).Warn("Unable to create kube client for resource audit event")
+		return
+	}
+	s.auditLogger.LogResourceEvent(kubeClientset, res, eventInfo, message, user)
 }
 
 func (s *Server) ListResourceActions(ctx context.Context, q *application.ApplicationResourceRequest) (*application.ResourceActionsListResponse, error) {
@@ -2905,7 +3078,7 @@ func (s *Server) RunResourceActionV2(ctx context.Context, q *application.Resourc
 		s.logAppEvent(ctx, a, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
 	} else {
 		s.logAppEvent(ctx, a, argo.EventReasonResourceActionRan, fmt.Sprintf("ran action %s on resource %s/%s/%s", q.GetAction(), res.Group, res.Kind, res.Name))
-		s.logResourceEvent(ctx, res, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
+		s.logResourceEvent(ctx, config, res, argo.EventReasonResourceActionRan, "ran action "+q.GetAction())
 	}
 	return &application.ApplicationResponse{}, nil
 }
@@ -3072,10 +3245,13 @@ func convertSyncWindows(w *v1alpha1.SyncWindows) []*application.ApplicationSyncW
 		var windows []*application.ApplicationSyncWindow
 		for _, w := range *w {
 			nw := &application.ApplicationSyncWindow{
-				Kind:       &w.Kind,
-				Schedule:   &w.Schedule,
-				Duration:   &w.Duration,
-				ManualSync: &w.ManualSync,
+				Kind:        &w.Kind,
+				Schedule:    &w.Schedule,
+				Duration:    &w.Duration,
+				ManualSync:  &w.ManualSync,
+				TimeZone:    &w.TimeZone,
+				SyncOverrun: &w.SyncOverrun,
+				Description: &w.Description,
 			}
 			windows = append(windows, nw)
 		}

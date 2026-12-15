@@ -1,6 +1,6 @@
-import {HelpIcon} from 'argo-ui';
+import {HelpIcon, Tooltip} from 'argo-ui';
 import * as React from 'react';
-import {ARGO_GRAY6_COLOR, DataLoader} from '../../../shared/components';
+import {ARGO_GRAY6_COLOR, ClipboardText, DataLoader} from '../../../shared/components';
 import {Revision} from '../../../shared/components/revision';
 import {revisionUrl} from '../../../shared/components/urls';
 import {Timestamp} from '../../../shared/components/timestamp';
@@ -118,6 +118,73 @@ const renderSyncStatusRevision = (application: models.Application) => {
 
 const NullLoadingRenderer: React.FC = () => null;
 
+const renderBreakableMessage = (message: string): React.ReactNode => {
+    const parts = message.split(':');
+    if (parts.length <= 1) {
+        return message;
+    }
+    return parts.map((part, index) => (
+        <React.Fragment key={index}>
+            {part}
+            {index < parts.length - 1 && (
+                <>
+                    :<wbr />
+                </>
+            )}
+        </React.Fragment>
+    ));
+};
+
+const StatusPanelMessage = ({message}: {message: string}) => {
+    const ref = React.useRef<HTMLDivElement>(null);
+    const [isTruncated, setIsTruncated] = React.useState(false);
+
+    const updateTruncation = React.useCallback(() => {
+        const el = ref.current;
+        if (!el) {
+            setIsTruncated(false);
+            return;
+        }
+        // Heebo glyphs can extend a few pixels beyond the line box without a hidden
+        // line. A line clamp hides whole lines, so ignore less than half a line.
+        const lineHeight = parseFloat(window.getComputedStyle(el).lineHeight);
+        const verticalTolerance = lineHeight / 2 || 1;
+        setIsTruncated(el.scrollHeight > el.clientHeight + verticalTolerance || el.scrollWidth > el.clientWidth + 1);
+    }, []);
+
+    React.useLayoutEffect(() => {
+        updateTruncation();
+    }, [message, updateTruncation]);
+
+    React.useEffect(() => {
+        const el = ref.current;
+        if (!el || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        const observer = new ResizeObserver(() => updateTruncation());
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [updateTruncation]);
+
+    return (
+        <Tooltip
+            content={<div className='application-status-panel__message-tooltip'>{message}</div>}
+            placement='bottom'
+            enabled={isTruncated}
+            popperOptions={{
+                modifiers: {
+                    // The panel scrolls horizontally; it should not constrain a tooltip appended to body.
+                    preventOverflow: {boundariesElement: 'viewport'},
+                    flip: {boundariesElement: 'viewport'}
+                }
+            }}>
+            <div ref={ref} className='application-status-panel__item-name application-status-panel__item-name--message'>
+                {renderBreakableMessage(message)}
+            </div>
+        </Tooltip>
+    );
+};
+
 const ProgressiveSyncStatus = ({application, collapsed}: {application: models.Application; collapsed?: boolean}) => {
     const appSetRef = getApplicationSetOwnerRef(application);
     if (!appSetRef) {
@@ -216,7 +283,7 @@ const ProgressiveSyncStatus = ({application, collapsed}: {application: models.Ap
                                 <Timestamp date={lastTransitionTime} />
                             </div>
                         )}
-                        {appResource?.message && <div className='application-status-panel__item-name'>{appResource.message}</div>}
+                        {appResource?.message && <StatusPanelMessage message={appResource.message} />}
                     </div>
                 );
             }}
@@ -254,6 +321,12 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
     // Only show Progressive Sync if the application has an ApplicationSet parent
     // The actual strategy validation will be done inside ProgressiveSyncStatus component
     const showProgressiveSync = !!getApplicationSetOwnerRef(visibleApplication);
+    const rolledBackRevisions = utils.isAutoSyncPausedByRollback(application)
+        ? application.status.rolledBackRevisions?.length
+            ? application.status.rolledBackRevisions
+            : [application.status.rolledBackRevision]
+        : [];
+    const resumeTrailer = application.status.autoSyncResumeCode ? `${utils.AUTO_SYNC_RESUME_TRAILER_KEY}: ${application.status.autoSyncResumeCode}` : '';
 
     const today = new Date();
 
@@ -355,7 +428,7 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                             &nbsp;
                             {application.status.health.status}
                         </div>
-                        {application.status.health.message && <div className='application-status-panel__item-name'>{application.status.health.message}</div>}
+                        {application.status.health.message && <StatusPanelMessage message={application.status.health.message} />}
                     </div>
                     {visibleApplication.spec.sourceHydrator && visibleApplication.status?.sourceHydrator?.currentOperation && (
                         <div className='application-status-panel__item'>
@@ -382,7 +455,7 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                                         />
                                     </div>
                                     {application.status.sourceHydrator.currentOperation.message && (
-                                        <div className='application-status-panel__item-name'>{application.status.sourceHydrator.currentOperation.message}</div>
+                                        <StatusPanelMessage message={application.status.sourceHydrator.currentOperation.message} />
                                     )}
                                 </React.Fragment>
                             )}
@@ -426,6 +499,21 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                                 ? 'Auto sync is enabled.'
                                 : 'Auto sync is not enabled.'}
                         </div>
+                        {rolledBackRevisions.length > 0 && (
+                            <div className='application-status-panel__item-name' style={{marginBottom: '0.5em'}} title={rolledBackRevisions.join(', ')}>
+                                <i className='fa fa-pause-circle' /> Auto sync skips rolled back revision {rolledBackRevisions.map(r => r.substring(0, 7)).join(', ')} until{' '}
+                                {application.spec.sourceHydrator
+                                    ? `a new revision changes the files under path ${application.spec.sourceHydrator.syncSource.path}.`
+                                    : resumeTrailer
+                                      ? 'a commit carries this trailer in its message:'
+                                      : 'a new revision is available.'}
+                            </div>
+                        )}
+                        {rolledBackRevisions.length > 0 && resumeTrailer && !application.spec.sourceHydrator && (
+                            <div className='application-status-panel__resume-trailer'>
+                                <ClipboardText text={resumeTrailer} />
+                            </div>
+                        )}
                         {visibleApplication.status &&
                             visibleApplication.status.sync &&
                             (visibleHasMultipleSources
@@ -496,7 +584,7 @@ export const ApplicationStatusPanel = ({application, collapsed, showDiff, showOp
                                     versionId={visibleVersionId}
                                 />
                             )) ||
-                                (appOperationState && <div className='application-status-panel__item-name'>{appOperationState.message}</div>)}
+                                (appOperationState?.message && <StatusPanelMessage message={appOperationState.message} />)}
                         </div>
                     )}
                     {application.status.conditions && (
