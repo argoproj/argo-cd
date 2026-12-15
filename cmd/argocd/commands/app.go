@@ -2115,7 +2115,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 					foundDiffs, err = findAndPrintDiff(ctx, app, resources, argoSettings, localObjsStrings, revision, revisions, sourcePositions, ignoreNormalizerOpts, serverSideDiff, appIf, appName, appNs, serverSideDiffConcurrency, serverSideDiffMaxBatchKB)
 					if err != nil {
-						log.Warnf("Error generating diff: %v", err)
+						log.Warnf("Diff preview may be incomplete (%v). Continuing with the sync flow.", err)
 					}
 					if !foundDiffs {
 						fmt.Print("====== No Differences found ======\n")

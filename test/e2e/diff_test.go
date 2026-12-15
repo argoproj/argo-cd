@@ -308,6 +308,27 @@ func TestDiffFailsWhenExternalDiffIsMissing(t *testing.T) {
 		})
 }
 
+func TestSyncWithPreviewContinuesWhenExternalDiffIsMissing(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path("config-map").
+		When().
+		CreateApp().
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		AndAction(func() {
+			t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff-does-not-exist")
+			output, err := fixture.RunCliWithStderr("app", "sync", ctx.AppQualifiedName(), "--preview-changes", "--assumeYes", "--timeout", "60")
+			require.NoError(t, err)
+			assert.Contains(t, output, "Diff preview may be incomplete")
+			assert.Contains(t, output, "diff-does-not-exist")
+			assert.Contains(t, output, "executable file not found")
+			assert.Contains(t, output, "Continuing with the sync flow")
+		}).
+		Expect(OperationPhaseIs(synccommon.OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced))
+}
+
 func TestDiff_DuplicatedResourcesAndNamespaceNormalization(t *testing.T) {
 	testDiffResultsAreEmptyWithoutChanges(t, "duplicated-resources", fixture.TestNamespace())
 }
