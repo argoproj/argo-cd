@@ -225,6 +225,29 @@ func TestHandleCallback(t *testing.T) {
 	assert.Equal(t, "login-failed: &lt;script&gt;alert(&#39;hello&#39;)&lt;/script&gt;\n", w.Body.String())
 }
 
+// A reloaded callback must show only the "log in again" message, not the underlying cookie error (#9076).
+func TestHandleCallback_InvalidStateCookie(t *testing.T) {
+	app := ClientApp{provider: &fakeProvider{}, settings: &settings.ArgoCDSettings{}}
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie missing":    nil,
+		"cookie left empty": {{Name: common.StateCookieName, Value: ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/auth/callback?code=abc&state=xyz", http.NoBody)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			w := httptest.NewRecorder()
+
+			app.HandleCallback(w, req)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Equal(t, ErrInvalidStateCookie.Error()+"\n", w.Body.String())
+		})
+	}
+}
+
 func TestClientApp_HandleLogin(t *testing.T) {
 	oidcTestServer := test.GetOIDCTestServer(t, nil)
 	t.Cleanup(oidcTestServer.Close)
@@ -1033,6 +1056,46 @@ func TestGenerateAppState_XSS(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, expectedReturnURL, returnURL)
 	})
+}
+
+// Reloading /auth/callback after a successful state check must not surface a raw crypto error (#9076).
+func TestVerifyAppState_ReusedStateCookie(t *testing.T) {
+	signature, err := util.MakeSignature(32)
+	require.NoError(t, err)
+	app, err := NewClientApp(&settings.ArgoCDSettings{ServerSignature: signature}, "", nil, "/argo-cd", cache.NewInMemoryCache(24*time.Hour))
+	require.NoError(t, err)
+
+	generateResponse := httptest.NewRecorder()
+	state, err := app.generateAppState("", "", generateResponse)
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	for _, cookie := range generateResponse.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	verifyResponse := httptest.NewRecorder()
+	_, _, err = app.verifyAppState(req, verifyResponse, state)
+	require.NoError(t, err)
+
+	cleared := verifyResponse.Result().Cookies()
+	require.Len(t, cleared, 1)
+	assert.Equal(t, common.StateCookieName, cleared[0].Name)
+	assert.Negative(t, cleared[0].MaxAge, "state cookie must be deleted, not just emptied")
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie deleted":         nil,
+		"cookie left empty":      {{Name: common.StateCookieName, Value: ""}},
+		"cookie not hex":         {{Name: common.StateCookieName, Value: "zz"}},
+		"cookie not decryptable": {{Name: common.StateCookieName, Value: hex.EncodeToString([]byte("garbage-garbage-garbage"))}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reload := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			for _, c := range cookies {
+				reload.AddCookie(c)
+			}
+			_, _, err := app.verifyAppState(reload, httptest.NewRecorder(), state)
+			require.ErrorIs(t, err, ErrInvalidStateCookie)
+		})
+	}
 }
 
 func TestGenerateAppState_NoReturnURL(t *testing.T) {
