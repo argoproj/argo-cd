@@ -11,6 +11,11 @@ necessary for Git LFS functionality.
 You can customize Git's system configuration by mounting a file from a
 ConfigMap or by creating a custom Argo CD image.
 
+> [!WARNING]
+> The system configuration in the Argo CD image also sets `safe.bareRepository=explicit`, which is a
+> security control (see [Built-in Configuration](#built-in-configuration)). If you replace
+> `/etc/gitconfig` or build your own image, keep this setting.
+
 ## Global Configuration
 
 Argo CD runs Git with the `HOME` environment variable set to
@@ -25,6 +30,9 @@ configuration.
 
 Currently, the following built-in configuration options are set:
 
+- `safe.bareRepository=explicit`, so Git uses a directory as a bare repository only when it is named
+  explicitly (for example with `--git-dir`). This requires Git 2.38 or later. The Argo CD image also sets
+  it in the system Git configuration.
 - `maintenance.autoDetach=false`
 - `gc.autoDetach=false`
 
@@ -39,8 +47,16 @@ You can disable these built-in settings by setting the
 if you are certain that concurrency issues will not occur in your
 environment.
 
-> [!NOTE]
-> Disabling this is not recommended and is not supported!
+> [!WARNING]
+> Disabling this is not recommended and is not supported! Some built-in settings are security controls,
+> not only operational defaults. Disabling the built-in configuration removes `safe.bareRepository=explicit`
+> from the Git environment, so Argo CD then relies on the system Git configuration alone for it.
+
+## Git Version
+
+The `safe.bareRepository` setting requires Git 2.38 or later. Older versions of Git ignore it without any
+error or warning. If you replace the Git binary from the Argo CD image with an older one (see
+[Custom Tooling](custom_tools.md)), this security control is lost.
 
 ## Sparse Checkout (Partial Clone)
 
