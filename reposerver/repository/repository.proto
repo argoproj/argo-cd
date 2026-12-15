@@ -370,6 +370,28 @@ message HasPathChangesResponse {
     bool changed = 1;
 }
 
+
+message InspectGitSourceIntegrityRequest {
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
+    string revision = 2;
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrityGitPolicy policy = 3;
+    string tagPrefix = 4;
+}
+
+message GitCommitInfo {
+    string revision = 1;
+    string author = 2;
+    string date = 3;
+    string subject = 4;
+    string keyId = 5;
+    string verificationResult = 6;
+}
+
+message InspectGitSourceIntegrityResponse {
+    string resolvedRevision = 1;
+    repeated GitCommitInfo commits = 2;
+}
+
 // ManifestService
 service RepoServerService {
 
@@ -451,5 +473,10 @@ service RepoServerService {
 
     // HasPathChanges reports whether any file under the given paths differs between two revisions
     rpc HasPathChanges(HasPathChangesRequest) returns (HasPathChangesResponse) {
+    }
+
+    // InspectGitSourceIntegrity resolves a revision and lists git commit signature
+    // information for seal-signing / source-integrity inspection.
+    rpc InspectGitSourceIntegrity(InspectGitSourceIntegrityRequest) returns (InspectGitSourceIntegrityResponse) {
     }
 }
