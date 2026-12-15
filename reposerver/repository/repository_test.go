@@ -7986,6 +7986,7 @@ func expectInspectGitFetchAndCheckout(gitClient *gitmocks.Client) {
 	gitClient.EXPECT().Init().Return(nil)
 	gitClient.EXPECT().Fetch(mock.Anything, "", mock.Anything, mock.Anything).Return(nil).Once()
 	gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil).Once()
+	gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil).Once()
 	gitClient.EXPECT().Checkout(mock.Anything, inspectResolvedRevision, mock.Anything, mock.Anything).Return("", nil).Once()
 }
 
