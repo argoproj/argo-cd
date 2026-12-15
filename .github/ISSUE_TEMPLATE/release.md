@@ -11,7 +11,7 @@ Target GA date: ___. __, ____
 
 ## Chores requiring a merge before RC1 date (please start them as you create this issue, as they are mandatory for this release)
 
- - [ ] Open a documentation PR for upgrading to this release version using [this](../../docs/operator-manual/templates/minor_version_upgrade.md) template.
+ - [ ] Open a documentation PR for upgrading to this release version using [this](https://github.com/argoproj/argo-cd/blob/master/docs/operator-manual/templates/minor_version_upgrade.md) template.
  - [ ] Review open Renovate PRs labeled `production-binary` for helm, kustomize, git-lfs, and git apt updates; merge any that pass CI and are compatible with this release.
  - [ ] Check latest K8s version in the CI e2e matrix - if a newer K8s version exists, open a PR to bump it.  
  - [ ] Check Go version in CI, Dockerfiles and `go.mod` - if a newer Go version exists, open a PR to bump it in all those files.
@@ -30,6 +30,7 @@ Target GA date: ___. __, ____
     - [ ] Run `./hack/trigger-release.sh` to push the release tag
     - [ ] Monitor the [Publish ArgoCD Release workflow](https://github.com/argoproj/argo-cd/actions/workflows/release.yaml)
     - [ ] Verify the release on [GitHub releases](https://github.com/argoproj/argo-cd/releases)
+    - [ ] Once the blog post is published, edit the RC1 GitHub release and replace `INSERT_BLOGPOST_URL_HERE` in the `Release Notes Blog Post` section with the blog post URL
     - [ ] Verify the container image on [Quay.io](https://quay.io/repository/argoproj/argocd?tab=tags)
     - [ ] Confirm the new version appears in [Read the Docs](https://argo-cd.readthedocs.io/)
     - [ ] Verify the docs release build in https://app.readthedocs.org/projects/argo-cd/ succeeded and retry if failed (requires an Approver with admin creds to readthedocs)

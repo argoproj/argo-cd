@@ -106,6 +106,8 @@ type apiMeta struct {
 type eventMeta struct {
 	event watch.EventType
 	un    *unstructured.Unstructured
+	// appliedRV is the producing watch's newest applied resource version, advanced under c.lock.
+	appliedRV *string
 }
 
 // ClusterInfo holds cluster cache stats
@@ -131,6 +133,11 @@ type OnEventHandler func(event watch.EventType, un *unstructured.Unstructured)
 
 // OnProcessEventsHandler handles process events event
 type OnProcessEventsHandler func(duration time.Duration, processedEventsNumber int)
+
+// OnRelistDriftHandler reports how a watch relist of gk differed from the cache: listed objects missing from
+// the cache or cached at a different resource version, counted apart when changed after the last event the
+// cache applied.
+type OnRelistDriftHandler func(gk schema.GroupKind, missing, stale, newerMissing, newerStale int)
 
 // OnPopulateResourceInfoHandler returns additional resource metadata that should be stored in cache
 type OnPopulateResourceInfoHandler func(un *unstructured.Unstructured, isRoot bool) (info any, cacheManifest bool)
@@ -175,6 +182,9 @@ type ClusterCache interface {
 	OnEvent(handler OnEventHandler) Unsubscribe
 	// OnProcessEventsHandler register event handler that is executed every time when events were processed
 	OnProcessEventsHandler(handler OnProcessEventsHandler) Unsubscribe
+	// OnRelistDrift register event handler that is executed every time a watch relist is compared with the cache.
+	// The handler runs under the cache's write lock, so it must not call back into the cache.
+	OnRelistDrift(handler OnRelistDriftHandler) Unsubscribe
 }
 
 type WeightedSemaphore interface {
@@ -212,6 +222,7 @@ func NewClusterCache(config *rest.Config, opts ...UpdateSettingsFunc) *clusterCa
 		resourceUpdatedHandlers: map[uint64]OnResourceUpdatedHandler{},
 		eventHandlers:           map[uint64]OnEventHandler{},
 		processEventsHandlers:   map[uint64]OnProcessEventsHandler{},
+		relistDriftHandlers:     map[uint64]OnRelistDriftHandler{},
 		log:                     log,
 		listRetryLimit:          1,
 		listRetryUseBackoff:     false,
@@ -292,6 +303,7 @@ type store struct {
 	resourceUpdatedHandlers     map[uint64]OnResourceUpdatedHandler
 	eventHandlers               map[uint64]OnEventHandler
 	processEventsHandlers       map[uint64]OnProcessEventsHandler
+	relistDriftHandlers         map[uint64]OnRelistDriftHandler
 
 	respectRBAC int
 
@@ -411,6 +423,30 @@ func (c *store) getProcessEventsHandlers() []OnProcessEventsHandler {
 	return handlers
 }
 
+// OnRelistDrift register event handler that is executed every time a watch relist is compared with the cache
+func (c *store) OnRelistDrift(handler OnRelistDriftHandler) Unsubscribe {
+	c.handlersLock.Lock()
+	defer c.handlersLock.Unlock()
+	key := c.handlerKey
+	c.handlerKey++
+	c.relistDriftHandlers[key] = handler
+	return func() {
+		c.handlersLock.Lock()
+		defer c.handlersLock.Unlock()
+		delete(c.relistDriftHandlers, key)
+	}
+}
+
+func (c *store) getRelistDriftHandlers() []OnRelistDriftHandler {
+	c.handlersLock.Lock()
+	defer c.handlersLock.Unlock()
+	handlers := make([]OnRelistDriftHandler, 0, len(c.relistDriftHandlers))
+	for _, h := range c.relistDriftHandlers {
+		handlers = append(handlers, h)
+	}
+	return handlers
+}
+
 // GetServerVersion returns observed cluster version
 func (c *store) GetServerVersion() string {
 	if v := c.serverVersion.Load(); v != nil {
@@ -497,7 +533,7 @@ func (c *store) crdVersionsToAPIResources(obj *unstructured.Unstructured) ([]kub
 	return resources, nil
 }
 
-func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource, ns string) {
+func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource, ns string) int {
 	objByKey := make(map[kube.ResourceKey]*Resource, len(resources))
 	for _, res := range resources {
 		key := res.ResourceKey()
@@ -510,6 +546,7 @@ func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource,
 		}
 	}
 
+	removed := 0
 	for key := range c.resources {
 		if key.Kind != gk.Kind || key.Group != gk.Group || ns != "" && key.Namespace != ns {
 			continue
@@ -517,8 +554,10 @@ func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource,
 
 		if _, ok := objByKey[key]; !ok {
 			c.onNodeRemoved(key)
+			removed++
 		}
 	}
+	return removed
 }
 
 func (c *store) newResource(un *unstructured.Unstructured) *Resource {
@@ -1037,8 +1076,7 @@ func (c *store) IterateHierarchyV2(keys []kube.ResourceKey, action func(resource
 	// Process namespaced resources with standard hierarchy
 	for namespace, namespaceKeys := range keysPerNamespace {
 		nsNodes := c.nsIndex[namespace]
-		graph := buildGraph(nsNodes)
-		c.processNamespaceHierarchy(namespaceKeys, nsNodes, graph, actionCallState, action)
+		c.processNamespaceHierarchy(namespaceKeys, nsNodes, actionCallState, action)
 	}
 
 	// Process pre-computed cross-namespace children
@@ -1163,14 +1201,19 @@ func (c *store) iterateChildrenUsingIndex(
 func (c *store) processNamespaceHierarchy(
 	namespaceKeys []kube.ResourceKey,
 	nsNodes map[kube.ResourceKey]*Resource,
-	graph map[kube.ResourceKey]map[types.UID]*Resource,
 	actionCallState map[kube.ResourceKey]callState,
 	action func(resource *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool,
 ) {
+	// The graph of the whole namespace is expensive, so it is only built once a key's children are
+	// wanted. A caller whose action turns down every key never pays for it.
+	var graph map[kube.ResourceKey]map[types.UID]*Resource
 	for _, key := range namespaceKeys {
 		res := c.resources[key]
 		if actionCallState[key] == completed || !action(res, nsNodes) {
 			continue
+		}
+		if graph == nil {
+			graph = buildGraph(nsNodes)
 		}
 		actionCallState[key] = inProgress
 		for _, child := range graph[key] {
