@@ -1,4 +1,6 @@
-exclude_docs: assets/lib/README.md
+exclude_docs: |
+  assets/lib/README.md
+  /proposals/
 extra:
   analytics:
     property: G-5Z1VTPDL73
