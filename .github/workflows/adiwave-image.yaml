@@ -1,0 +1,123 @@
+name: Adiwave image
+
+# Builds the patched Argo CD image for the Adiwave cluster.
+# Pull requests test and build. Only a push to adiwave/* (a merged pull request) publishes the image.
+#
+# This repository is public, so it must not use the self-hosted Adiwave workers: anyone could open a
+# pull request that runs code on them.
+
+on:
+  pull_request:
+    branches: ['adiwave/**']
+  push:
+    branches: ['adiwave/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adiwave-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: '1.26.0'
+      - name: Install Helm and Kustomize
+        run: |
+          cd hack
+          sudo ./install.sh helm
+          sudo ./install.sh kustomize
+      - name: Test
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          export PATH="$PWD/hack:$PATH"
+          go vet ./util/git ./reposerver/cache
+          go test -count=1 ./util/git ./reposerver/...
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build the binary
+        run: |
+          {
+            cat Dockerfile
+            printf '\nFROM scratch AS binary\nCOPY --from=argocd-build /go/src/github.com/argoproj/argo-cd/dist/argocd /argocd\n'
+          } > "$RUNNER_TEMP/Dockerfile"
+          docker buildx build . \
+            --file "$RUNNER_TEMP/Dockerfile" \
+            --target binary \
+            --output "type=local,dest=$RUNNER_TEMP/image" \
+            --build-arg TARGETOS=linux \
+            --build-arg TARGETARCH=amd64 \
+            --build-arg GIT_COMMIT="$(git rev-parse HEAD)" \
+            --build-arg GIT_TREE_STATE=clean \
+            --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Build and check the image
+        run: |
+          docker build --tag argocd:ci --file .github/adiwave/Dockerfile "$RUNNER_TEMP/image"
+          version="$(docker run --rm --entrypoint argocd argocd:ci version --client --short)"
+          echo "$version"
+          [[ "$version" == "argocd: v$(cat VERSION)+$(git rev-parse HEAD | cut -c1-7)" ]]
+          docker save argocd:ci | gzip > "$RUNNER_TEMP/argocd.tar.gz"
+      - name: Keep the image for publishing
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image
+          path: ${{ runner.temp }}/argocd.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'adiwavegroup/argo-cd'
+    needs: [test, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The registry credentials belong to this environment, which only accepts adiwave/* branches
+    environment: adiwave-registry
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ secrets.REGISTRY_HOST }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Publish
+        env:
+          IMAGE: ${{ secrets.REGISTRY_HOST }}/argocd/argocd
+        run: |
+          tag="v$(cat VERSION)-adiwave-${GITHUB_SHA::7}"
+          docker load --input "$RUNNER_TEMP/argocd.tar.gz"
+          docker tag argocd:ci "$IMAGE:$tag"
+          docker push "$IMAGE:$tag" | tee "$RUNNER_TEMP/push.log"
+          digest="$(grep -oE 'sha256:[0-9a-f]{64}' "$RUNNER_TEMP/push.log" | tail -1)"
+          [[ -n "$digest" ]]
+          {
+            echo "Published \`argocd/argocd:$tag\`"
+            echo
+            echo "Deploy with the commands below, replacing REGISTRY with the registry host:"
+            echo '```sh'
+            echo "kubectl -n argocd set image deploy/argocd-repo-server argocd-repo-server=REGISTRY/argocd/argocd@$digest"
+            echo "kubectl -n argocd set image deploy/argocd-server argocd-server=REGISTRY/argocd/argocd@$digest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
