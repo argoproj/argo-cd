@@ -147,7 +147,7 @@ func TestGetOCIMetadataTemplateHelper(t *testing.T) {
 		singleSourceApp := &v1alpha1.Application{
 			Spec: v1alpha1.ApplicationSpec{Project: "my-project", Source: &v1alpha1.ApplicationSource{RepoURL: firstRepoURL}},
 		}
-		svc := &notifmocks.Service{}
+		svc := &mocks.Service{}
 		svc.On("GetOCIMetadata", context.Background(), firstRepoURL, testRevision, "my-project").Return(meta, nil)
 
 		out, err := renderTemplate(t, `{{ (call .repo.GetOCIMetadata "`+testRevision+`").Version }}`, svc, singleSourceApp)
