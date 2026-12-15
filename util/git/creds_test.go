@@ -298,7 +298,8 @@ func Test_SSHCreds_Environ_WithProxy(t *testing.T) {
 }
 
 // proxyCommandFromSSHCommand returns the ProxyCommand option of a GIT_SSH_COMMAND environment
-// variable, checking that it reaches ssh as a single argument.
+// variable as ssh receives it after shell word splitting. Callers compare the result with the whole
+// expected command, which also checks that it reaches ssh as a single argument.
 func proxyCommandFromSSHCommand(t *testing.T, gitSSHCommandEnv string) string {
 	t.Helper()
 	args, err := shellquote.Split(strings.TrimPrefix(gitSSHCommandEnv, "GIT_SSH_COMMAND="))

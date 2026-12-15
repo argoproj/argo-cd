@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -33,13 +32,9 @@ var sshProxyDrainTimeout = 5 * time.Second
 // Host names are resolved by the proxy for both the socks5 and socks5h schemes, as connect-proxy,
 // which Argo CD used before, does by default.
 func ProxySSHConnection(ctx context.Context, proxyURL, host, port string, in io.Reader, out io.Writer) error {
-	if err := validateProxyURL(proxyURL); err != nil {
-		return fmt.Errorf("unsafe proxy URL rejected: %w", err)
-	}
-	parsedProxyURL, err := url.Parse(proxyURL)
+	parsedProxyURL, err := parseSSHProxyURL(proxyURL)
 	if err != nil {
-		// The parse error quotes the whole URL, password included, so it must not be passed on.
-		return errors.New("could not parse proxy URL")
+		return fmt.Errorf("unsafe proxy URL rejected: %w", err)
 	}
 	dialer, err := proxy.FromURL(parsedProxyURL, &net.Dialer{Timeout: sshProxyDialTimeout})
 	if err != nil {
@@ -98,9 +93,13 @@ func ProxySSHConnection(ctx context.Context, proxyURL, host, port string, in io.
 				}
 				return fmt.Errorf("relaying to %s: %w", target, err)
 			}
-			inErr = nil // EOF from ssh: wait for the remote side to finish
+			// EOF from ssh: wait for the remote side to finish. The write side towards the server is
+			// deliberately not half-closed: SSH ends a session with its own messages rather than
+			// a TCP EOF, and some SOCKS proxies close both directions on a half-close, which could
+			// cut off what the server still sends.
+			inErr = nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("relaying to %s: %w", target, ctx.Err())
 		}
 	}
 }

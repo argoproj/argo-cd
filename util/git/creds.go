@@ -104,55 +104,64 @@ func init() {
 }
 
 func validateProxyURL(rawURL string) error {
-	return validateProxyURLWithSchemes(rawURL, "socks5", "socks5h")
+	_, err := parseSSHProxyURL(rawURL)
+	return err
+}
+
+// parseSSHProxyURL parses and validates the proxy URL of an SSH repository, which must be SOCKS5.
+func parseSSHProxyURL(rawURL string) (*url.URL, error) {
+	return parseProxyURL(rawURL, "socks5", "socks5h")
 }
 
 // ValidateHTTPProxyURL validates a proxy URL for HTTP/HTTPS creds (GitHub App,
 // Azure Service Principal, HTTPS creds). It accepts http, https, socks5 and
 // socks5h schemes.
 func ValidateHTTPProxyURL(rawURL string) error {
-	return validateProxyURLWithSchemes(rawURL, "http", "https", "socks5", "socks5h")
+	_, err := parseProxyURL(rawURL, "http", "https", "socks5", "socks5h")
+	return err
 }
 
-func validateProxyURLWithSchemes(rawURL string, allowedSchemes ...string) error {
+// parseProxyURL parses rawURL and checks that it is a proxy URL with one of allowedSchemes and a
+// host and port that are safe to pass on. Its errors never include the password.
+func parseProxyURL(rawURL string, allowedSchemes ...string) (*url.URL, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		// The parse error quotes the whole URL, password included, so it must not be passed on.
-		return errors.New("invalid proxy URL: it could not be parsed")
+		return nil, errors.New("invalid proxy URL: it could not be parsed")
 	}
 
 	schemeOK := slices.Contains(allowedSchemes, parsed.Scheme)
 	if !schemeOK {
-		return fmt.Errorf("invalid proxy scheme %q: only %v are supported", parsed.Scheme, allowedSchemes)
+		return nil, fmt.Errorf("invalid proxy scheme %q: only %v are supported", parsed.Scheme, allowedSchemes)
 	}
 
 	host := parsed.Hostname()
 	if host == "" {
-		return errors.New("proxy URL has empty hostname")
+		return nil, errors.New("proxy URL has empty hostname")
 	}
 	if strings.Contains(host, ":") {
 		// Treat as IPv6 — validate with net.ParseIP which understands all
 		// valid IPv6 formats and rejects anything containing shell metacharacters.
 		if net.ParseIP(host) == nil {
-			return fmt.Errorf("proxy hostname %q is not a valid IPv6 address", host)
+			return nil, fmt.Errorf("proxy hostname %q is not a valid IPv6 address", host)
 		}
 	} else {
 		// DNS name or IPv4 — allow only alphanumerics, hyphens, and dots.
 		if !validProxyHostRegexp.MatchString(host) {
-			return fmt.Errorf("proxy hostname %q contains unsafe characters: only alphanumerics, hyphens, and dots are allowed", host)
+			return nil, fmt.Errorf("proxy hostname %q contains unsafe characters: only alphanumerics, hyphens, and dots are allowed", host)
 		}
 	}
 
 	portStr := parsed.Port()
 	if portStr == "" {
-		return errors.New("proxy URL has no port")
+		return nil, errors.New("proxy URL has no port")
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("proxy port %q is not a valid TCP port (must be 1-65535)", portStr)
+		return nil, fmt.Errorf("proxy port %q is not a valid TCP port (must be 1-65535)", portStr)
 	}
 
-	return nil
+	return parsed, nil
 }
 
 type NoopCredsStore struct{}
