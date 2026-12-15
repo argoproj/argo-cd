@@ -1,17 +1,17 @@
 import * as React from 'react';
-import {NotificationType} from 'argo-ui';
+import {NavigationApi, NotificationsApi, NotificationType, PopupApi} from 'argo-ui';
 import {fireEvent, render, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter} from 'react-router';
 
-import {AuthSettingsCtx, Provider} from '../../../shared/context';
+import {AuthSettingsCtx, Context, Provider} from '../../../shared/context';
 import {Application, AuthSettings, Automated} from '../../../shared/models';
 import {ApplicationSummary} from './application-summary';
 
 jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),
-    BadgePanel: () => null,
-    EditablePanel: () => null
+    BadgePanel: (): null => null,
+    EditablePanel: (): null => null
 }));
 
 jest.mock('../../../shared/components/deep-links', () => ({DeepLinks: (): null => null}));
@@ -20,7 +20,7 @@ jest.mock('../application-retry-options/application-retry-options', () => ({Appl
 
 jest.mock('./edit-notification-subscriptions', () => ({
     EditNotificationSubscriptions: (): null => null,
-    useEditNotificationSubscriptions: () => ({onResetNotificationSubscriptions: jest.fn(), withNotificationSubscriptions: (fn: any) => fn})
+    useEditNotificationSubscriptions: () => ({onResetNotificationSubscriptions: jest.fn(), withNotificationSubscriptions: <T,>(fn: T) => fn})
 }));
 
 jest.mock('../../../shared/services', () => ({
@@ -50,8 +50,15 @@ const appWithAutomated = (automated?: Automated) =>
         }
     }) as Application;
 
+const contextApis = (popupConfirm: jest.Mock, showNotification: jest.Mock) => {
+    const notifications: Pick<NotificationsApi, 'show'> = {show: showNotification};
+    const navigation: Pick<NavigationApi, 'goto'> = {goto: jest.fn()};
+    const popup: Pick<PopupApi, 'confirm'> = {confirm: popupConfirm};
+    return {notifications, navigation, popup} as React.ContextType<typeof Context>;
+};
+
 const summaryJsx = (app: Application, popupConfirm: jest.Mock, updateApp: jest.Mock, rollbackAwareAutoSyncEnabled = false, showNotification: jest.Mock = jest.fn()) => (
-    <Provider value={{notifications: {show: showNotification}, navigation: {goto: jest.fn()}, popup: {confirm: popupConfirm}} as any}>
+    <Provider value={contextApis(popupConfirm, showNotification)}>
         <AuthSettingsCtx.Provider value={{rollbackAwareAutoSyncEnabled} as AuthSettings}>
             <MemoryRouter>
                 <ApplicationSummary app={app} updateApp={updateApp} />
@@ -78,26 +85,26 @@ describe('ApplicationSummary pause after rollback checkbox', () => {
 
     it('sets rollbackAware and keeps the other automated options when confirmed', async () => {
         const popupConfirm = jest.fn(() => Promise.resolve(true));
-        const updateApp = jest.fn(() => Promise.resolve({}));
+        const updateApp = jest.fn((_app: Application) => Promise.resolve({}));
         render(summaryJsx(appWithAutomated({prune: true, selfHeal: true, enabled: false}), popupConfirm, updateApp));
 
         fireEvent.click(rollbackAwareCheckbox());
 
         await waitFor(() => expect(updateApp).toHaveBeenCalled());
         expect(popupConfirm).toHaveBeenCalledWith('Enable Pause After Rollback?', expect.anything());
-        const updated = updateApp.mock.calls[0][0] as Application;
+        const updated = updateApp.mock.calls[0][0];
         expect(updated.spec.syncPolicy.automated).toEqual({prune: true, selfHeal: true, enabled: false, rollbackAware: true});
     });
 
     it('does not enable auto-sync on an application without an automated policy', async () => {
         const popupConfirm = jest.fn(() => Promise.resolve(true));
-        const updateApp = jest.fn(() => Promise.resolve({}));
+        const updateApp = jest.fn((_app: Application) => Promise.resolve({}));
         render(summaryJsx(appWithAutomated(), popupConfirm, updateApp));
 
         fireEvent.click(rollbackAwareCheckbox());
 
         await waitFor(() => expect(updateApp).toHaveBeenCalled());
-        const updated = updateApp.mock.calls[0][0] as Application;
+        const updated = updateApp.mock.calls[0][0];
         expect(updated.spec.syncPolicy.automated).toEqual({prune: false, selfHeal: false, enabled: false, rollbackAware: true});
     });
 
