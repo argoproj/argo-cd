@@ -2953,6 +2953,12 @@ func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisio
 	return err
 }
 
+func (s *Service) fetchSyncedRevision(ctx context.Context, gitClient git.Client, revision string, depth int64, usePartialClone bool) error {
+	syncedRevisionFetchLock.Lock(gitClient.Root())
+	defer syncedRevisionFetchLock.Unlock(gitClient.Root())
+	return s.fetch(ctx, gitClient, []string{revision}, depth, usePartialClone)
+}
+
 func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64, usePartialClone bool) error {
 	revisionPresent := true
 	for _, revision := range targetRevisions {
@@ -3489,50 +3495,16 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		return revision, syncedRevision, false, nil
 	}
 
-	// compared is false when syncedRevision could not be compared (e.g. the server refuses to serve it
-	// by SHA, or it was force-pushed away); the caller then treats the source as changed.
-	getGitFilesChanges := func() (files []string, compared bool, err error) {
-		s.metricsServer.IncPendingRepoRequest(repo.Repo)
-		defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
-
-		closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
-			return s.checkoutRevision(ctx, gitClient, revision, false, repo.Depth, repo.SparsePaths, clean)
-		})
-		if err != nil {
-			return nil, false, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, revision, err)
-		}
-		defer utilio.Close(closer)
-
-		// Concurrent holders of the shared lock above may all miss syncedRevision; parallel shallow
-		// fetches into one repo fail on .git/shallow.lock. Later holders find it present and skip.
-		// Checked before locking so callers don't queue when it is already present.
-		if !gitClient.IsRevisionPresent(ctx, syncedRevision) {
-			syncedRevisionFetchLock.Lock(gitClient.Root())
-			err = s.fetch(ctx, gitClient, []string{syncedRevision}, repo.Depth, len(repo.SparsePaths) > 0)
-			syncedRevisionFetchLock.Unlock(gitClient.Root())
-			if err != nil {
-				log.Warnf("Unable to fetch synced revision %s of repo %s, treating source as changed: %v", syncedRevision, repo.Repo, err)
-				return nil, false, nil
-			}
-		}
-
-		files, err = gitClient.ChangedFiles(ctx, syncedRevision, revision)
-		if err != nil {
-			log.Warnf("Unable to get changed files for repo %s from %s to %s, treating source as changed: %v", repo.Repo, syncedRevision, revision, err)
-			return nil, false, nil
-		}
-		return files, true, nil
-	}
-
 	files, err := s.cache.GetGitFilesChanges(repo.Repo, revision, syncedRevision)
 	if err != nil {
-		var compared bool
-		files, compared, err = getGitFilesChanges()
+		var compareErr error
+		files, compareErr, err = s.gitFilesChanges(ctx, gitClient, repo, revision, syncedRevision)
 		if err != nil {
 			return revision, syncedRevision, true, err
 		}
-		if !compared {
+		if compareErr != nil {
 			// Not cached: an empty file list would read as "no changes" on the next lookup.
+			log.Warnf("%v, treating source as changed", compareErr)
 			return revision, syncedRevision, true, nil
 		}
 	}
@@ -3547,6 +3519,130 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 	}
 
 	return revision, syncedRevision, changed, nil
+}
+
+func (s *Service) gitFilesChanges(ctx context.Context, gitClient git.Client, repo *v1alpha1.Repository, revision, syncedRevision string) (files []string, compareErr error, err error) {
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, revision, false, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, revision, err)
+	}
+	defer utilio.Close(closer)
+
+	// Concurrent holders of the shared lock above may all miss syncedRevision; parallel shallow
+	// fetches into one repo fail on .git/shallow.lock. Later holders find it present and skip.
+	// Checked before locking so callers don't queue when it is already present.
+	if !gitClient.IsRevisionPresent(ctx, syncedRevision) {
+		err = s.fetchSyncedRevision(ctx, gitClient, syncedRevision, repo.Depth, len(repo.SparsePaths) > 0)
+		if err != nil {
+			return nil, fmt.Errorf("unable to fetch synced revision %s of repo %s: %w", syncedRevision, repo.Repo, err), nil
+		}
+	}
+
+	files, err = gitClient.ChangedFiles(ctx, syncedRevision, revision)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get changed files for repo %s from %s to %s: %w", repo.Repo, syncedRevision, revision, err), nil
+	}
+	return files, nil, nil
+}
+
+// HasPathChanges reports whether any file under the requested paths differs between two commits. Unlike the path
+// check that decides whether to regenerate manifests, it fails when the commits cannot be compared, so a caller that
+// waits for a change keeps waiting instead of treating the paths as changed.
+func (s *Service) HasPathChanges(ctx context.Context, q *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+	repo := q.GetRepo()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if !git.IsCommitSHA(q.SinceRevision) || !git.IsCommitSHA(q.Revision) {
+		return nil, status.Errorf(codes.InvalidArgument, "revisions must be commit SHAs, got %q and %q", q.SinceRevision, q.Revision)
+	}
+	if len(q.Paths) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "must pass at least one path")
+	}
+	if q.SinceRevision == q.Revision {
+		return &apiclient.HasPathChangesResponse{}, nil
+	}
+
+	files, err := s.cache.GetGitFilesChanges(repo.Repo, q.Revision, q.SinceRevision)
+	if err != nil {
+		gitClient, err := s.newClient(repo)
+		if err != nil {
+			return nil, err
+		}
+		var compareErr error
+		files, compareErr, err = s.gitFilesChanges(ctx, gitClient, repo, q.Revision, q.SinceRevision)
+		if err != nil {
+			return nil, err
+		}
+		if compareErr != nil {
+			return nil, status.Error(codes.Internal, compareErr.Error())
+		}
+		if err := s.cache.SetGitFilesChanges(repo.Repo, q.Revision, q.SinceRevision, files); err != nil {
+			log.Warnf("Failed to store git files changes for `%s` repo in `%s...%s` with: %v", repo.Repo, q.Revision, q.SinceRevision, err)
+		}
+	}
+
+	return &apiclient.HasPathChangesResponse{Changed: len(files) > 0 && apppathutil.AppFilesHaveChanged(q.Paths, files)}, nil
+}
+
+// FindCommitWithTrailer returns the newest commit that is reachable from the requested revision but not from
+// sinceRevision and carries the requested commit message trailer. The response carries an empty revision when no
+// commit in that range has the trailer.
+func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCommitWithTrailerRequest) (*apiclient.FindCommitWithTrailerResponse, error) {
+	repo := q.GetRepo()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if !git.IsCommitSHA(q.SinceRevision) || !git.IsCommitSHA(q.Revision) {
+		return nil, status.Errorf(codes.InvalidArgument, "revisions %q and %q must be resolved", q.SinceRevision, q.Revision)
+	}
+
+	commit, err := s.cache.GetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err == nil {
+		return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
+	}
+	if !errors.Is(err, cache.ErrCacheMiss) {
+		log.Warnf("commit trailer cache error %s %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+	}
+
+	gitClient, err := s.newClient(repo)
+	if err != nil {
+		return nil, err
+	}
+
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), q.Revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, q.Revision, false, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, q.Revision, err)
+	}
+	defer utilio.Close(closer)
+
+	if !gitClient.IsRevisionPresent(ctx, q.SinceRevision) {
+		err = s.fetchSyncedRevision(ctx, gitClient, q.SinceRevision, repo.Depth, len(repo.SparsePaths) > 0)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to fetch revision %s of repo %s: %v", q.SinceRevision, repo.Repo, err)
+		}
+	}
+
+	commit, err = gitClient.FindCommitWithTrailer(ctx, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to search commits of repo %s: %v", repo.Repo, err)
+	}
+	if commit != "" {
+		if err := s.cache.SetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value, commit); err != nil {
+			log.Warnf("Failed to store the commit trailer search of repo %s for %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+		}
+	}
+	return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
 }
 
 // UpdateRevisionForPaths compares git revisions for single and multi-source applications
@@ -3916,4 +4012,66 @@ func (s *Service) ociClientStandardOpts() []oci.ClientOpts {
 		oci.WithDisableManifestMaxExtractedSize(s.initConstants.DisableOCIManifestMaxExtractedSize),
 		oci.WithEventHandlers(metrics.NewOCIClientEventHandlers(s.metricsServer)),
 	}
+}
+
+func (s *Service) InspectGitSourceIntegrity(ctx context.Context, request *apiclient.InspectGitSourceIntegrityRequest) (*apiclient.InspectGitSourceIntegrityResponse, error) {
+	repo := request.GetRepo()
+	policy := request.GetPolicy()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if policy == nil || policy.GPG == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid git source integrity policy")
+	}
+	gitClient, resolvedRevision, err := s.newClientResolveRevision(repo, request.GetRevision(), git.WithTagPrefix(request.GetTagPrefix()))
+	if err != nil {
+		return nil, err
+	}
+
+	revision := request.GetRevision()
+	if revision == "" {
+		revision = resolvedRevision
+	}
+
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), resolvedRevision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, resolvedRevision, s.initConstants.SubmoduleEnabled, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("error acquiring repo lock: %w", err)
+	}
+	defer utilio.Close(closer)
+
+	// passing original revision so we can resolve tags
+	signatures, _, err := gitClient.LsSignatures(ctx, revision, policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict)
+	if err != nil {
+		return nil, fmt.Errorf("error listing signatures: %w", err)
+	}
+
+	commits := make([]*apiclient.GitCommitInfo, 0, len(signatures))
+
+	for _, signature := range signatures {
+		verificationResult, valid := sourceintegrity.VerifyGPGSignatureInfo(policy.GPG, signature)
+
+		if valid {
+			// only report problematic signatures
+			continue
+		}
+
+		commits = append(commits, &apiclient.GitCommitInfo{
+			Revision:           signature.Revision,
+			Author:             signature.AuthorIdentity,
+			Date:               signature.Date,
+			Subject:            signature.Subject,
+			KeyId:              signature.SignatureKeyID,
+			VerificationResult: verificationResult,
+		})
+	}
+
+	return &apiclient.InspectGitSourceIntegrityResponse{
+		ResolvedRevision: resolvedRevision,
+		Commits:          commits,
+	}, nil
 }

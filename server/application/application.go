@@ -738,6 +738,11 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			return fmt.Errorf("error getting kustomize settings: %w", err)
 		}
 
+		installationID, err := s.settingsMgr.GetInstallationID()
+		if err != nil {
+			return fmt.Errorf("error getting installation ID: %w", err)
+		}
+
 		req := &apiclient.ManifestRequest{
 			Repo:                            repo,
 			Revision:                        source.TargetRevision,
@@ -752,6 +757,7 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			HelmRepoCreds:                   helmCreds,
 			HelmOptions:                     helmOptions,
 			TrackingMethod:                  trackingMethod,
+			InstallationID:                  installationID,
 			EnabledSourceTypes:              enableGenerateManifests,
 			ProjectName:                     proj.Name,
 			ProjectSourceRepos:              proj.Spec.SourceRepos,
@@ -1860,23 +1866,146 @@ func getAppSourceBySourceIndexAndVersionId(a *v1alpha1.Application, sourceIndexM
 		}
 	}
 
-	// Start by assuming we want the first source.
-	sourceIndex := 0
-
-	// If the user specified a source index, use that instead.
-	if sourceIndexMaybe != nil {
-		sourceIndex = int(*sourceIndexMaybe)
-		if sourceIndex >= len(sources) {
-			if len(sources) == 1 {
-				return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there is only 1 source", sourceIndex)
-			}
-			return v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there are only %d sources", sourceIndex, len(sources))
-		}
+	sources, err := filterAppSourcesBySourceIndex(sources, sourceIndexMaybe)
+	if err != nil {
+		return v1alpha1.ApplicationSource{}, err
 	}
 
-	source := sources[sourceIndex]
+	// if the user did not specify a source index, default to the first source
+	// if the source index is specified sources contains only the one source
+	return sources[0], nil
+}
 
-	return source, nil
+func getAppSourcesBySourceIndex(a *v1alpha1.Application, sourceIndexMaybe *int32) ([]v1alpha1.ApplicationSource, error) {
+	return filterAppSourcesBySourceIndex(a.Spec.GetSources(), sourceIndexMaybe)
+}
+
+func filterAppSourcesBySourceIndex(sources []v1alpha1.ApplicationSource, sourceIndexMaybe *int32) ([]v1alpha1.ApplicationSource, error) {
+	// If the user specified a source index, return only the source at that index.
+	if sourceIndexMaybe != nil {
+		sourceIndex := int(*sourceIndexMaybe)
+		if sourceIndex < 0 {
+			return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d is negative", sourceIndex)
+		}
+		if sourceIndex >= len(sources) {
+			if len(sources) == 1 {
+				return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there is only 1 source", sourceIndex)
+			}
+			return []v1alpha1.ApplicationSource{}, fmt.Errorf("source index %d not found because there are only %d sources", sourceIndex, len(sources))
+		}
+
+		sources = []v1alpha1.ApplicationSource{sources[sourceIndex]}
+	}
+
+	return sources, nil
+}
+
+func (s *Server) InspectGitSourceIntegrity(ctx context.Context, q *application.InspectGitSourceIntegrityQuery) (*application.InspectGitSourceIntegrityListResponse, error) {
+	a, proj, err := s.getApplicationEnforceRBACInformer(ctx, rbac.ActionGet, q.GetProject(), q.GetAppNamespace(), q.GetName())
+	if err != nil {
+		return nil, err
+	}
+
+	sources, err := getAppSourcesBySourceIndex(a, nil)
+	if err != nil {
+		return nil, fmt.Errorf("error getting app sources by source index: %w", err)
+	}
+
+	conn, repoClient, err := s.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return nil, fmt.Errorf("error creating repo server client: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	sourceIntegrity := proj.EffectiveSourceIntegrity()
+	if sourceIntegrity == nil || sourceIntegrity.Git == nil {
+		return nil, fmt.Errorf("no git source integrity configured for project %s", proj.Name)
+	}
+
+	items := make([]*application.InspectGitSourceIntegrityResponse, 0, len(sources))
+
+	for _, source := range sources {
+		item := &application.InspectGitSourceIntegrityResponse{
+			RepoUrl:          &source.RepoURL,
+			ResolvedRevision: &source.TargetRevision,
+			TargetRevision:   &source.TargetRevision,
+			GitPolicy:        nil,
+			Commits:          make([]*application.GitCommitInfo, 0),
+			ErrorMessage:     nil,
+		}
+
+		if source.IsZero() || source.IsOCI() || source.IsHelm() {
+			// skip non-git sources in output
+			continue
+		}
+
+		gitPolicy, err := selectGitPolicy(sourceIntegrity, source)
+		if err != nil {
+			// cannot select policy, therefore cannot inspect repository
+			// include the problematic source in the output
+			msg := err.Error()
+			item.ErrorMessage = &msg
+			items = append(items, item)
+			continue
+		}
+
+		strictPolicy := gitPolicy.DeepCopy()
+		strictPolicy.GPG.Mode = v1alpha1.SourceIntegrityGitPolicyGPGModeStrict // always use strict mode for inspection
+
+		repo, err := s.db.GetRepository(ctx, source.RepoURL, proj.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error getting repository by URL for source %s: %w", git.SanitizeRepoURL(source.RepoURL), err)
+		}
+
+		resp, err := repoClient.InspectGitSourceIntegrity(ctx, &apiclient.InspectGitSourceIntegrityRequest{
+			Repo:      repo,
+			Revision:  source.TargetRevision,
+			Policy:    strictPolicy,
+			TagPrefix: source.TagPrefix,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect git source integrity for source %s: %w", git.SanitizeRepoURL(source.RepoURL), err)
+		}
+
+		commits := make([]*application.GitCommitInfo, 0, len(resp.Commits))
+		for _, commit := range resp.Commits {
+			commits = append(commits, &application.GitCommitInfo{
+				Revision:           &commit.Revision,
+				Author:             &commit.Author,
+				Date:               &commit.Date,
+				Subject:            &commit.Subject,
+				KeyId:              &commit.KeyId,
+				VerificationResult: &commit.VerificationResult,
+			})
+		}
+
+		item.ResolvedRevision = &resp.ResolvedRevision
+		item.GitPolicy = gitPolicy
+		item.Commits = commits
+		item.ErrorMessage = nil
+
+		items = append(items, item)
+	}
+
+	return &application.InspectGitSourceIntegrityListResponse{Items: items}, nil
+}
+
+func selectGitPolicy(sourceIntegrity *v1alpha1.SourceIntegrity, source v1alpha1.ApplicationSource) (*v1alpha1.SourceIntegrityGitPolicy, error) {
+	gitPolicies := sourceintegrity.FindMatchingGitPolicies(sourceIntegrity.Git, source.RepoURL)
+	nPolicies := len(gitPolicies)
+	if nPolicies == 0 {
+		return nil, fmt.Errorf("no matching git policy found for source %s", git.SanitizeRepoURL(source.RepoURL))
+	}
+	if nPolicies > 1 {
+		return nil, fmt.Errorf("multiple (%d) git policies found for source %s, invalid configuration", nPolicies, git.SanitizeRepoURL(source.RepoURL))
+	}
+
+	gitPolicy := gitPolicies[0] // there is only one matching policy for the source
+	if gitPolicy.GPG == nil {
+		return nil, fmt.Errorf("the git policy for source %s is not a gpg policy", git.SanitizeRepoURL(source.RepoURL))
+	}
+
+	return gitPolicy, nil
 }
 
 // getRevisionHistoryByVersionId returns the revision history for a specific version ID.
@@ -2402,7 +2531,16 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 	if a.DeletionTimestamp != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "application is deleting")
 	}
-	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() {
+	rollbackAwareDefault, err := s.settingsMgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		automatedSyncEnabled := a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled()
+		if automatedSyncEnabled && !a.Spec.SyncPolicy.HasExplicitRollbackAware() {
+			return nil, fmt.Errorf("error getting application.rollbackAwareAutoSyncEnabled config: %w", err)
+		}
+		rollbackAwareDefault = false
+	}
+	rollbackAware := a.Spec.SyncPolicy.IsRollbackAwareAutoSync(rollbackAwareDefault)
+	if a.Spec.SyncPolicy != nil && a.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !rollbackAware {
 		return nil, status.Errorf(codes.FailedPrecondition, "rollback cannot be initiated when auto-sync is enabled")
 	}
 
@@ -2441,6 +2579,30 @@ func (s *Server) Rollback(ctx context.Context, rollbackReq *application.Applicat
 			Sources:      deploymentInfo.Sources,
 		},
 		InitiatedBy: v1alpha1.OperationInitiator{Username: session.Username(ctx)},
+	}
+	if rollbackAware {
+		// Record the revision that is currently deployed so that, once the rollback succeeds, automated sync
+		// skips it until a commit carries the resume trailer. The deployed revision is the most
+		// recent history entry, not status.sync.revision: the latter is the revision the comparison was performed
+		// against, which may already be a newer revision that has never been deployed. The rollback moves away
+		// from the deployed revision, and the search for the resume trailer starts after it. Rolling back to
+		// the revision that is already deployed is not a rollback away from anything, so there is nothing new to
+		// record, and any existing record is carried forward rather than dropped: dropping it would let the next
+		// automated sync deploy the revision the earlier rollback was escaping.
+		deployed := a.Status.History.LastRevisionHistory()
+		switch {
+		case a.Spec.HasMultipleSources():
+			switch {
+			case len(deployed.Revisions) > 0 && !slices.Equal(deployed.Revisions, deploymentInfo.Revisions):
+				op.Sync.RolledBackFromRevisions = deployed.Revisions
+			case len(a.Status.RolledBackRevisions) > 0:
+				op.Sync.RolledBackFromRevisions = a.Status.RolledBackRevisions
+			}
+		case deployed.Revision != "" && deployed.Revision != deploymentInfo.Revision:
+			op.Sync.RolledBackFromRevision = deployed.Revision
+		case a.Status.RolledBackRevision != "":
+			op.Sync.RolledBackFromRevision = a.Status.RolledBackRevision
+		}
 	}
 	appName := rollbackReq.GetName()
 	appNs := s.appNamespaceOrDefault(rollbackReq.GetAppNamespace())
