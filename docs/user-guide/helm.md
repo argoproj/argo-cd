@@ -583,8 +583,7 @@ the result will be param1=value5
 > **When valueFiles or values is used**
 >
 > The chart is rendered correctly using the set of values from the different possible sources plus any parameters, merged in the expected order as documented here.
-> There is a bug (see [this issue](https://github.com/argoproj/argo-cd/issues/9213)) in the UI that only shows the parameters, i.e. it does not represent the complete set of values.
-> As a workaround, using parameters instead of values/valuesObject will provide a better overview of what will be used for resources.
+> The PARAMETERS section in the UI shows the chart values with the selected value files and the inline `values`/`valuesObject` applied, and lists parameter overrides on top of them.
 
 ## Helm --set-file support
 

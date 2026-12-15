@@ -192,6 +192,11 @@ func (h *helm) GetParameters(valuesFiles []pathutil.ResolvedFilePath, appPath, r
 	return output, nil
 }
 
+// FlattenValues flattens values into dot-notation parameters, the same way GetParameters does.
+func FlattenValues(values map[string]any, output map[string]string) {
+	flatVals(values, output)
+}
+
 func flatVals(input any, output map[string]string, prefixes ...string) {
 	switch i := input.(type) {
 	case map[string]any:
