@@ -67,6 +67,11 @@ COPY --from=builder /usr/local/bin/git-lfs /usr/local/bin/git-lfs
 # keep uid_entrypoint.sh for backward compatibility
 RUN git lfs install --system --skip-repo && ln -s /usr/local/bin/entrypoint.sh /usr/local/bin/uid_entrypoint.sh
 
+# Only use a bare repository when it is named explicitly (--git-dir or GIT_DIR),
+# for every git process in the image, including those Argo CD does not start
+# itself (e.g. Kustomize remote bases, Git LFS).
+RUN git config --system safe.bareRepository explicit
+
 # support for mounting configuration from a configmap
 WORKDIR /app/config/ssh
 RUN touch ssh_known_hosts && \

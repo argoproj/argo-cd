@@ -837,6 +837,15 @@ func registerMetrics(extName string, metrics httpsnoop.Metrics, extensionMetrics
 func prepareRequest(r *http.Request, namespace string, extName string, app *v1alpha1.Application, userId string, username string, groups []string) {
 	r.URL.Path = strings.TrimPrefix(r.URL.Path, fmt.Sprintf("%s/%s", URLPrefix, extName))
 	r.Header.Set(HeaderArgoCDNamespace, namespace)
+	// Only the first value of these headers was validated and authorized, so
+	// drop any duplicates the client sent with them.
+	r.Header.Set(HeaderArgoCDApplicationName, r.Header.Get(HeaderArgoCDApplicationName))
+	r.Header.Set(HeaderArgoCDProjectName, r.Header.Get(HeaderArgoCDProjectName))
+	// Drop any client supplied values for headers that are only set conditionally
+	// below so the backend never receives them.
+	for _, h := range []string{HeaderArgoCDTargetClusterName, HeaderArgoCDTargetClusterURL, HeaderArgoCDUserId, HeaderArgoCDUsername, HeaderArgoCDGroups} {
+		r.Header.Del(h)
+	}
 	if app.Spec.Destination.Name != "" {
 		r.Header.Set(HeaderArgoCDTargetClusterName, app.Spec.Destination.Name)
 	}

@@ -3,6 +3,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -3666,5 +3668,45 @@ func TestServerSideDiffWithLocalValidation(t *testing.T) {
 			_, err := fixture.RunCli("app", "diff", app.Name, "--server-side-diff", "--local", "testdata")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "--server-side-diff with --local requires --server-side-generate")
+		})
+}
+
+// TestStatusBadgeEscapesApplicationStatus verifies that Application status values are
+// XML-escaped when rendered into the status badge SVG.
+func TestStatusBadgeEscapesApplicationStatus(t *testing.T) {
+	ctx := Given(t)
+	require.NoError(t, fixture.SetParamInSettingConfigMap("statusbadge.enabled", "true"))
+	ctx.
+		Path(guestbookPath).
+		When().
+		CreateFromFile(func(app *Application) {
+			// keep the controller from overwriting the status set below
+			app.Annotations = map[string]string{common.AnnotationKeyAppSkipReconcile: "true"}
+		}).
+		Then().
+		And(func(app *Application) {
+			app.Status = ApplicationStatus{
+				Health: AppHealthStatus{Status: health.HealthStatusCode("<script>health</script>")},
+				OperationState: &OperationState{
+					Phase:      OperationSucceeded,
+					StartedAt:  metav1.Now(),
+					Operation:  Operation{Sync: &SyncOperation{Revision: "HEAD"}},
+					SyncResult: &SyncOperationResult{Revision: "</text><script>alert(1)</script><text>"},
+				},
+			}
+			_, err := fixture.AppClientset.ArgoprojV1alpha1().Applications(ctx.AppNamespace()).Update(t.Context(), app, metav1.UpdateOptions{})
+			require.NoError(t, err)
+
+			path := fmt.Sprintf("/api/badge?name=%s&revision=true&keepFullRevision=true", ctx.AppName())
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				resp, err := fixture.DoHttpRequestWithToken("", http.MethodGet, path, "", nil)
+				require.NoError(c, err)
+				defer resp.Body.Close()
+				require.Equal(c, http.StatusOK, resp.StatusCode)
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(c, err)
+				assert.Contains(c, string(body), "&lt;script&gt;health&lt;/script&gt;")
+				assert.NotContains(c, string(body), "<script>")
+			}, 30*time.Second, time.Second)
 		})
 }
