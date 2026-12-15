@@ -24,7 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/codecommit v1.45.0
 	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.43.1
 	github.com/aws/aws-sdk-go-v2/service/sts v1.56.1
-	github.com/aws/smithy-go v1.29.0
+	github.com/aws/smithy-go v1.30.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/bombsimon/logrusr/v4 v4.2.0
 	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
