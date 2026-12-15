@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/argoproj/argo-cd/v3/cmd/util"
 	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/util/errors"
 	"github.com/argoproj/argo-cd/v3/util/git"
@@ -21,17 +22,30 @@ func NewCommand() *cobra.Command {
 		Use:               common.CommandSSHProxy + " HOST PORT",
 		Short:             "Argo CD SSH proxy command, connecting to a Git server through a SOCKS5 proxy",
 		DisableAutoGenTag: true,
-		Run: func(c *cobra.Command, args []string) {
+		RunE: func(c *cobra.Command, args []string) error {
 			if len(args) != 2 {
-				errors.CheckError(fmt.Errorf("expected 2 arguments (host and port), got %d", len(args)))
+				return exitError(fmt.Errorf("expected 2 arguments (host and port), got %d", len(args)))
 			}
 			proxyURL := os.Getenv(git.SSHProxyURLEnv)
 			if proxyURL == "" {
-				errors.CheckError(fmt.Errorf("%s is not set", git.SSHProxyURLEnv))
+				return exitError(fmt.Errorf("%s is not set", git.SSHProxyURLEnv))
 			}
-			errors.CheckError(git.ProxySSHConnection(c.Context(), proxyURL, args[0], args[1], os.Stdin, os.Stdout))
+			if err := git.ProxySSHConnection(c.Context(), proxyURL, args[0], args[1], os.Stdin, os.Stdout); err != nil {
+				return exitError(err)
+			}
+			return nil
 		},
 	}
+	// main writes any error that is not an ExitError to stdout, where it would corrupt the SSH
+	// connection, so cobra's flag parsing errors are wrapped too.
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return exitError(err)
+	})
 
 	return &command
+}
+
+// exitError wraps err so that main logs it to stderr instead of writing it to stdout.
+func exitError(err error) error {
+	return util.NewExitError(errors.ErrorGeneric, err.Error())
 }
