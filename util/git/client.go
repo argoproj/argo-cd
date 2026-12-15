@@ -513,11 +513,15 @@ func (m *nativeGitClient) switchObjectFormat(ctx context.Context) error {
 		format = "sha1"
 	}
 	log.Infof("Reinitializing %s at %s with object format %s", m.repoURL, m.root, format)
-	if err := os.RemoveAll(m.root); err != nil {
-		return fmt.Errorf("unable to clean repo at %s: %w", m.root, err)
+	// Keep the directory itself: the repo server makes its parent unreadable, which prevents removing it
+	entries, err := os.ReadDir(m.root)
+	if err != nil {
+		return fmt.Errorf("unable to read repo at %s: %w", m.root, err)
 	}
-	if err := os.MkdirAll(m.root, 0o755); err != nil {
-		return err
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(m.root, entry.Name())); err != nil {
+			return fmt.Errorf("unable to clean repo at %s: %w", m.root, err)
+		}
 	}
 	if _, err := m.runCmd(ctx, "init", "--object-format="+format, "."); err != nil {
 		return fmt.Errorf("failed to initialize repository: %w", err)

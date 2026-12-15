@@ -134,3 +134,19 @@ func Test_Fetch_InvalidRevisionKeepsClone(t *testing.T) {
 		})
 	}
 }
+
+func Test_Fetch_SHA256_UnreadableParent(t *testing.T) {
+	// The repo server removes the read permission from the directory that contains all clones
+	remote := t.TempDir()
+	_, head := newRemote(t, remote, "sha256")
+	parent := t.TempDir()
+	root := filepath.Join(parent, "clone")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	client, err := NewClientExt("file://"+remote, root, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+	require.NoError(t, os.Chmod(parent, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	require.NoError(t, client.Fetch(head, 1))
+	assert.True(t, client.IsRevisionPresent(head))
+}
