@@ -170,7 +170,7 @@ Multi-source usage (select the second source, index 1):
 
 The revision from `.app.status.sync.revisions` or `.app.status.sync.revision` represents the revision which the Application was most recently compared against.
 
-It is also possible to use `.app.status.operationState.syncResult.revisions` or `.app.status.operationState.syncResult.revision` to fetch the actual revision that was most recently synced.
+It is also possible to use `.app.status.operationState.syncResult.revisions` or `.app.status.operationState.syncResult.revision` to fetch the actual revision that the latest sync operation targeted.  The latest sync operation may have completed (either successfully or not) or can still potentially be running.
 
 <hr>
 **`repo.GetAppDetails() AppDetail`**
