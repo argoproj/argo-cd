@@ -1421,19 +1421,23 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 		}
 
 		if managedObj != nil {
-			converted, err := c.kubectl.ConvertToVersion(managedObj, targetObj.GroupVersionKind().Group, targetObj.GroupVersionKind().Version)
-			if err != nil {
-				// fallback to loading resource from kubernetes if conversion fails
-				c.log.V(1).Info(fmt.Sprintf("Failed to convert resource: %v", err))
-				managedObj, err = c.kubectl.GetResource(context.TODO(), c.config, targetObj.GroupVersionKind(), managedObj.GetName(), managedObj.GetNamespace())
+			// managedObj was decoded or fetched for this call, so when it already has the target's
+			// version it is used as it is. ConvertToVersion would only copy it.
+			if managedObj.GroupVersionKind().GroupVersion() != targetObj.GroupVersionKind().GroupVersion() {
+				converted, err := c.kubectl.ConvertToVersion(managedObj, targetObj.GroupVersionKind().Group, targetObj.GroupVersionKind().Version)
 				if err != nil {
-					if apierrors.IsNotFound(err) {
-						return nil
+					// fallback to loading resource from kubernetes if conversion fails
+					c.log.V(1).Info(fmt.Sprintf("Failed to convert resource: %v", err))
+					managedObj, err = c.kubectl.GetResource(context.TODO(), c.config, targetObj.GroupVersionKind(), managedObj.GetName(), managedObj.GetNamespace())
+					if err != nil {
+						if apierrors.IsNotFound(err) {
+							return nil
+						}
+						return fmt.Errorf("unexpected error getting managed object: %w", err)
 					}
-					return fmt.Errorf("unexpected error getting managed object: %w", err)
+				} else {
+					managedObj = converted
 				}
-			} else {
-				managedObj = converted
 			}
 			lock.Lock()
 			managedObjs[key] = managedObj

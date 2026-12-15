@@ -7736,6 +7736,46 @@ func TestCluster_RESTConfig_QPSAndBurst(t *testing.T) {
 	}
 }
 
+func TestSyncPolicy_IsRollbackAwareAutoSync(t *testing.T) {
+	tests := []struct {
+		name         string
+		policy       *SyncPolicy
+		defaultValue bool
+		expected     bool
+	}{
+		{name: "nil policy uses default false", policy: nil, defaultValue: false, expected: false},
+		{name: "nil policy uses default true", policy: nil, defaultValue: true, expected: true},
+		{name: "no automated policy uses default", policy: &SyncPolicy{}, defaultValue: true, expected: true},
+		{name: "automated without rollbackAware uses default", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{}}, defaultValue: true, expected: true},
+		{name: "explicit true overrides default false", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(true)}}, defaultValue: false, expected: true},
+		{name: "explicit false overrides default true", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(false)}}, defaultValue: true, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.policy.IsRollbackAwareAutoSync(tt.defaultValue))
+		})
+	}
+}
+
+func TestSyncPolicy_HasExplicitRollbackAware(t *testing.T) {
+	tests := []struct {
+		name     string
+		policy   *SyncPolicy
+		expected bool
+	}{
+		{name: "nil policy", policy: nil, expected: false},
+		{name: "no automated policy", policy: &SyncPolicy{}, expected: false},
+		{name: "automated without rollbackAware", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{}}, expected: false},
+		{name: "explicit true", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(true)}}, expected: true},
+		{name: "explicit false", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(false)}}, expected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.policy.HasExplicitRollbackAware())
+		})
+	}
+}
+
 func generateSelfSignedCertPEM(t *testing.T, cn string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -7932,6 +7972,15 @@ func TestCluster_HashIdentity_IncludesQPSAndBurst(t *testing.T) {
 	assert.NotEqual(t, base.HashIdentity(0), withDiffBurst.HashIdentity(0))
 }
 
+func TestSyncOperation_IsRollback(t *testing.T) {
+	var nilOp *SyncOperation
+	assert.False(t, nilOp.IsRollback())
+	assert.False(t, (&SyncOperation{}).IsRollback())
+	assert.False(t, (&SyncOperation{Revision: "abc"}).IsRollback())
+	assert.True(t, (&SyncOperation{RolledBackFromRevision: "abc"}).IsRollback())
+	assert.True(t, (&SyncOperation{RolledBackFromRevisions: []string{"abc", "def"}}).IsRollback())
+}
+
 func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	c := &Cluster{
 		Server:          "https://1.2.3.4",
@@ -7948,4 +7997,53 @@ func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	assert.Equal(t, c.DefaultCABundle, clone.DefaultCABundle)
 	clone.DefaultCABundle[0] = 'X'
 	assert.NotEqual(t, c.DefaultCABundle, clone.DefaultCABundle, "DeepCopy must not share the underlying bundle")
+}
+
+func TestApplicationSource_HasCommitMessages(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   ApplicationSource
+		expected bool
+	}{
+		{name: "Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}, expected: true},
+		{name: "Helm chart in a Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "chart", Helm: &ApplicationSourceHelm{}}, expected: true},
+		{name: "Helm chart repository", source: ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}, expected: false},
+		{name: "OCI artifact", source: ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.source.HasCommitMessages())
+		})
+	}
+}
+
+func TestApplicationSpec_AutoSyncResumesWithTrailer(t *testing.T) {
+	gitSource := ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}
+	helmSource := ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}
+	ociSource := ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}
+	tests := []struct {
+		name     string
+		spec     ApplicationSpec
+		expected bool
+	}{
+		{name: "no source", spec: ApplicationSpec{}, expected: false},
+		{name: "Git source", spec: ApplicationSpec{Source: &gitSource}, expected: true},
+		{name: "Helm chart repository source", spec: ApplicationSpec{Source: &helmSource}, expected: false},
+		{name: "OCI source", spec: ApplicationSpec{Source: &ociSource}, expected: false},
+		{name: "multiple sources without a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, ociSource}}, expected: false},
+		{name: "multiple sources with a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, gitSource}}, expected: true},
+		{
+			name: "source hydrator",
+			spec: ApplicationSpec{SourceHydrator: &SourceHydrator{
+				DrySource:  DrySource{RepoURL: "https://github.com/org/repo.git", Path: ".", TargetRevision: "main"},
+				SyncSource: SyncSource{TargetBranch: "env/dev", Path: "."},
+			}},
+			expected: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.spec.AutoSyncResumesWithTrailer())
+		})
+	}
 }

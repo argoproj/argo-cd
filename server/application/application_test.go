@@ -3623,6 +3623,34 @@ func TestRevisionMetadata_NegativeSourceIndexWithoutHydrator(t *testing.T) {
 	require.ErrorContains(t, err, "source index -1 is only valid for applications using the source hydrator")
 }
 
+func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
+	const installationID = "test-installation-id"
+	testApp := newTestApp()
+	f := func(enf *rbac.Enforcer) {
+		_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+		enf.SetDefaultRole("role:admin")
+	}
+	appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{"installationID": installationID}, testApp)
+
+	var sentRequest *apiclient.ManifestRequest
+	mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+	mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+		if req := part.GetRequest(); req != nil {
+			sentRequest = req
+		}
+	}).Return(nil)
+	mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+
+	mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+	mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+	appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+	err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+	require.NoError(t, err)
+	require.NotNil(t, sentRequest, "the manifest request must be sent to the repo server")
+	assert.Equal(t, installationID, sentRequest.InstallationID)
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
@@ -3675,6 +3703,213 @@ func TestRollbackApp_WithRefresh(t *testing.T) {
 	assert.NotNil(t, updatedApp.Operation)
 	assert.NotNil(t, updatedApp.Operation.Retry)
 	assert.False(t, updatedApp.Operation.Retry.Refresh, "refresh should never be set on rollback")
+}
+
+func TestRollbackApp_RollbackAwareAutoSync(t *testing.T) {
+	const deployedRevision = "bad"
+	const targetRevision = "abc"
+	const newerRevision = "def"
+	newAppWithHistory := func() *v1alpha1.Application {
+		app := newTestApp()
+		app.Spec.SyncPolicy = &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{}}
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: deployedRevision}
+		app.Status.History = []v1alpha1.RevisionHistory{
+			{ID: 1, Revision: targetRevision, Source: *app.Spec.Source.DeepCopy()},
+			{ID: 2, Revision: deployedRevision, Source: *app.Spec.Source.DeepCopy()},
+		}
+		return app
+	}
+	newMultiSourceAppWithHistory := func() *v1alpha1.Application {
+		app := newMultiSourceTestApp()
+		app.Spec.SyncPolicy = &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{}}
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revisions: []string{"bad1", "bad2"}}
+		app.Status.History = []v1alpha1.RevisionHistory{
+			{ID: 1, Revisions: []string{"good1", "good2"}, Sources: app.Spec.Sources.DeepCopy()},
+			{ID: 2, Revisions: []string{"bad1", "bad2"}, Sources: app.Spec.Sources.DeepCopy()},
+		}
+		return app
+	}
+	newServer := func(t *testing.T, app *v1alpha1.Application, globalEnabled bool) *Server {
+		t.Helper()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		config := map[string]string{}
+		if globalEnabled {
+			config["application.rollbackAwareAutoSyncEnabled"] = "true"
+		}
+		return newTestAppServerWithEnforcerConfigure(t, f, config, app)
+	}
+	newServerWithRawSetting := func(t *testing.T, app *v1alpha1.Application, value string) *Server {
+		t.Helper()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		config := map[string]string{"application.rollbackAwareAutoSyncEnabled": value}
+		return newTestAppServerWithEnforcerConfigure(t, f, config, app)
+	}
+	rollbackTo := func(t *testing.T, s *Server, app *v1alpha1.Application, id int64) (*v1alpha1.Application, error) {
+		t.Helper()
+		return s.Rollback(t.Context(), &application.ApplicationRollbackRequest{Name: &app.Name, Id: &id})
+	}
+	rollback := func(t *testing.T, s *Server, app *v1alpha1.Application) (*v1alpha1.Application, error) {
+		t.Helper()
+		return rollbackTo(t, s, app, 1)
+	}
+
+	t.Run("rejected when auto-sync is enabled and the feature is off", func(t *testing.T) {
+		app := newAppWithHistory()
+		_, err := rollback(t, newServer(t, app, false), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, err.Error(), "rollback cannot be initiated when auto-sync is enabled")
+	})
+
+	t.Run("allowed by the instance-wide setting and records the deployed revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		require.NotNil(t, updated.Operation)
+		assert.Equal(t, targetRevision, updated.Operation.Sync.Revision)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("allowed by the per-application setting", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(true)
+		updated, err := rollback(t, newServer(t, app, false), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("per-application opt-out overrides the instance-wide setting", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		_, err := rollback(t, newServer(t, app, true), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	})
+
+	t.Run("a malformed instance-wide setting does not block an application without auto-sync", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated = nil
+		updated, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.NoError(t, err)
+		assert.Equal(t, targetRevision, updated.Operation.Sync.Revision)
+	})
+
+	t.Run("a malformed instance-wide setting honours an explicit per-application opt-in", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(true)
+		updated, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("a malformed instance-wide setting rejects an explicit per-application opt-out as before", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		_, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, err.Error(), "rollback cannot be initiated when auto-sync is enabled")
+	})
+
+	t.Run("a malformed instance-wide setting fails closed when nothing is explicit", func(t *testing.T) {
+		app := newAppWithHistory()
+		_, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "application.rollbackAwareAutoSyncEnabled")
+	})
+
+	t.Run("records the deployed revision, not a newer one that was never deployed", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newerRevision}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records the deployed revision even when the comparison reported no revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records nothing when rolling back to the currently deployed revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 2)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records nothing when the feature is off and auto-sync is disabled", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy = nil
+		updated, err := rollback(t, newServer(t, app, false), app)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records the revision even when auto-sync is currently disabled", func(t *testing.T) {
+		// Re-enabling auto-sync later must not re-deploy the rolled-back revision.
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.Enabled = new(false)
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("multi-source records the deployed revisions", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("multi-source records the deployed revisions, not newer ones", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"new1", "new2"}}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("multi-source records nothing when rolling back to the deployed revisions", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 2)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("a repeat rollback to the deployed revision keeps the existing record", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.History = append(app.Status.History, v1alpha1.RevisionHistory{ID: 3, Revision: targetRevision, Source: *app.Spec.Source.DeepCopy()})
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: deployedRevision}
+		app.Status.RolledBackRevision = deployedRevision
+
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 3)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("multi-source repeat rollback to the deployed revisions keeps the existing record", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		app.Status.History = append(app.Status.History, v1alpha1.RevisionHistory{ID: 3, Revisions: []string{"good1", "good2"}, Sources: app.Spec.Sources.DeepCopy()})
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"bad1", "bad2"}}
+		app.Status.RolledBackRevisions = []string{"bad1", "bad2"}
+
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 3)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
 }
 
 func TestUpdateAppProject(t *testing.T) {
@@ -6885,4 +7120,444 @@ type countingCacheClient struct {
 func (c *countingCacheClient) Get(key string, obj any) error {
 	c.gets++
 	return c.InMemoryCache.Get(key, obj)
+}
+
+const secondGitRepoURL = "https://github.com/other/repo.git"
+
+type repositoryFailingDB struct {
+	db.ArgoDB
+	err error
+}
+
+func (d *repositoryFailingDB) GetRepository(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
+	return nil, d.err
+}
+
+func getBaseInspectAppProject(name string) *v1alpha1.AppProject {
+	return &v1alpha1.AppProject{
+		Name:      name,
+		Namespace: testNamespace,
+		Spec: v1alpha1.AppProjectSpec{
+			SourceRepos:  []string{"*"},
+			Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+		},
+	}
+}
+
+func getGpgAppProject(name string, policies ...*v1alpha1.SourceIntegrityGitPolicy) *v1alpha1.AppProject {
+	proj := getBaseInspectAppProject(name)
+	proj.Spec.SourceIntegrity = &v1alpha1.SourceIntegrity{
+		Git: &v1alpha1.SourceIntegrityGit{Policies: policies},
+	}
+	return proj
+}
+
+func getGpgGitPolicy(repoGlob string, mode v1alpha1.SourceIntegrityGitPolicyGPGMode, keys ...string) *v1alpha1.SourceIntegrityGitPolicy {
+	return &v1alpha1.SourceIntegrityGitPolicy{
+		Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: repoGlob}},
+		GPG:   &v1alpha1.SourceIntegrityGitPolicyGPG{Mode: mode, Keys: keys},
+	}
+}
+
+func getGitInspectApplicationSource(repoURL, revision string) v1alpha1.ApplicationSource {
+	return v1alpha1.ApplicationSource{
+		RepoURL:        repoURL,
+		Path:           "some/path",
+		TargetRevision: revision,
+	}
+}
+
+func getInspectGitQuery(app *v1alpha1.Application) *application.InspectGitSourceIntegrityQuery {
+	return &application.InspectGitSourceIntegrityQuery{
+		Name:    &app.Name,
+		Project: &app.Spec.Project,
+	}
+}
+
+func newInspectGitAppServer(t *testing.T, proj *v1alpha1.AppProject, app *v1alpha1.Application, mockRepo apiclient.RepoServerServiceClient) *Server {
+	t.Helper()
+	app.Spec.Project = proj.Name
+	appServer := newTestAppServer(t, app, proj)
+	if mockRepo != nil {
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepo}
+	}
+	return appServer
+}
+
+func getSampleInspectGitRepoResponse() *apiclient.InspectGitSourceIntegrityResponse {
+	return &apiclient.InspectGitSourceIntegrityResponse{
+		ResolvedRevision: "resolved-sha-123",
+		Commits: []*apiclient.GitCommitInfo{{
+			Revision:           "bad-commit-sha",
+			Author:             "Jane Doe <jdoe@example.com>",
+			Date:               "Fri Oct 31 14:42:39 2025 +0100",
+			Subject:            "bad commit",
+			KeyId:              "EXPIRED",
+			VerificationResult: "signed with expired key (key_id=EXPIRED)",
+		}},
+	}
+}
+
+func TestInspectGitSourceIntegrity(t *testing.T) {
+	t.Run("rbac permission denied", func(t *testing.T) {
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:none")
+		}
+		app := newTestApp()
+		appServer := newTestAppServerWithEnforcerConfigure(t, f, nil, app)
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "permission denied")
+	})
+
+	t.Run("repo server client creation fail", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-client-fail", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, nil)
+		appServer.repoClientset = &mocks.FailingRepoClientset{Err: errors.New("boom")}
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "error creating repo server client")
+		require.ErrorContains(t, err, "boom")
+	})
+
+	t.Run("proj SourceIntegrity nil", func(t *testing.T) {
+		proj := getBaseInspectAppProject("gpg-proj-no-si")
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, mocks.NewRepoServerServiceClient(t))
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "no git source integrity configured for project gpg-proj-no-si")
+	})
+
+	t.Run("proj SourceIntegrity Git nil", func(t *testing.T) {
+		proj := getBaseInspectAppProject("gpg-proj-no-git")
+		proj.Spec.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, mocks.NewRepoServerServiceClient(t))
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "no git source integrity configured for project gpg-proj-no-git")
+	})
+
+	t.Run("single source non-git empty resp", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-nongit", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+
+		tests := []struct {
+			name string
+			app  *v1alpha1.Application
+		}{
+			{
+				name: "helm",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = "https://argoproj.github.io/argo-helm"
+					a.Spec.Source.Path = ""
+					a.Spec.Source.Chart = "argo-cd"
+				}),
+			},
+			{
+				name: "oci",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = "oci://example.com/charts"
+					a.Spec.Source.Path = ""
+					a.Spec.Source.Chart = "my-chart"
+				}),
+			},
+			{
+				name: "zero source",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source = nil
+					a.Spec.Sources = []v1alpha1.ApplicationSource{{}}
+				}),
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				appServer := newInspectGitAppServer(t, proj, tt.app, mocks.NewRepoServerServiceClient(t))
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(tt.app))
+				require.NoError(t, err)
+				assert.Empty(t, resp.Items)
+			})
+		}
+	})
+
+	t.Run("git gpg policy selection errors", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			proj        *v1alpha1.AppProject
+			repoURL     string
+			errContains string
+		}{
+			{
+				name:        "no matching policy",
+				proj:        getGpgAppProject("gpg-proj-no-policy", getGpgGitPolicy("https://other.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1")),
+				repoURL:     fakeRepoURL,
+				errContains: "no matching git policy found for source " + fakeRepoURL,
+			},
+			{
+				name: "multiple matching policies",
+				proj: getGpgAppProject("gpg-proj-multi-policy",
+					getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+					getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+				),
+				repoURL:     fakeRepoURL,
+				errContains: fmt.Sprintf("multiple (2) git policies found for source %s, invalid configuration", fakeRepoURL),
+			},
+			{
+				name: "not gpg policy",
+				proj: getGpgAppProject("gpg-proj-not-gpg", &v1alpha1.SourceIntegrityGitPolicy{
+					Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: "*"}},
+				}),
+				repoURL:     fakeRepoURL,
+				errContains: fmt.Sprintf("the git policy for source %s is not a gpg policy", fakeRepoURL),
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				app := newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = tt.repoURL
+				})
+				appServer := newInspectGitAppServer(t, tt.proj, app, mocks.NewRepoServerServiceClient(t))
+
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+				require.NoError(t, err)
+				require.Len(t, resp.Items, 1)
+				require.NotNil(t, resp.Items[0].ErrorMessage)
+				assert.Contains(t, *resp.Items[0].ErrorMessage, tt.errContains)
+			})
+		}
+	})
+
+	t.Run("db get repository fails", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-no-repo", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		appServer.db = &repositoryFailingDB{ArgoDB: appServer.db, err: errors.New("db lookup failed")}
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "error getting repository by URL for source")
+		require.ErrorContains(t, err, "db lookup failed")
+	})
+
+	t.Run("repoClient call fails", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-repo-fail", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.Anything).
+			Return(nil, errors.New("inspect failed"))
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "failed to inspect git source integrity for source")
+		require.ErrorContains(t, err, "inspect failed")
+	})
+
+	t.Run("single source valid", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-valid", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeHead, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+			a.Spec.Source.TargetRevision = "HEAD"
+		})
+		repoResp := getSampleInspectGitRepoResponse()
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL &&
+					req.Revision == "HEAD" &&
+					req.Policy != nil &&
+					req.Policy.GPG != nil &&
+					req.Policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict &&
+					len(req.Policy.GPG.Keys) == 1 &&
+					req.Policy.GPG.Keys[0] == "key1"
+			})).
+			Return(repoResp, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 1)
+		item := resp.Items[0]
+		require.Nil(t, item.ErrorMessage)
+		assert.Equal(t, fakeRepoURL, *item.RepoUrl)
+		assert.Equal(t, "HEAD", *item.TargetRevision)
+		assert.Equal(t, repoResp.ResolvedRevision, *item.ResolvedRevision)
+		require.NotNil(t, item.GitPolicy)
+		require.NotNil(t, item.GitPolicy.GPG)
+		assert.Equal(t, v1alpha1.SourceIntegrityGitPolicyGPGModeHead, item.GitPolicy.GPG.Mode)
+		require.Len(t, item.Commits, 1)
+		assert.Equal(t, repoResp.Commits[0].Revision, *item.Commits[0].Revision)
+		assert.Equal(t, repoResp.Commits[0].Author, *item.Commits[0].Author)
+		assert.Equal(t, repoResp.Commits[0].VerificationResult, *item.Commits[0].VerificationResult)
+		assert.Equal(t, repoResp.Commits[0].KeyId, *item.Commits[0].KeyId)
+		assert.Equal(t, repoResp.Commits[0].Date, *item.Commits[0].Date)
+		assert.Equal(t, repoResp.Commits[0].Subject, *item.Commits[0].Subject)
+	})
+
+	t.Run("multisource both valid git", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-multi-valid",
+			getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+			getGpgGitPolicy("https://github.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+		)
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(secondGitRepoURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-1"}, nil).
+			Once()
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == secondGitRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-2"}, nil).
+			Once()
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		_, err := appServer.db.CreateRepository(t.Context(), &v1alpha1.Repository{Repo: secondGitRepoURL})
+		require.NoError(t, err)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 2)
+		assert.Nil(t, resp.Items[0].ErrorMessage)
+		assert.Nil(t, resp.Items[1].ErrorMessage)
+		assert.Equal(t, "sha-1", *resp.Items[0].ResolvedRevision)
+		assert.Equal(t, "sha-2", *resp.Items[1].ResolvedRevision)
+	})
+
+	t.Run("multisource helm oci git", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-mixed-sources", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				{RepoURL: "https://argoproj.github.io/argo-helm", Chart: "argo-cd", TargetRevision: "1.0.0"},
+				{RepoURL: "oci://example.com/charts", Chart: "my-chart", TargetRevision: "1.0.0"},
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-git"}, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, fakeRepoURL, *resp.Items[0].RepoUrl)
+	})
+
+	t.Run("multisource valid and invalid policy", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-mixed-policy", getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		noPolicyURL := "https://nomatch.example.com/repo.git"
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(noPolicyURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-ok"}, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 2)
+		assert.Nil(t, resp.Items[0].ErrorMessage)
+		assert.Equal(t, "sha-ok", *resp.Items[0].ResolvedRevision)
+		require.NotNil(t, resp.Items[1].ErrorMessage)
+		assert.Contains(t, *resp.Items[1].ErrorMessage, "no matching git policy found for source")
+	})
+
+	t.Run("multisource reposerver failure aborts", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-abort",
+			getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+			getGpgGitPolicy("https://github.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+		)
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(secondGitRepoURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-1"}, nil).
+			Once()
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == secondGitRepoURL
+			})).
+			Return(nil, errors.New("second source failed")).
+			Once()
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		_, err := appServer.db.CreateRepository(t.Context(), &v1alpha1.Repository{Repo: secondGitRepoURL})
+		require.NoError(t, err)
+
+		_, err = appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "failed to inspect git source integrity for source "+secondGitRepoURL)
+		require.ErrorContains(t, err, "second source failed")
+	})
+
+	t.Run("head or none mode calls reposerver with strict policy", func(t *testing.T) {
+		modes := []v1alpha1.SourceIntegrityGitPolicyGPGMode{
+			v1alpha1.SourceIntegrityGitPolicyGPGModeHead,
+			v1alpha1.SourceIntegrityGitPolicyGPGModeNone,
+		}
+		for _, mode := range modes {
+			t.Run(string(mode), func(t *testing.T) {
+				proj := getGpgAppProject("gpg-proj-mode-"+string(mode), getGpgGitPolicy("*", mode, "key1"))
+				app := newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = fakeRepoURL
+				})
+				mockRepo := mocks.NewRepoServerServiceClient(t)
+				mockRepo.EXPECT().
+					InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+						return req.Policy != nil && req.Policy.GPG != nil && req.Policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict
+					})).
+					Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha"}, nil)
+				appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+				require.NoError(t, err)
+				require.Len(t, resp.Items, 1)
+				require.NotNil(t, resp.Items[0].GitPolicy)
+				require.NotNil(t, resp.Items[0].GitPolicy.GPG)
+				assert.Equal(t, mode, resp.Items[0].GitPolicy.GPG.Mode)
+			})
+		}
+	})
 }
