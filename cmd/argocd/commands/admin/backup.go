@@ -71,7 +71,8 @@ func NewExportCommand() *cobra.Command {
 			}
 
 			if len(applicationNamespaces) == 0 || len(applicationsetNamespaces) == 0 {
-				defaultNs := getAdditionalNamespaces(ctx, acdClients.configMaps)
+				defaultNs, err := getAdditionalNamespaces(ctx, acdClients.configMaps)
+				errors.CheckError(err)
 				if len(applicationNamespaces) == 0 {
 					applicationNamespaces = defaultNs.applicationNamespaces
 				}
@@ -212,7 +213,8 @@ func NewImportCommand() *cobra.Command {
 			}
 
 			if len(applicationNamespaces) == 0 || len(applicationsetNamespaces) == 0 {
-				defaultNs := getAdditionalNamespaces(ctx, acdClients.configMaps)
+				defaultNs, err := getAdditionalNamespaces(ctx, acdClients.configMaps)
+				errors.CheckError(err)
 				if len(applicationNamespaces) == 0 {
 					applicationNamespaces = defaultNs.applicationNamespaces
 				}

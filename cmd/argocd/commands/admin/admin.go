@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -171,7 +172,7 @@ func specsEqual(left, right unstructured.Unstructured) bool {
 }
 
 // Get additional namespaces from argocd-cmd-params
-func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.ResourceInterface) *argocdAdditionalNamespaces {
+func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.ResourceInterface) (*argocdAdditionalNamespaces, error) {
 	applicationNamespaces := make([]string, 0)
 	applicationsetNamespaces := make([]string, 0)
 
@@ -180,12 +181,16 @@ func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.Resou
 		return &argocdAdditionalNamespaces{
 			applicationNamespaces:    applicationNamespaces,
 			applicationsetNamespaces: applicationsetNamespaces,
-		}
+		}, nil
 	}
-	errors.CheckError(err)
+	if err != nil {
+		return nil, fmt.Errorf("error getting %s: %w", common.ArgoCDCmdParamsConfigMapName, err)
+	}
 	var cm corev1.ConfigMap
 	err = runtime.DefaultUnstructuredConverter.FromUnstructured(un.Object, &cm)
-	errors.CheckError(err)
+	if err != nil {
+		return nil, fmt.Errorf("error converting %s: %w", common.ArgoCDCmdParamsConfigMapName, err)
+	}
 
 	namespacesListFromString := func(namespaces string) []string {
 		listOfNamespaces := []string{}
@@ -212,5 +217,5 @@ func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.Resou
 	return &argocdAdditionalNamespaces{
 		applicationNamespaces:    applicationNamespaces,
 		applicationsetNamespaces: applicationsetNamespaces,
-	}
+	}, nil
 }
