@@ -51,6 +51,17 @@ test('bitbucket.org', () => {
     );
 });
 
+// Bitbucket moved SSH access to ssh.bitbucket.org, but the web UI stays on bitbucket.org.
+test('bitbucket.org over the ssh.bitbucket.org hostname', () => {
+    const revision = '38fb93957deb45ff546af13399a92ac0d568c350';
+    const urls = ['git@ssh.bitbucket.org:alexcollinsinuit/test-repo.git', 'ssh://git@ssh.bitbucket.org/alexcollinsinuit/test-repo.git'];
+    for (const url of urls) {
+        expect(repoUrl(url)).toBe('https://bitbucket.org/alexcollinsinuit/test-repo');
+        expect(revisionUrl(url, revision, false)).toBe(`https://bitbucket.org/alexcollinsinuit/test-repo/commits/${revision}`);
+        expect(revisionUrl(url, 'main', false)).toBe('https://bitbucket.org/alexcollinsinuit/test-repo/src/main');
+    }
+});
+
 // for self-hosted Bitbucket Server installations
 // Clone URLs use /scm/ prefix; browse URLs use /users/ or /projects/ prefix.
 test('bitbucket server (self-hosted, personal repo, HTTPS)', () => {

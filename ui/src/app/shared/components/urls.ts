@@ -35,6 +35,13 @@ function protocol(proto: string): string {
     return proto === 'ssh' ? 'https' : proto;
 }
 
+// Bitbucket moved SSH access to ssh.bitbucket.org, but its web UI is still served from
+// bitbucket.org. git-url-parse reports the SSH hostname as the resource, so links built
+// from it point at a host that serves no web UI. Use the source to pick the web host.
+function webHost(parsed: GitUrl): string {
+    return parsed.source === 'bitbucket.org' ? 'bitbucket.org' : parsed.resource;
+}
+
 export function repoUrl(url: string): string {
     try {
         const parsed = GitUrlParse(url);
@@ -53,7 +60,7 @@ export function repoUrl(url: string): string {
             return null;
         }
 
-        const parsedUrl = `${protocol(parsed.protocol)}://${parsed.resource}/${parsed.owner}/${parsed.name}`;
+        const parsedUrl = `${protocol(parsed.protocol)}://${webHost(parsed)}/${parsed.owner}/${parsed.name}`;
         if (!isValidURL(parsedUrl)) {
             return null;
         }
@@ -103,5 +110,5 @@ export function revisionUrl(url: string, revision: string, forPath: boolean): st
         urlSubPath = '-/' + urlSubPath;
     }
 
-    return `${protocol(parsed.protocol)}://${parsed.resource}/${parsed.owner}/${parsed.name}/${urlSubPath}/${revision || 'HEAD'}`;
+    return `${protocol(parsed.protocol)}://${webHost(parsed)}/${parsed.owner}/${parsed.name}/${urlSubPath}/${revision || 'HEAD'}`;
 }
