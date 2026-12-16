@@ -68,6 +68,15 @@ func TestGetAdditionalNamespaces(t *testing.T) {
 		result := getAdditionalNamespaces(t.Context(), argoCDClientsets.configMaps)
 		assert.Equal(t, c.expected, *result)
 	}
+
+	t.Run("missing argocd-cmd-params-cm should return no additional namespaces", func(t *testing.T) {
+		fakeDynClient := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
+		configMaps := fakeDynClient.Resource(configMapResource).Namespace("argocd")
+
+		result := getAdditionalNamespaces(t.Context(), configMaps)
+
+		assert.Equal(t, argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}, *result)
+	})
 }
 
 func Test_isArgoCDConfigMap(t *testing.T) {
