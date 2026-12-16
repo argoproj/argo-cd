@@ -2,6 +2,7 @@ package admin
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -467,4 +468,60 @@ func TestGetPolicyFromFile_EmptyOrCommentFile(t *testing.T) {
 		assert.Empty(t, matchMode)
 		assert.False(t, caseInsensitiveSubjects)
 	})
+}
+
+func runUntilFatal(t *testing.T, command func()) string {
+	t.Helper()
+	hook := logtest.NewGlobal()
+	origExitFunc := logrus.StandardLogger().ExitFunc
+	logrus.StandardLogger().ExitFunc = func(code int) {
+		panic(code)
+	}
+	t.Cleanup(func() {
+		logrus.StandardLogger().ExitFunc = origExitFunc
+		logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{})
+	})
+
+	require.Panics(t, command)
+
+	entry := hook.LastEntry()
+	require.NotNil(t, entry)
+	require.Equal(t, logrus.FatalLevel, entry.Level)
+	return entry.Message
+}
+
+func withoutKubeConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "does-not-exist"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "")
+}
+
+func TestRBACValidateCommandWithPolicyFileDoesNotNeedKubeConfig(t *testing.T) {
+	withoutKubeConfig(t)
+	policyFile := filepath.Join(t.TempDir(), "policy.csv")
+	require.NoError(t, os.WriteFile(policyFile, []byte(""), 0o600))
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACValidateCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.Flags().Set("policy-file", policyFile))
+		command.Run(command, []string{})
+	})
+
+	assert.Equal(t, "Policy is empty or could not be loaded.", message)
+}
+
+func TestRBACCanCommandWithPolicyFileDoesNotNeedKubeConfig(t *testing.T) {
+	withoutKubeConfig(t)
+	policyFile := filepath.Join(t.TempDir(), "missing-policy.csv")
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACCanCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.Flags().Set("policy-file", policyFile))
+		command.Run(command, []string{"role:admin", "get", "applications", "*/*"})
+	})
+
+	assert.Contains(t, message, "error opening policy file")
 }
