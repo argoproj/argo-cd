@@ -2464,10 +2464,7 @@ func (ctrl *ApplicationController) processAppHydrateQueueItem() (processNext boo
 		return processNext
 	}
 
-	// Apps without a source hydrator have nothing to hydrate, so they are not copied.
-	if origApp.Spec.SourceHydrator != nil {
-		ctrl.hydrator.ProcessAppHydrateQueueItem(origApp.DeepCopy())
-	}
+	ctrl.hydrator.ProcessAppHydrateQueueItem(origApp)
 
 	log.WithFields(applog.GetAppLogFields(origApp)).Debug("Successfully processed app hydrate queue item")
 	return processNext
