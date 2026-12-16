@@ -469,6 +469,10 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 	// 1) Call scheme defaulter functions on a clone of our k8s resource object
 	patched := kubeObj.DeepCopyObject()
 	gescheme.Scheme.Default(patched)
+	if reflect.DeepEqual(kubeObj, patched) {
+		// The defaults changed nothing. Comparing the objects is cheaper than marshaling both.
+		return []byte("{}"), nil
+	}
 
 	// 2) Compare the original object (pre-defaulter funcs) with patched object (post-default funcs),
 	// and generate a patch that can be applied against the original
