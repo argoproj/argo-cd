@@ -526,6 +526,9 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 
 // applySchemeDefaults applies the scheme defaults of a k8s type to the JSON of an object. If the JSON does not fit the
 // type, it returns the JSON unchanged and false.
+//
+// objBytes must come from marshaling a map, which sorts the fields. Applying a patch keeps them sorted, so two results
+// can be compared byte by byte.
 func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, bool, error) {
 	obj, err := newVersionedObject()
 	if err != nil {
@@ -561,17 +564,6 @@ func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Obj
 		}
 	}
 
-	// 3) Unmarshall into a map[string]any, then back into byte[], to ensure the fields
-	// are sorted in a consistent order, so that two states can be lexicographically compared with one another
-	var result map[string]any
-	err = json.Unmarshal(objBytes, &result)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to unmarshal strategic merge patch: %w", err)
-	}
-	objBytes, err = json.Marshal(result)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to marshal strategic merge patch: %w", err)
-	}
 	return objBytes, true, nil
 }
 

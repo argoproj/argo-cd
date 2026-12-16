@@ -554,6 +554,26 @@ func TestApplySchemeDefaults(t *testing.T) {
 	})
 }
 
+func TestThreeWayDiffLargeIntegers(t *testing.T) {
+	// 2^53 and 2^53+1 are the same number when read as float64.
+	newJob := func(deadline int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "Job",
+			"metadata":   map[string]any{"name": "a", "namespace": "default"},
+			"spec":       map[string]any{"activeDeadlineSeconds": deadline},
+		}}
+	}
+
+	res := diff(t, newJob(9007199254740993), newJob(9007199254740992), diffOptionsForTest()...)
+	assert.True(t, res.Modified)
+	assert.Contains(t, string(res.PredictedLive), `"activeDeadlineSeconds":9007199254740993`)
+	assert.Contains(t, string(res.NormalizedLive), `"activeDeadlineSeconds":9007199254740992`)
+
+	res = diff(t, newJob(9007199254740993), newJob(9007199254740993), diffOptionsForTest()...)
+	assert.False(t, res.Modified)
+}
+
 func TestDiffOptionIgnoreAggregateRoles(t *testing.T) {
 	// Test case 1: Ignore option is true, the rules in the role should be ignored
 	{
