@@ -188,7 +188,7 @@ New method on `DrySource`:
 
 #### Validation
 
-* **At least one source required**: either `drySource` must be non-nil with a non-empty `repoURL`, or `drySources` must have at least one entry. The existing `validateSourceHydrator()` check (`DrySource.RepoURL == ""` → error) must change to `DrySource == nil && len(DrySources) == 0` → error.
+* **At least one source required**: either `drySource` must be non-nil with a non-empty `repoURL`, or `drySources` must have at least one entry.
 * **Mutual exclusion**: if both `drySource` and `drySources` are set, validation fails. Users must use one or the other — unlike `source`/`sources` on `ApplicationSpec`, there is no silent precedence.
 * **Per-entry validation**: each entry in `drySources` must have a non-empty `repoURL`.
 * **Explicit sync/hydrate targets with multiple dry sources**: when `drySources` is set, `SyncSource.RepoURL` is required. If `HydrateTo` is set, its target must also be fully specified — no implicit fallback to the first dry source's repo.
@@ -311,13 +311,14 @@ This is a breaking change for the promoter's metadata parsing, but the promoter 
 * `DrySHA` is replaced by `DryRevisions` (a one-element list for single-source apps). On first reconciliation after upgrade, existing apps will have an empty `DryRevisions` and trigger a one-time re-hydration (idempotent, self-healing).
 * The `hydrator.metadata` file changes from a flat object to `{"sources": [...]}` with a single entry. External consumers (GitOps Promoter) must be updated to read the new schema.
 * Custom commit message and README templates that use the old flat keys continue to work via `sources[0]` aliases, with a deprecation warning. Operators should update templates to range over `sources`. Default templates ship already migrated.
+* The `hydrator.metadata` schema is not backward compatible. The GitOps Promoter must be updated before or alongside the Argo CD upgrade.
 
 **Downgrade:**
 
 The hydrator is beta. Downgrading is not expected to be seamless:
 
+* Applications updated to use `drySources` needs to have their config reverted.
 * `DryRevisions` replaces `DrySHA`. Older versions will see an empty `DrySHA` and trigger re-hydration (self-healing).
-* The `hydrator.metadata` schema is not backward compatible. The GitOps Promoter must be updated before or alongside the Argo CD upgrade.
 
 ## Drawbacks
 
