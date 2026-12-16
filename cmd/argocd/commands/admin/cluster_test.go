@@ -303,4 +303,13 @@ func Test_printStatsSummary(t *testing.T) {
 			"0      1                100%        200%\n"+
 			"1      0                0%          0%\n", out.String())
 	})
+
+	t.Run("shard outside replica range", func(t *testing.T) {
+		out := &bytes.Buffer{}
+		printStatsSummary(out, []ClusterWithInfo{withResources(-1, 100), withResources(1, 100)}, 2)
+		assert.Equal(t, "SHARD  RESOURCES COUNT  % OF TOTAL  % OF AVG PER SHARD (100)\n"+
+			"-1     100              50%         100%\n"+
+			"0      0                0%          0%\n"+
+			"1      100              50%         100%\n", out.String())
+	})
 }
