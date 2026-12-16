@@ -207,6 +207,24 @@ var (
 	}
 )
 
+type failingAppLister struct {
+	applisters.ApplicationLister
+	getErr error
+}
+
+func (l failingAppLister) Applications(_ string) applisters.ApplicationNamespaceLister {
+	return failingAppNamespaceLister{getErr: l.getErr}
+}
+
+type failingAppNamespaceLister struct {
+	applisters.ApplicationNamespaceLister
+	getErr error
+}
+
+func (l failingAppNamespaceLister) Get(_ string) (*appsv1.Application, error) {
+	return nil, l.getErr
+}
+
 func newAppAndProjLister(objects ...runtime.Object) (applisters.ApplicationLister, k8scache.SharedIndexInformer) {
 	fakeAppsClientset := fakeapps.NewSimpleClientset(objects...)
 	factory := appinformer.NewSharedInformerFactoryWithOptions(fakeAppsClientset, 0, appinformer.WithNamespace(""), appinformer.WithTweakListOptions(func(_ *metav1.ListOptions) {}))
@@ -847,6 +865,28 @@ func TestRepositoryServerGetAppDetails(t *testing.T) {
 			assert.Equal(t, common.PermissionDeniedAPIError, err)
 			assert.NotContains(t, err.Error(), "secret-project")
 		})
+	})
+	t.Run("Test_AppLookupFailsWithOtherThanNotFound", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		_, projLister := newAppAndProjLister(defaultProj)
+		listerErr := errors.New("informer cache unavailable")
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, failingAppLister{getErr: listerErr}, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     guestbookApp.Spec.GetSourcePtrByIndex(0),
+			AppName:    "guestbook",
+			AppProject: "default",
+		})
+		assert.Nil(t, resp)
+		require.ErrorIs(t, err, listerErr)
+		require.ErrorContains(t, err, "error getting application")
+		repoServerClient.AssertNotCalled(t, "GetAppDetails", mock.Anything, mock.Anything)
 	})
 	t.Run("Test_QualifiedAppNameUsesNormalizedRBACObject", func(t *testing.T) {
 		tests := []struct {
