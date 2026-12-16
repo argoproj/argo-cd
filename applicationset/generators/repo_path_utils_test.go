@@ -1,10 +1,16 @@
 package generators
 
 import (
+	"context"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	argoprojiov1alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
 func TestParseFileParams(t *testing.T) {
@@ -456,4 +462,77 @@ func TestResolveProjectName(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+type fakeDirectoryRepoSource struct {
+	directories []string
+}
+
+func (f fakeDirectoryRepoSource) resolveSourceIntegrity(_ context.Context, _ *argoprojiov1alpha1.ApplicationSet, _ client.Client) (*argoprojiov1alpha1.SourceIntegrity, error) {
+	return nil, nil
+}
+
+func (f fakeDirectoryRepoSource) listDirectories(_ context.Context, _, _, _ string, _ bool, _ *argoprojiov1alpha1.SourceIntegrity) ([]string, error) {
+	return f.directories, nil
+}
+
+func (f fakeDirectoryRepoSource) getFiles(_ context.Context, _, _, _, _ string, _ bool, _ *argoprojiov1alpha1.SourceIntegrity) (map[string][]byte, error) {
+	return nil, nil
+}
+
+func generateDirectoryParamsWithLogLevel(t *testing.T, level log.Level, directories []string) []*log.Entry {
+	t.Helper()
+	hook := logtest.NewGlobal()
+	origLevel := log.GetLevel()
+	log.SetLevel(level)
+	t.Cleanup(func() {
+		log.SetLevel(origLevel)
+		log.StandardLogger().ReplaceHooks(log.LevelHooks{})
+	})
+
+	_, err := generateRepoSourceDirectoryParams(t.Context(), repoSourceCallParams{
+		src:  fakeDirectoryRepoSource{directories: directories},
+		kind: repoSourceKindGit,
+		spec: repoSourceSpec{
+			URL:         "https://example.com/monorepo.git",
+			Revision:    "HEAD",
+			Directories: []pathPattern{{Path: "*"}},
+		},
+	})
+	require.NoError(t, err)
+	return hook.AllEntries()
+}
+
+func entriesWithMessage(entries []*log.Entry, message string) []*log.Entry {
+	var matching []*log.Entry
+	for _, entry := range entries {
+		if entry.Message == message {
+			matching = append(matching, entry)
+		}
+	}
+	return matching
+}
+
+func TestGenerateRepoSourceDirectoryParamsInfoLogOmitsDirectoryList(t *testing.T) {
+	entries := generateDirectoryParamsWithLogLevel(t, log.InfoLevel, []string{"app-a", "app-b", "app-c"})
+
+	summaries := entriesWithMessage(entries, "applications result from the repo service")
+	require.Len(t, summaries, 1)
+	assert.Equal(t, log.InfoLevel, summaries[0].Level)
+	assert.Equal(t, 3, summaries[0].Data["total"])
+	assert.Equal(t, "https://example.com/monorepo.git", summaries[0].Data["repoURL"])
+	assert.NotContains(t, summaries[0].Data, "allPaths")
+}
+
+func TestGenerateRepoSourceDirectoryParamsDebugLogIncludesDirectoryList(t *testing.T) {
+	entries := generateDirectoryParamsWithLogLevel(t, log.DebugLevel, []string{"app-a", "app-b", "app-c"})
+
+	var allPaths []any
+	for _, entry := range entries {
+		if paths, ok := entry.Data["allPaths"]; ok {
+			assert.Equal(t, log.DebugLevel, entry.Level)
+			allPaths = append(allPaths, paths)
+		}
+	}
+	assert.Equal(t, []any{[]string{"app-a", "app-b", "app-c"}}, allPaths)
 }
