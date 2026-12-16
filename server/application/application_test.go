@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	goruntime "runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +46,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	k8scache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -50,11 +54,14 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	apps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
 	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
+	applisters "github.com/argoproj/argo-cd/v3/pkg/client/listers/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
+	"github.com/argoproj/argo-cd/v3/server/broadcast"
 	servercache "github.com/argoproj/argo-cd/v3/server/cache"
 	"github.com/argoproj/argo-cd/v3/server/rbacpolicy"
 	"github.com/argoproj/argo-cd/v3/test"
+	applog "github.com/argoproj/argo-cd/v3/util/app/log"
 	"github.com/argoproj/argo-cd/v3/util/argo"
 	"github.com/argoproj/argo-cd/v3/util/assets"
 	"github.com/argoproj/argo-cd/v3/util/cache"
@@ -1450,6 +1457,186 @@ func TestWatchAppsWithNamespacedNamesFilter(t *testing.T) {
 	}
 }
 
+// listThenPublishLister returns the informer snapshot and then publishes a newer
+// application. That is the update Watch must not miss between subscribing and listing.
+type listThenPublishLister struct {
+	applisters.ApplicationLister
+	publish func()
+}
+
+func (l *listThenPublishLister) List(selector labels.Selector) ([]*v1alpha1.Application, error) {
+	apps, err := l.ApplicationLister.List(selector)
+	if err != nil {
+		return nil, err
+	}
+	l.publish()
+	return apps, nil
+}
+
+// publishThenReturnLister publishes while Watch is inside List, then returns a
+// fixed snapshot. Events published here are already buffered when the snapshot
+// resource versions are recorded.
+type publishThenReturnLister struct {
+	applisters.ApplicationLister
+	publish func()
+	apps    []*v1alpha1.Application
+}
+
+func (l *publishThenReturnLister) List(labels.Selector) ([]*v1alpha1.Application, error) {
+	l.publish()
+	return l.apps, nil
+}
+
+type recordingWatchServer struct {
+	googlegrpc.ServerStream
+	ctx context.Context
+	got chan *v1alpha1.ApplicationWatchEvent
+}
+
+func (s *recordingWatchServer) Send(event *v1alpha1.ApplicationWatchEvent) error {
+	s.got <- event
+	return nil
+}
+
+func (s *recordingWatchServer) Context() context.Context {
+	return s.ctx
+}
+
+// TestWatchDeliversUpdatePublishedDuringInitialList reproduces the application
+// watch race that made `argocd app sync` time out after the controller had
+// already synced. The completion is published while Watch is listing the
+// informer. The watch must deliver that completion, because a later
+// reconciliation that does not change the application never sends another event.
+func TestWatchDeliversUpdatePublishedDuringInitialList(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "1"
+		app.Status.Sync.Status = v1alpha1.SyncStatusCodeOutOfSync
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+	appServer.appLister = &listThenPublishLister{
+		ApplicationLister: appServer.appLister,
+		publish: func() {
+			updated := app.DeepCopy()
+			updated.ResourceVersion = "2"
+			updated.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced
+			updated.Status.OperationState = &v1alpha1.OperationState{Phase: synccommon.OperationSucceeded}
+			broadcaster.OnUpdate(app, updated)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		name := app.Name
+		resourceVersion := "1"
+		watchDone <- appServer.Watch(&application.ApplicationQuery{
+			Name:            &name,
+			ResourceVersion: &resourceVersion,
+		}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	var seen []v1alpha1.SyncStatusCode
+	deadline := time.Now().Add(time.Second)
+	for {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.Status.Sync.Status)
+			if slices.Contains(seen, v1alpha1.SyncStatusCodeSynced) {
+				return
+			}
+		default:
+			if time.Now().After(deadline) {
+				t.Fatalf("watch missed the sync completion published while the initial application list was in progress; got %v", seen)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// TestWatchSuppressesEventsBufferedBeforeNewerSnapshot covers the resource-version
+// guard. List observes version 3 while versions 2 and 3 are already buffered, and
+// version 4 follows them. The watch must send the snapshot and version 4, and must
+// not move the client back to version 2 or repeat version 3.
+func TestWatchSuppressesEventsBufferedBeforeNewerSnapshot(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "1"
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+	snapshot := app.DeepCopy()
+	snapshot.ResourceVersion = "3"
+	appServer.appLister = &publishThenReturnLister{
+		ApplicationLister: appServer.appLister,
+		publish: func() {
+			for _, rv := range []string{"2", "3", "4"} {
+				updated := app.DeepCopy()
+				updated.ResourceVersion = rv
+				broadcaster.OnUpdate(app, updated)
+			}
+		},
+		apps: []*v1alpha1.Application{snapshot},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		name := app.Name
+		resourceVersion := "1"
+		watchDone <- appServer.Watch(&application.ApplicationQuery{
+			Name:            &name,
+			ResourceVersion: &resourceVersion,
+		}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	var seen []string
+	deadline := time.Now().Add(time.Second)
+	for len(seen) < 2 {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.ResourceVersion)
+		default:
+			if time.Now().After(deadline) {
+				t.Fatalf("watch did not deliver the snapshot and the newer event; got %v", seen)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for {
+		select {
+		case event := <-ws.got:
+			seen = append(seen, event.Application.ResourceVersion)
+		default:
+			require.Equal(t, []string{"3", "4"}, seen)
+			return
+		}
+	}
+}
+
 func TestListApps(t *testing.T) {
 	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "bcd"
@@ -1466,6 +1653,260 @@ func TestListApps(t *testing.T) {
 		names = append(names, res.Items[i].Name)
 	}
 	assert.Equal(t, []string{"abc", "bcd", "def"}, names)
+}
+
+// List returns the informer's objects without copying them, because copying every application on
+// every list call dominated List's cost on large instances. If List copied applications again, its
+// allocations would grow with the size of each application's status.
+func TestListDoesNotCopyApplications(t *testing.T) {
+	listAllocs := func(statusSize int) float64 {
+		apps := make([]runtime.Object, 0, 50)
+		for i := range 50 {
+			apps = append(apps, newTestApp(func(app *v1alpha1.Application) {
+				app.Name = fmt.Sprintf("app-%02d", i)
+				app.Status.Resources = make([]v1alpha1.ResourceStatus, statusSize)
+				for j := range app.Status.Resources {
+					app.Status.Resources[j] = v1alpha1.ResourceStatus{Kind: "ConfigMap", Name: fmt.Sprintf("cm-%d", j), Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}}
+				}
+				app.Status.History = make(v1alpha1.RevisionHistories, statusSize/5)
+				for j := range app.Status.History {
+					app.Status.History[j] = v1alpha1.RevisionHistory{ID: int64(j), Revision: strconv.Itoa(j), Sources: v1alpha1.ApplicationSources{{RepoURL: "https://example.com/repo.git"}}}
+				}
+			}))
+		}
+		appServer := newTestAppServer(t, apps...)
+		return testing.AllocsPerRun(20, func() {
+			res, err := appServer.List(t.Context(), &application.ApplicationQuery{})
+			require.NoError(t, err)
+			require.Len(t, res.Items, 50)
+		})
+	}
+
+	small := listAllocs(1)
+	large := listAllocs(500)
+	// A deep copy of 50 applications with 500 resources and 100 history entries each allocates
+	// tens of thousands of objects, so the tolerance only absorbs background noise.
+	assert.InDelta(t, small, large, small*0.1+20,
+		"List allocations grew with the size of the applications' status (%.0f with 1 resource, %.0f with 500), so it is probably copying them", small, large)
+}
+
+// Without copies, List hands out the informer's own objects, so it must never modify them:
+// a modification would corrupt the cache for every other reader.
+func TestListDoesNotModifyInformerCache(t *testing.T) {
+	newApp := func(name, project, repo string, appLabels map[string]string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = appLabels
+			app.Annotations = map[string]string{"note": name}
+			app.Spec.Project = project
+			app.Spec.Source.RepoURL = repo
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	// Names out of order, so List has to sort.
+	appServer := newTestAppServer(t,
+		newApp("zeta", "default", "https://example.com/a.git", map[string]string{"team": "a"}),
+		newApp("alpha", "default", "https://example.com/b.git", map[string]string{"team": "b"}),
+		newApp("mid", "other", "https://example.com/a.git", map[string]string{"team": "a"}),
+	)
+
+	cached, err := appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	snapshot := make(map[string]*v1alpha1.Application, len(cached))
+	for _, app := range cached {
+		snapshot[app.Name] = app.DeepCopy()
+	}
+
+	queries := []*application.ApplicationQuery{
+		{},
+		{AppNamespace: ptr.To(testNamespace)},
+		{Selector: ptr.To("team=a")},
+		{Projects: []string{"default"}},
+		{Repo: ptr.To("https://example.com/a.git")},
+		{Name: ptr.To("alpha")},
+	}
+	for _, q := range queries {
+		res, err := appServer.List(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Items)
+	}
+
+	cached, err = appServer.sharedAppLister.List(labels.Everything())
+	require.NoError(t, err)
+	require.Len(t, cached, 3)
+	for _, app := range cached {
+		assert.Equal(t, snapshot[app.Name], app, "List modified the informer's copy of %s", app.Name)
+	}
+}
+
+// With a field selection, List returns applications that hold only the selected fields.
+func TestListWithFieldsReturnsOnlySelectedFields(t *testing.T) {
+	newApp := func(name string) *v1alpha1.Application {
+		return newTestApp(func(app *v1alpha1.Application) {
+			app.Name = name
+			app.Labels = map[string]string{"team": "a"}
+			app.Status.Health = v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy}
+			app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: name}}
+			app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+		})
+	}
+	appServer := newTestAppServer(t, newApp("bcd"), newApp("abc"))
+
+	res, err := appServer.List(t.Context(), &application.ApplicationQuery{Fields: ptr.To("metadata.resourceVersion,items.metadata.name,items.status.health")})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.Equal(t, "abc", res.Items[0].Name)
+	assert.Equal(t, "bcd", res.Items[1].Name)
+	for _, app := range res.Items {
+		assert.Equal(t, health.HealthStatusHealthy, app.Status.Health.Status)
+		assert.Empty(t, app.Labels)
+		assert.Empty(t, app.Status.Resources)
+		assert.Empty(t, app.Status.History)
+	}
+
+	// Without a selection, List returns whole applications.
+	res, err = appServer.List(t.Context(), &application.ApplicationQuery{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 2)
+	assert.NotEmpty(t, res.Items[0].Status.History)
+	assert.NotEmpty(t, res.Items[0].Labels)
+}
+
+// With a field selection, Watch sends applications that hold only the selected fields.
+func TestWatchWithFieldsSendsOnlySelectedFields(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "app"
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "ConfigMap", Name: "cm"}}
+		app.Status.History = v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}}
+	}))
+
+	// The test server's broadcaster replays the application to every subscriber. Without it, the
+	// only event is the initial one, whichever of the event and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel immediately so Watch returns after the initial ADDED events.
+	cancel()
+	ws := &mockApplicationWatchServer{ctx: ctx}
+	err := appServer.Watch(&application.ApplicationQuery{Fields: ptr.To("result.type,result.application.metadata.name,result.application.status.resources")}, ws)
+	require.NoError(t, err)
+	require.Len(t, ws.sent, 1)
+	app := ws.sent[0].Application
+	assert.Equal(t, "app", app.Name)
+	assert.Len(t, app.Status.Resources, 1)
+	assert.Empty(t, app.Status.History)
+}
+
+// chanWatchServer hands every sent event to the test, so the test can wait for a specific one.
+type chanWatchServer struct {
+	googlegrpc.ServerStream
+	ctx    context.Context
+	events chan *v1alpha1.ApplicationWatchEvent
+}
+
+func (c *chanWatchServer) Send(event *v1alpha1.ApplicationWatchEvent) error {
+	select {
+	case c.events <- event:
+	case <-c.ctx.Done():
+	}
+	return nil
+}
+
+func (c *chanWatchServer) Context() context.Context {
+	return c.ctx
+}
+
+// Watch events carry the informer's own objects, so the watch path must not modify them either:
+// List serializes the same objects without copying them. This uses the real broadcaster, so the
+// event that reaches Watch is the one the informer produced for a real update.
+func TestWatchDoesNotModifyInformerCache(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	_, err := appServer.appInformer.AddEventHandler(broadcaster)
+	require.NoError(t, err)
+	appServer.appBroadcaster = broadcaster
+
+	// The health of the resources comes from the cached tree, which is what makes Watch fill it in.
+	appStateCache := appstate.NewCache(cache.NewCache(cache.NewInMemoryCache(time.Hour)), time.Minute)
+	err = appStateCache.SetAppResourcesTree(testApp.InstanceName(appServer.appNamespaceOrDefault(testApp.Namespace)), &v1alpha1.ApplicationTree{
+		Nodes: []v1alpha1.ResourceNode{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default", Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded}}},
+	})
+	require.NoError(t, err)
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ws := &chanWatchServer{ctx: ctx, events: make(chan *v1alpha1.ApplicationWatchEvent)}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- appServer.Watch(&application.ApplicationQuery{}, ws)
+	}()
+
+	// Update the application through the API until Watch reports a change. Watch subscribes to the
+	// broadcaster only after it has sent the existing applications, so an early update can be missed.
+	var modified *v1alpha1.ApplicationWatchEvent
+	for attempt := 0; modified == nil; attempt++ {
+		require.Less(t, attempt, 100, "Watch never reported the update")
+		updated := testApp.DeepCopy()
+		updated.Annotations = map[string]string{"attempt": strconv.Itoa(attempt)}
+		_, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Update(ctx, updated, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		timeout := time.After(100 * time.Millisecond)
+	drain:
+		for {
+			select {
+			case event := <-ws.events:
+				if event.Type == watch.Modified {
+					modified = event
+					break drain
+				}
+			case <-timeout:
+				break drain
+			}
+		}
+	}
+	cancel()
+	require.NoError(t, <-watchDone)
+
+	// The event has the health from the tree...
+	require.Len(t, modified.Application.Status.Resources, 1)
+	require.NotNil(t, modified.Application.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, modified.Application.Status.Resources[0].Health.Status)
+
+	// ...and the informer's object is exactly what the API server has: nothing Watch did reached it.
+	stored, err := appServer.appclientset.ArgoprojV1alpha1().Applications(testApp.Namespace).Get(t.Context(), testApp.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, stored, cached, "Watch modified the informer's copy of the application")
+}
+
+// The terminal handler only reads one application per session, so it gets copies: nothing it does
+// with the application can reach the informer's cache.
+func TestTerminalHandlerGetsCopiesOfApplications(t *testing.T) {
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+
+	handler := NewHandler(appServer.sharedAppLister, testNamespace, nil, nil, nil, nil, nil, &TerminalOptions{})
+
+	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	got, err := handler.appLister.Applications(testApp.Namespace).Get(testApp.Name)
+	require.NoError(t, err)
+	assert.Equal(t, cached, got)
+	assert.NotSame(t, cached, got, "the terminal handler was given the informer's own object")
 }
 
 func TestCoupleAppsListApps(t *testing.T) {
@@ -2472,6 +2913,204 @@ func TestSyncMultiSource_PosTooSmall(t *testing.T) {
 		"should fail because source position is less than 1")
 }
 
+func TestSync_UsesSyncPolicyPruneDefault(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-prune-default"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{Prune: new(true)}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.Prune, "nil sync request prune should use syncPolicy.manualDefaults.prune")
+
+	// Clear in-progress operation so a second sync can be initiated.
+	syncedApp.Operation = nil
+	syncedApp.Status.OperationState = nil
+	_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(syncedApp.Namespace).Update(ctx, syncedApp, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	explicitFalse := false
+	syncedApp, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name, Prune: &explicitFalse})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.False(t, syncedApp.Operation.Sync.Prune, "explicit prune=false should override syncPolicy.manualDefaults.prune")
+}
+
+// TestSync_NoManualDefaults_OmittedPruneIsFalse ensures backwards compatibility:
+// apps without syncPolicy.manualDefaults must not prune when the sync request
+// omits prune (e.g. `argocd app sync myapp` without --prune).
+func TestSync_NoManualDefaults_OmittedPruneIsFalse(t *testing.T) {
+	cases := []struct {
+		name       string
+		syncPolicy *v1alpha1.SyncPolicy
+	}{
+		{name: "nil syncPolicy", syncPolicy: nil},
+		// SyncPolicy without ManualDefaults: GetPrune() is false (legacy); Sync must not prune.
+		{name: "syncPolicy without manualDefaults", syncPolicy: &v1alpha1.SyncPolicy{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			//nolint:staticcheck
+			ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+			appServer := newTestAppServer(t)
+
+			testApp := newTestApp()
+			testApp.Name = "test-app-sync-prune-unset-" + strings.ReplaceAll(tc.name, " ", "-")
+			testApp.Spec.SyncPolicy = tc.syncPolicy
+			app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+			require.NoError(t, err)
+			require.True(t, app.Spec.SyncPolicy == nil || app.Spec.SyncPolicy.ManualDefaults == nil)
+
+			// Request without prune field (nil pointer), same as CLI/API omitting prune.
+			syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+			require.NoError(t, err)
+			require.NotNil(t, syncedApp.Operation)
+			require.NotNil(t, syncedApp.Operation.Sync)
+			assert.False(t, syncedApp.Operation.Sync.Prune, "no manualDefaults + request without prune → Prune == false")
+			assert.False(t, syncedApp.Operation.Sync.DryRun, "without manualDefaults, omitted dryRun must keep legacy false")
+			assert.Nil(t, syncedApp.Operation.Sync.SyncStrategy, "without manualDefaults, omitted strategy must stay nil")
+		})
+	}
+}
+
+func TestSync_EmptyManualDefaultsAppliesFieldDefaults(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-empty-manual-defaults"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.Prune, "empty manualDefaults should apply prune default true")
+	assert.False(t, syncedApp.Operation.Sync.DryRun, "empty manualDefaults should apply dryRun default false")
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy.Hook, "empty manualDefaults should use hook strategy")
+	assert.False(t, syncedApp.Operation.Sync.SyncStrategy.Force())
+}
+
+func TestSync_UsesSyncPolicyManualDefaults(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-sync-manual-defaults"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+		Prune:     new(false),
+		DryRun:    new(true),
+		ApplyOnly: new(true),
+		Force:     new(true),
+	}}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{Name: &app.Name})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.False(t, syncedApp.Operation.Sync.Prune)
+	assert.True(t, syncedApp.Operation.Sync.DryRun)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy)
+	require.NotNil(t, syncedApp.Operation.Sync.SyncStrategy.Apply)
+	assert.True(t, syncedApp.Operation.Sync.SyncStrategy.Force())
+}
+
+func TestSync_LocalManifestsWithAutomatedUsesManualDefaultsDryRun(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "admin"})
+	appServer := newTestAppServer(t)
+
+	testApp := newTestApp()
+	testApp.Name = "test-app-local-manual-defaults-dry-run"
+	testApp.Spec.SyncPolicy = &v1alpha1.SyncPolicy{
+		Automated:      &v1alpha1.SyncPolicyAutomated{},
+		ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)},
+	}
+	app, err := appServer.Create(ctx, &application.ApplicationCreateRequest{Application: testApp})
+	require.NoError(t, err)
+
+	manifests := []string{`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: test
+  namespace: default
+data:
+  foo: bar`}
+
+	// Omit DryRun on the request so manualDefaults.dryRun applies; local sync must be allowed.
+	syncedApp, err := appServer.Sync(ctx, &application.ApplicationSyncRequest{
+		Name:      &app.Name,
+		Manifests: manifests,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, syncedApp.Operation)
+	require.NotNil(t, syncedApp.Operation.Sync)
+	assert.True(t, syncedApp.Operation.Sync.DryRun)
+
+	syncedApp.Operation = nil
+	syncedApp.Status.OperationState = nil
+	_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(syncedApp.Namespace).Update(ctx, syncedApp, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	explicitFalse := false
+	_, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{
+		Name:      &app.Name,
+		Manifests: manifests,
+		DryRun:    &explicitFalse,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot use local sync when Automatic Sync Policy is enabled unless for dry run")
+}
+
+func TestEffectiveSyncRequestDryRun(t *testing.T) {
+	t.Parallel()
+
+	appWithDryRun := &v1alpha1.Application{
+		Spec: v1alpha1.ApplicationSpec{
+			SyncPolicy: &v1alpha1.SyncPolicy{
+				ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)},
+			},
+		},
+	}
+
+	t.Run("request value wins when set", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{DryRun: new(false)}))
+		assert.True(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{DryRun: new(true)}))
+	})
+
+	t.Run("falls back to manualDefaults when request omits dryRun", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, effectiveSyncRequestDryRun(appWithDryRun, &application.ApplicationSyncRequest{}))
+	})
+
+	t.Run("legacy false without manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, effectiveSyncRequestDryRun(&v1alpha1.Application{}, &application.ApplicationSyncRequest{}))
+		assert.False(t, effectiveSyncRequestDryRun(nil, nil))
+	})
+}
+
 func TestSync_SyncWithoutSyncPermissionShouldFail(t *testing.T) {
 	ctx := t.Context()
 	//nolint:staticcheck
@@ -2932,6 +3571,86 @@ func TestGetManifests_SourceHydrator(t *testing.T) {
 	mockRepoServiceClient.AssertExpectations(t)
 }
 
+func TestRevisionMetadata_SourceHydratorDrySource(t *testing.T) {
+	testApp := newTestApp()
+	testApp.Spec.Source = nil
+	testApp.Spec.SourceHydrator = &v1alpha1.SourceHydrator{
+		DrySource: v1alpha1.DrySource{
+			RepoURL:        "https://github.com/org/dry-repo",
+			Path:           "manifests/dry",
+			TargetRevision: "main",
+		},
+		SyncSource: v1alpha1.SyncSource{
+			RepoURL:      "https://github.com/org/sync-repo",
+			TargetBranch: "env/prod",
+			Path:         "manifests/sync",
+		},
+	}
+	testApp.Status.History = []v1alpha1.RevisionHistory{{
+		ID:       1,
+		Source:   testApp.Spec.SourceHydrator.GetSyncSource(),
+		Revision: "sync-sha",
+	}}
+
+	for _, versionId := range []*int32{nil, new(int32(1))} {
+		appServer := newTestAppServer(t, testApp)
+		mockRepoServiceClient := mocks.RepoServerServiceClient{}
+		mockRepoServiceClient.On("GetRevisionMetadata", mock.Anything, mock.MatchedBy(func(req *apiclient.RepoServerRevisionMetadataRequest) bool {
+			return req.Repo.Repo == "https://github.com/org/dry-repo" && req.Revision == "dry-sha"
+		})).Return(&v1alpha1.RevisionMetadata{}, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: &mockRepoServiceClient}
+
+		_, err := appServer.RevisionMetadata(t.Context(), &application.RevisionMetadataQuery{
+			Name:        &testApp.Name,
+			Revision:    new("dry-sha"),
+			SourceIndex: new(int32(-1)),
+			VersionId:   versionId,
+		})
+		require.NoError(t, err)
+		mockRepoServiceClient.AssertExpectations(t)
+	}
+}
+
+func TestRevisionMetadata_NegativeSourceIndexWithoutHydrator(t *testing.T) {
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+
+	_, err := appServer.RevisionMetadata(t.Context(), &application.RevisionMetadataQuery{
+		Name:        &testApp.Name,
+		Revision:    new("HEAD"),
+		SourceIndex: new(int32(-1)),
+	})
+	require.ErrorContains(t, err, "source index -1 is only valid for applications using the source hydrator")
+}
+
+func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
+	const installationID = "test-installation-id"
+	testApp := newTestApp()
+	f := func(enf *rbac.Enforcer) {
+		_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+		enf.SetDefaultRole("role:admin")
+	}
+	appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{"installationID": installationID}, testApp)
+
+	var sentRequest *apiclient.ManifestRequest
+	mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+	mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+		if req := part.GetRequest(); req != nil {
+			sentRequest = req
+		}
+	}).Return(nil)
+	mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+
+	mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+	mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+	appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+	err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+	require.NoError(t, err)
+	require.NotNil(t, sentRequest, "the manifest request must be sent to the repo server")
+	assert.Equal(t, installationID, sentRequest.InstallationID)
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
@@ -2984,6 +3703,213 @@ func TestRollbackApp_WithRefresh(t *testing.T) {
 	assert.NotNil(t, updatedApp.Operation)
 	assert.NotNil(t, updatedApp.Operation.Retry)
 	assert.False(t, updatedApp.Operation.Retry.Refresh, "refresh should never be set on rollback")
+}
+
+func TestRollbackApp_RollbackAwareAutoSync(t *testing.T) {
+	const deployedRevision = "bad"
+	const targetRevision = "abc"
+	const newerRevision = "def"
+	newAppWithHistory := func() *v1alpha1.Application {
+		app := newTestApp()
+		app.Spec.SyncPolicy = &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{}}
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: deployedRevision}
+		app.Status.History = []v1alpha1.RevisionHistory{
+			{ID: 1, Revision: targetRevision, Source: *app.Spec.Source.DeepCopy()},
+			{ID: 2, Revision: deployedRevision, Source: *app.Spec.Source.DeepCopy()},
+		}
+		return app
+	}
+	newMultiSourceAppWithHistory := func() *v1alpha1.Application {
+		app := newMultiSourceTestApp()
+		app.Spec.SyncPolicy = &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{}}
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revisions: []string{"bad1", "bad2"}}
+		app.Status.History = []v1alpha1.RevisionHistory{
+			{ID: 1, Revisions: []string{"good1", "good2"}, Sources: app.Spec.Sources.DeepCopy()},
+			{ID: 2, Revisions: []string{"bad1", "bad2"}, Sources: app.Spec.Sources.DeepCopy()},
+		}
+		return app
+	}
+	newServer := func(t *testing.T, app *v1alpha1.Application, globalEnabled bool) *Server {
+		t.Helper()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		config := map[string]string{}
+		if globalEnabled {
+			config["application.rollbackAwareAutoSyncEnabled"] = "true"
+		}
+		return newTestAppServerWithEnforcerConfigure(t, f, config, app)
+	}
+	newServerWithRawSetting := func(t *testing.T, app *v1alpha1.Application, value string) *Server {
+		t.Helper()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		config := map[string]string{"application.rollbackAwareAutoSyncEnabled": value}
+		return newTestAppServerWithEnforcerConfigure(t, f, config, app)
+	}
+	rollbackTo := func(t *testing.T, s *Server, app *v1alpha1.Application, id int64) (*v1alpha1.Application, error) {
+		t.Helper()
+		return s.Rollback(t.Context(), &application.ApplicationRollbackRequest{Name: &app.Name, Id: &id})
+	}
+	rollback := func(t *testing.T, s *Server, app *v1alpha1.Application) (*v1alpha1.Application, error) {
+		t.Helper()
+		return rollbackTo(t, s, app, 1)
+	}
+
+	t.Run("rejected when auto-sync is enabled and the feature is off", func(t *testing.T) {
+		app := newAppWithHistory()
+		_, err := rollback(t, newServer(t, app, false), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, err.Error(), "rollback cannot be initiated when auto-sync is enabled")
+	})
+
+	t.Run("allowed by the instance-wide setting and records the deployed revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		require.NotNil(t, updated.Operation)
+		assert.Equal(t, targetRevision, updated.Operation.Sync.Revision)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("allowed by the per-application setting", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(true)
+		updated, err := rollback(t, newServer(t, app, false), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("per-application opt-out overrides the instance-wide setting", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		_, err := rollback(t, newServer(t, app, true), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	})
+
+	t.Run("a malformed instance-wide setting does not block an application without auto-sync", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated = nil
+		updated, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.NoError(t, err)
+		assert.Equal(t, targetRevision, updated.Operation.Sync.Revision)
+	})
+
+	t.Run("a malformed instance-wide setting honours an explicit per-application opt-in", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(true)
+		updated, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("a malformed instance-wide setting rejects an explicit per-application opt-out as before", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		_, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, err.Error(), "rollback cannot be initiated when auto-sync is enabled")
+	})
+
+	t.Run("a malformed instance-wide setting fails closed when nothing is explicit", func(t *testing.T) {
+		app := newAppWithHistory()
+		_, err := rollback(t, newServerWithRawSetting(t, app, "not-a-bool"), app)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "application.rollbackAwareAutoSyncEnabled")
+	})
+
+	t.Run("records the deployed revision, not a newer one that was never deployed", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newerRevision}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records the deployed revision even when the comparison reported no revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records nothing when rolling back to the currently deployed revision", func(t *testing.T) {
+		app := newAppWithHistory()
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 2)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records nothing when the feature is off and auto-sync is disabled", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy = nil
+		updated, err := rollback(t, newServer(t, app, false), app)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("records the revision even when auto-sync is currently disabled", func(t *testing.T) {
+		// Re-enabling auto-sync later must not re-deploy the rolled-back revision.
+		app := newAppWithHistory()
+		app.Spec.SyncPolicy.Automated.Enabled = new(false)
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("multi-source records the deployed revisions", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("multi-source records the deployed revisions, not newer ones", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"new1", "new2"}}
+		updated, err := rollback(t, newServer(t, app, true), app)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("multi-source records nothing when rolling back to the deployed revisions", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 2)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevisions)
+	})
+
+	t.Run("a repeat rollback to the deployed revision keeps the existing record", func(t *testing.T) {
+		app := newAppWithHistory()
+		app.Status.History = append(app.Status.History, v1alpha1.RevisionHistory{ID: 3, Revision: targetRevision, Source: *app.Spec.Source.DeepCopy()})
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: deployedRevision}
+		app.Status.RolledBackRevision = deployedRevision
+
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 3)
+		require.NoError(t, err)
+		assert.Equal(t, deployedRevision, updated.Operation.Sync.RolledBackFromRevision)
+	})
+
+	t.Run("multi-source repeat rollback to the deployed revisions keeps the existing record", func(t *testing.T) {
+		app := newMultiSourceAppWithHistory()
+		app.Status.History = append(app.Status.History, v1alpha1.RevisionHistory{ID: 3, Revisions: []string{"good1", "good2"}, Sources: app.Spec.Sources.DeepCopy()})
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"bad1", "bad2"}}
+		app.Status.RolledBackRevisions = []string{"bad1", "bad2"}
+
+		updated, err := rollbackTo(t, newServer(t, app, true), app, 3)
+		require.NoError(t, err)
+		assert.Empty(t, updated.Operation.Sync.RolledBackFromRevision)
+		assert.Equal(t, []string{"bad1", "bad2"}, updated.Operation.Sync.RolledBackFromRevisions)
+	})
 }
 
 func TestUpdateAppProject(t *testing.T) {
@@ -3099,6 +4025,45 @@ func TestServer_GetApplicationSyncWindowsState(t *testing.T) {
 		active, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
 		require.NoError(t, err)
 		assert.Len(t, active.ActiveWindows, 1)
+	})
+	t.Run("WindowFields", func(t *testing.T) {
+		testApp := newTestApp()
+		testApp.Spec.Project = "proj-tz"
+		proj := &v1alpha1.AppProject{
+			Name: "proj-tz", Namespace: "default",
+			Spec: v1alpha1.AppProjectSpec{
+				SourceRepos:  []string{"*"},
+				Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+				SyncWindows: v1alpha1.SyncWindows{
+					{Kind: "allow", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}, TimeZone: "Asia/Seoul", SyncOverrun: true, Description: "daily maintenance"},
+					{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}},
+				},
+			},
+		}
+		appServer := newTestAppServer(t, testApp, proj)
+
+		windows, err := appServer.GetApplicationSyncWindows(t.Context(), &application.ApplicationSyncWindowsQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+
+		for name, list := range map[string][]*application.ApplicationSyncWindow{
+			"assignedWindows": windows.AssignedWindows,
+			"activeWindows":   windows.ActiveWindows,
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.Len(t, list, 2)
+
+				zoned := list[0]
+				assert.Equal(t, "Asia/Seoul", zoned.GetTimeZone())
+				assert.True(t, zoned.GetSyncOverrun())
+				assert.Equal(t, "daily maintenance", zoned.GetDescription())
+
+				unzoned := list[1]
+				require.NotNil(t, unzoned.TimeZone, "an unset time zone must be sent as an empty string, not omitted")
+				assert.Empty(t, unzoned.GetTimeZone())
+				require.NotNil(t, unzoned.SyncOverrun)
+				assert.False(t, unzoned.GetSyncOverrun())
+			})
+		}
 	})
 	t.Run("Inactive", func(t *testing.T) {
 		testApp := newTestApp()
@@ -3280,6 +4245,95 @@ func TestLogsGetSelectedPod(t *testing.T) {
 	})
 }
 
+func podNames(pods []v1alpha1.ResourceNode) []string {
+	names := make([]string, 0, len(pods))
+	for _, p := range pods {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func podLogsQuery(appName, group, kind, name string) *application.ApplicationPodLogsQuery {
+	return &application.ApplicationPodLogsQuery{Name: &appName, Group: &group, Kind: &kind, ResourceName: &name}
+}
+
+// Regression test: a cycle in parentRefs (for example a resource that lists itself in
+// metadata.ownerReferences) must not cause unbounded recursion in getSelectedPods.
+func TestLogsGetSelectedPodWithCyclicParentRefs(t *testing.T) {
+	// Fail fast with a stack overflow instead of growing the stack to 1 GB if the recursion is unbounded.
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+
+	t.Run("SelfOwnedAncestor", func(t *testing.T) {
+		cr := v1alpha1.ResourceRef{Group: "example.com", Version: "v1", Kind: "Widget", Namespace: "ns", Name: "widget", UID: "cr"}
+		deploy := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "ns", Name: "deploy", UID: "d"}
+		rs := v1alpha1.ResourceRef{Group: "apps", Version: "v1", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: cr, ParentRefs: []v1alpha1.ResourceRef{cr}}, // self-ownerReference
+			{ResourceRef: deploy, ParentRefs: []v1alpha1.ResourceRef{cr}},
+			{ResourceRef: rs, ParentRefs: []v1alpha1.ResourceRef{deploy}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{rs}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "some-other-pod")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "Widget", "widget"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "deploy"))))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "", "Pod", "pod"))))
+	})
+
+	t.Run("TwoNodeCycle", func(t *testing.T) {
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		b := v1alpha1.ResourceRef{Group: "example.com", Kind: "B", Namespace: "ns", Name: "b", UID: "b"}
+		pod := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod", UID: "p"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{b}},
+			{ResourceRef: b, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: pod, ParentRefs: []v1alpha1.ResourceRef{b}},
+		}
+
+		assert.Empty(t, getSelectedPods(treeNodes, podLogsQuery("app", "", "Service", "svc")))
+		assert.Equal(t, []string{"pod"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "A", "a"))))
+	})
+
+	t.Run("MatchReachedThroughCycle", func(t *testing.T) {
+		// A has parents [D, C], D has parent A, and only C matches the query. Both A and D
+		// descend from C, so the pods under both must be selected regardless of walk order.
+		a := v1alpha1.ResourceRef{Group: "example.com", Kind: "A", Namespace: "ns", Name: "a", UID: "a"}
+		c := v1alpha1.ResourceRef{Group: "example.com", Kind: "C", Namespace: "ns", Name: "c", UID: "c"}
+		d := v1alpha1.ResourceRef{Group: "example.com", Kind: "D", Namespace: "ns", Name: "d", UID: "d"}
+		podA := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-a", UID: "pa"}
+		podD := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-d", UID: "pd"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: podA, ParentRefs: []v1alpha1.ResourceRef{a}},
+			{ResourceRef: podD, ParentRefs: []v1alpha1.ResourceRef{d}},
+			{ResourceRef: a, ParentRefs: []v1alpha1.ResourceRef{d, c}},
+			{ResourceRef: c},
+			{ResourceRef: d, ParentRefs: []v1alpha1.ResourceRef{a}},
+		}
+
+		assert.Equal(t, []string{"pod-a", "pod-d"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "example.com", "C", "c"))))
+	})
+
+	t.Run("ParentsWithoutUID", func(t *testing.T) {
+		// Parent lookup matches on group/kind/namespace/name, so the memo must not conflate
+		// distinct nodes that share an empty UID. pod-x must come before pod-y: once x is
+		// cached as matching under the empty UID, an implementation keyed on UID wrongly
+		// selects pod-y too.
+		x := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "x"}
+		y := v1alpha1.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "y"}
+		podX := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-x", UID: "px"}
+		podY := v1alpha1.ResourceRef{Version: "v1", Kind: "Pod", Namespace: "ns", Name: "pod-y", UID: "py"}
+		treeNodes := []v1alpha1.ResourceNode{
+			{ResourceRef: x},
+			{ResourceRef: y},
+			{ResourceRef: podX, ParentRefs: []v1alpha1.ResourceRef{x}},
+			{ResourceRef: podY, ParentRefs: []v1alpha1.ResourceRef{y}},
+		}
+
+		assert.Equal(t, []string{"pod-x"}, podNames(getSelectedPods(treeNodes, podLogsQuery("app", "apps", "Deployment", "x"))))
+	})
+}
+
 func TestMaxPodLogsRender(t *testing.T) {
 	defaultMaxPodLogsToRender, _ := newTestAppServer(t).settingsMgr.GetMaxPodLogsToRender()
 
@@ -3328,6 +4382,47 @@ func TestMaxPodLogsRender(t *testing.T) {
 		assert.Equal(t, codes.InvalidArgument, statusCode.Code())
 		assert.EqualError(t, err, "rpc error: code = InvalidArgument desc = max pods to view logs are reached. Please provide more granular query")
 	})
+}
+
+// disconnectingPodLogsServer simulates a client that disconnects mid-stream: Send cancels the
+// stream context and fails only after PodLogs has returned, so nothing reads done anymore.
+type disconnectingPodLogsServer struct {
+	TestPodLogsServer
+	cancel          context.CancelFunc
+	podLogsReturned chan struct{}
+}
+
+func (s *disconnectingPodLogsServer) Send(_ *application.LogEntry) error {
+	s.cancel()
+	<-s.podLogsReturned
+	return errors.New("client disconnected")
+}
+
+func TestPodLogsNoGoroutineLeakOnSendError(t *testing.T) {
+	appServer, adminCtx := createAppServerWithMaxLodLogs(t, 1)
+	ctx, cancel := context.WithCancel(adminCtx)
+	defer cancel()
+	ws := &disconnectingPodLogsServer{TestPodLogsServer{ctx: ctx}, cancel, make(chan struct{})}
+
+	// Send blocks until podLogsReturned is closed, so PodLogs can only return via ctx.Done().
+	err := appServer.PodLogs(&application.ApplicationPodLogsQuery{Name: new("test")}, ws)
+	close(ws.podLogsReturned)
+	require.NoError(t, err)
+
+	// The log-sending goroutine must exit once its Send fails, even though nobody reads done anymore.
+	podLogsGoroutines := func() []string {
+		buf := make([]byte, 1<<22)
+		n := goruntime.Stack(buf, true)
+		var found []string
+		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, "(*Server).PodLogs.func") {
+				found = append(found, g)
+			}
+		}
+		return found
+	}
+	assert.Eventually(t, func() bool { return len(podLogsGoroutines()) == 0 }, 5*time.Second, 50*time.Millisecond,
+		"PodLogs goroutines still running after PodLogs returned: %v", podLogsGoroutines())
 }
 
 // createAppServerWithMaxLodLogs creates a new app server with given number of pods and resources
@@ -3463,6 +4558,94 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 	}
 }
 
+// refreshAnnotationCapturer waits until the refresh annotation shows up on the app, sends the annotations it found
+// to ch and removes them, like the application controller would.
+func refreshAnnotationCapturer(t *testing.T, ctx context.Context, appServer *Server, appName string, ch chan map[string]string) {
+	t.Helper()
+	for ctx.Err() == nil {
+		aName, appNs := argo.ParseFromQualifiedName(appName, appServer.ns)
+		a, err := appServer.appLister.Applications(appNs).Get(aName)
+		require.NoError(t, err)
+		if a.GetAnnotations()[v1alpha1.AnnotationKeyRefresh] != "" {
+			found := maps.Clone(a.GetAnnotations())
+			a = a.DeepCopy()
+			a.SetAnnotations(map[string]string{})
+			a.SetResourceVersion("999")
+			_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(a.Namespace).Update(
+				t.Context(), a, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			ch <- found
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestGetAppRefresh_HydrateAnnotations(t *testing.T) {
+	sourceHydrator := &v1alpha1.SourceHydrator{
+		DrySource: v1alpha1.DrySource{
+			RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+			Path:           "guestbook",
+			TargetRevision: "HEAD",
+		},
+		SyncSource: v1alpha1.SyncSource{
+			TargetBranch: "env/test",
+			Path:         "guestbook",
+		},
+	}
+
+	testCases := []struct {
+		name            string
+		sourceHydrator  *v1alpha1.SourceHydrator
+		refreshType     v1alpha1.RefreshType
+		expectedHydrate string
+	}{
+		{name: "normal refresh without source hydrator", refreshType: v1alpha1.RefreshTypeNormal},
+		{name: "hard refresh without source hydrator", refreshType: v1alpha1.RefreshTypeHard},
+		{name: "normal refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeNormal, expectedHydrate: string(v1alpha1.HydrateTypeNormal)},
+		{name: "hard refresh with source hydrator", sourceHydrator: sourceHydrator, refreshType: v1alpha1.RefreshTypeHard, expectedHydrate: string(v1alpha1.HydrateTypeHard)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			testApp := newTestApp()
+			testApp.ResourceVersion = "1"
+			testApp.Spec.SourceHydrator = tc.sourceHydrator
+			appServer := newTestAppServer(t, testApp)
+
+			mockRepoServiceClient := &mocks.RepoServerServiceClient{}
+			mockRepoServiceClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+			appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+			ch := make(chan map[string]string, 1)
+			go refreshAnnotationCapturer(t, ctx, appServer, testApp.Name, ch)
+
+			_, err := appServer.Get(t.Context(), &application.ApplicationQuery{
+				Name:    &testApp.Name,
+				Refresh: new(string(tc.refreshType)),
+			})
+			require.NoError(t, err)
+
+			select {
+			case annotations := <-ch:
+				assert.Equal(t, string(tc.refreshType), annotations[v1alpha1.AnnotationKeyRefresh])
+				assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyRefreshTimestamp])
+				if tc.expectedHydrate == "" {
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrate)
+					assert.NotContains(t, annotations, v1alpha1.AnnotationKeyHydrateTimestamp)
+				} else {
+					assert.Equal(t, tc.expectedHydrate, annotations[v1alpha1.AnnotationKeyHydrate])
+					assert.NotEmpty(t, annotations[v1alpha1.AnnotationKeyHydrateTimestamp])
+				}
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "Out of time ( 10 seconds )")
+			}
+		})
+	}
+}
+
 func TestGetApp_HealthStatusPropagation(t *testing.T) {
 	newServerWithTree := func(t *testing.T) (*Server, *v1alpha1.Application) {
 		t.Helper()
@@ -3586,10 +4769,12 @@ func TestInferResourcesStatusHealth(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	resources := appServer.resourcesWithInferredHealth(testApp)
 
-	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
-	assert.Nil(t, testApp.Status.Resources[1].Health)
+	// The application it was given is left alone, so it is safe to call with the informer's object.
+	assert.Nil(t, testApp.Status.Resources[0].Health)
+	assert.Equal(t, health.HealthStatusDegraded, resources[0].Health.Status)
+	assert.Nil(t, resources[1].Health)
 }
 
 func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
@@ -3625,7 +4810,7 @@ func TestInferResourcesStatusHealthWithAppInAnyNamespace(t *testing.T) {
 
 	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
 
-	appServer.inferResourcesStatusHealth(testApp)
+	testApp.Status.Resources = appServer.resourcesWithInferredHealth(testApp)
 
 	assert.Equal(t, health.HealthStatusDegraded, testApp.Status.Resources[0].Health.Status)
 	assert.Nil(t, testApp.Status.Resources[1].Health)
@@ -5268,6 +6453,179 @@ func TestTerminateOperationWithConflicts(t *testing.T) {
 	assert.GreaterOrEqual(t, updateCallCount, 2, "Update should be called at least twice (once with conflict, once with success)")
 }
 
+// conflictReactors replaces the fake Application clientset's reactors so that Update fails with a conflict for the
+// first `conflicts` calls (or always, if conflicts < 0), and then fails with updateErr (if set) or succeeds.
+type conflictReactors struct {
+	getCalls int
+	// updatedVersions records the resourceVersion of each object passed to Update.
+	updatedVersions []string
+}
+
+func installConflictReactors(t *testing.T, appServer *Server, testApp *v1alpha1.Application, conflicts int, updateErr error) *conflictReactors {
+	t.Helper()
+	r := &conflictReactors{}
+	fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+	fakeAppCs.ReactionChain = nil
+	fakeAppCs.AddReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		r.getCalls++
+		fresh := testApp.DeepCopy()
+		// Every Get returns a newer version than the one before.
+		fresh.ResourceVersion = strconv.Itoa(r.getCalls + 1)
+		return true, fresh, nil
+	})
+	fakeAppCs.AddReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
+		r.updatedVersions = append(r.updatedVersions, obj.ResourceVersion)
+		if conflicts < 0 || len(r.updatedVersions) <= conflicts {
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, obj.Name, errors.New("the object has been modified"))
+		}
+		if updateErr != nil {
+			return true, nil, updateErr
+		}
+		res := obj.DeepCopy()
+		// An unparsable resourceVersion makes waitSync return quickly instead of waiting for the informer.
+		res.ResourceVersion = ""
+		return true, res, nil
+	})
+	return r
+}
+
+func TestUpdateAppRetryOnConflict(t *testing.T) {
+	newTestAppWithVersion := func() *v1alpha1.Application {
+		a := newTestApp()
+		a.ResourceVersion = "1"
+		a.Labels = map[string]string{"existing": "label"}
+		return a
+	}
+	newDesiredApp := func(base *v1alpha1.Application) *v1alpha1.Application {
+		desired := base.DeepCopy()
+		desired.Spec.Destination.Namespace = "updated-namespace"
+		desired.Labels = map[string]string{"new": "label"}
+		return desired
+	}
+
+	t.Run("no conflict does not refetch", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 0, nil)
+
+		res, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.NoError(t, err)
+		assert.Equal(t, 0, r.getCalls, "the first attempt should use the application passed in by the caller")
+		assert.Equal(t, []string{"1"}, r.updatedVersions)
+		assert.Equal(t, "updated-namespace", res.Spec.Destination.Namespace)
+		assert.Equal(t, map[string]string{"existing": "label", "new": "label"}, res.Labels)
+	})
+
+	t.Run("conflict retries with fresh application", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 2, nil)
+
+		res, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), false)
+		require.NoError(t, err)
+		assert.Equal(t, 2, r.getCalls)
+		assert.Equal(t, []string{"1", "2", "3"}, r.updatedVersions, "each retry should update the most recently fetched version")
+		assert.Equal(t, "updated-namespace", res.Spec.Destination.Namespace)
+		assert.Equal(t, map[string]string{"new": "label"}, res.Labels)
+	})
+
+	t.Run("too many conflicts", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, -1, nil)
+
+		_, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.Error(t, err)
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.Equal(t, "Failed to update application. Too many conflicts", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, appUpdateBackoff.Steps)
+	})
+
+	t.Run("non-conflict error is not retried", func(t *testing.T) {
+		testApp := newTestAppWithVersion()
+		appServer := newTestAppServer(t, testApp)
+		forbidden := apierrors.NewForbidden(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, testApp.Name, errors.New("nope"))
+		r := installConflictReactors(t, appServer, testApp, 0, forbidden)
+
+		_, err := appServer.updateApp(t.Context(), testApp.DeepCopy(), newDesiredApp(testApp), true)
+		require.Error(t, err)
+		assert.True(t, apierrors.IsForbidden(err), "the Kubernetes error should remain detectable after wrapping: %v", err)
+		assert.Contains(t, err.Error(), "error updating application")
+		assert.Len(t, r.updatedVersions, 1)
+		assert.Equal(t, 0, r.getCalls)
+	})
+}
+
+func TestTerminateOperationRetryOnConflict(t *testing.T) {
+	newRunningApp := func() *v1alpha1.Application {
+		a := newTestApp()
+		a.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}
+		a.Status.OperationState = &v1alpha1.OperationState{Operation: *a.Operation, Phase: synccommon.OperationRunning}
+		return a
+	}
+
+	t.Run("conflict retries with fresh application", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 1, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.NoError(t, err)
+		// The first Get is the initial lookup (resourceVersion 2); the second is the refetch after the conflict.
+		assert.Equal(t, 2, r.getCalls)
+		assert.Equal(t, []string{"2", "3"}, r.updatedVersions)
+	})
+
+	t.Run("too many conflicts", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, -1, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.Equal(t, "Failed to terminate app. Too many conflicts", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, appUpdateBackoff.Steps)
+	})
+
+	t.Run("no operation in progress", func(t *testing.T) {
+		testApp := newTestApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 0, nil)
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "Unable to terminate operation. No operation is in progress", status.Convert(err).Message())
+		assert.Empty(t, r.updatedVersions)
+	})
+
+	t.Run("operation finishes while retrying", func(t *testing.T) {
+		testApp := newRunningApp()
+		appServer := newTestAppServer(t, testApp)
+		r := installConflictReactors(t, appServer, testApp, 1, nil)
+		// After the initial lookup, the controller has completed the operation.
+		fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+		fakeAppCs.PrependReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+			if r.getCalls == 0 {
+				return false, nil, nil // fall through to the default reactor for the initial lookup
+			}
+			r.getCalls++
+			done := testApp.DeepCopy()
+			done.ResourceVersion = "99"
+			done.Operation = nil
+			return true, done, nil
+		})
+
+		_, err := appServer.TerminateOperation(t.Context(), &application.OperationTerminateRequest{Name: new(testApp.Name)})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "Unable to terminate operation. No operation is in progress", status.Convert(err).Message())
+		assert.Len(t, r.updatedVersions, 1)
+	})
+}
+
 func TestGetApplicationClusterConfig(t *testing.T) {
 	t.Run("ImpersonationDisabled", func(t *testing.T) {
 		app := newTestApp()
@@ -5705,5 +7063,501 @@ func TestRollbackRBACPermissions_ProjectScoped(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "permission denied")
+	})
+}
+
+// Watch infers the health of the application's resources from the resource tree only when the
+// caller's field selection keeps status.resources.
+func TestWatchInfersResourceHealthOnlyWhenResourcesSelected(t *testing.T) {
+	testApp := newTestApp(func(app *v1alpha1.Application) {
+		app.Status.ResourceHealthSource = v1alpha1.ResourceHealthLocationAppTree
+		app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default"}}
+	})
+	appServer := newTestAppServer(t, testApp)
+	// Only the initial listing should send an event, whichever of it and the cancellation Watch sees first.
+	appServer.appBroadcaster = broadcasterMock{}
+	cacheClient := &countingCacheClient{InMemoryCache: cache.NewInMemoryCache(time.Hour)}
+	appStateCache := appstate.NewCache(cache.NewCache(cacheClient), time.Minute)
+	require.NoError(t, appStateCache.SetAppResourcesTree(testApp.Name, &v1alpha1.ApplicationTree{Nodes: []v1alpha1.ResourceNode{{
+		Group: "apps", Kind: "Deployment", Name: "guestbook", Namespace: "default",
+		Health: &v1alpha1.HealthStatus{Status: health.HealthStatusDegraded},
+	}}}))
+	appServer.cache = servercache.NewCache(appStateCache, time.Minute, time.Minute)
+
+	watch := func(fields *string) v1alpha1.Application {
+		t.Helper()
+		cacheClient.gets = 0
+		ctx, cancel := context.WithCancel(context.Background())
+		// Cancel immediately so Watch returns after the initial ADDED events.
+		cancel()
+		ws := &mockApplicationWatchServer{ctx: ctx}
+		require.NoError(t, appServer.Watch(&application.ApplicationQuery{Fields: fields}, ws))
+		require.Len(t, ws.sent, 1)
+		return ws.sent[0].Application
+	}
+
+	for _, fields := range []*string{
+		nil,
+		ptr.To("result.type,result.application.metadata.name,result.application.status.resources"),
+		ptr.To("result.type,result.application.status"),
+	} {
+		app := watch(fields)
+		require.Len(t, app.Status.Resources, 1)
+		require.NotNil(t, app.Status.Resources[0].Health, fields)
+		assert.Equal(t, health.HealthStatusDegraded, app.Status.Resources[0].Health.Status)
+	}
+	app := watch(ptr.To("result.type,result.application.metadata.name,result.application.status.health"))
+	assert.Empty(t, app.Status.Resources)
+	assert.Zero(t, cacheClient.gets, "Watch read the resource tree for a selection without status.resources")
+}
+
+// countingCacheClient counts the reads of an in-memory cache.
+type countingCacheClient struct {
+	*cache.InMemoryCache
+	gets int
+}
+
+func (c *countingCacheClient) Get(key string, obj any) error {
+	c.gets++
+	return c.InMemoryCache.Get(key, obj)
+}
+
+const secondGitRepoURL = "https://github.com/other/repo.git"
+
+type repositoryFailingDB struct {
+	db.ArgoDB
+	err error
+}
+
+func (d *repositoryFailingDB) GetRepository(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
+	return nil, d.err
+}
+
+func getBaseInspectAppProject(name string) *v1alpha1.AppProject {
+	return &v1alpha1.AppProject{
+		Name:      name,
+		Namespace: testNamespace,
+		Spec: v1alpha1.AppProjectSpec{
+			SourceRepos:  []string{"*"},
+			Destinations: []v1alpha1.ApplicationDestination{{Server: "*", Namespace: "*"}},
+		},
+	}
+}
+
+func getGpgAppProject(name string, policies ...*v1alpha1.SourceIntegrityGitPolicy) *v1alpha1.AppProject {
+	proj := getBaseInspectAppProject(name)
+	proj.Spec.SourceIntegrity = &v1alpha1.SourceIntegrity{
+		Git: &v1alpha1.SourceIntegrityGit{Policies: policies},
+	}
+	return proj
+}
+
+func getGpgGitPolicy(repoGlob string, mode v1alpha1.SourceIntegrityGitPolicyGPGMode, keys ...string) *v1alpha1.SourceIntegrityGitPolicy {
+	return &v1alpha1.SourceIntegrityGitPolicy{
+		Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: repoGlob}},
+		GPG:   &v1alpha1.SourceIntegrityGitPolicyGPG{Mode: mode, Keys: keys},
+	}
+}
+
+func getGitInspectApplicationSource(repoURL, revision string) v1alpha1.ApplicationSource {
+	return v1alpha1.ApplicationSource{
+		RepoURL:        repoURL,
+		Path:           "some/path",
+		TargetRevision: revision,
+	}
+}
+
+func getInspectGitQuery(app *v1alpha1.Application) *application.InspectGitSourceIntegrityQuery {
+	return &application.InspectGitSourceIntegrityQuery{
+		Name:    &app.Name,
+		Project: &app.Spec.Project,
+	}
+}
+
+func newInspectGitAppServer(t *testing.T, proj *v1alpha1.AppProject, app *v1alpha1.Application, mockRepo apiclient.RepoServerServiceClient) *Server {
+	t.Helper()
+	app.Spec.Project = proj.Name
+	appServer := newTestAppServer(t, app, proj)
+	if mockRepo != nil {
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepo}
+	}
+	return appServer
+}
+
+func getSampleInspectGitRepoResponse() *apiclient.InspectGitSourceIntegrityResponse {
+	return &apiclient.InspectGitSourceIntegrityResponse{
+		ResolvedRevision: "resolved-sha-123",
+		Commits: []*apiclient.GitCommitInfo{{
+			Revision:           "bad-commit-sha",
+			Author:             "Jane Doe <jdoe@example.com>",
+			Date:               "Fri Oct 31 14:42:39 2025 +0100",
+			Subject:            "bad commit",
+			KeyId:              "EXPIRED",
+			VerificationResult: "signed with expired key (key_id=EXPIRED)",
+		}},
+	}
+}
+
+func TestInspectGitSourceIntegrity(t *testing.T) {
+	t.Run("rbac permission denied", func(t *testing.T) {
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:none")
+		}
+		app := newTestApp()
+		appServer := newTestAppServerWithEnforcerConfigure(t, f, nil, app)
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "permission denied")
+	})
+
+	t.Run("repo server client creation fail", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-client-fail", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, nil)
+		appServer.repoClientset = &mocks.FailingRepoClientset{Err: errors.New("boom")}
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "error creating repo server client")
+		require.ErrorContains(t, err, "boom")
+	})
+
+	t.Run("proj SourceIntegrity nil", func(t *testing.T) {
+		proj := getBaseInspectAppProject("gpg-proj-no-si")
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, mocks.NewRepoServerServiceClient(t))
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "no git source integrity configured for project gpg-proj-no-si")
+	})
+
+	t.Run("proj SourceIntegrity Git nil", func(t *testing.T) {
+		proj := getBaseInspectAppProject("gpg-proj-no-git")
+		proj.Spec.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		appServer := newInspectGitAppServer(t, proj, app, mocks.NewRepoServerServiceClient(t))
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "no git source integrity configured for project gpg-proj-no-git")
+	})
+
+	t.Run("single source non-git empty resp", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-nongit", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+
+		tests := []struct {
+			name string
+			app  *v1alpha1.Application
+		}{
+			{
+				name: "helm",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = "https://argoproj.github.io/argo-helm"
+					a.Spec.Source.Path = ""
+					a.Spec.Source.Chart = "argo-cd"
+				}),
+			},
+			{
+				name: "oci",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = "oci://example.com/charts"
+					a.Spec.Source.Path = ""
+					a.Spec.Source.Chart = "my-chart"
+				}),
+			},
+			{
+				name: "zero source",
+				app: newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source = nil
+					a.Spec.Sources = []v1alpha1.ApplicationSource{{}}
+				}),
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				appServer := newInspectGitAppServer(t, proj, tt.app, mocks.NewRepoServerServiceClient(t))
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(tt.app))
+				require.NoError(t, err)
+				assert.Empty(t, resp.Items)
+			})
+		}
+	})
+
+	t.Run("git gpg policy selection errors", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			proj        *v1alpha1.AppProject
+			repoURL     string
+			errContains string
+		}{
+			{
+				name:        "no matching policy",
+				proj:        getGpgAppProject("gpg-proj-no-policy", getGpgGitPolicy("https://other.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1")),
+				repoURL:     fakeRepoURL,
+				errContains: "no matching git policy found for source " + fakeRepoURL,
+			},
+			{
+				name: "multiple matching policies",
+				proj: getGpgAppProject("gpg-proj-multi-policy",
+					getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+					getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+				),
+				repoURL:     fakeRepoURL,
+				errContains: fmt.Sprintf("multiple (2) git policies found for source %s, invalid configuration", fakeRepoURL),
+			},
+			{
+				name: "not gpg policy",
+				proj: getGpgAppProject("gpg-proj-not-gpg", &v1alpha1.SourceIntegrityGitPolicy{
+					Repos: []v1alpha1.SourceIntegrityGitPolicyRepo{{URL: "*"}},
+				}),
+				repoURL:     fakeRepoURL,
+				errContains: fmt.Sprintf("the git policy for source %s is not a gpg policy", fakeRepoURL),
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				app := newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = tt.repoURL
+				})
+				appServer := newInspectGitAppServer(t, tt.proj, app, mocks.NewRepoServerServiceClient(t))
+
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+				require.NoError(t, err)
+				require.Len(t, resp.Items, 1)
+				require.NotNil(t, resp.Items[0].ErrorMessage)
+				assert.Contains(t, *resp.Items[0].ErrorMessage, tt.errContains)
+			})
+		}
+	})
+
+	t.Run("db get repository fails", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-no-repo", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		appServer.db = &repositoryFailingDB{ArgoDB: appServer.db, err: errors.New("db lookup failed")}
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "error getting repository by URL for source")
+		require.ErrorContains(t, err, "db lookup failed")
+	})
+
+	t.Run("repoClient call fails", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-repo-fail", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.Anything).
+			Return(nil, errors.New("inspect failed"))
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		_, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "failed to inspect git source integrity for source")
+		require.ErrorContains(t, err, "inspect failed")
+	})
+
+	t.Run("single source valid", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-valid", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeHead, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source.RepoURL = fakeRepoURL
+			a.Spec.Source.TargetRevision = "HEAD"
+		})
+		repoResp := getSampleInspectGitRepoResponse()
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL &&
+					req.Revision == "HEAD" &&
+					req.Policy != nil &&
+					req.Policy.GPG != nil &&
+					req.Policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict &&
+					len(req.Policy.GPG.Keys) == 1 &&
+					req.Policy.GPG.Keys[0] == "key1"
+			})).
+			Return(repoResp, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 1)
+		item := resp.Items[0]
+		require.Nil(t, item.ErrorMessage)
+		assert.Equal(t, fakeRepoURL, *item.RepoUrl)
+		assert.Equal(t, "HEAD", *item.TargetRevision)
+		assert.Equal(t, repoResp.ResolvedRevision, *item.ResolvedRevision)
+		require.NotNil(t, item.GitPolicy)
+		require.NotNil(t, item.GitPolicy.GPG)
+		assert.Equal(t, v1alpha1.SourceIntegrityGitPolicyGPGModeHead, item.GitPolicy.GPG.Mode)
+		require.Len(t, item.Commits, 1)
+		assert.Equal(t, repoResp.Commits[0].Revision, *item.Commits[0].Revision)
+		assert.Equal(t, repoResp.Commits[0].Author, *item.Commits[0].Author)
+		assert.Equal(t, repoResp.Commits[0].VerificationResult, *item.Commits[0].VerificationResult)
+		assert.Equal(t, repoResp.Commits[0].KeyId, *item.Commits[0].KeyId)
+		assert.Equal(t, repoResp.Commits[0].Date, *item.Commits[0].Date)
+		assert.Equal(t, repoResp.Commits[0].Subject, *item.Commits[0].Subject)
+	})
+
+	t.Run("multisource both valid git", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-multi-valid",
+			getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+			getGpgGitPolicy("https://github.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+		)
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(secondGitRepoURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-1"}, nil).
+			Once()
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == secondGitRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-2"}, nil).
+			Once()
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		_, err := appServer.db.CreateRepository(t.Context(), &v1alpha1.Repository{Repo: secondGitRepoURL})
+		require.NoError(t, err)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 2)
+		assert.Nil(t, resp.Items[0].ErrorMessage)
+		assert.Nil(t, resp.Items[1].ErrorMessage)
+		assert.Equal(t, "sha-1", *resp.Items[0].ResolvedRevision)
+		assert.Equal(t, "sha-2", *resp.Items[1].ResolvedRevision)
+	})
+
+	t.Run("multisource helm oci git", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-mixed-sources", getGpgGitPolicy("*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				{RepoURL: "https://argoproj.github.io/argo-helm", Chart: "argo-cd", TargetRevision: "1.0.0"},
+				{RepoURL: "oci://example.com/charts", Chart: "my-chart", TargetRevision: "1.0.0"},
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-git"}, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, fakeRepoURL, *resp.Items[0].RepoUrl)
+	})
+
+	t.Run("multisource valid and invalid policy", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-mixed-policy", getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"))
+		noPolicyURL := "https://nomatch.example.com/repo.git"
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(noPolicyURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-ok"}, nil)
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+		resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.NoError(t, err)
+		require.Len(t, resp.Items, 2)
+		assert.Nil(t, resp.Items[0].ErrorMessage)
+		assert.Equal(t, "sha-ok", *resp.Items[0].ResolvedRevision)
+		require.NotNil(t, resp.Items[1].ErrorMessage)
+		assert.Contains(t, *resp.Items[1].ErrorMessage, "no matching git policy found for source")
+	})
+
+	t.Run("multisource reposerver failure aborts", func(t *testing.T) {
+		proj := getGpgAppProject("gpg-proj-abort",
+			getGpgGitPolicy("https://git.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key1"),
+			getGpgGitPolicy("https://github.com/*", v1alpha1.SourceIntegrityGitPolicyGPGModeStrict, "key2"),
+		)
+		app := newTestApp(func(a *v1alpha1.Application) {
+			a.Spec.Source = nil
+			a.Spec.Sources = []v1alpha1.ApplicationSource{
+				getGitInspectApplicationSource(fakeRepoURL, "HEAD"),
+				getGitInspectApplicationSource(secondGitRepoURL, "main"),
+			}
+		})
+		mockRepo := mocks.NewRepoServerServiceClient(t)
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == fakeRepoURL
+			})).
+			Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha-1"}, nil).
+			Once()
+		mockRepo.EXPECT().
+			InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+				return req.Repo.Repo == secondGitRepoURL
+			})).
+			Return(nil, errors.New("second source failed")).
+			Once()
+		appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+		_, err := appServer.db.CreateRepository(t.Context(), &v1alpha1.Repository{Repo: secondGitRepoURL})
+		require.NoError(t, err)
+
+		_, err = appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+		require.ErrorContains(t, err, "failed to inspect git source integrity for source "+secondGitRepoURL)
+		require.ErrorContains(t, err, "second source failed")
+	})
+
+	t.Run("head or none mode calls reposerver with strict policy", func(t *testing.T) {
+		modes := []v1alpha1.SourceIntegrityGitPolicyGPGMode{
+			v1alpha1.SourceIntegrityGitPolicyGPGModeHead,
+			v1alpha1.SourceIntegrityGitPolicyGPGModeNone,
+		}
+		for _, mode := range modes {
+			t.Run(string(mode), func(t *testing.T) {
+				proj := getGpgAppProject("gpg-proj-mode-"+string(mode), getGpgGitPolicy("*", mode, "key1"))
+				app := newTestApp(func(a *v1alpha1.Application) {
+					a.Spec.Source.RepoURL = fakeRepoURL
+				})
+				mockRepo := mocks.NewRepoServerServiceClient(t)
+				mockRepo.EXPECT().
+					InspectGitSourceIntegrity(mock.Anything, mock.MatchedBy(func(req *apiclient.InspectGitSourceIntegrityRequest) bool {
+						return req.Policy != nil && req.Policy.GPG != nil && req.Policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict
+					})).
+					Return(&apiclient.InspectGitSourceIntegrityResponse{ResolvedRevision: "sha"}, nil)
+				appServer := newInspectGitAppServer(t, proj, app, mockRepo)
+
+				resp, err := appServer.InspectGitSourceIntegrity(t.Context(), getInspectGitQuery(app))
+				require.NoError(t, err)
+				require.Len(t, resp.Items, 1)
+				require.NotNil(t, resp.Items[0].GitPolicy)
+				require.NotNil(t, resp.Items[0].GitPolicy.GPG)
+				assert.Equal(t, mode, resp.Items[0].GitPolicy.GPG.Mode)
+			})
+		}
 	})
 }

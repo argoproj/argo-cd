@@ -23,6 +23,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	"sigs.k8s.io/yaml"
@@ -31,6 +32,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/server/settings/oidc"
 	"github.com/argoproj/argo-cd/v3/util"
 	"github.com/argoproj/argo-cd/v3/util/cache"
+	cachemocks "github.com/argoproj/argo-cd/v3/util/cache/mocks"
 	"github.com/argoproj/argo-cd/v3/util/crypto"
 	"github.com/argoproj/argo-cd/v3/util/dex"
 	jwtutil "github.com/argoproj/argo-cd/v3/util/jwt"
@@ -221,6 +223,29 @@ func TestHandleCallback(t *testing.T) {
 	app.HandleCallback(w, req)
 
 	assert.Equal(t, "login-failed: &lt;script&gt;alert(&#39;hello&#39;)&lt;/script&gt;\n", w.Body.String())
+}
+
+// A reloaded callback must show only the "log in again" message, not the underlying cookie error (#9076).
+func TestHandleCallback_InvalidStateCookie(t *testing.T) {
+	app := ClientApp{provider: &fakeProvider{}, settings: &settings.ArgoCDSettings{}}
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie missing":    nil,
+		"cookie left empty": {{Name: common.StateCookieName, Value: ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/auth/callback?code=abc&state=xyz", http.NoBody)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			w := httptest.NewRecorder()
+
+			app.HandleCallback(w, req)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Equal(t, ErrInvalidStateCookie.Error()+"\n", w.Body.String())
+		})
+	}
 }
 
 func TestClientApp_HandleLogin(t *testing.T) {
@@ -1051,6 +1076,46 @@ func TestGenerateAppState_XSS(t *testing.T) {
 	})
 }
 
+// Reloading /auth/callback after a successful state check must not surface a raw crypto error (#9076).
+func TestVerifyAppState_ReusedStateCookie(t *testing.T) {
+	signature, err := util.MakeSignature(32)
+	require.NoError(t, err)
+	app, err := NewClientApp(&settings.ArgoCDSettings{ServerSignature: signature}, "", nil, "/argo-cd", cache.NewInMemoryCache(24*time.Hour))
+	require.NoError(t, err)
+
+	generateResponse := httptest.NewRecorder()
+	state, err := app.generateAppState("", "", generateResponse)
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	for _, cookie := range generateResponse.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	verifyResponse := httptest.NewRecorder()
+	_, _, err = app.verifyAppState(req, verifyResponse, state)
+	require.NoError(t, err)
+
+	cleared := verifyResponse.Result().Cookies()
+	require.Len(t, cleared, 1)
+	assert.Equal(t, common.StateCookieName, cleared[0].Name)
+	assert.Negative(t, cleared[0].MaxAge, "state cookie must be deleted, not just emptied")
+
+	for name, cookies := range map[string][]*http.Cookie{
+		"cookie deleted":         nil,
+		"cookie left empty":      {{Name: common.StateCookieName, Value: ""}},
+		"cookie not hex":         {{Name: common.StateCookieName, Value: "zz"}},
+		"cookie not decryptable": {{Name: common.StateCookieName, Value: hex.EncodeToString([]byte("garbage-garbage-garbage"))}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reload := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			for _, c := range cookies {
+				reload.AddCookie(c)
+			}
+			_, _, err := app.verifyAppState(reload, httptest.NewRecorder(), state)
+			require.ErrorIs(t, err, ErrInvalidStateCookie)
+		})
+	}
+}
+
 func TestGenerateAppState_NoReturnURL(t *testing.T) {
 	signature, err := util.MakeSignature(32)
 	require.NoError(t, err)
@@ -1068,6 +1133,62 @@ func TestGenerateAppState_NoReturnURL(t *testing.T) {
 	returnURL, _, err := app.verifyAppState(req, httptest.NewRecorder(), "123")
 	require.NoError(t, err)
 	assert.Equal(t, "/argo-cd", returnURL)
+}
+
+func TestGetUserInfoCacheExpiration(t *testing.T) {
+	for _, testCase := range []struct {
+		name          string
+		configuredTTL string
+		userInfoTTL   time.Duration
+		expectedTTL   time.Duration
+	}{
+		{name: "missing expiry with shorter limit", configuredTTL: "5m", expectedTTL: 5 * time.Minute},
+		{name: "missing expiry without limit", expectedTTL: time.Hour},
+		{name: "missing expiry with longer limit", configuredTTL: "2h", expectedTTL: time.Hour},
+		{name: "response expiry with shorter limit", configuredTTL: "5m", userInfoTTL: 30 * time.Minute, expectedTTL: 5 * time.Minute},
+		{name: "response expiry with longer limit", configuredTTL: "2h", userInfoTTL: 30 * time.Minute, expectedTTL: 30 * time.Minute},
+		{name: "response expiry without limit", userInfoTTL: 30 * time.Minute, expectedTTL: 30 * time.Minute},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			userInfo := jwt.MapClaims{"sub": "randomUser", "groups": []string{"developers"}}
+			if testCase.userInfoTTL > 0 {
+				userInfo["exp"] = time.Now().Add(testCase.userInfoTTL).Unix()
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(userInfo))
+			}))
+			defer server.Close()
+
+			signature, err := util.MakeSignature(32)
+			require.NoError(t, err)
+			cdSettings := &settings.ArgoCDSettings{
+				ServerSignature: signature,
+				OIDCConfigRAW:   fmt.Sprintf("userInfoCacheExpiration: %q", testCase.configuredTTL),
+			}
+			baseCache := cache.NewInMemoryCache(24 * time.Hour)
+			app, err := NewClientApp(cdSettings, "", nil, "/argo-cd", baseCache)
+			require.NoError(t, err)
+			require.NoError(t, app.SetValueInEncryptedCache(t.Context(), FormatAccessTokenCacheKey("randomUser"), []byte("access-token"), time.Hour))
+
+			clientCache := &cachemocks.MockCacheClient{BaseCache: baseCache}
+			clientCache.On("Get", FormatUserInfoResponseCacheKey("randomUser"), mock.Anything).Return(cache.ErrCacheMiss).Once()
+			clientCache.On("Get", FormatAccessTokenCacheKey("randomUser"), mock.Anything).Return(nil).Once()
+			clientCache.On("Set", mock.Anything).Run(func(args mock.Arguments) {
+				item := args.Get(0).(*cache.Item)
+				assert.Equal(t, FormatUserInfoResponseCacheKey("randomUser"), item.Key)
+				assert.LessOrEqual(t, item.CacheActionOpts.Expiration, testCase.expectedTTL)
+				assert.Greater(t, item.CacheActionOpts.Expiration, testCase.expectedTTL-5*time.Second)
+			}).Return(nil).Once()
+			app.clientCache = clientCache
+
+			claims := jwt.MapClaims{"sub": "randomUser", "exp": float64(time.Now().Add(time.Hour).Unix())}
+			_, unauthorized, err := app.GetUserInfo(t.Context(), claims, server.URL, "", "/userinfo")
+			require.NoError(t, err)
+			assert.False(t, unauthorized)
+			clientCache.AssertExpectations(t)
+		})
+	}
 }
 
 func TestGetUserInfo(t *testing.T) {
@@ -1473,7 +1594,7 @@ userInfoPath: /`,
 			if tt.cacheClaims != nil {
 				cacheClaims, err := json.Marshal(tt.cacheClaims)
 				require.NoError(t, err)
-				encCacheClaims, err := crypto.Encrypt([]byte(cacheClaims), encryptionKey)
+				encCacheClaims, err := crypto.Encrypt(cacheClaims, encryptionKey)
 				require.NoError(t, err, "failed encrypting dummy access token")
 				err = a.clientCache.Set(&cache.Item{
 					Key:    FormatUserInfoResponseCacheKey("randomUser"),

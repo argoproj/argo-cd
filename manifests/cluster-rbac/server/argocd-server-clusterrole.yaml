@@ -26,6 +26,7 @@ rules:
   resources:
   - events
   verbs:
+  - create  # records resource action audit events on in-cluster resources
   - list    # supports listing events in UI
 - apiGroups:
   - ""
