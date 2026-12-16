@@ -681,3 +681,19 @@ func TestBuildClusterDecisionsSkipsResourcesWithoutDecisionList(t *testing.T) {
 
 	assert.Equal(t, []any{map[string]any{"clusterName": "production-01"}}, decisions)
 }
+
+func TestBuildClusterDecisionsSkipsDecisionsThatAreNotObjects(t *testing.T) {
+	ducks := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{{Object: map[string]any{
+		"apiVersion": resourceAPIVersion,
+		"kind":       "Duck",
+		"metadata":   map[string]any{"name": "mixed", "namespace": "namespace"},
+		"status": map[string]any{"decisions": []any{
+			"staging-01",
+			map[string]any{"clusterName": "production-01"},
+		}},
+	}}}}
+
+	decisions := buildClusterDecisions(ducks, "decisions")
+
+	assert.Equal(t, []any{map[string]any{"clusterName": "production-01"}}, decisions)
+}
