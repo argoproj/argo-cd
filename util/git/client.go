@@ -806,7 +806,8 @@ func (m *nativeGitClient) ConfigureSparseCheckout(paths []string) error {
 	if err != nil {
 		return err
 	}
-	// Partial clone skips the LFS fetch, so LFS files would stay pointer files.
+	// Sparse checkout with partial clones omits non-sparse blobs, whereas Checkout
+	// runs lsLargeFiles and fetches LFS objects for the full revision.
 	if m.enableLfs {
 		return errors.New("sparse paths cannot be used with Git LFS")
 	}
