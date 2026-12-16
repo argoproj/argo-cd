@@ -12,7 +12,7 @@ approvers:
   - TBD
 
 creation-date: 2026-06-11
-last-updated: 2026-06-11
+last-updated: 2026-12-16
 ---
 
 # UI: Multiple DrySources for SourceHydrator
@@ -24,7 +24,6 @@ UI changes to support multiple dry sources and `DrySource` field parity with `Ap
 ## Open Questions
 
 * How should multiple dry source revisions be displayed in the status panel — as a list, a collapsed summary ("3 sources hydrated"), or inline with source names?
-* Should the create panel support adding `drySources` entries from day one, or only support editing existing `drySources` (created via YAML/kubectl)?
 
 ## Summary
 
@@ -40,9 +39,11 @@ Without UI updates, applications using `drySources` will either render incorrect
 
 2. **Fix utility functions** — ensure helper functions handle `drySources` (plural) with correct fallback to `drySource` (singular).
 
-3. **Update display components** — hydration status, revision links, and operation details render correctly for multi-source applications.
+3. **Update display components** — hydration status, revision links, and operation details render correctly for multi-source applications using `dryRevisions` (always a list).
 
-4. **Support create/edit for drySources** — the create panel and summary editor support adding, removing, and editing multiple dry source entries.
+4. **Support create/edit for drySources** — the create panel and summary editor support adding, removing, and editing multiple dry source entries, with mutual exclusion against `drySource` and explicit `syncSource` / `hydrateTo` when plural is used.
+
+5. **Preserve singular vs plural form on round-trip** — the UI must not silently convert `drySource` ↔ `drySources`. Submit the same field shape that was loaded unless the user explicitly adds a second source (promote to `drySources`). This avoids manifest flip-flop and accidental changes to defaults handling (e.g. `syncSource.repoURL` fallback applies only to singular `drySource`).
 
 ### Non-Goals
 
@@ -81,7 +82,7 @@ As a user, I want to add multiple dry source entries in the application create p
 
 #### Use case 3: Editing dry sources on an existing application
 
-As a user, I want to add, remove, or reorder dry source entries in the application summary editor, with the same validation the backend enforces (mutual exclusion, ref uniqueness, repoURL required).
+As a user, I want to add, remove, or reorder dry source entries in the application summary editor, with the same validation the backend enforces (mutual exclusion of `drySource`/`drySources`, ref uniqueness, repoURL required, explicit `syncSource.repoURL` when plural).
 
 ### Implementation Details
 
@@ -90,16 +91,16 @@ As a user, I want to add, remove, or reorder dry source entries in the applicati
 All TypeScript interfaces are updated to mirror the Go API changes from the parent proposal:
 
 * `DrySource` — add optional `chart`, `ref`, and `name` fields
-* `SourceHydrator` — `drySource` becomes optional, add `drySources?: DrySource[]`
-* `HydrateOperation` / `SuccessfulHydrateOperation` — `drySHA` replaced by `dryRevision: string` (singular, for `drySource`) and `dryRevisions: string[]` (plural, for `drySources`). Matches the `revision`/`revisions` pattern on `SyncOperation`.
-* `SourceHydratorStatus` — `lastComparedDryRevision` remains, `lastComparedDryRevisions: string[]` added for plural.
+* `SourceHydrator` — `drySource` becomes optional (`DrySource | undefined`), add `drySources?: DrySource[]`. Users set one or the other, never both — mutual exclusion is enforced by validation (same as the parent proposal).
+* `HydrateOperation` / `SuccessfulHydrateOperation` — `drySHA` is replaced by `dryRevisions: string[]` only. Even a single dry source reports a one-element list. There is no singular `dryRevision` field (the hydrator is beta; the parent proposal skips the `revision`/`revisions` duality that `SyncOperation` carries for historical reasons).
+* `SourceHydratorStatus` — singular last-compared field is replaced by `lastComparedDryRevisions: string[]`.
 
 #### 2. Utility Function Changes (`utils.tsx`)
 
-* **`getAppDrySource(app)`** — updated to check `drySources` first and return the first entry when set. Falls back to `drySource` (singular). Both paths return all fields including `chart`, `ref`, `name`, and tool-specific configs.
-* **New: `getAppDrySources(app)`** — returns all dry sources as `ApplicationSource[]`, with the same fallback to wrapping the singular `drySource` in a single-element array.
-* **`getHydratorSyncSourceRepoURL(sourceHydrator)`** — updated fallback chain: `syncSource.repoURL` → `drySources[0].repoURL` → `drySource.repoURL`.
-* **`hydrationStatusMessage(app)`** — updated to show per-source revisions from `dryRevisions` when available, displaying source name or repo URL next to each revision. Handles heterogeneous revision types (git SHA, chart version, OCI digest).
+* **New: `getAppDrySources(app)`** — primary helper. Returns all dry sources as `ApplicationSource[]`. When `drySources` is set, converts each entry; otherwise wraps the singular `drySource` in a single-element array. Matches the parent proposal's `GetDrySources()`.
+* **`getAppDrySource(app)`** — removed in favor of iterating over `getAppDrySources(app)`.
+* **`getHydratorSyncSourceRepoURL(sourceHydrator)`** — returns `syncSource.repoURL` when set. For singular `drySource`, may fall back to `drySource.repoURL` (existing behavior). When `drySources` is set, do **not** fall back to `drySources[0].repoURL` — `syncSource.repoURL` is required (parent proposal: reordering dry sources must not change where hydrated manifests are pushed or synced from).
+* **`hydrationStatusMessage(app)`** — always reads `dryRevisions` (a list). Shows per-source revisions with source name or repo URL next to each entry. Handles heterogeneous revision types (git SHA, chart version, OCI digest). A single-source app shows a one-element list.
 
 #### 3. Display Component Changes
 
@@ -111,19 +112,27 @@ All TypeScript interfaces are updated to mirror the Go API changes from the pare
 
 **`hydrator-source-panel.tsx`** — the most significant UI change. Currently renders three static sections (Dry Source, Sync Source, Hydrate To) with hardcoded field paths. Updated to:
 
-* Detect whether `drySources` or `drySource` is in use
-* Render a dynamic list of dry source entries with add/remove buttons
+* Enforce mutual exclusion: the form uses either `drySource` or `drySources`, never both.
+* **Form preservation (critical):** track which field shape the Application was loaded with and submit that shape unless the user explicitly expands to multiple sources:
+  * Loaded as `drySource` → keep writing `drySource` while there is one entry. Do not rewrite as `drySources: [one]`.
+  * Loaded as `drySources` (even with a single element) → keep writing `drySources`. Do not collapse to `drySource`.
+  * New apps default to `drySource` (singular).
+  * **Promote only when needed:** adding a second source converts `drySource` → `drySources` (clear singular, set plural). Removing sources back down to one does **not** demote `drySources` → `drySource`.
+* Render a dynamic list of dry source entries with add/remove buttons when plural is in use (or when the user chooses to add a second source)
 * Each entry renders the same field set (repoURL, targetRevision, path, chart, ref, name) plus tool-specific config (helm, kustomize, directory, plugin)
 * Follow the same list pattern used by `sources` in the regular create panel
+* When `drySources` is in use, require `syncSource.repoURL` (no implicit first-source fallback). If Hydrate To is enabled, its target must be fully specified as well. Singular `drySource` keeps today's optional `syncSource.repoURL` fallback.
 
-The Sync Source and Hydrate To sections remain unchanged — they are singular regardless of how many dry sources exist.
+The Sync Source and Hydrate To sections remain singular regardless of how many dry sources exist, but their validation tightens when plural dry sources are used.
 
 **`application-create-panel.tsx`** — toggle logic updated:
 
 * On enable: if `spec.sources` exists, convert to `spec.sourceHydrator.drySources`; if `spec.source` exists, convert to `spec.sourceHydrator.drySource`
-* On disable: reverse conversion, preserving the singular/plural form
+* On disable: reverse conversion, preserving the singular/plural form that was in use
+* Never leave both `drySource` and `drySources` set after a conversion
+* Do not normalize a one-element `drySources` into `drySource` (or the reverse) during enable/disable or save
 
-**`application-summary.tsx`** — edit view updated to render dry sources as a list with inline editing, matching the pattern used for `sources` editing in the non-hydrator path.
+**`application-summary.tsx`** — edit view updated to render dry sources as a list with inline editing, matching the pattern used for `sources` editing in the non-hydrator path, and applying the same mutual-exclusion, form-preservation, and explicit-sync-target rules.
 
 ### Security Considerations
 
@@ -133,15 +142,17 @@ No new security concerns. The UI changes are purely presentational and use exist
 
 | Risk | Mitigation |
 |------|------------|
-| Complex multi-source form is confusing for users | Reuse the existing `sources` create panel UX patterns. Show `drySource` (singular) by default, with an explicit toggle or "Add source" button to switch to `drySources`. |
+| Complex multi-source form is confusing for users | Reuse the existing `sources` create panel UX patterns. Show `drySource` (singular) by default; "Add source" promotes to `drySources`. |
 | Rendering many dry sources clutters the status panel | Show a collapsed summary ("3 dry sources hydrated") with expand-on-click for individual revision details. |
-| Backward compatibility with apps created before the API change | Utility functions fall back to `drySource` (singular) when `drySources` is absent. The UI never assumes plural. |
+| Backward compatibility with apps created before the API change | Utility functions fall back to wrapping `drySource` (singular) when `drySources` is absent. Status always uses `dryRevisions` (one-element list for single-source apps). |
+| Missing `syncSource.repoURL` with plural dry sources | Client-side validation mirrors the backend: require an explicit sync (and hydrate-to) target when `drySources` is set. |
+| Silent `drySource` ↔ `drySources` rewrite on save | Preserve the loaded field shape. Promote to plural only when a second source is added; never demote a one-element `drySources` back to `drySource`. Cover with round-trip tests. |
 
 ### Upgrade / Downgrade Strategy
 
-**Upgrade**: The UI gracefully handles both forms. When the backend returns `drySources`, the UI renders the list. When it returns `drySource`, the UI renders the single-source view. No user action required.
+**Upgrade**: The UI gracefully handles both configuration forms. When the backend returns `drySources`, the UI renders the list. When it returns `drySource`, the UI renders the single-source view. Status always uses `dryRevisions` (a list). No user action required for single-source apps.
 
-**Downgrade**: The hydrator is beta. If the UI is downgraded before the backend, the old UI will not recognize `drySources` or `dryRevisions` and will fail to render hydrator status for multi-source apps. Single-source `drySource` apps are unaffected.
+**Downgrade**: The hydrator is beta. If the UI is downgraded before the backend, the old UI will not recognize `drySources` or `dryRevisions` and will fail to render hydrator status for multi-source apps. Single-source `drySource` apps may also need a re-hydration once `drySHA` is gone from status.
 
 ## Drawbacks
 

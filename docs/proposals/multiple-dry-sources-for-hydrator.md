@@ -12,7 +12,7 @@ approvers:
   - TBD
 
 creation-date: 2026-06-04
-last-updated: 2026-06-11
+last-updated: 2026-12-16
 ---
 
 # Multiple DrySources for SourceHydrator
@@ -27,8 +27,7 @@ Related Issues:
 
 ## Open Questions
 
-* How should the commit message template handle multiple dry source repos? This proposal uses the first dry source's commit metadata, but a more descriptive format may be preferred.
-* The current `HydrationQueueKey` uses plain struct equality (`!=`) with string fields. With multiple dry sources, the key needs to represent a variable-length source list in a comparable form. Options include a serialized string, a hash, or switching to `reflect.DeepEqual` for key comparison. The right approach depends on performance tradeoffs with large app lists.
+* Should `DrySource` be replaced with `ApplicationSource` for type unification? Bringing fields to parity makes this attractive so the two evolve together, but protobuf field indexes are already incompatible, so replacing the type would cause upgrade-time breakage for a beta feature. If full replacement is too disruptive, conversion/compatibility checks can at least alert contributors when the types diverge.
 
 ## Summary
 
@@ -36,7 +35,7 @@ This proposal has two parts:
 
 1. **Bring `DrySource` to parity with `ApplicationSource`** — add the missing `Chart`, `Ref`, and `Name` fields to the `DrySource` struct, enabling OCI/Helm chart hydration and cross-source value file references. This benefits both singular `drySource` and plural `drySources` users since both use the same struct.
 
-2. **Add `drySources` (plural) to `SourceHydrator`** — following the same `source`/`sources` pattern already established on `ApplicationSpec`. When `drySources` is specified, Argo CD ignores `drySource` (singular), fetches and renders manifests from all dry sources, merges them into a single manifest set, and commits the combined result to the sync target.
+2. **Add `drySources` (plural) to `SourceHydrator`** — following the same `source`/`sources` pattern already established on `ApplicationSpec`. When `drySources` is specified, Argo CD requires that `drySource` is unset (mutual exclusion enforced by validation), fetches and renders manifests from all dry sources, merges them into a single manifest set, and commits the combined result to the sync target.
 
 ## Motivation
 
@@ -50,17 +49,21 @@ The `sources` (plural) field on `ApplicationSpec` already solves this problem fo
 
 2. **Support multiple dry sources per Application** — users can specify a `drySources` array on `SourceHydrator`. Argo CD compiles manifests from all dry sources and commits the combined output.
 
-3. **Follow the established `source`/`sources` pattern** — the API design, precedence logic, helper methods, and validation mirror the existing `ApplicationSpec.Source`/`Sources` pattern to minimize surprise for users and maintainers.
+3. **Follow the established `source`/`sources` API pattern** — the API shape mirrors the existing `ApplicationSpec.Source`/`Sources` pattern to minimize surprise for users and maintainers. Implementation details need not mirror multi-source sync behavior one-for-one where a simpler approach fits the hydrator better.
 
 4. **Backward compatibility for `drySource` (singular)** — existing applications using `drySource` (singular) continue to work. The `GetDrySources()` helper wraps it transparently.
+
+5. **Status reports `DryRevisions` (plural) only** — since the hydrator is beta and `DryRevision` does not yet exist, expose only `DryRevisions []string` on status types. Even a single dry source reports a one-element list. This avoids introducing the singular/plural duality that `SyncOperation` carries for historical reasons (`Revision` predates multi-source).
+
+6. **Commit message and README templates iterate sources** — both templates keep using Go `text/template` + Sprig and gain a `sources` list to range over. Legacy flat keys remain aliased to `sources[0]` with a deprecation warning so existing custom templates keep working.
 
 ### Non-Goals
 
 * **Partial hydration** — when any dry source changes, all sources are re-rendered and committed together. Incremental/partial hydration of individual sources is not a goal.
 * **Per-source sync paths** — all dry sources are merged into a single manifest set committed to one `syncSource` path. Routing individual dry sources to different sync paths or branches is not supported.
-* **Backward compatibility for hydrator status fields and metadata schema** — the hydrator is beta. `DrySHA` is replaced by `DryRevision`/`DryRevisions` (matching the `Revision`/`Revisions` convention on `SyncOperation`). The `hydrator.metadata` file schema changes from a flat object to a list. These are breaking changes.
+* **Backward compatibility for hydrator status fields and metadata schema** — the hydrator is beta. `DrySHA` is replaced by `DryRevisions` (plural only). The `hydrator.metadata` file schema changes from a flat object to a list. These are breaking changes.
 * **References contract for non-git sources** — today, `references` in the hydrator metadata is populated from git trailers on the dry commit. Extending this to OCI metadata or Helm chart metadata is deferred to a follow-up proposal.
-* **UI changes** — all UI updates (models, utility functions, display components, create/edit panels) are out of scope and will be covered in a separate proposal.
+* **UI changes** — covered separately in [UI: Multiple DrySources for SourceHydrator](multiple-dry-sources-for-hydrator-ui.md).
 
 > **Note**: Helm/OCI chart support and cross-source `$ref` value file references are explicitly **in scope** as part of the `DrySource` parity goal (Goal 1). The intent is for `drySources` to be functionally identical to `sources` — anything you can do with an `ApplicationSource` entry in `sources`, you can do with a `DrySource` entry in `drySources`.
 
@@ -148,7 +151,7 @@ spec:
 
 #### API Changes
 
-**`SourceHydrator` struct** — add a `DrySources []DrySource` field (protobuf field 4). `DrySource` changes from a value type to a pointer (`*DrySource`) to support `omitempty` correctly, matching the `Source *ApplicationSource` pattern on `ApplicationSpec`. When `drySources` is set, `drySource` is ignored for hydration purposes (same precedence as `sources` over `source`). Users set one or the other, never both — mutual exclusion is enforced by validation.
+**`SourceHydrator` struct** — add a `DrySources []DrySource` field. `DrySource` changes from a value type to a pointer (`*DrySource`) to support `omitempty` correctly, matching the `Source *ApplicationSource` pattern on `ApplicationSpec`. Users set one or the other, never both — mutual exclusion is enforced by validation.
 
 **`DrySource` struct** — add three new fields to reach parity with `ApplicationSource`:
 
@@ -156,37 +159,41 @@ spec:
 * `Ref` — a reference key enabling cross-source Helm value file references (e.g. `$ref-name/path/to/values.yaml`)
 * `Name` — display name for the UI
 
-**Status types** — `SyncOperation` tracks revisions with both `Revision string` (singular, legacy) and `Revisions []string` (plural, for multi-source). The singular field exists only because it predates multi-source support. Since the hydrator is beta, we skip the legacy singular field and go straight to a slice:
+Whether to go further and replace `DrySource` with `ApplicationSource` entirely is an open question (see Open Questions).
 
-* `HydrateOperation` and `SuccessfulHydrateOperation`: `DrySHA string` is replaced by `DryRevision string` (singular, for `drySource`) and `DryRevisions []string` (plural, for `drySources`). This matches the `Revision`/`Revisions` pattern on `SyncOperation`. Each entry is the resolved revision for the corresponding dry source — a git SHA, Helm chart version, or OCI digest depending on source type. When `drySources` is used, `DryRevision` holds the first source's revision. `HydratedSHA` remains unchanged (it's a single git SHA on the hydrated branch).
-* `SourceHydratorStatus`: `LastComparedDryRevision string` remains (for `drySource`), `LastComparedDryRevisions []string` is added (for `drySources`).
+**Status types** — `SyncOperation` tracks revisions with both `Revision string` (singular, legacy) and `Revisions []string` (plural, for multi-source). The singular field exists only because it predates multi-source support. Since the hydrator is beta and `DryRevision` does not yet exist, skip the singular field and expose a slice only:
+
+* `HydrateOperation` and `SuccessfulHydrateOperation`: `DrySHA string` is replaced by `DryRevisions []string`. Each entry is the resolved revision for the corresponding dry source — a git SHA, Helm chart version, or OCI digest depending on source type. A single-source app reports a one-element list. `HydratedSHA` remains unchanged (it's a single git SHA on the hydrated branch).
+* `SourceHydratorStatus`: `LastComparedDryRevision` / equivalent singular field is replaced by `LastComparedDryRevisions []string`.
 
 Per-source detail beyond the revision string (author, commands, etc.) is handled by the list-based `hydrator.metadata` file (see Commit Server Changes below).
 
-**`SyncSource.RepoURL`** already exists as an optional field. No changes needed.
+**`SyncSource.RepoURL`** already exists as an optional field. No changes needed for single-source apps. With multiple dry sources, `SyncSource.RepoURL` is required (see Validation).
 
 #### Helper Methods
 
 New methods on `SourceHydrator`, following the `ApplicationSpec.GetSources()`/`HasMultipleSources()` pattern:
 
-* `HasMultipleDrySources()` — returns `len(s.DrySources) > 0`
 * `GetDrySources()` — returns all dry sources as `ApplicationSources`. When plural is set, converts each via `ToApplicationSource()`. Otherwise wraps the singular `drySource` in a single-element slice.
 
 New method on `DrySource`:
 
-* `ToApplicationSource()` — converts a `DrySource` to an `ApplicationSource`, mapping all fields including the new `Chart`, `Ref`, and `Name`. Existing `GetDrySource()` refactored to call this.
+* `ToApplicationSource()` — converts a `DrySource` to an `ApplicationSource`, mapping all fields including the new `Chart`, `Ref`, and `Name`. Existing `GetDrySource()` is removed in favor of `GetDrySources()`.
 
-`GetSyncSource()` and `GetHydrateToSource()` updated: when `HasMultipleDrySources()` and `SyncSource.RepoURL` is empty, fall back to `DrySources[0].RepoURL`.
+`GetSyncSource()` is removed.
+
+`GetHydrateToSource()` updated: when `HasMultipleDrySources()`, do not fall back to `DrySources[0].RepoURL`. `SyncSource.RepoURL` (and `HydrateTo` when used) must be set explicitly — reordering dry sources must not change where hydrated manifests are pushed or synced from.
 
 `DeepEquals()` updated to compare both `DrySource` (nil-safe pointer comparison) and `DrySources` (element-wise via `DrySource.Equals()`).
 
 #### Validation
 
 * **At least one source required**: either `drySource` must be non-nil with a non-empty `repoURL`, or `drySources` must have at least one entry. The existing `validateSourceHydrator()` check (`DrySource.RepoURL == ""` → error) must change to `DrySource == nil && len(DrySources) == 0` → error.
-* **Precedence**: if both `drySource` and `drySources` are set, `drySources` silently takes precedence. This matches how `source`/`sources` works on `ApplicationSpec` — no mutual exclusion error.
+* **Mutual exclusion**: if both `drySource` and `drySources` are set, validation fails. Users must use one or the other — unlike `source`/`sources` on `ApplicationSpec`, there is no silent precedence.
 * **Per-entry validation**: each entry in `drySources` must have a non-empty `repoURL`.
+* **Explicit sync/hydrate targets with multiple dry sources**: when `drySources` is set, `SyncSource.RepoURL` is required. If `HydrateTo` is set, its target must also be fully specified — no implicit fallback to the first dry source's repo.
 * **Ref uniqueness**: `ref` keys must be unique across all dry sources and match `^[a-zA-Z0-9_-]+$` (same validation as `ApplicationSource.Ref`).
-* **Project permissions**: each dry source's RepoURL must be permitted by the Application's project. `ValidatePermissions()` must iterate over `GetDrySources()` rather than calling `GetDrySource()` once.
+* **Project permissions**: each dry source's RepoURL must be permitted by the Application's project. `ValidatePermissions()` must iterate over `GetDrySources()` (`GetDrySource()` is removed).
 
 #### Hydration Flow with Multiple Dry Sources
 
@@ -196,7 +203,7 @@ When any dry source has a new revision, the full set is re-hydrated:
 
 2. `getManifests()` fetches and renders manifests from all dry sources. Each dry source is rendered independently via a separate `GenerateManifest()` call (one per source). Dry sources with a `ref` field are resolved into a `RefTargetRevisionMapping` and passed to the rendering call, enabling Helm value file references like `$ref-name/path/to/values.yaml`. All manifest objects are appended into a single `PathDetails` in source order (same append semantics as `sources` in the sync path). If two dry sources produce resources with the same GVK+namespace+name, both are included — conflict detection is handled at sync time, not hydration time.
 
-3. `hydrate()` resolves static revisions for all dry sources from the first app, then renders remaining apps pinned to those same revisions. For singular `drySource`, the resolved revision is stored in `DryRevision`. For plural `drySources`, revisions are stored in `DryRevisions` (one per source, by array index). De-duplication compares against `LastSuccessfulOperation` — single string comparison for `DryRevision`, element-by-element for `DryRevisions`. Each source's full metadata (author, commands, etc.) is written to the `hydrator.metadata` file (see Commit Server Changes).
+3. `hydrate()` resolves static revisions for all dry sources from the first app, then renders remaining apps pinned to those same revisions. Each source's full metadata (author, commands, etc.) is written to the `hydrator.metadata` file (see Commit Server Changes).
 
 4. All paths are committed in a single commit to the sync target branch.
 
@@ -240,9 +247,35 @@ To address this, the `hydrator.metadata` schema is replaced with a **list of per
 
 The git commit note (`refs/notes/hydrator.metadata`) uses the same list schema. For single-source apps, the list has one entry — functionally identical to the current flat object, just wrapped in `{"sources": [...]}`.
 
-`CommitHydratedManifestsRequest` in `commit.proto` is updated to carry per-source metadata as a repeated message field (field number 11+, since the highest existing field is 10). The `HydratorCommitMetadata` struct in `util/hydrator/hydrator.go` is refactored to represent a list of source metadata entries, with `GetCommitMetadata()` accepting a slice of sources and returning a slice of per-source metadata. The `WriteForPaths()` function in `hydratorhelper.go` is updated to accept the sources list instead of scalar `repoUrl` and `drySha` parameters.
+`CommitHydratedManifestsRequest` in `commit.proto` is updated to carry per-source metadata as a repeated message field. The `HydratorCommitMetadata` struct in `util/hydrator/hydrator.go` is refactored to represent a list of source metadata entries, with `GetCommitMetadata()` accepting a slice of sources and returning a slice of per-source metadata. The `WriteForPaths()` function in `hydratorhelper.go` is updated to accept the sources list instead of scalar `repoUrl` and `drySha` parameters.
 
-The README template (configurable via `argocd-cm`) currently references `.RepoURL`, `.DrySHA`, and `.Commands` directly from a flat metadata object. With the list-based schema, the template is updated to iterate over `.Sources` or use the first source's fields. The default template is updated accordingly.
+#### Commit Message and README Templates
+
+Both the commit message template (`sourceHydrator.commitMessageTemplate`) and the README template (`sourceHydrator.readmeMessageTemplate`) are kept. The template data root gains a `sources` list so admins can iterate over every dry source with Go `text/template` + Sprig (the same templating language already used):
+
+```gotemplate
+{{ range .Sources }}
+- {{ .RepoURL }} @ {{ .Revision }}
+{{ range .Commands }}{{ . }}{{ end }}
+{{ end }}
+```
+
+For the commit message template, the list is nested under the existing `metadata` wrapper to match today's render path:
+
+```gotemplate
+{{ range .metadata.sources }}
+{{ .revision | trunc 7 }}: {{ .subject }}
+{{ end }}
+```
+
+Default templates are updated to range over all sources.
+
+**Backward compatibility:** the old flat keys remain populated from `sources[0]` so existing custom templates keep working:
+
+* README: `.RepoURL`, `.DrySHA`, `.Commands`, `.Author`, `.Subject`, `.Date`, `.References`, …
+* Commit message: `.metadata.drySha`, `.metadata.subject`, `.metadata.body`, `.metadata.author`, `.metadata.references`, …
+
+When a template uses any of those legacy keys for a multi-source hydration, the hydrator emits a **warning** log (and, where practical, a condition or event) telling operators to migrate to `{{ range … sources }}`. The aliases are a compatibility shim, not the long-term contract — docs and upgrade notes recommend ranging over `sources`.
 
 #### GitOps Promoter Compatibility
 
@@ -257,6 +290,7 @@ This is a breaking change for the promoter's metadata parsing, but the promoter 
 * Each dry source repository must be permitted by the Application's `AppProject`. The validation logic is extended to check all dry sources, not just the first.
 * Write credentials for the sync target are resolved the same way as today — only the destination repo requires write access.
 * No new authentication mechanisms are introduced. Each dry source repo uses existing Argo CD repository credentials.
+* Source integrity is evaluated for all of the dry sources. Failures in any of them prevent hydration.
 
 ### Risks and Mitigations
 
@@ -265,7 +299,7 @@ This is a breaking change for the promoter's metadata parsing, but the promoter 
 | Increased hydration latency with many dry sources | Manifest generation for different dry sources can be parallelized (the existing `errgroup` pattern in `hydrate()` already does this for multiple apps). |
 | Queue key change causes brief re-hydration during rolling upgrade | The queue key is internal and self-healing — the next `ProcessAppHydrateQueueItem` call re-enqueues with the new key format. Hydration is idempotent. |
 | `hydrator.metadata` schema change breaks existing consumers | The hydrator is still beta. The GitOps Promoter is maintained by the same team and can be updated in coordination. Single-source apps produce a one-element list, making migration straightforward. |
-| Custom commit message templates break silently | Users who customized the hydrator commit message template in `argocd-cm` reference `.RepoURL`, `.DrySHA`, and `.Commands` as top-level fields. These change with the list-based schema. The upgrade docs should call out that custom templates need updating. |
+| Custom commit message / README templates reference flat fields | Legacy keys stay wired to `sources[0]` so existing templates keep rendering. A warning is logged when those aliases are used (especially with multiple dry sources, where only the first source appears in the flat fields). Default templates and docs migrate to `{{ range … sources }}`. |
 
 ### Upgrade / Downgrade Strategy
 
@@ -274,21 +308,20 @@ This is a breaking change for the promoter's metadata parsing, but the promoter 
 `drySources` is a new feature — there are no existing users to migrate. For existing `drySource` (singular) apps:
 
 * `drySource` continues to work unchanged. `GetDrySources()` wraps it into a single-element slice transparently.
-* `DrySHA` is replaced by `DryRevision` (same value, just renamed to match the `Revision` convention). On first reconciliation after upgrade, existing apps will have an empty `DryRevision` and trigger a one-time re-hydration (idempotent, self-healing).
+* `DrySHA` is replaced by `DryRevisions` (a one-element list for single-source apps). On first reconciliation after upgrade, existing apps will have an empty `DryRevisions` and trigger a one-time re-hydration (idempotent, self-healing).
 * The `hydrator.metadata` file changes from a flat object to `{"sources": [...]}` with a single entry. External consumers (GitOps Promoter) must be updated to read the new schema.
+* Custom commit message and README templates that use the old flat keys continue to work via `sources[0]` aliases, with a deprecation warning. Operators should update templates to range over `sources`. Default templates ship already migrated.
 
 **Downgrade:**
 
 The hydrator is beta. Downgrading is not expected to be seamless:
 
-* `DryRevision`/`DryRevisions` replace `DrySHA`. Older versions will see an empty `DrySHA` and trigger re-hydration (self-healing).
+* `DryRevisions` replaces `DrySHA`. Older versions will see an empty `DrySHA` and trigger re-hydration (self-healing).
 * The `hydrator.metadata` schema is not backward compatible. The GitOps Promoter must be updated before or alongside the Argo CD upgrade.
 
 ## Drawbacks
 
 * **Increased complexity in the hydrator pipeline** — every code path that touches `DrySource` must now handle the plural form. This is mitigated by the `GetDrySources()` helper which abstracts the singular/plural distinction, matching the proven `GetSources()` pattern.
-
-* **All-or-nothing re-hydration** — when any single dry source changes, all sources are re-rendered. For applications with many large dry sources, this may be slower than necessary. However, this matches how `sources` works for sync and keeps the implementation simple. Partial hydration could be explored as a future optimization.
 
 ## Alternatives
 
