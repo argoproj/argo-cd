@@ -492,9 +492,13 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 // applyPatch executes kubernetes server side patch:
 // uses corresponding data structure, applies appropriate defaults and executes strategic merge patch
 func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, []byte, error) {
-	defaultedLiveBytes, err := applySchemeDefaults(liveBytes, newVersionedObject)
+	defaultedLiveBytes, isTyped, err := applySchemeDefaults(liveBytes, newVersionedObject)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to apply defaults to live state: %w", err)
+	}
+	// An empty patch predicts the live object as it is, so both states have the same defaults.
+	if isTyped && string(patchBytes) == "{}" {
+		return defaultedLiveBytes, defaultedLiveBytes, nil
 	}
 
 	// Construct an empty instance of the object we are applying a patch against
@@ -508,7 +512,7 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to construct strategic merge patch: %w", err)
 	}
-	predictedLiveBytes, err = applySchemeDefaults(predictedLiveBytes, newVersionedObject)
+	predictedLiveBytes, _, err = applySchemeDefaults(predictedLiveBytes, newVersionedObject)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to apply defaults to predicted state: %w", err)
 	}
@@ -517,17 +521,17 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 }
 
 // applySchemeDefaults applies the scheme defaults of a k8s type to the JSON of an object. If the JSON does not fit the
-// type, it returns the JSON unchanged.
-func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, error) {
+// type, it returns the JSON unchanged and false.
+func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, bool, error) {
 	obj, err := newVersionedObject()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Unmarshal objBytes into obj; note that this will discard JSON fields in objBytes which are not in the obj
 	// struct. obj is thus "tainted" and we should not use it directly.
 	if err := json.Unmarshal(objBytes, obj); err != nil {
-		return objBytes, nil
+		return objBytes, false, nil
 	}
 
 	// 1) Calls 'kubescheme.Scheme.Default(obj)' and generates a patch containing the delta of that
@@ -539,7 +543,7 @@ func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Obj
 	// apply that patch to the untainted JSON.
 	patch, err := generateSchemeDefaultPatch(obj)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// 2) Apply the default-funcs patch against the original "untainted" JSON
@@ -549,7 +553,7 @@ func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Obj
 	if string(patch) != "{}" {
 		objBytes, err = strategicpatch.StrategicMergePatch(objBytes, patch, obj)
 		if err != nil {
-			return nil, fmt.Errorf("failed to construct strategic merge patch: %w", err)
+			return nil, false, fmt.Errorf("failed to construct strategic merge patch: %w", err)
 		}
 	}
 
@@ -558,13 +562,13 @@ func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Obj
 	var result map[string]any
 	err = json.Unmarshal(objBytes, &result)
 	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal strategic merge patch: %w", err)
+		return nil, false, fmt.Errorf("failed to unmarshal strategic merge patch: %w", err)
 	}
 	objBytes, err = json.Marshal(result)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal strategic merge patch: %w", err)
+		return nil, false, fmt.Errorf("failed to marshal strategic merge patch: %w", err)
 	}
-	return objBytes, nil
+	return objBytes, true, nil
 }
 
 // ThreeWayDiff performs a diff with the understanding of how to incorporate the
