@@ -147,6 +147,10 @@ generation fails with an error rather than falling back to a full checkout.
 > Set the repository's `depth` as well. Partial clone skips file contents but
 > still downloads every commit and tree in the repository's history, which can
 > take minutes on a large repository. A shallow depth bounds that history.
+>
+> Keep `depth` identical on every repository secret for the same URL; mixed
+> depths reshape the shared repo-server cache. See
+> [Shared cache and mixed clone depths](high_availability.md#shared-cache-and-mixed-clone-depths).
 
 ### Incompatibilities and caveats
 
