@@ -525,3 +525,29 @@ func TestRBACCanCommandWithPolicyFileDoesNotNeedKubeConfig(t *testing.T) {
 
 	assert.Contains(t, message, "error opening policy file")
 }
+
+func TestRBACValidateCommandWithNamespaceNeedsKubeConfig(t *testing.T) {
+	withoutKubeConfig(t)
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACValidateCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.Flags().Set("namespace", "argocd"))
+		command.Run(command, []string{})
+	})
+
+	assert.Contains(t, message, "could not get config to create k8s client")
+}
+
+func TestRBACCanCommandWithNamespaceNeedsKubeConfig(t *testing.T) {
+	withoutKubeConfig(t)
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACCanCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.PersistentFlags().Set("namespace", "argocd"))
+		command.Run(command, []string{"role:admin", "get", "applications", "*/*"})
+	})
+
+	assert.Contains(t, message, "could not create k8s client")
+}
