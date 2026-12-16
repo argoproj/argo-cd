@@ -464,6 +464,73 @@ func TestRepositoryServer(t *testing.T) {
 		assert.Equal(t, "repo", repo.Repo)
 	})
 
+	t.Run("Test_CreateRepositoryNormalizesSparsePaths", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.MatchedBy(func(r *appsv1.Repository) bool {
+			return assert.ObjectsAreEqual([]string{"apps", "charts"}, r.SparsePaths)
+		})).Return(&appsv1.Repository{Repo: "test"}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Username: "test", SparsePaths: []string{"/charts/", "apps"}},
+		})
+		require.NoError(t, err)
+	})
+
+	// The UI sends sparsePaths: []; re-creating an identical repo must stay idempotent.
+	t.Run("Test_CreateRepositoryEmptySparsePathsIsIdempotent", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Error(codes.AlreadyExists, "repository already exists"))
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{Repo: "test", Type: "git"}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{}},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("Test_CreateRepositoryNonCanonicalStoredSparsePathsIsIdempotent", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Error(codes.AlreadyExists, "repository already exists"))
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("Test_CreateRepositoryChecksRBACBeforeSparsePaths", func(t *testing.T) {
+		readonly := newEnforcer(kubeclientset)
+		readonly.SetDefaultRole("role:readonly")
+		s := NewServer(&mocks.Clientset{}, &dbmocks.ArgoDB{}, readonly, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{Repo: &appsv1.Repository{Repo: "test", SparsePaths: []string{"../x"}}})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	})
+
+	t.Run("Test_CreateRepositoryRejectsInvalidSparsePaths", func(t *testing.T) {
+		s := NewServer(&mocks.Clientset{}, &dbmocks.ArgoDB{}, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		for _, repo := range []*appsv1.Repository{
+			{Repo: "test", SparsePaths: []string{"../x"}},
+			{Repo: "test", SparsePaths: []string{"charts/*.yaml"}},
+			{Repo: "test", SparsePaths: []string{"charts"}, EnableLFS: true},
+		} {
+			_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{Repo: repo})
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v", repo)
+		}
+	})
+
 	t.Run("Test_CreateRepositoryWithUpsert", func(t *testing.T) {
 		repoServerClient := &mocks.RepoServerServiceClient{}
 		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
@@ -491,6 +558,58 @@ func TestRepositoryServer(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, repo)
 		assert.Equal(t, "test", repo.Repo)
+	})
+
+	// https://github.com/argoproj/argo-cd/security/advisories/GHSA-mfgm-4p7x-3ccr
+	t.Run("Test_CreateRepositoryWithUpsertRequiresUpdatePermission", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		createOnlyEnforcer := newEnforcer(kubeclientset)
+		require.NoError(t, createOnlyEnforcer.SetUserPolicy("p, role:createrepos, repositories, create, *, allow"))
+		createOnlyEnforcer.SetDefaultRole("role:createrepos")
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{
+			Repo:     "test",
+			Username: "original",
+		}, nil)
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Errorf(codes.AlreadyExists, "repository already exists"))
+
+		s := NewServer(&repoServerClientset, db, createOnlyEnforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo:   &appsv1.Repository{Repo: "test", Username: "attacker"},
+			Upsert: true,
+		})
+
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		db.AssertNotCalled(t, "UpdateRepository", mock.Anything, mock.Anything)
+	})
+
+	// https://github.com/argoproj/argo-cd/security/advisories/GHSA-mfgm-4p7x-3ccr
+	t.Run("Test_CreateWriteRepositoryWithUpsertRequiresUpdatePermission", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		createOnlyEnforcer := newEnforcer(kubeclientset)
+		require.NoError(t, createOnlyEnforcer.SetUserPolicy("p, role:createrepos, write-repositories, create, *, allow"))
+		createOnlyEnforcer.SetDefaultRole("role:createrepos")
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetWriteRepository(mock.Anything, "test", "").Return(&appsv1.Repository{
+			Repo:     "test",
+			Username: "original",
+		}, nil)
+		db.EXPECT().CreateWriteRepository(mock.Anything, mock.Anything).Return(nil, status.Errorf(codes.AlreadyExists, "repository already exists"))
+
+		s := NewServer(&repoServerClientset, db, createOnlyEnforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, true)
+		_, err := s.CreateWriteRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo:   &appsv1.Repository{Repo: "test", Username: "attacker", Password: "secret"},
+			Upsert: true,
+		})
+
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		db.AssertNotCalled(t, "UpdateWriteRepository", mock.Anything, mock.Anything)
 	})
 
 	t.Run("Test_ListRepositories", func(t *testing.T) {
@@ -1184,6 +1303,45 @@ func Test_isSourceInHistory(t *testing.T) {
 		app.Status.History[0].Revisions = nil
 		assert.False(t, isSourceInHistory(app, historicalSource, 0, 1))
 	})
+// GetAppDetails compares the requested source with the application's history, and to do that it
+// rewrites the revision of the history entry. That must happen on a copy: the informer's object is
+// shared with every other reader, including the application list, which serializes it without copying.
+func TestGetAppDetailsDoesNotModifyInformerCache(t *testing.T) {
+	kubeclientset := fake.NewSimpleClientset(&argocdCM, &argocdSecret)
+	settingsMgr := settings.NewSettingsManager(t.Context(), kubeclientset, testNamespace)
+	enforcer := newEnforcer(kubeclientset)
+
+	url := "https://helm.elastic.co"
+	db := &dbmocks.ArgoDB{}
+	db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+	db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+	db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+	db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+	repoServerClient := &mocks.RepoServerServiceClient{}
+	repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{Type: "Directory"}, nil)
+
+	app := multiSourceApp001.DeepCopy()
+	appLister, projLister := newAppAndProjLister(defaultProj, app)
+	cached, err := appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	snapshot := cached.DeepCopy()
+
+	previousSource := app.Status.History[0].Sources[0].DeepCopy()
+	previousSource.TargetRevision = app.Status.History[0].Revisions[0]
+
+	s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+	_, err = s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+		Source:      previousSource,
+		AppName:     multiSourceApp001AppName,
+		AppProject:  "default",
+		SourceIndex: 0,
+		VersionId:   1,
+	})
+	require.NoError(t, err)
+
+	cached, err = appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot, cached, "GetAppDetails modified the informer's copy of the application")
 }
 
 type fixtures struct {

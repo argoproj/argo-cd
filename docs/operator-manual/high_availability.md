@@ -136,6 +136,11 @@ get the actual cluster state.
   not supported then the controller falls back to Kubernetes API query which slows down
   reconciliation. In this case, we advise to use the preferred resource version in Git.
 
+* The cluster cache holds every resource kind the controller can discover, not only the ones Argo CD manages. If a
+  cluster has a large number of resources of a kind that Argo CD does not need, exclude that kind with
+  [resource exclusions](declarative-setup.md#resource-exclusioninclusion) to reduce the controller's memory and CPU
+  usage.
+
 * The controller polls Git every 3m by default. You can change this duration using the `timeout.reconciliation` and
   `timeout.reconciliation.jitter` setting in the `argocd-cm` ConfigMap. The value of the fields is
   a [duration string](https://pkg.go.dev/time#ParseDuration) e.g `60s`, `1m` or `1h`.
@@ -270,7 +275,7 @@ stringData:
 
 * `resource.manifest.compression` - `argocd-cm` setting controlling the compression algorithm for cached resource
   manifests when manifest compression is enabled. Valid values: `gzip-bestspeed` (default), `gzip-default`, `s2-encode`,
-  `s2-encodebetter`, `zlib`, `none`.
+  `s2-encodebetter`, `zlib`, `zstd`, `none`.
 
 * `ARGOCD_APPLICATION_TREE_SHARD_SIZE` - environment variable controlling the max number of resources stored in one
   Redis
@@ -530,6 +535,14 @@ Note that some `successful=false` results are expected and not a cause for conce
 yet cached manifests for an application (e.g. after a restart or first sync), so there is nothing to carry forward to
 the new revision.
 
+For source-hydrated applications, a successful cache warm also triggers a normal application reconciliation. This
+allows `status.sync.revision` to advance when a new commit on the sync branch produces no manifest changes for that
+application. The reconciliation reuses the warmed cache and does not trigger another hydration.
+
+This means a single commit to a shared sync branch refreshes every application hydrating to that branch, not only the
+ones whose manifests changed. Each of these refreshes is inexpensive but the number of them scales with the size of
+the hydration group.
+
 #### Disabling Manifest Cache Warming in Webhooks
 
 In some cases, the manifest cache warming done by the webhook handler can hurt performance rather than help it:
@@ -544,7 +557,8 @@ In some cases, the manifest cache warming done by the webhook handler can hurt p
 
 When disabled, the webhook handler will only trigger reconciliation for applications whose files have changed and
 will skip all Redis cache operations for unaffected applications. This is the recommended setting for large monorepos
-with plain YAML manifests.
+with plain YAML manifests. For source-hydrated applications, disabling cache warming also means that a no-op sync
+branch commit will not advance `status.sync.revision` until another refresh, such as the periodic reconciliation.
 
 **Per-repository setting (recommended)**: set `webhookManifestCacheWarmDisabled: "true"` in the repository Secret.
 If you manage repositories [declaratively](declarative-setup.md#repositories), add the key to the Secret:
@@ -685,8 +699,8 @@ To configure the per item limiter you can set the following environment variable
 * `WORKQUEUE_FAILURE_COOLDOWN_NS` : The cool down period in nanoseconds, once period has elapsed for an item the backoff
   is reset. Exponential backoff is disabled if set to 0(default), eg. values : 10 * 10^9 (=10s)
 * `WORKQUEUE_BASE_DELAY_NS` : The base delay in nanoseconds, this is the initial backoff used in the exponential backoff
-  formula. Defaults to 1000 (=1μs)
-* `WORKQUEUE_MAX_DELAY_NS` : The max delay in nanoseconds, this is the max backoff limit. Defaults to 3 * 10^9 (=3s)
+  formula. Defaults to 1000000 (=1ms)
+* `WORKQUEUE_MAX_DELAY_NS` : The max delay in nanoseconds, this is the max backoff limit. Defaults to 10^9 (=1s)
 * `WORKQUEUE_BACKOFF_FACTOR` : The backoff factor, this is the factor by which the backoff is increased for each retry.
   Defaults to 1.5
 
@@ -870,3 +884,39 @@ type: Opaque
 > You can use the `argocd repo add <repo-url> --depth` command to add a repository with shallow cloning enabled.
 
 When shallow cloning, the repository is cloned with a depth of 1, which means only the required commit is cloned as opposed to the full history. This approach makes sense when the repository has a large history.
+
+> [!WARNING]
+> Do not use shallow clone with Source Integrity GPG `strict` mode.
+> Source integrity checks will fail for shallow clone.
+> Use full clone or `head` mode of source integrity.
+> See [Source Integrity](../user-guide/source-integrity-git-gpg.md#verification-mode-strict).
+
+### Automatic unshallow when `depth` is set to `0` or omitted
+
+Setting `depth` back to `0` (or omitting it) converts an existing shallow cache to a
+full clone. The repo-server runs `git fetch --unshallow`, and if that is not enough it
+wipes the local cache and re-clones.
+
+If recovery still fails (for example the remote itself is shallow), sync fails with an
+error containing `Failed to ensure repo is not shallow`. Check whether the origin
+repository is not shallow. Restart the repo-server pods and if the
+repo-server cache directory is on a persistent volume, also wipe that cache directory.
+
+### Shared cache and mixed clone depths
+
+The repo-server cache is shared per repository URL, while clone `depth` comes from
+each repository secret. That means a project-scoped secret and a global secret for
+the same URL share one cached clone: whichever definition is used for a given
+operation applies its `depth` to that clone.
+
+If those secrets disagree on `depth` - for example project-scoped `depth: "1"` and
+global `depth: "0"` (or omitted), or two shallow depths such as `1` and `100` -
+Argo CD repeatedly re-shallows or unshallows the shared clone as different
+definitions win. Syncs still succeed, but reshaping the clone can add network cost
+on refresh and sync. Objects from earlier deeper fetches are often reused when
+unshallowing again; history rewrites with garbage collection can force a heavier
+recovery (see [Automatic unshallow](#automatic-unshallow-when-depth-is-set-to-0-or-omitted)).
+
+> [!WARNING]
+> Prefer a single repository definition for a given URL, or keep `depth` identical
+> across every secret that points at it to avoid changing the depth of the shared clone.

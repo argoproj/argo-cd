@@ -132,6 +132,18 @@ to that API server (TLS configuration/certs, AWS role-arn, etc...).
 The information is used to reconstruct a REST config and kubeconfig to the cluster used by Argo CD
 services.
 
+Clusters whose secret does not set `tlsClientConfig.caData` are verified against the default CA bundle in
+the `argocd-default-cluster-ca-cm` ConfigMap if one is configured, and against the system trust store otherwise. The
+`tlsClientConfig.caTrust` field of the cluster secret can change this to the system trust store only, or to both.
+See the [declarative setup documentation](declarative-setup.md#default-ca-bundle-for-cluster-connections) for how
+the bundle is used.
+
+This bundle decides which API server certificates Argo CD accepts for all of those clusters. A user
+who can edit the ConfigMap, and who can also intercept traffic to a cluster API server, could add
+their own CA and receive the cluster credentials that Argo CD sends. Only allow the same people who
+can manage cluster secrets to edit `argocd-default-cluster-ca-cm`. Clusters that set their own `caData` do
+not use the bundle.
+
 To rotate the bearer token used by Argo CD, the token can be deleted (e.g. using kubectl) which
 causes Kubernetes to generate a new secret with a new bearer token. The new token can be re-inputted
 to Argo CD by re-running `argocd cluster add`. Run the following commands against the *_managed_*
@@ -220,6 +232,44 @@ LAST SEEN   FIRST SEEN   COUNT   NAME                         KIND          SUBO
 1m          1m           1       guestbook.157f7c60af5bc4f0   Application               Normal    ResourceUpdated      argocd-application-controller   Updated health status: Missing -> Progressing
 1m          1m           1       guestbook.157f7c651990e848   Application               Normal    ResourceUpdated      argocd-application-controller   Updated health status: Progressing -> Healthy
 ```
+
+### Resource action audit events
+
+When a user runs a [resource action](resource_actions.md) against a managed workload, Argo CD records
+the activity twice with reason `ResourceActionRan`:
+
+1. **Application event** — emitted on the Application CR in the Application's namespace, consistent
+   with other application audit events above. The message identifies the user, action name, and target
+   resource (for example, `admin ran action restart on resource apps/Deployment/guestbook-ui`).
+
+2. **Resource event** — emitted on the **destination cluster** where the workload lives, with the
+   workload as the involved object. The event is stored in the resource's namespace (for
+   cluster-scoped objects such as `ClusterRole`, in the `default` namespace per Kubernetes
+   convention). The message identifies the user and action name (for example,
+   `admin ran action restart`).
+
+Resource events use the credentials Argo CD uses to reach the application's destination cluster,
+including impersonated service accounts when [impersonation](app-sync-using-impersonation.md) is
+configured. Those credentials must have permission to `create` `events` (core/v1) in the relevant
+namespace. If event creation is denied, the resource action still succeeds and Argo CD logs an
+error describing the missing permission. For the in-cluster destination, the credentials are the
+`argocd-server` service account, whose ClusterRole in the cluster-wide install manifests grants
+`create` on `events`.
+
+Both events are created only when `argocd-server`'s
+[`--enable-k8s-event`](server-commands/argocd-server.md) flag is `all` (the default) or a list that
+includes `ResourceActionRan`.
+
+To inspect resource-level events on the destination cluster:
+
+```bash
+$ kubectl get events -n <workload-namespace>
+LAST SEEN   FIRST SEEN   COUNT   NAME                              KIND         SUBOBJECT   TYPE     REASON              SOURCE         MESSAGE
+1m          1m           1       guestbook-ui.157f7c651990e848     Deployment               Normal   ResourceActionRan   argocd-server  admin ran action restart
+```
+
+Application-level `ResourceActionRan` events appear alongside the other Application events when
+listing events in the Application's namespace.
 
 These events can be then be persisted for longer periods of time using other tools as
 [Event Exporter](https://github.com/GoogleCloudPlatform/k8s-stackdriver/tree/master/event-exporter) or
