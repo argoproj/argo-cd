@@ -184,14 +184,21 @@ func buildClusterDecisions(duckResources *unstructured.UnstructuredList, statusL
 	for _, duckResource := range duckResources.Items {
 		log.WithField("duckResourceName", duckResource.GetName()).Debug("found resource")
 
-		if duckResource.Object["status"] == nil || len(duckResource.Object["status"].(map[string]any)) == 0 {
+		status, ok := duckResource.Object["status"].(map[string]any)
+		if !ok || len(status) == 0 {
 			log.Warningf("clusterDecisionResource: %s, has no status", duckResource.GetName())
 			continue
 		}
 
-		log.WithField("duckResourceStatus", duckResource.Object["status"]).Debug("found resource")
+		log.WithField("duckResourceStatus", status).Debug("found resource")
 
-		clusterDecisions = append(clusterDecisions, duckResource.Object["status"].(map[string]any)[statusListKey].([]any)...)
+		decisions, ok := status[statusListKey].([]any)
+		if !ok {
+			log.Warningf("clusterDecisionResource: %s, has no %q list in its status", duckResource.GetName(), statusListKey)
+			continue
+		}
+
+		clusterDecisions = append(clusterDecisions, decisions...)
 	}
 	log.Infof("Number of decisions found: %v", len(clusterDecisions))
 	return clusterDecisions
