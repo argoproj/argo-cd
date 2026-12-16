@@ -44,12 +44,20 @@ i.utils-health-status-icon {
     }
 }
 
-.icon.spin {
-    animation: spin 2s linear infinite; 
-    width: 0.5em;
-    height: 0.5em;
+.spinning-icon {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    line-height: 1;
     vertical-align: -0.05em;
-    overflow: visible;
+    animation: spin 2s linear infinite;
+
+    svg {
+        display: block;
+        width: 1em;
+        height: 1em;
+        overflow: visible;
+    }
 }
 
 @keyframes spin {
