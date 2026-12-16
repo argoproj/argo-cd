@@ -303,13 +303,14 @@ func generateRepoSourceDirectoryParams(ctx context.Context, params repoSourceCal
 		return nil, fmt.Errorf("error getting directories from %s: %w", params.kind, err)
 	}
 
-	log.WithFields(log.Fields{
-		"allPaths":        allPaths,
+	logCtx := log.WithFields(log.Fields{
 		"total":           len(allPaths),
 		"repoURL":         params.spec.URL,
 		"revision":        params.spec.Revision,
 		"pathParamPrefix": params.spec.PathParamPrefix,
-	}).Info("applications result from the repo service")
+	})
+	logCtx.Info("applications result from the repo service")
+	logCtx.WithField("allPaths", allPaths).Debug("directories returned by the repo service")
 
 	requestedApps := filterPaths(params.spec.Directories, allPaths)
 
