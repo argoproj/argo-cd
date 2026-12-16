@@ -198,7 +198,13 @@ func buildClusterDecisions(duckResources *unstructured.UnstructuredList, statusL
 			continue
 		}
 
-		clusterDecisions = append(clusterDecisions, decisions...)
+		for _, decision := range decisions {
+			if _, ok := decision.(map[string]any); !ok {
+				log.Warningf("clusterDecisionResource: %s, ignoring %q entry that is not an object: %v", duckResource.GetName(), statusListKey, decision)
+				continue
+			}
+			clusterDecisions = append(clusterDecisions, decision)
+		}
 	}
 	log.Infof("Number of decisions found: %v", len(clusterDecisions))
 	return clusterDecisions
