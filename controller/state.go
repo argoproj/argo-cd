@@ -50,12 +50,15 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/git"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
+	"github.com/argoproj/argo-cd/v3/util/rand"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	"github.com/argoproj/argo-cd/v3/util/stats"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
 )
 
 var ErrCompareStateRepo = errors.New("failed to get repo objects")
+
+const autoSyncResumeCodeCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 var tracer = otel.Tracer("github.com/argoproj/argo-cd/v3/controller")
 
@@ -802,6 +805,7 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 	}
 	conditions = append(conditions, dedupConditions...)
 
+	var selectorExcludedKeys []kubeutil.ResourceKey
 	for i, v := range slices.Backward(targetObjs) {
 		targetObj := v
 		gvk := targetObj.GroupVersionKind()
@@ -815,11 +819,13 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		} else if selectorStr := resFilter.GetLabelSelector(gvk.Group, gvk.Kind, destCluster.Server); selectorStr != "" {
 			// the selector is validated when the settings are loaded, so it is expected to parse
 			if selector, err := labels.Parse(selectorStr); err == nil && !selector.Matches(labels.Set(targetObj.GetLabels())) {
-				// the resource stays managed, but Argo CD does not watch it, so it never has a live
-				// state to compare the target state against
+				// Argo CD never observes the live object, so treat it like an exclusion: an unwatched
+				// target can never be Synced, and self-heal would re-apply it forever (#31038)
+				targetObjs = append(targetObjs[:i], targetObjs[i+1:]...)
+				selectorExcludedKeys = append(selectorExcludedKeys, kubeutil.GetResourceKey(targetObj))
 				conditions = append(conditions, v1alpha1.ApplicationCondition{
 					Type:               v1alpha1.ApplicationConditionExcludedResourceWarning,
-					Message:            fmt.Sprintf("Resource %s/%s %s does not match the resource selector %q in the settings and will not be watched; it will appear as OutOfSync", gvk.Group, gvk.Kind, targetObj.GetName(), selectorStr),
+					Message:            fmt.Sprintf("Resource %s/%s %s does not match the resource selector %q in the settings and is excluded", gvk.Group, gvk.Kind, targetObj.GetName(), selectorStr),
 					LastTransitionTime: &now,
 				})
 			}
@@ -840,6 +846,11 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		msg := "Failed to load live state: " + err.Error()
 		conditions = append(conditions, v1alpha1.ApplicationCondition{Type: v1alpha1.ApplicationConditionComparisonError, Message: msg, LastTransitionTime: &now})
 		failedToLoadObjs = true
+	}
+	// The live object can still match the selector (e.g. its labels changed only in Git), so it is
+	// still watched; drop it as well, or it would show up as an orphan and get pruned.
+	for _, key := range selectorExcludedKeys {
+		delete(liveObjByKey, key)
 	}
 
 	logCtx.Debugf("Retrieved live manifests")
@@ -926,7 +937,19 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 
 	serverSideDiff := shouldUseServerSideDiff(app, m.serverSideDiff)
 
-	useDiffCache := useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, m.statusRefreshTimeout, serverSideDiff, logCtx)
+	// With server-side diff, a new revision keeps the cached diff when every target is identical to
+	// the one it was computed from. This also covers the auto-sync that starts before the reconcile
+	// persisted the new revision. useDiffCache only calls this after its cheaper checks pass, and
+	// the loaded diff is handed to the diff config.
+	var cachedDiff []*v1alpha1.ResourceDiff
+	targetsMatchCache := func() bool {
+		if m.cache == nil || m.cache.GetAppManagedResources(app.InstanceName(m.namespace), &cachedDiff) != nil {
+			cachedDiff = nil
+			return false
+		}
+		return targetsMatchCachedDiff(cachedDiff, reconciliation.Target, reconciliation.Live)
+	}
+	useDiffCache := useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, targetsMatchCache, m.statusRefreshTimeout, serverSideDiff, logCtx)
 
 	diffConfigBuilder := argodiff.NewDiffConfigBuilder().
 		WithDiffSettings(app.Spec.IgnoreDifferences, resourceOverrides, compareOptions.IgnoreAggregatedRoles, m.ignoreNormalizerOpts).
@@ -934,6 +957,9 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 
 	if useDiffCache {
 		diffConfigBuilder.WithCache(m.cache, app.InstanceName(m.namespace))
+		if cachedDiff != nil {
+			diffConfigBuilder.WithCachedDiff(cachedDiff)
+		}
 	} else {
 		diffConfigBuilder.WithNoCache()
 	}
@@ -942,11 +968,11 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		diffConfigBuilder.WithIgnoreMutationWebhook(false)
 	}
 
-	gvkParser, err := m.getGVKParser(destCluster)
+	schemaResolver, err := m.getOpenAPISchemaResolver(destCluster)
 	if err != nil {
 		conditions = append(conditions, v1alpha1.ApplicationCondition{Type: v1alpha1.ApplicationConditionUnknownError, Message: err.Error(), LastTransitionTime: &now})
 	}
-	diffConfigBuilder.WithGVKParser(gvkParser)
+	diffConfigBuilder.WithOpenAPISchemaResolver(schemaResolver)
 	diffConfigBuilder.WithManager(common.ArgoCDSSAManager)
 
 	diffConfigBuilder.WithServerSideDiff(serverSideDiff)
@@ -1165,11 +1191,16 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		}
 	}
 
+	if cond := syncWarningCondition(app.Status.OperationState, now); cond != nil {
+		conditions = append(conditions, *cond)
+	}
+
 	app.Status.SetConditions(conditions, map[v1alpha1.ApplicationConditionType]bool{
 		v1alpha1.ApplicationConditionComparisonError:         true,
 		v1alpha1.ApplicationConditionSharedResourceWarning:   true,
 		v1alpha1.ApplicationConditionRepeatedResourceWarning: true,
 		v1alpha1.ApplicationConditionExcludedResourceWarning: true,
+		v1alpha1.ApplicationConditionSyncWarning:             true,
 	})
 	ts.AddCheckpoint("health_ms")
 	compRes.timings = ts.Timings()
@@ -1190,11 +1221,120 @@ func shouldUseServerSideDiff(app *v1alpha1.Application, controllerLevelSSD bool)
 		(app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.SyncOptions.HasOption("ServerSideApply=true"))
 }
 
+// targetsMatchCachedDiff reports whether every target is identical to the target stored with its
+// cached diff. Secrets are stored masked, so an app with a target Secret never matches.
+func targetsMatchCachedDiff(cachedDiff []*v1alpha1.ResourceDiff, targets, lives []*unstructured.Unstructured) bool {
+	if len(targets) != len(lives) {
+		return false
+	}
+	cachedTargets := make(map[kubeutil.ResourceKey]string, len(cachedDiff))
+	for _, res := range cachedDiff {
+		cachedTargets[kubeutil.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)] = res.TargetState
+	}
+	for i, target := range targets {
+		obj := target
+		if obj == nil {
+			obj = lives[i]
+		}
+		if obj == nil {
+			continue
+		}
+		key := kubeutil.GetResourceKey(obj)
+		if key.Group == "" && key.Kind == kubeutil.SecretKind && target != nil {
+			return false
+		}
+		cachedTarget, ok := cachedTargets[key]
+		if !ok {
+			return false
+		}
+		targetState := "null"
+		if target != nil {
+			data, err := json.Marshal(target)
+			if err != nil {
+				return false
+			}
+			targetState = string(data)
+		}
+		if targetState != cachedTarget {
+			return false
+		}
+	}
+	return true
+}
+
+// syncWarningPrefix identifies warnings returned by the Kubernetes API server.
+const syncWarningPrefix = "Warning: "
+
+// maxSyncWarningResourcesShown bounds how many warnings are rendered in application conditions to keep them readable.
+const maxSyncWarningResourcesShown = 10
+
+// syncWarningCondition returns a SyncWarning condition when the last successful sync reported
+// warnings for one or more resources.
+func syncWarningCondition(state *v1alpha1.OperationState, now metav1.Time) *v1alpha1.ApplicationCondition {
+	// Report warnings only for successful syncs.
+	if state == nil || state.SyncResult == nil || !state.Phase.Successful() {
+		return nil
+	}
+
+	warned := make([]*v1alpha1.ResourceResult, 0, len(state.SyncResult.Resources))
+	for _, res := range state.SyncResult.Resources {
+		if res != nil && strings.Contains(res.Message, syncWarningPrefix) {
+			warned = append(warned, res)
+		}
+	}
+	if len(warned) == 0 {
+		return nil
+	}
+
+	return &v1alpha1.ApplicationCondition{
+		Type: v1alpha1.ApplicationConditionSyncWarning,
+		Message: fmt.Sprintf("The last sync completed successfully but reported warnings for %s. "+
+			"See each resource's message in the sync result for details.", formatSyncWarningResources(warned)),
+		LastTransitionTime: &now,
+	}
+}
+
+// formatSyncWarningResources summarizes the warned resources as a count followed by their
+// group/kind:namespace/name identifiers, listing at most maxSyncWarningResourcesShown of them.
+func formatSyncWarningResources(warned []*v1alpha1.ResourceResult) string {
+	resources := "resources"
+	if len(warned) == 1 {
+		resources = "resource"
+	}
+
+	listed := make([]string, 0, maxSyncWarningResourcesShown)
+	for i, res := range warned {
+		if i >= maxSyncWarningResourcesShown {
+			break
+		}
+		gk := res.Kind
+		if res.Group != "" {
+			gk = res.Group + "/" + res.Kind
+		}
+		name := res.Name
+		if res.Namespace != "" {
+			name = res.Namespace + "/" + res.Name
+		}
+		listed = append(listed, gk+":"+name)
+	}
+
+	summary := fmt.Sprintf("%d %s: %s", len(warned), resources, strings.Join(listed, ", "))
+	if remaining := len(warned) - len(listed); remaining > 0 {
+		summary += fmt.Sprintf(" and %d more", remaining)
+	}
+	return summary
+}
+
 // useDiffCache will determine if the diff should be calculated based
-// on the existing live state cache or not.
-func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sources []v1alpha1.ApplicationSource, app *v1alpha1.Application, manifestRevisions []string, statusRefreshTimeout time.Duration, serverSideDiff bool, log *log.Entry) bool {
+// on the existing live state cache or not. When the revision changed with server-side diff,
+// it calls targetsMatchCache last, after the cheaper checks.
+func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sources []v1alpha1.ApplicationSource, app *v1alpha1.Application, manifestRevisions []string, targetsMatchCache func() bool, statusRefreshTimeout time.Duration, serverSideDiff bool, log *log.Entry) bool {
 	if noCache {
 		log.WithField("useDiffCache", "false").Debug("noCache is true")
+		return false
+	}
+	if app.Status.Sync.Status == v1alpha1.SyncStatusCodeUnknown {
+		log.WithField("useDiffCache", "false").Debug("sync status is Unknown")
 		return false
 	}
 	refreshType, refreshRequested := app.IsRefreshRequested()
@@ -1219,7 +1359,7 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 	}
 
 	revisionChanged := !reflect.DeepEqual(app.Status.GetRevisions(), manifestRevisions)
-	if revisionChanged {
+	if revisionChanged && !serverSideDiff {
 		log.WithField("useDiffCache", "false").Debug("revisionChanged")
 		return false
 	}
@@ -1227,6 +1367,14 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 	if !specEqualsCompareTo(app.Spec, sources, app.Status.Sync.ComparedTo) {
 		log.WithField("useDiffCache", "false").Debug("specChanged")
 		return false
+	}
+
+	if revisionChanged {
+		if !targetsMatchCache() {
+			log.WithField("useDiffCache", "false").Debug("revisionChanged: targets differ from the cached diff")
+			return false
+		}
+		log.Debug("revision changed but the targets match the cached diff")
 	}
 
 	log.WithField("useDiffCache", "true").Debug("using diff cache")
@@ -1272,9 +1420,10 @@ func (m *appStateManager) persistRevisionHistory(
 	revisions []string,
 	sources []v1alpha1.ApplicationSource,
 	hasMultipleSources bool,
-	startedAt metav1.Time,
-	initiatedBy v1alpha1.OperationInitiator,
+	state *v1alpha1.OperationState,
 ) error {
+	startedAt := state.StartedAt
+	initiatedBy := state.Operation.InitiatedBy
 	var nextID int64
 	if len(app.Status.History) > 0 {
 		nextID = app.Status.History.LastRevisionHistory().ID + 1
@@ -1302,16 +1451,53 @@ func (m *appStateManager) persistRevisionHistory(
 
 	app.Status.History = app.Status.History.Trunc(app.Spec.GetRevisionHistoryLimit())
 
-	patch, err := json.Marshal(map[string]map[string][]v1alpha1.RevisionHistory{
-		"status": {
-			"history": app.Status.History,
-		},
-	})
+	statusPatch := map[string]any{
+		"history": app.Status.History,
+	}
+	if state.Operation.Sync.IsRollback() {
+		app.Status.RolledBackRevision = state.Operation.Sync.RolledBackFromRevision
+		app.Status.RolledBackRevisions = state.Operation.Sync.RolledBackFromRevisions
+		code, err := autoSyncResumeCode(app)
+		if err != nil {
+			return err
+		}
+		app.Status.AutoSyncResumeCode = code
+	} else {
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = nil
+		app.Status.AutoSyncResumeCode = ""
+	}
+	statusPatch["rolledBackRevision"] = nilIfEmpty(app.Status.RolledBackRevision)
+	statusPatch["rolledBackRevisions"] = nilIfEmpty(app.Status.RolledBackRevisions)
+	statusPatch["autoSyncResumeCode"] = nilIfEmpty(app.Status.AutoSyncResumeCode)
+
+	patch, err := json.Marshal(map[string]any{"status": statusPatch})
 	if err != nil {
 		return fmt.Errorf("error marshaling revision history patch: %w", err)
 	}
 	_, err = m.appclientset.ArgoprojV1alpha1().Applications(app.Namespace).Patch(context.Background(), app.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	return err
+}
+
+func autoSyncResumeCode(app *v1alpha1.Application) (string, error) {
+	if !app.Spec.AutoSyncResumesWithTrailer() {
+		return "", nil
+	}
+	if app.Status.AutoSyncResumeCode != "" {
+		return app.Status.AutoSyncResumeCode, nil
+	}
+	code, err := rand.StringFromCharset(v1alpha1.AutoSyncResumeCodeLength, autoSyncResumeCodeCharset)
+	if err != nil {
+		return "", fmt.Errorf("error generating the auto-sync resume code: %w", err)
+	}
+	return code, nil
+}
+
+func nilIfEmpty[T string | []string](v T) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
 }
 
 // NewAppStateManager creates new instance of AppStateManager

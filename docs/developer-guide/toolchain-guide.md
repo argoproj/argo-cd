@@ -131,6 +131,8 @@ Goreman is used to start all needed processes to get a working Argo CD developme
 
 Helm, Kustomize, and git-lfs versions shipped in the Argo CD image are pinned in `hack/tool-versions.sh`. The git package is pinned in Dockerfiles. Renovate proposes updates via PRs labeled `production-binary`; downloaded binary checksums are refreshed automatically. Maintainers must review and merge those PRs before they land on `master`.
 
+When a Helm upgrade changes how charts render, the codegen CI job fails on the Helm bump PR. `hack/helm-rendering` renders a few reference charts with the bundled Helm version and commits the output, so that rendering changes are reviewed and described in the upgrade notes before they make user applications OutOfSync. See [`hack/helm-rendering/README.md`](https://github.com/argoproj/argo-cd/blob/master/hack/helm-rendering/README.md) for how to resolve the failure.
+
 #### Install required dependencies and build-tools
 
 > [!NOTE]
