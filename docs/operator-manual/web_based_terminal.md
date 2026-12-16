@@ -29,7 +29,7 @@ Kubernetes), then the user effectively has the same privileges as that ServiceAc
 
 ### Permissions for Kubernetes 1.35 and later
 Starting with Kubernetes 1.35, WebSocket requests to the `pods/exec`, `pods/attach`, and `pods/portforward` subresources also require the `create` permission. This behavior is controlled by the 
-[`AuthorizePodWebsocketUpgradeCreatePermission`](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/#authorizepodwebsocketupgradecreatepermission) feature gate, which is enabled by default in Kubernetes 1.35 and later.
+[`AuthorizePodWebsocketUpgradeCreatePermission`](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/#AuthorizePodWebsocketUpgradeCreatePermission) feature gate, which is enabled by default in Kubernetes 1.35 and later.
 
 Grant the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) permission to allow `pods/exec` sessions:
 
