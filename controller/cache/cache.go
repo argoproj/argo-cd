@@ -480,22 +480,26 @@ func ownerRefGV(ownerRef metav1.OwnerReference) schema.GroupVersion {
 	return gv
 }
 
-func getAppRecursive(r *clustercache.Resource, ns map[kube.ResourceKey]*clustercache.Resource, visited map[kube.ResourceKey]bool) (string, bool) {
-	if visited[r.ResourceKey()] {
-		log.Warnf("Circular dependency detected: %v.", visited)
-		return resInfo(r).AppName, false
+// getAppRecursive returns the app of r or of its closest ancestor that has one. onPath holds the
+// resources between the starting resource and r, to detect ownership cycles; the returned bool is
+// false if one was found.
+func getAppRecursive(r *clustercache.Resource, ns map[kube.ResourceKey]*clustercache.Resource, onPath map[kube.ResourceKey]bool) (string, bool) {
+	key := r.ResourceKey()
+	appName := resInfo(r).AppName
+	if onPath[key] {
+		// Don't log onPath itself: handing the map to the logger would make every call allocate it.
+		log.Warnf("Circular dependency detected: %s is its own ancestor.", key.String())
+		return appName, false
 	}
-	visited[r.ResourceKey()] = true
-
-	if resInfo(r).AppName != "" {
-		return resInfo(r).AppName, true
+	if appName != "" || len(r.OwnerRefs) == 0 {
+		return appName, true
 	}
+	onPath[key] = true
+	defer delete(onPath, key)
 	for _, ownerRef := range r.OwnerRefs {
 		gv := ownerRefGV(ownerRef)
 		if parent, ok := ns[kube.NewResourceKey(gv.Group, ownerRef.Kind, r.Ref.Namespace, ownerRef.Name)]; ok {
-			visitedBranch := make(map[kube.ResourceKey]bool, len(visited))
-			maps.Copy(visitedBranch, visited)
-			app, ok := getAppRecursive(parent, ns, visitedBranch)
+			app, ok := getAppRecursive(parent, ns, onPath)
 			if app != "" || !ok {
 				return app, ok
 			}

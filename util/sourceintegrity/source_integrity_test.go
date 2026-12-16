@@ -2,6 +2,7 @@ package sourceintegrity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -314,7 +315,7 @@ func TestPolicyMatching(t *testing.T) {
 
 	for _, tt := range testCases {
 		t.Run(tt.repo, func(t *testing.T) {
-			actual := findMatchingGitPolicies(sig, tt.repo)
+			actual := FindMatchingGitPolicies(sig, tt.repo)
 
 			assert.Equal(t, tt.expectedPolicies, actual)
 
@@ -771,4 +772,20 @@ gpg: Good signature from "%s" [ultimate]`, "Wed Feb 26 23:22:34 2020 CET", ret[0
 			assert.Empty(t, logger.GetEntries())
 		})
 	}
+}
+
+func TestGPGStrictShallowRepoFails(t *testing.T) {
+	const revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	gitClient := &gitmocks.Client{}
+	gitClient.EXPECT().LsSignatures(mock.Anything, revision, true).Return(nil, "", errors.New("shallow repository lacks history required for deep signature verification, use full clone"))
+
+	policy := &v1alpha1.SourceIntegrityGitPolicyGPG{
+		Mode: v1alpha1.SourceIntegrityGitPolicyGPGModeStrict,
+		Keys: []string{"1234ABCD1234ABCD"},
+	}
+
+	_, _, err := verify(t.Context(), policy, gitClient, revision)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "shallow repository lacks history required for deep signature verification, use full clone")
 }

@@ -23,8 +23,8 @@ importers:
         specifier: ^6.1.6
         version: 6.2.6(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       argo-ui:
-        specifier: git+https://github.com/argoproj/argo-ui.git#b179d542ad350b0727ad03c2fe393f5b708f7ea8
-        version: https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12)
+        specifier: git+https://github.com/argoproj/argo-ui.git#5ba1b3343c486ea7ee0feb07fa7cd5f493391af0
+        version: https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12)
       classnames:
         specifier: ^2.2.5
         version: 2.5.1
@@ -34,9 +34,6 @@ importers:
       dagre:
         specifier: ^0.8.5
         version: 0.8.5
-      date-fns:
-        specifier: ^4.4.0
-        version: 4.4.0
       deepmerge:
         specifier: ^4.3.1
         version: 4.3.1
@@ -2465,8 +2462,8 @@ packages:
     resolution: {integrity: sha512-KMReFUr0B4t+D+OBkjR3KYqvocp2XaSzO55UcB6mgQMd3KbcE+mWTyvVV7D/zsdEbNnV6acZUutkiHQXvTr1Rw==}
     engines: {node: '>= 8'}
 
-  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8:
-    resolution: {gitHosted: true, integrity: sha512-n6LFfFawN7uvw46xoObPRSMhR9K8wNNGRu4l7kwQ1RRjXjCmBlQCcqba4B6jE6j7ExevQ+AYiIDPqm7emPynrQ==, tarball: https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8}
+  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0:
+    resolution: {gitHosted: true, integrity: sha512-H0WaIfYX7xTdspIim6knjOmALMDG7BlThMctTmOmgN69uyCZTPVqIKsaqG9611ZmqQRd8qd8B4KJPILHbJzoQg==, tarball: https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0}
     version: 1.0.0
     peerDependencies:
       '@types/react': ^19.0.0
@@ -2925,9 +2922,6 @@ packages:
   data-view-byte-offset@1.0.1:
     resolution: {integrity: sha512-BS8PfmtDGnrgYdOonGZQdLZslWIeCGFP9tpan0hi1Co2Zr2NKADsvGYA8XxuG/4UWgJ6Cjtv+YJnB6MM69QGlQ==}
     engines: {node: '>= 0.4'}
-
-  date-fns@4.4.0:
-    resolution: {integrity: sha512-+1UMbeh68lH1SegH83CGWwpb6OHHbpSgr3+s5Eww5M4CAgswBpoWS0AjTOfEJ33HiYKz1hdj/KTFprzXHmq/6w==}
 
   debug@2.6.9:
     resolution: {integrity: sha512-bC7ElrdJaJnPbAP+1EotYvqZsb3ecl5wi6Bfi6BJTUcNowp6cvspg0jXznRTKDjm/E7AdgFBVeAPVMNcKGsHMA==}
@@ -8379,7 +8373,7 @@ snapshots:
       normalize-path: 3.0.0
       picomatch: 2.3.2
 
-  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12):
+  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12):
     dependencies:
       '@fortawesome/fontawesome-free': 6.7.2
       '@types/react': 19.3.3
@@ -8934,8 +8928,6 @@ snapshots:
       call-bound: 1.0.4
       es-errors: 1.3.0
       is-data-view: 1.0.2
-
-  date-fns@4.4.0: {}
 
   debug@2.6.9(supports-color@8.1.1):
     dependencies:
