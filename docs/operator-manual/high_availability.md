@@ -901,3 +901,22 @@ If recovery still fails (for example the remote itself is shallow), sync fails w
 error containing `Failed to ensure repo is not shallow`. Check whether the origin
 repository is not shallow. Restart the repo-server pods and if the
 repo-server cache directory is on a persistent volume, also wipe that cache directory.
+
+### Shared cache and mixed clone depths
+
+The repo-server cache is shared per repository URL, while clone `depth` comes from
+each repository secret. That means a project-scoped secret and a global secret for
+the same URL share one cached clone: whichever definition is used for a given
+operation applies its `depth` to that clone.
+
+If those secrets disagree on `depth` - for example project-scoped `depth: "1"` and
+global `depth: "0"` (or omitted), or two shallow depths such as `1` and `100` -
+Argo CD repeatedly re-shallows or unshallows the shared clone as different
+definitions win. Syncs still succeed, but reshaping the clone can add network cost
+on refresh and sync. Objects from earlier deeper fetches are often reused when
+unshallowing again; history rewrites with garbage collection can force a heavier
+recovery (see [Automatic unshallow](#automatic-unshallow-when-depth-is-set-to-0-or-omitted)).
+
+> [!WARNING]
+> Prefer a single repository definition for a given URL, or keep `depth` identical
+> across every secret that points at it to avoid changing the depth of the shared clone.
