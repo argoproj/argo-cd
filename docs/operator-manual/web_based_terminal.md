@@ -43,7 +43,7 @@ Grant the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if usi
 ```
 
 ### Permissions for Kubernetes 1.31 through 1.34
-Kubernetes 1.31 through 1.34 authorize WebSocket-based pods/exec requests using the get permission. No additional Kubernetes RBAC configuration is required if the argocd-server Role or ClusterRole already grants get permission on pods/exec.
+Kubernetes 1.31 through 1.34 authorize WebSocket-based pods/exec requests using the get permission. No additional Kubernetes RBAC configuration is required.
 
 ### Permissions for Kubernetes <1.31
 Enabling web terminal before Kubernetes 1.31 requires adding additional RBAC permissions.
