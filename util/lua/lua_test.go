@@ -707,6 +707,44 @@ func TestExecuteNewStyleCreateActionSingleResource(t *testing.T) {
 	assert.Equal(t, expectedObjects, newObjects)
 }
 
+func TestExecuteResourceActionPreservesCopiedEmptyObjects(t *testing.T) {
+	t.Parallel()
+	obj := StrToUnstructured(`
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: example
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: example
+              resources: {}
+              args: []
+`)
+	const action = `
+return {{
+  operation = "create",
+  resource = {
+    apiVersion = "batch/v1",
+    kind = "Job",
+    metadata = { name = "example" },
+    spec = obj.spec.jobTemplate.spec
+  }
+}}
+`
+	result, err := (VM{}).ExecuteResourceAction(obj, action, nil)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	containers, found, err := unstructured.NestedSlice(result[0].UnstructuredObj.Object, "spec", "template", "spec", "containers")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, containers, 1)
+	assert.Equal(t, map[string]any{"name": "example", "resources": map[string]any{}, "args": []any{}}, containers[0])
+}
+
 func TestExecuteNewStyleCreateActionMultipleResources(t *testing.T) {
 	t.Parallel()
 	testObj := StrToUnstructured(cronJobObjYaml)
