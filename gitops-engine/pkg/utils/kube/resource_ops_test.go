@@ -14,6 +14,7 @@ import (
 	testingutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -270,27 +271,37 @@ func TestOutputModeJSON(t *testing.T) {
 		assert.JSONEq(t, string(jsonObj), result)
 	})
 
-	t.Run("ApplyResource with outputModeJSON with object and stderr returns object", func(t *testing.T) {
+	t.Run("ApplyResource with outputModeJSON returns the object and logs stderr", func(t *testing.T) {
 		t.Parallel()
 		obj := testingutils.NewPod()
 		jsonObj, err := json.Marshal(obj)
 		require.NoError(t, err)
 
+		var logs bytes.Buffer
 		k, cmdMocks := newTestKubectlResourceOperations(t)
 		k.outputMode = outputModeJSON
+		k.log = funcr.NewJSON(func(entry string) {
+			logs.WriteString(entry)
+		}, funcr.Options{})
+
+		const stderr = "kubectl warning on stderr"
 		cmdMocks.On("Apply", mock.Anything).Run(func(args mock.Arguments) {
 			applyOpts := args[0].(*apply.ApplyOptions)
 			_, err := applyOpts.Out.Write(jsonObj)
 			require.NoError(t, err)
 
-			// add an stderr message that should not be returned in the result
-			_, err = applyOpts.ErrOut.Write([]byte("error message"))
+			_, err = applyOpts.ErrOut.Write([]byte(stderr))
 			require.NoError(t, err)
 		}).Return(nil)
 
 		result, err := k.ApplyResource(t.Context(), obj, cmdutil.DryRunServer, false, false, true, "test-manager")
 		require.NoError(t, err)
 		assert.JSONEq(t, string(jsonObj), result)
+
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+		assert.Equal(t, stderr, entry["stderr"])
+		assert.NotContains(t, logs.String(), "%s")
 	})
 
 	t.Run("ApplyResource with outputModeJSON without object with a stderr returns error", func(t *testing.T) {
