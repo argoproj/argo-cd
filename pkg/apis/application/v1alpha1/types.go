@@ -2208,6 +2208,14 @@ type InfoItem struct {
 	Value string `json:"value,omitempty" protobuf:"bytes,2,opt,name=value"`
 }
 
+// NEGStatus holds Google Cloud Network Endpoint Group metadata parsed from the cloud.google.com/neg-status annotation.
+type NEGStatus struct {
+	// NetworkEndpointGroups maps Kubernetes Service port strings to Google Cloud NEG names.
+	NetworkEndpointGroups map[string]string `json:"networkEndpointGroups,omitempty" protobuf:"bytes,1,opt,name=networkEndpointGroups"`
+	// Zones lists the Google Cloud zones where the network endpoint groups are provisioned.
+	Zones []string `json:"zones,omitempty" protobuf:"bytes,2,opt,name=zones"`
+}
+
 // ResourceNetworkingInfo holds networking-related information for a resource.
 type ResourceNetworkingInfo struct {
 	// TargetLabels represents labels associated with the target resources that this resource communicates with.
@@ -2221,6 +2229,8 @@ type ResourceNetworkingInfo struct {
 	// ExternalURLs holds a list of URLs that should be accessible externally.
 	// This field is typically populated for Ingress resources based on their hostname rules.
 	ExternalURLs []string `json:"externalURLs,omitempty" protobuf:"bytes,5,opt,name=externalURLs"`
+	// NegStatus holds Google Cloud Network Endpoint Group metadata from the cloud.google.com/neg-status annotation.
+	NegStatus *NEGStatus `json:"negStatus,omitempty" protobuf:"bytes,6,opt,name=negStatus"`
 }
 
 // HostResourceInfo represents resource usage details for a specific resource type on a host.

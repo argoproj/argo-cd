@@ -1405,6 +1405,140 @@ func TestMaliciousLinkAnnotatedServiceInfoFiltered(t *testing.T) {
 	assert.Equal(t, []string{"http://my-grafana.example.com/pre-generated-link"}, info.NetworkingInfo.ExternalURLs)
 }
 
+func TestGetNegAnnotatedServiceInfo(t *testing.T) {
+	svc := strToUnstructured(`
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: standalone-neg-svc
+    namespace: default
+    uid: "5"
+    annotations:
+      cloud.google.com/neg: '{"exposed_ports":{"80":{},"443":{}}}'
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"443":"neg-apple","80":"neg-banana"},"zones":["region1-a","region1-b","region1-q"]}'
+  spec:
+    selector:
+      app: guestbook
+    type: ClusterIP`)
+
+	info := &ResourceInfo{}
+	populateNodeInfo(svc, info, []string{})
+	assert.Empty(t, info.Info)
+	assert.Equal(t, &v1alpha1.ResourceNetworkingInfo{
+		TargetLabels: map[string]string{"app": "guestbook"},
+		Ingress:      []corev1.LoadBalancerIngress{},
+		NegStatus: &v1alpha1.NEGStatus{
+			NetworkEndpointGroups: map[string]string{
+				"443": "neg-apple",
+				"80":  "neg-banana",
+			},
+			Zones: []string{"region1-a", "region1-b", "region1-q"},
+		},
+	}, info.NetworkingInfo)
+}
+
+func TestGetNegAnnotatedServiceInfoEdgeCases(t *testing.T) {
+	tests := []struct {
+		name           string
+		manifest       string
+		expectedNeg    *v1alpha1.NEGStatus
+		expectedIngLen int
+	}{
+		{
+			name: "malformed json is ignored",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: bad-neg-json
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{not-valid-json'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: nil,
+		},
+		{
+			name: "empty neg status object produces nil",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: empty-neg
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"":"neg-x","80":" "},"zones":["","  "]}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: nil,
+		},
+		{
+			name: "zones deduplicated and trimmed without negs",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: zones-only
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"zones":[" us-central1-a ","us-central1-a","us-central1-b"]}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: &v1alpha1.NEGStatus{
+				Zones: []string{"us-central1-a", "us-central1-b"},
+			},
+		},
+		{
+			name: "negs without zones",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: negs-only
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"8080":"neg-web"}}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: &v1alpha1.NEGStatus{
+				NetworkEndpointGroups: map[string]string{"8080": "neg-web"},
+			},
+		},
+		{
+			name: "load balancer ingress and neg status both preserved",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: lb-and-neg
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"80":"neg-lb"},"zones":["us-central1-a"]}'
+  spec:
+    type: LoadBalancer
+  status:
+    loadBalancer:
+      ingress:
+      - ip: 34.120.1.2`,
+			expectedNeg: &v1alpha1.NEGStatus{
+				NetworkEndpointGroups: map[string]string{"80": "neg-lb"},
+				Zones:                 []string{"us-central1-a"},
+			},
+			expectedIngLen: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &ResourceInfo{}
+			populateNodeInfo(strToUnstructured(tc.manifest), info, []string{})
+			require.NotNil(t, info.NetworkingInfo)
+			assert.Equal(t, tc.expectedNeg, info.NetworkingInfo.NegStatus)
+			assert.Len(t, info.NetworkingInfo.Ingress, tc.expectedIngLen)
+		})
+	}
+}
+
 func TestGetIstioVirtualServiceInfo(t *testing.T) {
 	info := &ResourceInfo{}
 	populateNodeInfo(testIstioVirtualService, info, []string{})
