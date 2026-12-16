@@ -337,7 +337,12 @@ func (s *Server) List(ctx context.Context, q *application.ApplicationQuery) (*v1
 
 	// Sort by name before projecting, since a projection may leave out the name.
 	sort.Slice(filteredApps, func(i, j int) bool {
-		return filteredApps[i].Name < filteredApps[j].Name
+		if filteredApps[i].Name != filteredApps[j].Name {
+			return filteredApps[i].Name < filteredApps[j].Name
+		}
+		// Applications in different namespaces can share a name; break the
+		// tie by namespace so the order is deterministic.
+		return filteredApps[i].Namespace < filteredApps[j].Namespace
 	})
 
 	// With a field selection, build only the selected fields, so the gateway doesn't receive and
