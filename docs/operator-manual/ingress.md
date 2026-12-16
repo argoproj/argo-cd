@@ -520,11 +520,11 @@ spec:
   selector:
     app.kubernetes.io/name: argocd-server
   sessionAffinity: None
-  type: ClusterIP # For new target-type: ip setups; retain NodePort on existing instance-target Services
+  type: ClusterIP # For new target-type: ip setups; retain existing spec.type (e.g., NodePort or LoadBalancer) on existing Services
 ```
 
 > [!NOTE]
-> If you already have `argogrpc` deployed (for example as `type: NodePort` from the previous guide), patch only its `metadata.annotations` or retain its existing `spec.type` in the manifest—do **not** apply `type: ClusterIP` to an existing `NodePort` Service while an `instance`-target `Ingress` or NodePort consumer depends on it.
+> If you already have `argogrpc` deployed (for example as `type: NodePort` or `LoadBalancer`), patch only its `metadata.annotations` or retain its existing `spec.type` in the manifest—do **not** apply `type: ClusterIP` to an existing `NodePort` or `LoadBalancer` Service while an `instance`-target `Ingress` or existing consumers depend on it.
 
 Next, annotate the existing `argocd-server` Service with its HTTP/1 health-check settings. Because the `Ingress` sets `alb.ingress.kubernetes.io/target-type: ip`, `argocd-server` keeps its existing `Service` type (`ClusterIP`, `NodePort`, or `LoadBalancer`—omitting `spec.type` avoids replacing an existing `LoadBalancer` Service). Save the following merge patch as `argocd-server-alb.patch.yaml`:
 
@@ -601,7 +601,7 @@ spec:
 
 * **HTTPS Listener & ACM Certificate:** AWS ALB `GRPC` target groups require an `HTTPS` listener (`443`) with a valid ACM certificate (matched automatically from `spec.tls.hosts` or explicitly via `alb.ingress.kubernetes.io/certificate-arn`).
 * **UI & CLI Access:** Access the Web UI at `https://<host>` and log in with the `argocd` CLI via `argocd login <host>` (which uses gRPC over HTTP/2 on port `443`). If needed, `argocd login <host> --grpc-web` sends `Content-Type: application/grpc-web+proto` over HTTP/1.1, which falls through to the `argocd-server` Service.
-* **Target Type vs. Service Type:** The `Ingress` above sets `alb.ingress.kubernetes.io/target-type: ip`, which is preferred on EKS (where pods have VPC-routable IPs) and works with `ClusterIP`, `NodePort`, and `LoadBalancer` Services without opening NodePorts or altering an existing Service's `spec.type`. If your cluster does not support pod-IP routing and uses the controller default `target-type: instance`, remove `alb.ingress.kubernetes.io/target-type: ip`, keep or set `argogrpc` as `type: NodePort`, and ensure `argocd-server` has a `nodePort` on port `443`: convert `ClusterIP` to `NodePort`, or for an existing `LoadBalancer` Service verify port `443` has a `nodePort` assigned (for example via `kubectl -n argocd get svc argocd-server -o jsonpath='{.spec.ports}'`) and allocate one if needed—such as when `spec.allocateLoadBalancerNodePorts` is `false`—while keeping `type: LoadBalancer`.
+* **Target Type vs. Service Type:** The `Ingress` above sets `alb.ingress.kubernetes.io/target-type: ip`, which is preferred on EKS (where pods have VPC-routable IPs) and works with `ClusterIP`, `NodePort`, and `LoadBalancer` Services without opening NodePorts or altering an existing Service's `spec.type`. If your cluster does not support pod-IP routing and uses the controller default `target-type: instance`, remove `alb.ingress.kubernetes.io/target-type: ip` and ensure both `argogrpc` and `argocd-server` have a `nodePort` on port `443`: set `argogrpc` (or `argocd-server`) to `type: NodePort` only when it is `ClusterIP`; for an existing `LoadBalancer` Service, keep `type: LoadBalancer`, verify port `443` has a `nodePort` assigned (for example via `kubectl -n argocd get svc <service-name> -o jsonpath='{.spec.ports}'`), and allocate one if needed—such as when `spec.allocateLoadBalancerNodePorts` is `false`.
 
 ## [Istio](https://www.istio.io)
 You can put Argo CD behind Istio using the following configuration. This example serves Argo CD behind Istio and uses a subpath (for example, `/argocd`).
