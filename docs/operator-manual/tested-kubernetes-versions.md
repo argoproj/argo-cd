@@ -1,2 +1,5 @@
-This page is populated for released Argo CD versions. Use the version selector to view this table for a specific 
-version. 
+| Argo CD version | Kubernetes versions |
+|-----------------|---------------------|
+| 3.7 | v1.37, v1.36, v1.35, v1.34 |
+| 3.6 | v1.37, v1.36, v1.35, v1.34 |
+| 3.5 | v1.36, v1.35, v1.34, v1.33 |
