@@ -4,9 +4,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/argoproj/argo-cd/v3/common"
 )
@@ -65,7 +69,8 @@ func TestGetAdditionalNamespaces(t *testing.T) {
 			configMaps: fakeDynClient.Resource(configMapResource).Namespace("argocd"),
 		}
 
-		result := getAdditionalNamespaces(t.Context(), argoCDClientsets.configMaps)
+		result, err := getAdditionalNamespaces(t.Context(), argoCDClientsets.configMaps)
+		require.NoError(t, err)
 		assert.Equal(t, c.expected, *result)
 	}
 
@@ -73,9 +78,22 @@ func TestGetAdditionalNamespaces(t *testing.T) {
 		fakeDynClient := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
 		configMaps := fakeDynClient.Resource(configMapResource).Namespace("argocd")
 
-		result := getAdditionalNamespaces(t.Context(), configMaps)
+		result, err := getAdditionalNamespaces(t.Context(), configMaps)
 
+		require.NoError(t, err)
 		assert.Equal(t, argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}, *result)
+	})
+
+	t.Run("failure to read argocd-cmd-params-cm should return an error", func(t *testing.T) {
+		fakeDynClient := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
+		fakeDynClient.PrependReactor("get", "configmaps", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, common.ArgoCDCmdParamsConfigMapName, nil)
+		})
+		configMaps := fakeDynClient.Resource(configMapResource).Namespace("argocd")
+
+		_, err := getAdditionalNamespaces(t.Context(), configMaps)
+
+		require.True(t, apierrors.IsForbidden(err), "expected forbidden error, got %v", err)
 	})
 }
 
