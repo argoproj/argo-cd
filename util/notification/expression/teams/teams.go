@@ -1,4 +1,4 @@
-package argo
+package teams
 
 import (
 	"encoding/json"
@@ -109,12 +109,12 @@ func buildHeaderPanel(application *v1alpha1.Application) adaptiveCardElement {
 		(operationState.Phase == synccommon.OperationFailed ||
 			operationState.Phase == synccommon.OperationError):
 		title = "❌ Sync failed"
+	case operationState != nil && operationState.Phase == synccommon.OperationRunning:
+		title = "⚙️ Sync in progress"
 	case application.Status.Health.Status == health.HealthStatusDegraded:
 		title = "🔴 Application degraded"
-	case operationState != nil && operationState.Phase == synccommon.OperationRunning:
-		title = "⏳ Deployment progressing"
 	case application.Status.Health.Status == health.HealthStatusProgressing:
-		title = "⏳ Deployment progressing"
+		title = "⏳ Application progressing"
 	case operationState != nil &&
 		operationState.Phase == synccommon.OperationSucceeded &&
 		application.Status.Sync.Status == v1alpha1.SyncStatusCodeSynced &&
@@ -145,7 +145,7 @@ func buildSummaryPanel(application *v1alpha1.Application) adaptiveCardElement {
 
 	if namespace := application.Spec.Destination.Namespace; namespace != "" {
 		facts = append(facts, adaptiveCardFact{
-			Title: "Destination Namespace",
+			Title: "Target Namespace",
 			Value: namespace,
 		})
 	}

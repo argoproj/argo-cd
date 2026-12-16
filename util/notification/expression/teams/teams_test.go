@@ -1,11 +1,15 @@
-package argo
+package teams
 
 import (
 	"encoding/json"
 	"testing"
 
+	"github.com/argoproj/notifications-engine/pkg/services"
+	"github.com/argoproj/notifications-engine/pkg/templates"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/argoproj/argo-cd/v3/util/notification/expression/shared"
 )
 
 func TestNewExprs(t *testing.T) {
@@ -22,6 +26,106 @@ func TestNewExprs(t *testing.T) {
 	} {
 		require.Contains(t, exprs, name)
 	}
+}
+
+func TestInvalidApplication(t *testing.T) {
+	t.Parallel()
+
+	app := &unstructured.Unstructured{
+		Object: map[string]any{
+			"spec": map[string]any{
+				"destination": "invalid",
+			},
+		},
+	}
+
+	_, err := shared.GetApplication(app)
+	require.Error(t, err)
+
+	exprs := NewExprs(app)
+
+	tests := []struct {
+		name string
+		call func()
+	}{
+		{
+			name: "StatusCard",
+			call: func() {
+				exprs["StatusCard"].(func(string) string)("https://argocd.example.com")
+			},
+		},
+		{
+			name: "HeaderPanel",
+			call: func() {
+				exprs["HeaderPanel"].(func() string)()
+			},
+		},
+		{
+			name: "SummaryPanel",
+			call: func() {
+				exprs["SummaryPanel"].(func() string)()
+			},
+		},
+		{
+			name: "ApplicationLink",
+			call: func() {
+				exprs["ApplicationLink"].(func(string) string)("https://argocd.example.com")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.PanicsWithError(t, err.Error(), tt.call)
+		})
+	}
+}
+
+func TestStatusCardTemplate(t *testing.T) {
+	t.Parallel()
+
+	app := testApplication(map[string]any{
+		"status":   "Synced",
+		"revision": "abc123",
+	})
+	app.Object["status"].(map[string]any)["operationState"] = map[string]any{
+		"phase": "Succeeded",
+	}
+
+	svc, err := templates.NewService(map[string]services.Notification{
+		"app-status-card": {
+			TeamsWorkflows: &services.TeamsWorkflowsNotification{
+				AdaptiveCard: "{{ call .teams.StatusCard .context.argocdUrl }}",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	notification, err := svc.FormatNotification(map[string]any{
+		"teams": NewExprs(app),
+		"context": map[string]any{
+			"argocdUrl": "https://argocd.example.com",
+		},
+	}, "app-status-card")
+	require.NoError(t, err)
+	require.NotNil(t, notification.TeamsWorkflows)
+
+	var card adaptiveCard
+	require.NoError(t, json.Unmarshal(
+		[]byte(notification.TeamsWorkflows.AdaptiveCard), &card,
+	))
+
+	require.Equal(t, "AdaptiveCard", card.Type)
+	require.Equal(t, adaptiveCardVersion, card.Version)
+	require.Len(t, card.Body, 2)
+	require.Equal(t, "✅ Deployment succeeded", card.Body[0].Text)
+	require.Equal(t, "FactSet", card.Body[1].Type)
+	require.Len(t, card.Actions, 1)
+	require.Equal(t,
+		"https://argocd.example.com/applications/guestbook",
+		card.Actions[0].URL,
+	)
 }
 
 func TestStatusCard(t *testing.T) {
@@ -57,7 +161,7 @@ func TestStatusCard(t *testing.T) {
 				"type": "FactSet",
 				"facts": [
 					{"title": "Application", "value": "guestbook"},
-					{"title": "Destination Namespace", "value": "guestbook"},
+					{"title": "Target Namespace", "value": "guestbook"},
 					{"title": "Sync Status", "value": "Synced"},
 					{"title": "Health Status", "value": "Healthy"},
 					{"title": "Revision", "value": "abc123"}
@@ -119,8 +223,14 @@ func TestHeaderPanel(t *testing.T) {
 			expected: "❌ Sync failed",
 		},
 		{
-			name:     "application degraded",
+			name:     "operation running while degraded",
 			phase:    "Running",
+			sync:     "OutOfSync",
+			health:   "Degraded",
+			expected: "⚙️ Sync in progress",
+		},
+		{
+			name:     "application degraded",
 			sync:     "OutOfSync",
 			health:   "Degraded",
 			expected: "🔴 Application degraded",
@@ -130,13 +240,13 @@ func TestHeaderPanel(t *testing.T) {
 			phase:    "Running",
 			sync:     "OutOfSync",
 			health:   "Healthy",
-			expected: "⏳ Deployment progressing",
+			expected: "⚙️ Sync in progress",
 		},
 		{
 			name:     "health progressing",
 			sync:     "OutOfSync",
 			health:   "Progressing",
-			expected: "⏳ Deployment progressing",
+			expected: "⏳ Application progressing",
 		},
 		{
 			name:     "deployment succeeded",
@@ -209,7 +319,7 @@ func TestSummaryPanel(t *testing.T) {
 		"type": "FactSet",
 		"facts": [
 			{"title": "Application", "value": "guestbook"},
-			{"title": "Destination Namespace", "value": "guestbook"},
+			{"title": "Target Namespace", "value": "guestbook"},
 			{"title": "Sync Status", "value": "Synced"},
 			{"title": "Health Status", "value": "Healthy"},
 			{"title": "Revision", "value": "abc123"}
@@ -235,7 +345,7 @@ func TestSummaryPanelMultiSource(t *testing.T) {
 		"type": "FactSet",
 		"facts": [
 			{"title": "Application", "value": "guestbook"},
-			{"title": "Destination Namespace", "value": "guestbook"},
+			{"title": "Target Namespace", "value": "guestbook"},
 			{"title": "Sync Status", "value": "Synced"},
 			{"title": "Health Status", "value": "Healthy"},
 			{"title": "Revisions", "value": "abc123, def456"}

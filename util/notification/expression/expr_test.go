@@ -9,7 +9,7 @@ import (
 func TestExpr(t *testing.T) {
 	t.Parallel()
 	namespaces := []string{
-		"argo",
+		"teams",
 		"time",
 		"repo",
 		"strings",
