@@ -24,7 +24,7 @@ describe('ResourcesFilter', () => {
     const renderFilter = (apps: FilteredResource[], pref: ResourcesListPreferences, onChange = jest.fn()) =>
         render(
             <QueryClientProvider client={new QueryClient()}>
-                <ResourcesFilter apps={apps} pref={pref} onChange={onChange} getOrphanCounts={() => ({all: 0, only: 0})} />
+                <ResourcesFilter apps={apps} applications={[]} pref={pref} onChange={onChange} getOrphanCounts={() => ({all: 0, only: 0})} />
             </QueryClientProvider>
         );
 

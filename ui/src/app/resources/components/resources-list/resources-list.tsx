@@ -6,7 +6,7 @@ import {KeybindingProvider} from 'argo-ui/v2';
 import {RouteComponentProps} from 'react-router';
 import {from, merge, Observable} from 'rxjs';
 import {bufferTime, filter, map, mergeMap, repeat, retry} from 'rxjs/operators';
-import {ClusterCtx, DataLoader, EmptyState, FlexTopBar, Page, Paginate, Query, SearchBar, useRefreshClusterList} from '../../../shared/components';
+import {ClusterCtx, DataLoader, EmptyState, FlexTopBar, Page, Paginate, Query, SearchBar, useClusterList, useRefreshClusterList} from '../../../shared/components';
 import {Consumer, ContextApis} from '../../../shared/context';
 import {useLocationSearch} from '../../../shared/hooks/query';
 import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
@@ -82,15 +82,9 @@ function loadApplications(projects: string[], appNamespace: string): Observable<
 const SidebarFilter = (props: React.ComponentProps<typeof ResourcesFilter>) => <ResourcesFilter {...props} collapsed={useViewPreferences(pref => pref.hideSidebar)} />;
 
 const ViewPref = ({
-    appNamespace,
     children
 }: {
-    appNamespace: string;
-    children: (
-        pref: ResourcesListPreferences & {page: number; search: string; sortTitle: string; sortDirection: 'asc' | 'desc'},
-        trees?: models.OrphanedResourceTrees,
-        orphanedStatus?: React.ReactNode
-    ) => React.ReactNode;
+    children: (pref: ResourcesListPreferences & {page: number; search: string; sortTitle: string; sortDirection: 'asc' | 'desc'}) => React.ReactNode;
 }) => {
     const resourcesList = useViewPreferences(pref => pref.resourcesList);
     const showOrphaned = useViewPreferences(pref => pref.appDetails.orphanedResources);
@@ -152,15 +146,38 @@ const ViewPref = ({
         const sortDirection: 'asc' | 'desc' = sortDirectionPref === 'desc' ? 'desc' : 'asc';
         return {...viewPref, page: parseInt(params.get('page') || '0', 10), search: params.get('search') || '', sortTitle, sortDirection};
     }, [resourcesList, showOrphaned, sortOption, sortDirectionPref, search]);
+    return <>{children(pref)}</>;
+};
+
+interface ResourceDataProps {
+    pref: ResourcesListPreferences;
+    appNamespace: string;
+    children: (applications: models.Application[], trees?: models.OrphanedResourceTrees, orphanedStatus?: React.ReactNode) => React.ReactNode;
+}
+
+const ResourceData = ({applications, pref, appNamespace, children}: ResourceDataProps & {applications: models.Application[]}) => {
     // The sidebar can preview counts without re-rendering the table.
     const trees = useQuery({
-        ...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace),
+        ...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace, applications),
         enabled: !!pref.orphanedResources,
         subscribed: !!pref.orphanedResources
     });
     const orphanedStatus = pref.orphanedResources === 'only' && !trees.data && (trees.isError ? loadFailed(() => trees.refetch()) : loading);
-    return <>{children(pref, pref.orphanedResources ? trees.data : undefined, orphanedStatus)}</>;
+    return <>{children(applications, pref.orphanedResources ? trees.data : undefined, orphanedStatus)}</>;
 };
+
+const ResourceLoader = (props: ResourceDataProps) => (
+    <DataLoader
+        input={`${props.appNamespace || ''}/${props.pref.projectsFilter?.join(',')}`}
+        load={() => AppUtils.handlePageVisibility(() => loadApplications(props.pref.projectsFilter, props.appNamespace))}
+        loadingRenderer={() => (
+            <div className='argo-container'>
+                <MockupList height={100} marginTop={30} />
+            </div>
+        )}>
+        {(applications: models.Application[]) => <ResourceData {...props} applications={applications} />}
+    </DataLoader>
+);
 
 function resourceSource(app: models.Application) {
     return {
@@ -183,17 +200,22 @@ function collectManaged(applications: models.Application[]): models.Resource[] {
     return managed;
 }
 
-function collectOrphans(applications: models.Application[], managed: models.Resource[], trees: models.OrphanedResourceTrees): models.Resource[] {
+function collectOrphans(applications: models.Application[], managed: models.Resource[], trees: models.OrphanedResourceTrees, clusters: models.Cluster[]): models.Resource[] {
     const orphans = new Map<string, models.Resource & {uid: string}>();
     const orphanNames = new Set<string>();
-    const key = (r: models.Resource) => `${r.clusterServer || r.clusterName}/${AppUtils.nodeKey(r)}`;
+    const servers = new Map(clusters.map(cluster => [cluster.name, cluster.server]));
+    const key = (r: models.Resource) => `${r.clusterServer || servers.get(r.clusterName) || r.clusterName}/${AppUtils.nodeKey(r)}`;
     for (const app of applications) {
-        const nodes = trees[AppUtils.appQualifiedName(app, true)]?.orphanedNodes;
-        if (!nodes?.length) {
+        const tree = trees[AppUtils.appQualifiedName(app, true)];
+        if (!tree?.orphanedNodes?.length || !tree.destination) {
+            continue;
+        }
+        const {server, name, namespace} = app.spec.destination;
+        if (tree.destination.server !== server || tree.destination.name !== name || tree.destination.namespace !== namespace) {
             continue;
         }
         const source = resourceSource(app);
-        for (const node of nodes) {
+        for (const node of tree.orphanedNodes) {
             const row = {...node, ...source, health: node.health, status: 'Unknown' as const, orphaned: true};
             const id = key(row);
             if (!orphans.has(id)) {
@@ -228,7 +250,7 @@ function collectOrphans(applications: models.Application[], managed: models.Reso
     return unique;
 }
 
-function filterResources(applications: models.Application[], pref: ResourcesListPreferences & {search: string}, trees?: models.OrphanedResourceTrees) {
+function filterResources(applications: models.Application[], pref: ResourcesListPreferences & {search: string}, clusters: models.Cluster[], trees?: models.OrphanedResourceTrees) {
     const matches = createMatcher(pref.search, pref.searchRegex);
     const applyFilters = (resources: models.Resource[]) => {
         const all = getFilterResults(resources, pref);
@@ -236,7 +258,7 @@ function filterResources(applications: models.Application[], pref: ResourcesList
         return {all, filtered};
     };
     const managed = applyFilters(collectManaged(applications));
-    const filterOrphans = (data: models.OrphanedResourceTrees) => applyFilters(collectOrphans(applications, managed.all, data));
+    const filterOrphans = (data: models.OrphanedResourceTrees) => applyFilters(collectOrphans(applications, managed.all, data, clusters));
     const orphans = trees && filterOrphans(trees);
     const visible = (key: 'all' | 'filtered') => {
         if (!orphans) {
@@ -340,7 +362,7 @@ const ResourcesViewTypeSwitcher: React.FC<{pref: ResourcesListPreferences & {pag
 export const ResourcesList = (props: RouteComponentProps<{}>) => {
     const query = new URLSearchParams(props.location.search);
     useRefreshClusterList();
-    const loaderRef = React.useRef<DataLoader | null>(null);
+    const {data: clusters = []} = useClusterList();
 
     function onFilterPrefChanged(ctx: ContextApis, newPref: ResourcesListPreferences) {
         services.viewPreferences.updatePreferences({resourcesList: newPref});
@@ -376,21 +398,13 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
             <KeybindingProvider>
                 <Consumer>
                     {ctx => (
-                        <ViewPref appNamespace={query.get('appNamespace')}>
-                            {(pref, trees, orphanedStatus) => (
+                        <ViewPref>
+                            {pref => (
                                 <Page title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'Resources', path: '/resources'}]}}>
-                                    <DataLoader
-                                        input={`${query.get('appNamespace') || ''}/${pref.projectsFilter?.join(',')}`}
-                                        ref={loaderRef}
-                                        load={() => AppUtils.handlePageVisibility(() => loadApplications(pref.projectsFilter, query.get('appNamespace')))}
-                                        loadingRenderer={() => (
-                                            <div className='argo-container'>
-                                                <MockupList height={100} marginTop={30} />
-                                            </div>
-                                        )}>
-                                        {(applications: models.Application[]) => {
+                                    <ResourceLoader pref={pref} appNamespace={query.get('appNamespace')}>
+                                        {(applications, trees, orphanedStatus) => {
                                             const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
-                                            const {filteredResources, filterResults, getOrphanCounts, empty} = filterResources(applications, pref, trees);
+                                            const {filteredResources, filterResults, getOrphanCounts, empty} = filterResources(applications, pref, clusters, trees);
                                             // Sorting is driven by the sortable table headers (persisted in view preferences);
                                             // apply it here so the data is already ordered before pagination.
                                             const selectedSort = RESOURCE_SORT_OPTIONS.find(option => option.title === pref.sortTitle) || RESOURCE_SORT_OPTIONS[0];
@@ -412,6 +426,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                             ReactDOM.createPortal(
                                                                 <SidebarFilter
                                                                     apps={filterResults}
+                                                                    applications={applications}
                                                                     appNamespace={query.get('appNamespace')}
                                                                     getOrphanCounts={getOrphanCounts}
                                                                     onChange={newPrefs => onFilterPrefChanged(ctx, newPrefs)}
@@ -480,7 +495,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                 </React.Fragment>
                                             );
                                         }}
-                                    </DataLoader>
+                                    </ResourceLoader>
                                 </Page>
                             )}
                         </ViewPref>

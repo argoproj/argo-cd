@@ -7,7 +7,7 @@ import * as React from 'react';
 import {Subject} from 'rxjs';
 
 import {Context} from '../../../shared/context';
-import {AbstractApplicationList, Resource, ViewPreferences} from '../../../shared/models';
+import {AbstractApplicationList, ApplicationWatchEvent, Cluster, Project, Resource, ViewPreferences} from '../../../shared/models';
 import {services} from '../../../shared/services';
 import {RESOURCES_LIST_SORT_KEY} from './resources-sort';
 
@@ -90,6 +90,7 @@ beforeAll(() => {
 
 beforeEach(() => {
     tableRenders = 0;
+    jest.mocked(services.clusters.list).mockResolvedValue([]);
     jest.mocked(services.applications.orphanedResources).mockReset().mockResolvedValue({});
     jest.mocked(services.applications.list).mockResolvedValue({items: [app], metadata: {resourceVersion: '1'}} as any);
     jest.mocked(services.applications.watch).mockReturnValue(new Subject());
@@ -124,6 +125,39 @@ const second = {...app, metadata: {...app.metadata, name: 'second'}, spec: {...a
 const orphan = {name: 'unmanaged', kind: 'ConfigMap', namespace: 'default', group: '', version: 'v1', uid: 'one'};
 
 const toggleOrphanFilter = () => fireEvent.click(screen.getByTitle('ORPHANED').parentElement.querySelector('.filter__collapse'));
+
+test.each([[], [{metadata: {name: 'other'}, spec: {}}]].map(projects => ({projects})))('offers orphan preview when the app project is missing from $projects', async ({projects}) => {
+    jest.mocked(services.projects.list).mockResolvedValueOnce(projects as Project[]);
+    const empty = {...app, status: {resources: []}};
+    jest.mocked(services.applications.list).mockResolvedValue({items: [empty], metadata: {resourceVersion: '1'}} as AbstractApplicationList);
+    renderAt('/resources');
+    await screen.findByTitle('ORPHANED');
+    expect(services.applications.orphanedResources).not.toHaveBeenCalled();
+    toggleOrphanFilter();
+    await screen.findByText('Only');
+});
+
+test('hides stale orphans when another app manages the same resource via a cluster alias', async () => {
+    jest.mocked(services.clusters.list).mockResolvedValue([{name: 'in-cluster', server: app.spec.destination.server} as Cluster]);
+    jest.mocked(services.applications.list).mockResolvedValue({items: [app, second], metadata: {resourceVersion: '1'}} as AbstractApplicationList);
+    jest.mocked(services.applications.orphanedResources).mockResolvedValue({'argocd/second': {orphanedNodes: [orphan, {...orphan, kind: 'Service', name: 'b-svc', uid: 'two'}]}});
+    renderAt('/resources?orphaned=true');
+    await screen.findByText('ConfigMap/unmanaged');
+    expect(screen.getAllByText('Service/b-svc')).toHaveLength(1);
+});
+
+test('does not move cached orphans with a watched application', async () => {
+    const watch = new Subject<ApplicationWatchEvent>();
+    jest.mocked(services.applications.watch).mockReturnValue(watch);
+    jest.mocked(services.applications.list).mockResolvedValue({items: [app], metadata: {resourceVersion: '1'}} as AbstractApplicationList);
+    jest.mocked(services.applications.orphanedResources).mockResolvedValue({'argocd/guestbook': {orphanedNodes: [orphan]}});
+    renderAt('/resources?orphaned=true');
+    await screen.findByText('ConfigMap/unmanaged');
+    const moved = {...app, spec: {...app.spec, destination: {server: 'https://other'}}, status: {resources: [app.status.resources[0]]}};
+    watch.next({type: 'MODIFIED', application: moved} as ApplicationWatchEvent);
+    await waitFor(() => expect(screen.queryByText('Deployment/a-deploy')).toBeNull());
+    expect(screen.queryByText('ConfigMap/unmanaged')).toBeNull();
+});
 
 test('previews scoped counts without changing the list, URL or preferences and reuses them for both modes', async () => {
     const getOrphans = jest.mocked(services.applications.orphanedResources);

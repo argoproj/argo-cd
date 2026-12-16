@@ -3,7 +3,7 @@ import {useData} from 'argo-ui/v2';
 import {minimatch} from 'minimatch';
 import * as React from 'react';
 import {COLORS} from '../../../shared/components/colors';
-import {HealthStatusCode, HealthStatuses, OrphanedResourceTrees, Resource, SyncStatusCode, SyncStatuses} from '../../../shared/models';
+import {Application, HealthStatusCode, HealthStatuses, OrphanedResourceTrees, Resource, SyncStatusCode, SyncStatuses} from '../../../shared/models';
 import {applicationQueries} from '../../../shared/queries';
 import {ResourcesListPreferences, services} from '../../../shared/services';
 import {getResourceClusterLabel} from '../../../shared/utils';
@@ -87,6 +87,7 @@ const optionsFrom = (options: string[], filter: string[]) => {
 
 interface ResourcesFilterProps {
     apps: FilteredResource[];
+    applications: Application[];
     appNamespace?: string;
     getOrphanCounts: (trees: OrphanedResourceTrees) => {all: number; only: number};
     pref: ResourcesListPreferences;
@@ -156,13 +157,13 @@ const INCLUDE_ORPHANED = 'Include';
 const ORPHANED_ONLY = 'Only';
 const orphanCount = (count?: number) => (count >= 100_000 ? <small>{count}</small> : count);
 
-const OrphanedFilter = ({pref, onChange, appNamespace, getOrphanCounts}: ResourcesFilterProps) => {
+const OrphanedFilter = ({pref, onChange, appNamespace, applications, getOrphanCounts}: ResourcesFilterProps) => {
     const mode = pref.orphanedResources ?? false;
     const [collapsed, setCollapsed] = React.useState(!mode);
     if (mode && collapsed) {
         setCollapsed(false);
     }
-    const trees = useQuery({...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace), enabled: !collapsed && !mode});
+    const trees = useQuery({...applicationQueries.orphanedResources(pref.projectsFilter, appNamespace, applications), enabled: !collapsed && !mode});
     const counts = !collapsed && trees.data ? getOrphanCounts(trees.data) : undefined;
     return (
         <Filter
@@ -211,6 +212,9 @@ const ProjectScopedFilters = (props: ResourcesFilterProps) => {
     const monitored = projects?.some(
         project => project.spec?.orphanedResources != null && (!props.pref.projectsFilter.length || props.pref.projectsFilter.includes(project.metadata.name))
     );
+    // Project metadata may be unavailable even for readable applications without managed rows.
+    const knownProjects = new Set(projectOptions.map(option => option.label));
+    const unknownProject = !loading && props.applications.some(app => !knownProjects.has(app.spec.project || 'default'));
     return (
         <>
             <Filter
@@ -224,8 +228,7 @@ const ProjectScopedFilters = (props: ResourcesFilterProps) => {
                 loading={loading}
             />
             {props.children}
-            {/* An application reader may not have permission to list projects. */}
-            {(monitored || projects?.length === 0 || props.pref.orphanedResources) && <OrphanedFilter {...props} />}
+            {(monitored || unknownProject || props.pref.orphanedResources) && <OrphanedFilter {...props} />}
         </>
     );
 };
