@@ -325,6 +325,14 @@ type liveStateCache struct {
 	cacheSettings cacheSettings
 	lock          sync.RWMutex
 
+	// kubeCacheCleanupLock serializes on-disk KUBECACHEDIR removals without holding lock during disk I/O.
+	kubeCacheCleanupLock sync.Mutex
+	// deferredKubeCacheDirs tracks removed clusters' cache directories that were skipped while shared
+	// with or covering an active descendant cluster so later cleanups can reclaim them.
+	deferredKubeCacheDirs map[string]struct{}
+	// removeKubeCacheDir overrides os.RemoveAll in tests; defaults to os.RemoveAll when nil.
+	removeKubeCacheDir func(string) error
+
 	// hosts holds each cluster's index for GetClusterHosts, alongside clusters.
 	hosts map[string]*clusterHostsEntry
 }
@@ -622,6 +630,11 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 	if ok {
 		return clusterCache, nil
 	}
+
+	// Acquire kubeCacheCleanupLock before lock to match cleanupClusterKubeCache lock ordering
+	// and prevent an in-flight cleanup from deleting a directory after a new cluster/alias activates it.
+	c.kubeCacheCleanupLock.Lock()
+	defer c.kubeCacheCleanupLock.Unlock()
 
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -1107,16 +1120,18 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
 	c.lock.Lock()
 	cluster, ok := c.clusters[newCluster.Server]
 	c.lock.Unlock()
-	if ok {
-		if !c.canHandleCluster(newCluster) {
+	if !c.canHandleCluster(newCluster) {
+		if ok {
 			cluster.Invalidate()
 			c.lock.Lock()
 			delete(c.clusters, newCluster.Server)
 			delete(c.hosts, newCluster.Server)
 			c.lock.Unlock()
-			return
 		}
-
+		c.cleanupClusterKubeCache(newCluster.Server)
+		return
+	}
+	if ok {
 		var updateSettings []clustercache.UpdateSettingsFunc
 		if !reflect.DeepEqual(oldCluster.Config, newCluster.Config) {
 			newClusterRESTConfig, err := clusterCacheRESTConfig(newCluster)
@@ -1168,6 +1183,7 @@ func (c *liveStateCache) handleDeleteEvent(clusterServer string) {
 		delete(c.hosts, clusterServer)
 		c.lock.Unlock()
 	}
+	c.cleanupClusterKubeCache(clusterServer)
 }
 
 func (c *liveStateCache) GetClustersInfo() []clustercache.ClusterInfo {
