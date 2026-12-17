@@ -26,6 +26,53 @@ import (
 	ocimocks "github.com/argoproj/argo-cd/v3/util/oci/mocks"
 )
 
+// TestResolveReferencedSources_PluginRefSourcesResolvesWithoutHelm covers CMP multi-source
+// apps (e.g. helmfile): RefSources are listed with ref: but ApplicationSource.Helm is nil.
+// Those SHAs must still enter the manifest cache key so a secondary-repo push regenerates.
+func TestResolveReferencedSources_PluginRefSourcesResolvesWithoutHelm(t *testing.T) {
+	refRepo := v1alpha1.Repository{Repo: "https://git.example.com/org/traffic-management.git"}
+	refSources := map[string]*v1alpha1.RefTarget{
+		"$trafficManagement": {Repo: refRepo, TargetRevision: "main"},
+	}
+	gitGetter := func(_ *v1alpha1.Repository, revision string, _ ...git.ClientOpts) (git.Client, string, error) {
+		return nil, "sha-for-" + revision, nil
+	}
+
+	repoRefs, err := resolveReferencedSources(t.Context(), refSourceResolver{
+		hasMultipleSources:       true,
+		helmSource:               nil,
+		refSources:               refSources,
+		newClientResolveRevision: gitGetter,
+	})
+	require.NoError(t, err)
+	require.Len(t, repoRefs, 1)
+	assert.Equal(t, "sha-for-main", repoRefs[git.NormalizeGitURL(refRepo.Repo)])
+}
+
+// TestResolveReferencedSources_ResolvesRefSourcesNotNamedInHelmValueFiles ensures a ref:
+// source that is not referenced from Helm valueFiles still resolves into the cache key map.
+func TestResolveReferencedSources_ResolvesRefSourcesNotNamedInHelmValueFiles(t *testing.T) {
+	helmSource := &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$values/values.yaml"}}
+	refSources := map[string]*v1alpha1.RefTarget{
+		"$values": {Repo: v1alpha1.Repository{Repo: "https://git.example.com/org/values.git"}, TargetRevision: "main"},
+		"$extra":  {Repo: v1alpha1.Repository{Repo: "https://git.example.com/org/extra.git"}, TargetRevision: "main"},
+	}
+	gitGetter := func(repo *v1alpha1.Repository, revision string, _ ...git.ClientOpts) (git.Client, string, error) {
+		return nil, "sha-" + git.NormalizeGitURL(repo.Repo) + "-" + revision, nil
+	}
+
+	repoRefs, err := resolveReferencedSources(t.Context(), refSourceResolver{
+		hasMultipleSources:       true,
+		helmSource:               helmSource,
+		refSources:               refSources,
+		newClientResolveRevision: gitGetter,
+	})
+	require.NoError(t, err)
+	assert.Len(t, repoRefs, 2)
+	assert.Equal(t, "sha-"+git.NormalizeGitURL("https://git.example.com/org/values.git")+"-main", repoRefs[git.NormalizeGitURL("https://git.example.com/org/values.git")])
+	assert.Equal(t, "sha-"+git.NormalizeGitURL("https://git.example.com/org/extra.git")+"-main", repoRefs[git.NormalizeGitURL("https://git.example.com/org/extra.git")])
+}
+
 // TestResolveReferencedSources_RejectsChartOnRefSource is a regression test for the guard
 // that rejects a 'chart' field on ref sources. The 'chart' field is not incorporated into
 // ref resolution (which keys off the repository URL only), so accepting it - for Git or OCI -
