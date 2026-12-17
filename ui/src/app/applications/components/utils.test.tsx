@@ -195,6 +195,14 @@ test('HealthStatusIcon.Degraded', () => {
 
     expect(tree).toMatchSnapshot();
 });
+
+test.each([HealthStatuses.Healthy, HealthStatuses.Degraded])('HealthStatusIcon.%s renders without an icon font', status => {
+    const tree = renderMarkup(<HealthStatusIcon state={{status, message: 'resource health'}} />);
+
+    expect(tree).toContain('<svg');
+    expect(tree).toContain(`title="${status}: resource health"`);
+});
+
 test('HealthStatusIcon.Missing', () => {
   const tree = renderMarkup(<HealthStatusIcon state={{status: HealthStatuses.Missing} as HealthStatus} />);
 
