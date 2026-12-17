@@ -60,7 +60,8 @@ Argo CD is a CNCF Graduated project. All code must meet the following standards:
   * `chore:` - Internals, build processes, unit tests, etc.
   * `refactor:` - Refactoring of the code base, without adding new features or fixing bugs
   * `revert:` - Reverts a previous commit
-* **PR Templates:** You must fully complete the Argo CD Pull Request template. Do not delete the template sections or leave them blank.
+* **PR Templates:** You must fully complete the Argo CD Pull Request template. Keep every checklist item. Tick only the items that are true, and leave the rest unchecked with a short reason (for example, "N/A: no user-facing feature" or "pending CI").
+* **AI policy checkbox:** Tick "I have read the AI policy..." only if you followed every rule in this file and the nested `AGENTS.md` files that apply. If you did not, leave it unchecked and say which rule you did not follow, and why.
 * **PR Description:** Say what changed, why, and how you verified it (see **What Counts as Proof**). Keep it accurate as the code changes during review.
 * **Issues:** Read the whole issue thread, including linked issues and PRs, before starting.
 * **Cross-repo changes:** If the change depends on another repository (`argo-ui`, `notifications-engine`, an agent release), name it and the required merge or release order in the PR description.
