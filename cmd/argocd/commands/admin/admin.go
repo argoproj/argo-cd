@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -178,6 +179,7 @@ func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.Resou
 
 	un, err := configMapsClient.Get(ctx, common.ArgoCDCmdParamsConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		log.Warnf("ConfigMap %s not found, only the control plane namespace is used. Use --application-namespaces and --applicationset-namespaces to include Applications and ApplicationSets from other namespaces", common.ArgoCDCmdParamsConfigMapName)
 		return &argocdAdditionalNamespaces{
 			applicationNamespaces:    applicationNamespaces,
 			applicationsetNamespaces: applicationsetNamespaces,
