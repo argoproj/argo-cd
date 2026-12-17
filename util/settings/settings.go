@@ -1633,10 +1633,11 @@ func (mgr *SettingsManager) clusterSecretEventHandler() cache.ResourceEventHandl
 // that only changes to app.kubernetes.io/part-of=argocd objects (the documented contract
 // for secrets/configmaps that participate in ArgoCD settings) trigger a full
 // GetSettings() reload. The argocd-server-tls Secret is the one exception: it notifies
-// with or without the label, so a renewed server certificate is hot-reloaded. AddFunc only notifies for objects created after now, and
-// UpdateFunc only when the resource version actually changed; this prevents spurious
-// reloads caused by the informer resync period delivering synthetic events. DeleteFunc
-// only notifies for the cluster CA ConfigMap, so deleting other settings objects keeps
+// with or without the label, so a renewed server certificate is hot-reloaded. AddFunc
+// only notifies for objects created after now, and UpdateFunc only when the resource
+// version actually changed; this prevents spurious reloads caused by the informer
+// resync period delivering synthetic events. DeleteFunc only notifies for the cluster
+// CA ConfigMap, so deleting other settings objects, including argocd-server-tls, keeps
 // taking effect on the next change or restart. Objects that do not implement the
 // expected metadata interfaces are ignored.
 func settingsNotificationEventHandler(now time.Time, tryNotify func()) cache.ResourceEventHandlerFuncs {
