@@ -34,6 +34,28 @@ func TestRedisDialErrorIncludesConfiguredAddress(t *testing.T) {
 	require.ErrorIs(t, err, syscall.ECONNREFUSED)
 }
 
+func TestRedisFailoverDialErrorOmitsPlaceholder(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	client := redis.NewFailoverClient(&redis.FailoverOptions{
+		MasterName:    "mymaster",
+		SentinelAddrs: []string{addr},
+		MaxRetries:    -1,
+		DialerRetries: 1,
+	})
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client.AddHook(NewArgoRedisHook(func() {}))
+
+	err = client.Ping(t.Context()).Err()
+	require.ErrorContains(t, err, "all sentinels specified in configuration are unreachable")
+	require.NotContains(t, err.Error(), "FailoverClient")
+	require.ErrorContains(t, err, addr)
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+}
+
 func TestRedisDialHookPassthrough(t *testing.T) {
 	const addr = "127.0.0.1:6379"
 	conn, peer := net.Pipe()
