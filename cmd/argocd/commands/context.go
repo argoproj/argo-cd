@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -98,7 +99,10 @@ func deleteContext(context, configPath string) error {
 		return fmt.Errorf("context %s does not exist", context)
 	}
 	_ = localCfg.RemoveUser(context)
-	_ = localCfg.RemoveServer(serverName)
+	// Other contexts, e.g. for another account, may still use the server.
+	if !slices.ContainsFunc(localCfg.Contexts, func(c localconfig.ContextRef) bool { return c.Server == serverName }) {
+		_ = localCfg.RemoveServer(serverName)
+	}
 
 	if localCfg.IsEmpty() {
 		err = localconfig.DeleteLocalConfig(configPath)
@@ -134,6 +138,7 @@ func printArgoCDContexts(configPath string) {
 		context, err := localCfg.ResolveContext(contextRef.Name)
 		if err != nil {
 			log.Warnf("Context '%s' had error: %v", contextRef.Name, err)
+			continue
 		}
 		prefix := " "
 		if localCfg.CurrentContext == context.Name {
