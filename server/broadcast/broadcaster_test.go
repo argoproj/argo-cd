@@ -6,7 +6,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 
@@ -73,7 +72,9 @@ func TestBroadcasterHandler_ReceiveEvents(t *testing.T) {
 
 func TestBroadcasterHandler_OnDelete(t *testing.T) {
 	t.Parallel()
-	app := &appv1.Application{ObjectMeta: metav1.ObjectMeta{Name: "my-app", Namespace: "argocd"}}
+	app := &appv1.Application{}
+	app.Name = "my-app"
+	app.Namespace = "argocd"
 
 	tests := []struct {
 		name string
