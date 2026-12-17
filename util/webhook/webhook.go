@@ -693,7 +693,7 @@ func fetchDiffStatFromBitbucket(_ context.Context, bbClient *bb.Client, owner, r
 		// still sends it, even merge=false. go-bitbucket only sends
 		// the parameter when Merge is false, so setting it to true
 		// omits the parameter from the request entirely.
-		Merge: true,
+		Merge: true, //nolint:staticcheck // SA1019: Topic does not suppress the removed merge parameter; Merge must stay true so go-bitbucket omits it (CHANGE-3407).
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error getting the diffstat: %w", err)
