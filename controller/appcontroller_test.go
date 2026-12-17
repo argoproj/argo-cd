@@ -1377,6 +1377,94 @@ func TestSkipAutoSync(t *testing.T) {
 		require.NotNil(t, app.Operation)
 		assert.Equal(t, []v1alpha1.SyncOperationResource{{Group: "apps", Kind: kube.DeploymentKind, Name: "drifted"}}, app.Operation.Sync.Resources)
 	})
+
+	t.Run("NeedsToPruneResourcesOnlySkipsEvenWithRetainedHook", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.Prune = new(true)
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		syncStatus := v1alpha1.SyncStatus{
+			Status:   v1alpha1.SyncStatusCodeOutOfSync,
+			Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}
+		liveObj := &unstructured.Unstructured{}
+		liveObj.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Kind: kube.DeploymentKind, Version: "v1"})
+		liveObj.SetName("kept")
+		liveObj.SetNamespace("default")
+		liveObj.SetAnnotations(map[string]string{synccommon.AnnotationSyncOptions: "Prune=false"})
+
+		cond, _ := ctrl.autoSyncWithManagedResources(
+			t.Context(),
+			app,
+			&syncStatus,
+			[]v1alpha1.ResourceStatus{
+				{Group: "apps", Kind: kube.DeploymentKind, Namespace: "default", Name: "kept", Status: v1alpha1.SyncStatusCodeOutOfSync, RequiresPruning: true},
+				{Group: "batch", Kind: "Job", Namespace: "default", Name: "postsync-hook", Hook: true, RequiresPruning: true},
+			},
+			[]managedResource{
+				{Group: "apps", Kind: kube.DeploymentKind, Namespace: "default", Name: "kept", Live: liveObj},
+			},
+			true,
+		)
+		assert.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("AutoSyncStillRunsWhenManagedNamespaceMetadataChanged", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.Prune = new(true)
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		app.Spec.SyncPolicy.ManagedNamespaceMetadata = &v1alpha1.ManagedNamespaceMetadata{
+			Labels: map[string]string{"env": "prod"},
+		}
+		app.Status.OperationState = &v1alpha1.OperationState{
+			Operation: v1alpha1.Operation{
+				Sync: &v1alpha1.SyncOperation{
+					Source: app.Spec.Source.DeepCopy(),
+				},
+			},
+			Phase:      synccommon.OperationSucceeded,
+			FinishedAt: &metav1.Time{Time: time.Now().Add(-2 * time.Minute)},
+			SyncResult: &v1alpha1.SyncOperationResult{
+				Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Source:   *app.Spec.Source.DeepCopy(),
+				ManagedNamespaceMetadata: &v1alpha1.ManagedNamespaceMetadata{
+					Labels: map[string]string{"env": "dev"},
+				},
+			},
+		}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		syncStatus := v1alpha1.SyncStatus{
+			Status:   v1alpha1.SyncStatusCodeOutOfSync,
+			Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}
+		liveObj := &unstructured.Unstructured{}
+		liveObj.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Kind: kube.DeploymentKind, Version: "v1"})
+		liveObj.SetName("kept")
+		liveObj.SetNamespace("default")
+		liveObj.SetAnnotations(map[string]string{synccommon.AnnotationSyncOptions: "Prune=false"})
+
+		cond, _ := ctrl.autoSyncWithManagedResources(
+			t.Context(),
+			app,
+			&syncStatus,
+			[]v1alpha1.ResourceStatus{
+				{Group: "apps", Kind: kube.DeploymentKind, Namespace: "default", Name: "kept", Status: v1alpha1.SyncStatusCodeOutOfSync, RequiresPruning: true},
+				{Group: "apps", Kind: kube.DeploymentKind, Namespace: "default", Name: "desired", Status: v1alpha1.SyncStatusCodeSynced},
+			},
+			[]managedResource{
+				{Group: "apps", Kind: kube.DeploymentKind, Namespace: "default", Name: "kept", Live: liveObj},
+			},
+			true,
+		)
+		assert.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.NotNil(t, app.Operation)
+		assert.Empty(t, app.Operation.Sync.Resources)
+	})
 }
 
 // TestAutoSyncIndicateError verifies we skip auto-sync and return error condition if previous sync failed

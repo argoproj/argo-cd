@@ -3020,6 +3020,13 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	return patchDuration
 }
 
+func isActionableAutoSyncResource(res appv1.ResourceStatus, liveObjs map[kube.ResourceKey]*unstructured.Unstructured, app *appv1.Application) bool {
+	if res.Hook || res.Status == appv1.SyncStatusCodeSynced {
+		return false
+	}
+	return !res.RequiresPruning || !isResourcePruningDisabled(res, liveObjs, app)
+}
+
 func isResourcePruningDisabled(res appv1.ResourceStatus, liveObjs map[kube.ResourceKey]*unstructured.Unstructured, app *appv1.Application) bool {
 	if !app.Spec.SyncPolicy.Automated.GetPrune() {
 		return true
@@ -3087,10 +3094,10 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 		}
 	}
 
-	if len(resources) > 0 || !app.Spec.SyncPolicy.Automated.GetPrune() {
+	if !app.HasChangedManagedNamespaceMetadata() && (len(resources) > 0 || !app.Spec.SyncPolicy.Automated.GetPrune()) {
 		requirePruneOnly := true
 		for _, r := range resources {
-			if r.Status != appv1.SyncStatusCodeSynced && (!r.RequiresPruning || !isResourcePruningDisabled(r, liveObjs, app)) {
+			if isActionableAutoSyncResource(r, liveObjs, app) {
 				requirePruneOnly = false
 				break
 			}
@@ -3159,7 +3166,7 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 
 		op.Sync.SelfHealAttemptsCount++
 		for _, resource := range resources {
-			if resource.Status != appv1.SyncStatusCodeSynced && (!resource.RequiresPruning || !isResourcePruningDisabled(resource, liveObjs, app)) {
+			if isActionableAutoSyncResource(resource, liveObjs, app) {
 				op.Sync.Resources = append(op.Sync.Resources, appv1.SyncOperationResource{
 					Kind:  resource.Kind,
 					Group: resource.Group,
