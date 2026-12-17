@@ -927,6 +927,84 @@ func TestAutoSync(t *testing.T) {
 	assert.False(t, app.Operation.Sync.Prune)
 }
 
+func TestWindowAllowsSelfHeal(t *testing.T) {
+	const syncedRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const newRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	denyWindow := func(selfHeal bool) *v1alpha1.SyncWindows {
+		return &v1alpha1.SyncWindows{{
+			Kind:         "deny",
+			Schedule:     "* * * * *",
+			Duration:     "1h",
+			Applications: []string{"*"},
+			SelfHeal:     selfHeal,
+		}}
+	}
+
+	t.Run("allows self-heal to the last synced revision when the deny window opts in", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		ctrl := &ApplicationController{}
+
+		allowed := ctrl.windowAllowsSelfHeal(app, denyWindow(true), &v1alpha1.SyncStatus{Revision: syncedRevision})
+		assert.True(t, allowed)
+	})
+	t.Run("blocks a roll-forward to a new revision even when the deny window opts in", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		ctrl := &ApplicationController{}
+
+		allowed := ctrl.windowAllowsSelfHeal(app, denyWindow(true), &v1alpha1.SyncStatus{Revision: newRevision})
+		assert.False(t, allowed)
+	})
+	t.Run("blocks self-heal when the deny window does not opt in", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		ctrl := &ApplicationController{}
+
+		allowed := ctrl.windowAllowsSelfHeal(app, denyWindow(false), &v1alpha1.SyncStatus{Revision: syncedRevision})
+		assert.False(t, allowed)
+	})
+	t.Run("blocks self-heal when self-heal is disabled for the application", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		ctrl := &ApplicationController{}
+
+		allowed := ctrl.windowAllowsSelfHeal(app, denyWindow(true), &v1alpha1.SyncStatus{Revision: syncedRevision})
+		assert.False(t, allowed)
+	})
+	t.Run("blocks self-heal when the application has no recorded sync result", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(true)
+		app.Status.OperationState = nil
+		ctrl := &ApplicationController{}
+
+		allowed := ctrl.windowAllowsSelfHeal(app, denyWindow(true), &v1alpha1.SyncStatus{Revision: syncedRevision})
+		assert.False(t, allowed)
+	})
+}
+
+func TestSyncTargetsLastSyncedRevision(t *testing.T) {
+	t.Run("single source matches when the desired revision equals the last synced revision", func(t *testing.T) {
+		app := newFakeApp()
+		assert.True(t, syncTargetsLastSyncedRevision(app, &v1alpha1.SyncStatus{Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}))
+	})
+	t.Run("single source does not match when the desired revision has moved", func(t *testing.T) {
+		app := newFakeApp()
+		assert.False(t, syncTargetsLastSyncedRevision(app, &v1alpha1.SyncStatus{Revision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
+	})
+	t.Run("multi source matches when every desired revision equals the last synced revisions", func(t *testing.T) {
+		app := newFakeMultiSourceApp()
+		app.Status.OperationState.SyncResult.Revisions = []string{"z", "x", "v"}
+		assert.True(t, syncTargetsLastSyncedRevision(app, &v1alpha1.SyncStatus{Revisions: []string{"z", "x", "v"}}))
+	})
+	t.Run("multi source does not match when a desired revision has moved", func(t *testing.T) {
+		app := newFakeMultiSourceApp()
+		app.Status.OperationState.SyncResult.Revisions = []string{"z", "x", "v"}
+		assert.False(t, syncTargetsLastSyncedRevision(app, &v1alpha1.SyncStatus{Revisions: []string{"z", "x", "w"}}))
+	})
+}
+
 func TestAutoSyncRetryLimit(t *testing.T) {
 	tests := []struct {
 		name          string

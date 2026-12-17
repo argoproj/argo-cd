@@ -2364,7 +2364,14 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 		app.Status.Summary = tree.GetSummary(app)
 	}
 
-	canSync, _ := project.Spec.SyncWindows.Matches(app).CanSync(false, nil)
+	matchingWindows := project.Spec.SyncWindows.Matches(app)
+	canSync, _ := matchingWindows.CanSync(false, nil)
+	if !canSync && ctrl.windowAllowsSelfHeal(app, matchingWindows, compareResult.syncStatus) {
+		// A deny window with selfHeal enabled keeps the application pinned to its last synced
+		// revision: self-heal runs, while a new revision waits for the window to close.
+		logCtx.Info("Sync window permits self-heal to the last synced revision")
+		canSync = true
+	}
 	if canSync {
 		autoSyncCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
 		setOpDuration = opDuration
@@ -3018,6 +3025,36 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 		logCtx.Infof("Update successful")
 	}
 	return patchDuration
+}
+
+// windowAllowsSelfHeal reports whether a self-heal sync may run while a sync window would otherwise
+// block automated syncs. It returns true only when self-heal is enabled for the application, every
+// active deny window opts in with selfHeal, and the desired revision still equals the last synced
+// revision, so that drift is corrected while a roll-forward to a new revision keeps waiting for the
+// window to close.
+func (ctrl *ApplicationController) windowAllowsSelfHeal(app *appv1.Application, windows *appv1.SyncWindows, syncStatus *appv1.SyncStatus) bool {
+	if syncStatus == nil || app.Spec.SyncPolicy == nil || !app.Spec.SyncPolicy.IsAutomatedSyncEnabled() || !app.Spec.SyncPolicy.Automated.GetSelfHeal() {
+		return false
+	}
+	canSelfHeal, err := windows.CanSyncSelfHeal(nil)
+	if err != nil || !canSelfHeal {
+		return false
+	}
+	return syncTargetsLastSyncedRevision(app, syncStatus)
+}
+
+// syncTargetsLastSyncedRevision reports whether the desired revision still matches the revision of
+// the last sync operation recorded in status.operationState.syncResult. When they match the only
+// pending change is drift, so a sync is a self-heal rather than a roll-forward to a new revision.
+func syncTargetsLastSyncedRevision(app *appv1.Application, syncStatus *appv1.SyncStatus) bool {
+	opState := app.Status.OperationState
+	if opState == nil || opState.SyncResult == nil {
+		return false
+	}
+	if app.Spec.HasMultipleSources() {
+		return len(syncStatus.Revisions) > 0 && slices.Equal(syncStatus.Revisions, opState.SyncResult.Revisions)
+	}
+	return syncStatus.Revision != "" && syncStatus.Revision == opState.SyncResult.Revision
 }
 
 // autoSync will initiate a sync operation for an application configured with automated sync

@@ -3112,9 +3112,9 @@ func TestAppProjectSpec_AddWindow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			switch tt.want {
 			case "error":
-				require.Error(t, tt.p.Spec.AddWindow(tt.k, tt.s, tt.d, tt.a, tt.n, tt.c, tt.m, tt.t, tt.o, tt.description, false))
+				require.Error(t, tt.p.Spec.AddWindow(tt.k, tt.s, tt.d, tt.a, tt.n, tt.c, tt.m, tt.t, tt.o, tt.description, false, false))
 			case "noError":
-				require.NoError(t, tt.p.Spec.AddWindow(tt.k, tt.s, tt.d, tt.a, tt.n, tt.c, tt.m, tt.t, tt.o, tt.description, false))
+				require.NoError(t, tt.p.Spec.AddWindow(tt.k, tt.s, tt.d, tt.a, tt.n, tt.c, tt.m, tt.t, tt.o, tt.description, false, false))
 				require.NoError(t, tt.p.Spec.DeleteWindow(0))
 			}
 		})
@@ -3182,7 +3182,7 @@ func TestAppProject_EffectiveSourceIntegrity(t *testing.T) {
 
 func TestAppProjectSpecWindowWithDescription(t *testing.T) {
 	proj := newTestProjectWithSyncWindows()
-	require.NoError(t, proj.Spec.AddWindow("allow", "* * * * *", "1h", []string{"app1"}, []string{}, []string{}, false, "error", false, "Ticket AAAAA", false))
+	require.NoError(t, proj.Spec.AddWindow("allow", "* * * * *", "1h", []string{"app1"}, []string{}, []string{}, false, "error", false, "Ticket AAAAA", false, false))
 	require.Equal(t, "Ticket AAAAA", proj.Spec.SyncWindows[1].Description)
 
 	require.NoError(t, proj.Spec.SyncWindows[1].Update("", "", []string{}, []string{}, []string{}, "", "Ticket BBBBB"))
@@ -3797,6 +3797,83 @@ func TestSyncWindows_CanSync(t *testing.T) {
 		assert.Contains(t, err.Error(), "invalid sync windows")
 		assert.Contains(t, err.Error(), "cannot parse duration")
 		assert.False(t, canSync)
+	})
+}
+
+func TestSyncWindows_CanSyncSelfHeal(t *testing.T) {
+	t.Run("will allow self-heal when there are no windows", func(t *testing.T) {
+		proj := newTestProject()
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+
+		require.NoError(t, err)
+		assert.True(t, canSyncSelfHeal)
+	})
+	t.Run("will deny self-heal while an active deny window does not opt in", func(t *testing.T) {
+		proj := newProjectBuilder().withActiveDenyWindowSelfHeal(false, false).build()
+
+		canSync, err := proj.Spec.SyncWindows.CanSync(false, nil)
+		require.NoError(t, err)
+		assert.False(t, canSync)
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.False(t, canSyncSelfHeal)
+	})
+	t.Run("will allow self-heal while an active deny window opts in", func(t *testing.T) {
+		proj := newProjectBuilder().withActiveDenyWindowSelfHeal(false, true).build()
+
+		// A normal automated sync is still blocked by the deny window.
+		canSync, err := proj.Spec.SyncWindows.CanSync(false, nil)
+		require.NoError(t, err)
+		assert.False(t, canSync)
+
+		// But a self-heal to the last synced revision is allowed through.
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.True(t, canSyncSelfHeal)
+	})
+	t.Run("will deny self-heal when only some of several active deny windows opt in", func(t *testing.T) {
+		proj := newProjectBuilder().
+			withActiveDenyWindowSelfHeal(false, true).
+			withActiveDenyWindowSelfHeal(false, false).
+			build()
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.False(t, canSyncSelfHeal)
+	})
+	t.Run("will allow self-heal when every active deny window opts in", func(t *testing.T) {
+		proj := newProjectBuilder().
+			withActiveDenyWindowSelfHeal(false, true).
+			withActiveDenyWindowSelfHeal(true, true).
+			build()
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.True(t, canSyncSelfHeal)
+	})
+	t.Run("will allow self-heal on an active allow window", func(t *testing.T) {
+		proj := newProjectBuilder().withActiveAllowWindow(false).build()
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.True(t, canSyncSelfHeal)
+	})
+	t.Run("will not relax an inactive allow window, since self-heal is a deny-window opt-in", func(t *testing.T) {
+		proj := newProjectBuilder().withInactiveAllowWindow(false).build()
+
+		// Outside an allow window there is no active deny window to opt in, so self-heal stays blocked.
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.NoError(t, err)
+		assert.False(t, canSyncSelfHeal)
+	})
+	t.Run("will return error with invalid windows", func(t *testing.T) {
+		proj := newProjectBuilder().withInvalidWindows().build()
+
+		canSyncSelfHeal, err := proj.Spec.SyncWindows.CanSyncSelfHeal(nil)
+		require.Error(t, err)
+		assert.False(t, canSyncSelfHeal)
 	})
 }
 
@@ -4444,6 +4521,13 @@ func (b *projectBuilder) withActiveDenyWindow(allowManual bool) *projectBuilder 
 
 func (b *projectBuilder) withInactiveDenyWindow(allowManual bool) *projectBuilder {
 	window := newSyncWindow("deny", inactiveCronSchedule(), allowManual, false)
+	b.proj.Spec.SyncWindows = append(b.proj.Spec.SyncWindows, window)
+	return b
+}
+
+func (b *projectBuilder) withActiveDenyWindowSelfHeal(allowManual, selfHeal bool) *projectBuilder {
+	window := newSyncWindow("deny", "* * * * *", allowManual, false)
+	window.SelfHeal = selfHeal
 	b.proj.Spec.SyncWindows = append(b.proj.Spec.SyncWindows, window)
 	return b
 }

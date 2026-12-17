@@ -3225,6 +3225,10 @@ type InlineSyncWindow struct {
 	// For deny windows: allows syncs that started before the deny window became active to continue running
 	// For allow windows: allows syncs that started during the allow window to continue after the window ends
 	SyncOverrun bool `json:"syncOverrun,omitempty" protobuf:"bytes,11,opt,name=syncOverrun"`
+	// SelfHeal keeps self-heal running while a deny window is active, pinning the application to its last
+	// synced revision: automated syncs to the already synced revision are allowed, while syncs to a new
+	// revision keep waiting until the window closes. Only applies to deny windows; defaults to false.
+	SelfHeal bool `json:"selfHeal,omitempty" protobuf:"bytes,12,opt,name=selfHeal"`
 }
 
 // HasWindows returns true if SyncWindows has one or more InlineSyncWindow
@@ -3447,7 +3451,7 @@ func (w *InlineSyncWindow) scheduleOffsetByTimeZone(currentTime time.Time) time.
 }
 
 // AddWindow adds a sync window with the given parameters to the AppProject
-func (spec *AppProjectSpec) AddWindow(knd string, sch string, dur string, app []string, ns []string, cl []string, ms bool, timeZone string, andOperator bool, description string, syncOverrun bool) error {
+func (spec *AppProjectSpec) AddWindow(knd string, sch string, dur string, app []string, ns []string, cl []string, ms bool, timeZone string, andOperator bool, description string, syncOverrun bool, selfHeal bool) error {
 	if knd == "" || sch == "" || dur == "" {
 		return errors.New("cannot create window: require kind, schedule, duration and one or more of applications, namespaces and clusters")
 	}
@@ -3461,6 +3465,7 @@ func (spec *AppProjectSpec) AddWindow(knd string, sch string, dur string, app []
 		UseAndOperator: andOperator,
 		Description:    description,
 		SyncOverrun:    syncOverrun,
+		SelfHeal:       selfHeal,
 	}
 
 	if len(app) > 0 {
@@ -3586,6 +3591,25 @@ func (w *SyncWindows) CanSync(isManual bool, operationStartTime *time.Time) (boo
 	return canSync, err
 }
 
+// CanSyncSelfHeal reports whether an automated self-heal sync to the already synced revision may run
+// now. It allows the same syncs CanSync(false, operationStartTime) allows, and additionally allows a
+// sync while a deny window is active when every active deny window has SelfHeal enabled. It does not
+// relax an inactive allow window, since SelfHeal is a deny-window opt-in. The caller must separately
+// ensure the sync targets the last synced revision; rolling forward to a new revision is not a
+// self-heal and stays blocked.
+func (w *SyncWindows) CanSyncSelfHeal(operationStartTime *time.Time) (bool, error) {
+	if !w.HasWindows() {
+		return true, nil
+	}
+
+	active, inactiveAllows, err := w.partition(time.Now())
+	if err != nil {
+		return false, fmt.Errorf("invalid sync windows: %w", err)
+	}
+
+	return w.canSyncFrom(false, operationStartTime, active, inactiveAllows, true)
+}
+
 // canSyncWithActiveKinds behaves like CanSync, and also reports whether an allow
 // and/or deny window is currently active. All three come from one evaluation, so
 // a boundary crossed between separate calls cannot make them disagree.
@@ -3609,7 +3633,7 @@ func (w *SyncWindows) canSyncWithActiveKinds(isManual bool, operationStartTime *
 		}
 	}
 
-	canSync, err = w.canSyncFrom(isManual, operationStartTime, active, inactiveAllows)
+	canSync, err = w.canSyncFrom(isManual, operationStartTime, active, inactiveAllows, false)
 	return canSync, allowActive, denyActive, err
 }
 
@@ -3716,17 +3740,26 @@ func (e *SyncWindowEvaluator) CanSyncWithActiveKinds(app *Application) (canSync,
 		inactiveAllowWindows = &inactiveAllows
 	}
 
-	canSync, err = matched.canSyncFrom(false, nil, activeWindows, inactiveAllowWindows)
+	canSync, err = matched.canSyncFrom(false, nil, activeWindows, inactiveAllowWindows, false)
 	return canSync, allowActive, denyActive, err
 }
 
 // canSyncFrom decides from an already-partitioned set, so callers that need the
-// partition too do not evaluate the schedules twice.
-func (w *SyncWindows) canSyncFrom(isManual bool, operationStartTime *time.Time, active, inactiveAllows *SyncWindows) (bool, error) {
+// partition too do not evaluate the schedules twice. When selfHeal is true the
+// sync is an automated self-heal to the already synced revision, which an active
+// deny window lets through when every active deny window opts in with SelfHeal.
+func (w *SyncWindows) canSyncFrom(isManual bool, operationStartTime *time.Time, active, inactiveAllows *SyncWindows, selfHeal bool) (bool, error) {
 	hasActiveDeny, manualEnabled := active.hasDeny()
 
 	if hasActiveDeny {
 		if isManual && manualEnabled {
+			return true, nil
+		}
+
+		// A self-heal to the last synced revision keeps the application pinned to what is
+		// already running while the deny window blocks new revisions. It is allowed only when
+		// every active deny window opts in, so a single deny window without SelfHeal still blocks.
+		if selfHeal && active.denySelfHeal() {
 			return true, nil
 		}
 
@@ -3832,6 +3865,26 @@ func (w *SyncWindows) denyAllowsOverrun() bool {
 		if s.Kind == "deny" {
 			hasDeny = true
 			if !s.SyncOverrun {
+				return false
+			}
+		}
+	}
+	return hasDeny
+}
+
+// denySelfHeal reports whether every deny window in the set has SelfHeal enabled, mirroring the manual
+// flag hasDeny returns. It is called on the active partition, so each deny window in it is currently
+// active; a single active deny window without SelfHeal keeps self-heal blocked. Returns false when the
+// set has no deny window at all.
+func (w *SyncWindows) denySelfHeal() bool {
+	if !w.HasWindows() {
+		return false
+	}
+	hasDeny := false
+	for _, s := range *w {
+		if s.Kind == "deny" {
+			hasDeny = true
+			if !s.SelfHeal {
 				return false
 			}
 		}
