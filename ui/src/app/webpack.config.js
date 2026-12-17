@@ -165,7 +165,7 @@ const config = {
                         options: {
                             sourceMap: cssSourceMap,
                             sassOptions: {
-                                includePaths: ['node_modules'],
+                                loadPaths: ['.', 'node_modules'],
                                 quietDeps: true,
                                 silenceDeprecations: ['import', 'legacy-js-api', 'global-builtin', 'color-functions']
                             }
