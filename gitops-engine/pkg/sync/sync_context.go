@@ -1879,7 +1879,7 @@ func (sc *syncContext) setResourceResult(task *syncTask, syncStatus common.Resul
 }
 
 func resourceResultKey(key kubeutil.ResourceKey, phase common.SyncPhase) string {
-	return fmt.Sprintf("%s:%s", key.String(), phase)
+	return key.String() + ":" + string(phase)
 }
 
 type stateSync struct {

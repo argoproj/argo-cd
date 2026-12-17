@@ -84,7 +84,7 @@ type ResourceKey struct {
 }
 
 func (k *ResourceKey) String() string {
-	return fmt.Sprintf("%s/%s/%s/%s", k.Group, k.Kind, k.Namespace, k.Name)
+	return k.Group + "/" + k.Kind + "/" + k.Namespace + "/" + k.Name
 }
 
 func (k ResourceKey) GroupKind() schema.GroupKind {
