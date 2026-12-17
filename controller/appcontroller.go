@@ -2366,7 +2366,7 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 
 	canSync, _ := project.Spec.SyncWindows.Matches(app).CanSync(false, nil)
 	if canSync {
-		autoSyncCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
+		autoSyncCond, opDuration := ctrl.autoSyncWithManagedResources(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.managedResources, compareResult.revisionsMayHaveChanges)
 		setOpDuration = opDuration
 		autoSyncConditions := []appv1.ApplicationCondition{}
 		if autoSyncCond != nil {
@@ -3020,8 +3020,26 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	return patchDuration
 }
 
+func isResourcePruningDisabled(res appv1.ResourceStatus, liveObjs map[kube.ResourceKey]*unstructured.Unstructured, app *appv1.Application) bool {
+	if !app.Spec.SyncPolicy.Automated.GetPrune() {
+		return true
+	}
+	var pruneOption *string
+	if liveObj := liveObjs[kube.NewResourceKey(res.Group, res.Kind, res.Namespace, res.Name)]; liveObj != nil {
+		pruneOption = resourceutil.GetAnnotationOptionValue(liveObj, synccommon.AnnotationSyncOptions, synccommon.SyncOptionPrune)
+	}
+	if pruneOption == nil && app.Spec.SyncPolicy != nil {
+		pruneOption = app.Spec.SyncPolicy.SyncOptions.GetOptionValue(synccommon.SyncOptionPrune)
+	}
+	return pruneOption != nil && *pruneOption == synccommon.SyncValueFalse
+}
+
 // autoSync will initiate a sync operation for an application configured with automated sync
 func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Application, syncStatus *appv1.SyncStatus, resources []appv1.ResourceStatus, shouldCompareRevisions bool) (*appv1.ApplicationCondition, time.Duration) {
+	return ctrl.autoSyncWithManagedResources(ctx, app, syncStatus, resources, nil, shouldCompareRevisions)
+}
+
+func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Context, app *appv1.Application, syncStatus *appv1.SyncStatus, resources []appv1.ResourceStatus, managedResources []managedResource, shouldCompareRevisions bool) (*appv1.ApplicationCondition, time.Duration) {
 	_, span := tracer.Start(ctx, "controller.autoSync")
 	setAppTraceAttrs(span, app)
 	defer span.End()
@@ -3059,16 +3077,30 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 		return nil, 0
 	}
 
-	if !app.Spec.SyncPolicy.Automated.GetPrune() {
+	var liveObjs map[kube.ResourceKey]*unstructured.Unstructured
+	if len(managedResources) > 0 {
+		liveObjs = make(map[kube.ResourceKey]*unstructured.Unstructured, len(managedResources))
+		for _, mr := range managedResources {
+			if mr.Live != nil {
+				liveObjs[kube.NewResourceKey(mr.Group, mr.Kind, mr.Namespace, mr.Name)] = mr.Live
+			}
+		}
+	}
+
+	if len(resources) > 0 || !app.Spec.SyncPolicy.Automated.GetPrune() {
 		requirePruneOnly := true
 		for _, r := range resources {
-			if r.Status != appv1.SyncStatusCodeSynced && !r.RequiresPruning {
+			if r.Status != appv1.SyncStatusCodeSynced && (!r.RequiresPruning || !isResourcePruningDisabled(r, liveObjs, app)) {
 				requirePruneOnly = false
 				break
 			}
 		}
 		if requirePruneOnly {
-			logCtx.Infof("Skipping auto-sync: need to prune extra resources only but automated prune is disabled")
+			if !app.Spec.SyncPolicy.Automated.GetPrune() {
+				logCtx.Infof("Skipping auto-sync: need to prune extra resources only but automated prune is disabled")
+			} else {
+				logCtx.Infof("Skipping auto-sync: need to prune extra resources only but pruning is disabled on those resources")
+			}
 			return nil, 0
 		}
 	}
@@ -3127,7 +3159,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 
 		op.Sync.SelfHealAttemptsCount++
 		for _, resource := range resources {
-			if resource.Status != appv1.SyncStatusCodeSynced {
+			if resource.Status != appv1.SyncStatusCodeSynced && (!resource.RequiresPruning || !isResourcePruningDisabled(resource, liveObjs, app)) {
 				op.Sync.Resources = append(op.Sync.Resources, appv1.SyncOperationResource{
 					Kind:  resource.Kind,
 					Group: resource.Group,
