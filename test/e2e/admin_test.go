@@ -81,3 +81,22 @@ func TestBackupExportImport(t *testing.T) {
 			require.NoError(t, err, "failed getting app namespace application after import")
 		})
 }
+
+func TestAdminUpdateRolePolicyPreservesOtherResources(t *testing.T) {
+	name := Given(t).GetName()
+	projects := fixture.AppClientset.ArgoprojV1alpha1().AppProjects(fixture.TestNamespace())
+	appGet := "p, proj:" + name + ":reader, applications, get, " + name + "/*, allow"
+	logGet := "p, proj:" + name + ":reader, logs, get, " + name + "/*, allow"
+	_, err := projects.Create(t.Context(), &AppProject{
+		Name: name,
+		Spec: AppProjectSpec{Roles: []ProjectRole{{Name: "reader", Policies: []string{appGet}}}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	_, err = RunCli("proj", "update-role-policy", name, "set", "get", "--resource", "logs", "--scope", "*", "--permission", "allow", "--dry-run=false")
+	require.NoError(t, err)
+	proj, err := projects.Get(t.Context(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Len(t, proj.Spec.Roles, 1)
+	assert.ElementsMatch(t, []string{appGet, logGet}, proj.Spec.Roles[0].Policies)
+}
