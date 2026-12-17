@@ -175,14 +175,19 @@ func TestPackMatchesShardScript(t *testing.T) {
 	tests["TestNotInWeightsB"] = true
 	tests["TestNotInWeights_A"] = true
 
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' "+strings.Join(slices.Sorted(maps.Keys(tests)), " ")+"\necho 'ok pkg 0.1s'\n")
-	require.NoError(t, os.Chmod(filepath.Join(bin, "go"), 0o755))
+	// The script reads the test names from the package's *_test.go files.
+	pkg := t.TempDir()
+	var src strings.Builder
+	src.WriteString("package e2e\n\nimport \"testing\"\n")
+	for _, name := range slices.Sorted(maps.Keys(tests)) {
+		src.WriteString("\nfunc " + name + "(t *testing.T) {}\n")
+	}
+	writeFile(t, filepath.Join(pkg, "pkg_test.go"), src.String())
 
 	for _, shards := range []int{1, 3, 4} {
 		for i, shard := range pack(w.values, tests, shards) {
-			cmd := exec.CommandContext(t.Context(), filepath.Join("..", "e2e-shard.sh"), "pkg", strconv.Itoa(i+1), strconv.Itoa(shards))
-			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LC_ALL=en_US.UTF-8", "ARGOCD_E2E_SHARD_WEIGHTS="+weightsPath)
+			cmd := exec.CommandContext(t.Context(), filepath.Join("..", "e2e-shard.sh"), pkg, strconv.Itoa(i+1), strconv.Itoa(shards))
+			cmd.Env = append(os.Environ(), "LC_ALL=en_US.UTF-8", "ARGOCD_E2E_SHARD_WEIGHTS="+weightsPath)
 			out, err := cmd.Output()
 			require.NoError(t, err)
 
