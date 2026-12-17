@@ -3,6 +3,8 @@ package admin
 import (
 	"testing"
 
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -82,6 +84,23 @@ func TestGetAdditionalNamespaces(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}, *result)
+	})
+
+	t.Run("missing argocd-cmd-params-cm should warn that only the control plane namespace is covered", func(t *testing.T) {
+		hook := logtest.NewGlobal()
+		t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
+		fakeDynClient := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
+		configMaps := fakeDynClient.Resource(configMapResource).Namespace("argocd")
+
+		_, err := getAdditionalNamespaces(t.Context(), configMaps)
+
+		require.NoError(t, err)
+		entry := hook.LastEntry()
+		require.NotNil(t, entry)
+		assert.Equal(t, logrus.WarnLevel, entry.Level)
+		assert.Contains(t, entry.Message, common.ArgoCDCmdParamsConfigMapName)
+		assert.Contains(t, entry.Message, "--application-namespaces")
+		assert.Contains(t, entry.Message, "--applicationset-namespaces")
 	})
 
 	t.Run("failure to read argocd-cmd-params-cm should return an error", func(t *testing.T) {
