@@ -3094,10 +3094,10 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 		}
 	}
 
-	if !app.Spec.SyncPolicy.Automated.GetPrune() && !app.HasChangedManagedNamespaceMetadata() {
+	if !app.Spec.SyncPolicy.Automated.GetPrune() {
 		requirePruneOnly := true
 		for _, r := range resources {
-			if isActionableAutoSyncResource(r, liveObjs, app) {
+			if r.Status != appv1.SyncStatusCodeSynced && !r.RequiresPruning {
 				requirePruneOnly = false
 				break
 			}
