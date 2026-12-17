@@ -27,7 +27,7 @@ The built-in CronJob health check evaluates the CronJob's scheduling and executi
 * If no job is active and the last scheduled execution is later than the last successful execution, the CronJob is marked as "Degraded".
 * Otherwise, the CronJob is marked as "Healthy".
 
-These behaviors reflect the information available in the Kubernetes CronJob status; in particular, an active job can prevent Argo CD from determining the outcome of the most recent completed execution. See the [3.1 to 3.2 upgrade notes](./upgrading/3.1-3.2.md) for related context.
+These behaviors reflect the information available in the Kubernetes CronJob status; in particular, an active job can prevent Argo CD from determining the outcome of the most recent completed execution. See the [3.1 to 3.2 upgrade notes](./upgrading/3.1-3.2.md#cronjob-health) for related context.
 
 If you need a CronJob to be excluded from its Application's health calculation, use the [`argocd.argoproj.io/ignore-healthcheck: "true"` annotation](#ignoring-child-resource-health-check-in-applications). Alternatively, configure a custom health check with the [`resource.customizations.health.batch_CronJob` key](#configuring-custom-health-checks) in the `argocd-cm` ConfigMap.
 
