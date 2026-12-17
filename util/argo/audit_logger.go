@@ -49,6 +49,9 @@ const (
 	EventReasonResourceActionRan  = "ResourceActionRan"
 	EventReasonOperationStarted   = "OperationStarted"
 	EventReasonOperationCompleted = "OperationCompleted"
+	EventReasonHydrationStarted   = "HydrationStarted"
+	EventReasonHydrationCompleted = "HydrationCompleted"
+	EventReasonHydrationFailed    = "HydrationFailed"
 )
 
 // eventNamespaceForInvolvedObject returns the namespace to store an Event in.
