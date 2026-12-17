@@ -8,13 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	clustercache "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	"github.com/sirupsen/logrus"
@@ -104,6 +105,8 @@ type fakeData struct {
 	// (as with --reconciled-at-redis). It must be set here rather than assigned after
 	// newFakeController returns, because the app informer's event handlers read it.
 	reconciledAtCache *appstatecache.Cache
+	// openAPISchemaResolver is returned by the cluster cache's NewOpenAPISchemaResolver.
+	openAPISchemaResolver kube.OpenAPISchemaResolver
 }
 
 type MockKubectl struct {
@@ -111,16 +114,87 @@ type MockKubectl struct {
 
 	DeletedResources []kube.ResourceKey
 	CreatedResources []*unstructured.Unstructured
+	// CreateError, when set, is returned by CreateResource instead of calling
+	// through to the embedded Kubectl. It lets tests reproduce API server
+	// responses such as AlreadyExists.
+	CreateError error
+	// GetResourceResult, when set, is returned by GetResource instead of calling
+	// through to the embedded Kubectl. It lets tests control what the API server
+	// reports for a resource that is not in the cluster cache.
+	GetResourceResult *unstructured.Unstructured
+	// GetResourceError, when set, is returned by GetResource. It takes precedence
+	// over GetResourceResult.
+	GetResourceError error
+}
+
+func (m *MockKubectl) GetResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error) {
+	if m.GetResourceError != nil {
+		return nil, m.GetResourceError
+	}
+	if m.GetResourceResult != nil {
+		return m.GetResourceResult, nil
+	}
+	return m.Kubectl.GetResource(ctx, config, gvk, name, namespace)
 }
 
 func (m *MockKubectl) CreateResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, obj *unstructured.Unstructured, createOptions metav1.CreateOptions, subresources ...string) (*unstructured.Unstructured, error) {
 	m.CreatedResources = append(m.CreatedResources, obj)
+	if m.CreateError != nil {
+		return nil, m.CreateError
+	}
 	return m.Kubectl.CreateResource(ctx, config, gvk, name, namespace, obj, createOptions, subresources...)
 }
 
 func (m *MockKubectl) DeleteResource(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string, deleteOptions metav1.DeleteOptions) error {
 	m.DeletedResources = append(m.DeletedResources, kube.NewResourceKey(gvk.Group, gvk.Kind, namespace, name))
 	return m.Kubectl.DeleteResource(ctx, config, gvk, name, namespace, deleteOptions)
+}
+
+// setFakeAppInstance stamps obj with appName using the same tracking settings the
+// controller is configured with, so tests do not have to assume a tracking method.
+func setFakeAppInstance(t *testing.T, ctrl *ApplicationController, obj *unstructured.Unstructured, appName string) error {
+	t.Helper()
+	appLabelKey, err := ctrl.settingsMgr.GetAppInstanceLabelKey()
+	require.NoError(t, err)
+	trackingMethod, err := ctrl.settingsMgr.GetTrackingMethod()
+	require.NoError(t, err)
+	installationID, err := ctrl.settingsMgr.GetInstallationID()
+	require.NoError(t, err)
+	return argo.NewResourceTracking().SetAppInstance(obj, appLabelKey, appName, test.FakeArgoCDNamespace, v1alpha1.TrackingMethod(trackingMethod), installationID)
+}
+
+// newAlreadyExistsController returns a controller with an empty cluster cache
+// whose API server answers AlreadyExists when the hook in manifest is created.
+func newAlreadyExistsController(t *testing.T, app *v1alpha1.Application, manifest string) *ApplicationController {
+	t.Helper()
+	ctrl := newFakeController(t.Context(), &fakeData{
+		manifestResponses: []*apiclient.ManifestResponse{{Manifests: []string{manifest}}},
+		apps:              []runtime.Object{app, &defaultProj},
+		managedLiveObjs:   map[kube.ResourceKey]*unstructured.Unstructured{},
+	}, nil)
+	ctrl.kubectl.(*MockKubectl).CreateError = apierrors.NewAlreadyExists(schema.GroupResource{}, "hook")
+	return ctrl
+}
+
+// finalizeAndCheckPatched runs finalizeApplicationDeletion and reports whether
+// the application was patched, which is how a deletion finalizer is removed.
+func finalizeAndCheckPatched(t *testing.T, ctrl *ApplicationController, app *v1alpha1.Application) (bool, error) {
+	t.Helper()
+	patched := false
+	fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+	defaultReactor := fakeAppCs.ReactionChain[0]
+	fakeAppCs.ReactionChain = nil
+	fakeAppCs.AddReactor("get", "*", func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
+		return defaultReactor.React(action)
+	})
+	fakeAppCs.AddReactor("patch", "*", func(_ kubetesting.Action) (handled bool, ret runtime.Object, err error) {
+		patched = true
+		return true, &v1alpha1.Application{}, nil
+	})
+	err := ctrl.finalizeApplicationDeletion(t.Context(), app, func(_ string) ([]*v1alpha1.Cluster, error) {
+		return []*v1alpha1.Cluster{}, nil
+	})
+	return patched, err
 }
 
 // recordingOperationQueue embeds a real rate-limiting queue but records every
@@ -141,6 +215,19 @@ func (q *recordingOperationQueue) AddAfter(item string, d time.Duration) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.calls = append(q.calls, operationRequeue{item: item, delay: d})
+}
+
+func withAPIServerPatchErrors(cs *appclientset.Clientset) *appclientset.Clientset {
+	objectReactor := cs.ReactionChain[0]
+	cs.PrependReactor("*", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		handled, obj, err := objectReactor.React(action)
+		var status apierrors.APIStatus
+		if action.GetVerb() == "patch" && err != nil && !errors.As(err, &status) {
+			err = apierrors.NewGenericServerResponse(http.StatusUnprocessableEntity, "patch", schema.GroupResource{}, "", err.Error(), 0, false)
+		}
+		return handled, obj, err
+	})
+	return cs
 }
 
 func newFakeController(ctx context.Context, data *fakeData, repoErr error) *ApplicationController {
@@ -240,7 +327,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		test.FakeArgoCDNamespace,
 		settingsMgr,
 		kubeClient,
-		appclientset.NewSimpleClientset(data.apps...),
+		withAPIServerPatchErrors(appclientset.NewSimpleClientset(data.apps...)),
 		mockRepoClientset,
 		mockCommitClientset,
 		appstatecache.NewCache(
@@ -273,6 +360,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		normalizers.IgnoreNormalizerOpts{},
 		testEnableEventList,
 		false,
+		statecache.ClusterCacheConfigFromEnv(),
 	)
 	db := &dbmocks.ArgoDB{}
 	db.EXPECT().GetApplicationControllerReplicas().Return(1).Maybe()
@@ -290,7 +378,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 	defer cancelApp()
 	clusterCacheMock := &mocks.ClusterCache{}
 	clusterCacheMock.EXPECT().IsNamespaced(mock.Anything).Return(true, nil)
-	clusterCacheMock.EXPECT().GetGVKParser().Return(nil)
+	clusterCacheMock.EXPECT().NewOpenAPISchemaResolver().Return(data.openAPISchemaResolver)
 
 	mockStateCache := &mockstatecache.LiveStateCache{}
 	ctrl.appStateManager.(*appStateManager).liveStateCache = mockStateCache
@@ -303,7 +391,6 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		response[k] = v.ResourceNode
 	}
 	mockStateCache.EXPECT().GetNamespaceTopLevelResources(mock.Anything, mock.Anything).Return(response, nil)
-	mockStateCache.EXPECT().IterateResources(mock.Anything, mock.Anything).Return(nil)
 	mockStateCache.EXPECT().GetClusterCache(mock.Anything).Return(clusterCacheMock, nil)
 	mockStateCache.EXPECT().IterateHierarchyV2(mock.Anything, mock.Anything, mock.Anything).Run(func(_ *v1alpha1.Cluster, keys []kube.ResourceKey, action func(_ v1alpha1.ResourceNode, _ string) bool) {
 		for _, key := range keys {
@@ -840,6 +927,42 @@ func TestAutoSync(t *testing.T) {
 	assert.False(t, app.Operation.Sync.Prune)
 }
 
+func TestAutoSyncRetryLimit(t *testing.T) {
+	tests := []struct {
+		name          string
+		configMapData map[string]string
+		appRetry      *v1alpha1.RetryStrategy
+		limit         int64
+	}{
+		{name: "Default", limit: 5},
+		{name: "Configured in argocd-cm", configMapData: map[string]string{"application.sync.retry.limit": "10"}, limit: 10},
+		{name: "No retries configured in argocd-cm", configMapData: map[string]string{"application.sync.retry.limit": "0"}, limit: 0},
+		{
+			name:          "Application retry strategy takes precedence",
+			configMapData: map[string]string{"application.sync.retry.limit": "10"},
+			appRetry:      &v1alpha1.RetryStrategy{Limit: 2},
+			limit:         2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.SyncPolicy.Retry = tt.appRetry
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: tt.configMapData}, nil)
+			syncStatus := v1alpha1.SyncStatus{
+				Status:   v1alpha1.SyncStatusCodeOutOfSync,
+				Revision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			}
+			cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, true)
+			assert.Nil(t, cond)
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, app.Operation)
+			assert.Equal(t, tt.limit, app.Operation.Retry.Limit)
+		})
+	}
+}
+
 func TestAutoSyncEnabledSetToTrue(t *testing.T) {
 	app := newFakeApp()
 	app.Spec.SyncPolicy.Automated = &v1alpha1.SyncPolicyAutomated{Enabled: new(true)}
@@ -1113,6 +1236,571 @@ func TestAutoSyncIndicateError(t *testing.T) {
 	app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
 	require.NoError(t, err)
 	assert.Nil(t, app.Operation)
+}
+
+func TestAutoSyncRollbackAware(t *testing.T) {
+	const badRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const fixedRevision = "cccccccccccccccccccccccccccccccccccccccc"
+	outOfSyncResources := []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}
+	globalOn := map[string]string{"application.rollbackAwareAutoSyncEnabled": "true"}
+
+	getApp := func(t *testing.T, ctrl *ApplicationController) *v1alpha1.Application {
+		t.Helper()
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+		require.NoError(t, err)
+		return app
+	}
+
+	t.Run("pauses auto-sync while the desired revision is the rolled-back one", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, badRevision)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision, "record must survive while the revision is still desired")
+	})
+
+	t.Run("clears the record and syncs once the desired revision moves on", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: fixedRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision, "stale record is cleared in place so the caller persists it")
+		persisted := getApp(t, ctrl)
+		require.NotNil(t, persisted.Operation)
+		assert.Equal(t, fixedRevision, persisted.Operation.Sync.Revision)
+	})
+
+	t.Run("clears the record when a revert leaves the application Synced", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: fixedRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision, "a Synced application must not keep a stale record")
+		assert.Nil(t, getApp(t, ctrl).Operation, "a Synced application is never synced")
+	})
+
+	t.Run("keeps the record when the rolled-back revision still reports Synced", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond, "nothing to pause while the application is Synced")
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision, "a Synced comparison must not drop the record")
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("keeps pausing after a stale Synced comparison", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+
+		stale := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: badRevision}
+		_, _ = ctrl.autoSync(t.Context(), app, &stale, outOfSyncResources, true)
+
+		fresh := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+		cond, _ := ctrl.autoSync(t.Context(), app, &fresh, outOfSyncResources, true)
+
+		require.NotNil(t, cond, "auto-sync must still pause on the rolled-back revision")
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation, "the rolled-back revision must not be deployed again")
+	})
+
+	t.Run("keeps the record when the comparison reported no revision at all", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision, "a failed comparison must not drop the record")
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("keeps the record when the comparison left the target revision unresolved", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown, Revision: "HEAD"}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision, "an unresolved revision is not a new revision")
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("keeps the record when the instance-wide setting cannot be read", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		broken := map[string]string{"application.rollbackAwareAutoSyncEnabled": "not-a-bool"}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: broken}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("an explicit per-app opt-out still wins when the setting cannot be read", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		broken := map[string]string{"application.rollbackAwareAutoSyncEnabled": "not-a-bool"}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: broken}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("does not sync an OutOfSync application with an unknown desired revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Nil(t, getApp(t, ctrl).Operation, "an empty revision resolves back to the rolled-back revision")
+	})
+
+	t.Run("multi-source keeps the record when the comparison reported no revisions", func(t *testing.T) {
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{"b1", "b2", "b3"}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Equal(t, []string{"b1", "b2", "b3"}, app.Status.RolledBackRevisions, "a failed comparison must not drop the record")
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("ignores the record when the feature is disabled", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision, "a disabled feature never touches the record")
+	})
+
+	t.Run("per-application opt-in works without the instance-wide setting", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(true)
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("per-application opt-out overrides the instance-wide setting", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.SyncPolicy.Automated.RollbackAware = new(false)
+		app.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("does nothing when no revision was rolled back", func(t *testing.T) {
+		app := newFakeApp()
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("pauses when the rollback lands after the application was read", func(t *testing.T) {
+		stale := newFakeApp()
+		persisted := stale.DeepCopy()
+		persisted.Status.RolledBackRevision = badRevision
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{persisted}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), stale, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation, "a rollback recorded after the refresh started must still pause auto-sync")
+	})
+
+	t.Run("syncs when a rollback recorded after the application was read no longer matches the desired revision", func(t *testing.T) {
+		stale := newFakeApp()
+		persisted := stale.DeepCopy()
+		persisted.Status.RolledBackRevision = "older-revision"
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{persisted}, configMapData: globalOn}, nil)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), stale, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("multi-source pauses only while every desired revision matches", func(t *testing.T) {
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{"b1", "b2", "b3"}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"b1", "b2", "b3"}}
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+
+		syncStatus = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{"b1", "c2", "b3"}}
+		cond, _ = ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+}
+
+func TestAutoSyncRollbackAwareResumeCode(t *testing.T) {
+	const badRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const newRevision = "cccccccccccccccccccccccccccccccccccccccc"
+	const resumeCode = "k3v9x2m7q4t8w1zp"
+	const trailer = "Argocd-Resume: " + resumeCode
+	outOfSyncResources := []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}
+	globalOn := map[string]string{"application.rollbackAwareAutoSyncEnabled": "true"}
+
+	getApp := func(t *testing.T, ctrl *ApplicationController) *v1alpha1.Application {
+		t.Helper()
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+		require.NoError(t, err)
+		return app
+	}
+	newPausedApp := func() *v1alpha1.Application {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = badRevision
+		app.Status.AutoSyncResumeCode = resumeCode
+		return app
+	}
+	newController := func(t *testing.T, app *v1alpha1.Application) (*ApplicationController, *mockrepoclient.RepoServerServiceClient) {
+		t.Helper()
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}, configMapData: globalOn}, nil)
+		repoClient := ctrl.repoClientset.(*mockrepoclient.Clientset).RepoServerServiceClient.(*mockrepoclient.RepoServerServiceClient)
+		return ctrl, repoClient
+	}
+	searches := func(since, revision string) any {
+		return mock.MatchedBy(func(req *apiclient.FindCommitWithTrailerRequest) bool {
+			return req.SinceRevision == since && req.Revision == revision && req.Key == "Argocd-Resume" && req.Value == resumeCode
+		})
+	}
+
+	t.Run("the pause names the trailer while the desired revision is the rolled back one", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: badRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, trailer)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("stays paused on a new revision when no commit carries the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(badRevision, newRevision)).
+			Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, badRevision)
+		assert.Contains(t, cond.Message, trailer)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Equal(t, resumeCode, app.Status.AutoSyncResumeCode)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("resumes once a commit carries the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(badRevision, newRevision)).
+			Return(&apiclient.FindCommitWithTrailerResponse{Revision: newRevision}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		persisted := getApp(t, ctrl)
+		require.NotNil(t, persisted.Operation)
+		assert.Equal(t, newRevision, persisted.Operation.Sync.Revision)
+	})
+
+	t.Run("stays paused when the commits cannot be searched", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, mock.Anything).Return(nil, errors.New("revision not found")).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		assert.Equal(t, resumeCode, app.Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a new revision that is Synced clears the record without the code", func(t *testing.T) {
+		app := newPausedApp()
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, nil, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+	})
+
+	t.Run("a Helm chart source resumes on any new revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.Path = ""
+		app.Spec.Source.Chart = "guestbook"
+		app.Status.RolledBackRevision = "1.0.1"
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, _ := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: "1.0.1"}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "waiting for a new revision")
+		assert.NotContains(t, cond.Message, resumeCode)
+
+		syncStatus = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: "1.0.2"}
+		cond, _ = ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+	})
+
+	newPausedHydratorApp := func() *v1alpha1.Application {
+		app := newPausedApp()
+		app.Status.AutoSyncResumeCode = ""
+		app.Spec.SourceHydrator = &v1alpha1.SourceHydrator{
+			DrySource:  v1alpha1.DrySource{RepoURL: app.Spec.Source.RepoURL, TargetRevision: "HEAD", Path: "some/path"},
+			SyncSource: v1alpha1.SyncSource{TargetBranch: "env/test", Path: "some/path"},
+		}
+		app.Spec.Source = nil
+		return app
+	}
+	comparesSyncPath := func(since, revision string) any {
+		return mock.MatchedBy(func(req *apiclient.HasPathChangesRequest) bool {
+			return req.SinceRevision == since && req.Revision == revision && slices.Equal(req.Paths, []string{"some/path"})
+		})
+	}
+
+	t.Run("a source hydrator application stays paused when the new revision leaves its sync path unchanged", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, comparesSyncPath(badRevision, newRevision)).
+			Return(&apiclient.HasPathChangesResponse{}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Contains(t, cond.Message, `a new revision that changes path "some/path"`)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		repoClient.AssertExpectations(t)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
+
+	t.Run("a source hydrator application resumes when the new revision changes its sync path", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, comparesSyncPath(badRevision, newRevision)).
+			Return(&apiclient.HasPathChangesResponse{Changed: true}, nil).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevision)
+		persisted := getApp(t, ctrl)
+		require.NotNil(t, persisted.Operation)
+		assert.Equal(t, newRevision, persisted.Operation.Sync.Revision)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("a source hydrator application stays paused when the revisions cannot be compared", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		ctrl, repoClient := newController(t, app)
+		repoClient.EXPECT().HasPathChanges(mock.Anything, mock.Anything).Return(nil, errors.New("revision not found")).Once()
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+		assert.Equal(t, badRevision, app.Status.RolledBackRevision)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("a source hydrator application resumes without comparing when the rollback was recorded for multiple sources", func(t *testing.T) {
+		app := newPausedHydratorApp()
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = []string{badRevision, "2222222222222222222222222222222222222222"}
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: newRevision}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "HasPathChanges", mock.Anything, mock.Anything)
+	})
+
+	t.Run("multi-source searches every changed source and resumes on the first match", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const bad3 = "3333333333333333333333333333333333333333"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2, bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionAutoSyncPausedWarning, cond.Type)
+		assert.Equal(t, []string{badRevision, bad2, bad3}, app.Status.RolledBackRevisions)
+		assert.Nil(t, getApp(t, ctrl).Operation)
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(&apiclient.FindCommitWithTrailerResponse{}, nil).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{Revision: new3}, nil).Once()
+		cond, _ = ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("multi-source resumes without the code when only a Helm chart source moves", func(t *testing.T) {
+		const bad3 = "3333333333333333333333333333333333333333"
+		app := newFakeMultiSourceApp()
+		app.Spec.Sources[1].Path = ""
+		app.Spec.Sources[1].Chart = "guestbook"
+		app.Status.RolledBackRevisions = []string{badRevision, "1.0.1", bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, "1.0.2", bad3}}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
+
+	t.Run("multi-source resumes when one source matches although another cannot be searched", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const bad3 = "3333333333333333333333333333333333333333"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2, bad3}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad2, new2)).Return(nil, errors.New("revision not found")).Once()
+		repoClient.EXPECT().FindCommitWithTrailer(mock.Anything, searches(bad3, new3)).Return(&apiclient.FindCommitWithTrailerResponse{Revision: new3}, nil).Once()
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertExpectations(t)
+	})
+
+	t.Run("multi-source resumes without the code when the number of sources changed after the rollback", func(t *testing.T) {
+		const bad2 = "2222222222222222222222222222222222222222"
+		const new2 = "4444444444444444444444444444444444444444"
+		const new3 = "5555555555555555555555555555555555555555"
+		app := newFakeMultiSourceApp()
+		app.Status.RolledBackRevisions = []string{badRevision, bad2}
+		app.Status.AutoSyncResumeCode = resumeCode
+		ctrl, repoClient := newController(t, app)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{badRevision, new2, new3}}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, outOfSyncResources, true)
+
+		assert.Nil(t, cond)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.NotNil(t, getApp(t, ctrl).Operation)
+		repoClient.AssertNotCalled(t, "FindCommitWithTrailer", mock.Anything, mock.Anything)
+	})
 }
 
 // TestAutoSyncParameterOverrides verifies we auto-sync if revision is same but parameter overrides are different
@@ -1479,6 +2167,182 @@ func TestFinalizeAppDeletion(t *testing.T) {
 		require.Len(t, ctrl.kubectl.(*MockKubectl).CreatedResources, 1)
 		require.Equal(t, "post-delete-hook", ctrl.kubectl.(*MockKubectl).CreatedResources[0].GetName())
 	})
+
+	// The cases below reproduce a hook that an earlier finalization pass created
+	// but the cluster cache has not observed (or never will): creating it again
+	// returns AlreadyExists, and the controller has to read it back.
+	deleteHookPhases := []struct {
+		hookType     HookType
+		manifest     string
+		newHook      func() map[string]any
+		running      func(*unstructured.Unstructured)
+		succeeded    func(*unstructured.Unstructured)
+		failed       func(*unstructured.Unstructured)
+		setFinalizer func(*v1alpha1.Application)
+	}{
+		{
+			hookType: PreDeleteHookType,
+			manifest: fakePreDeleteHook,
+			newHook:  newFakePreDeleteHook,
+			running: func(u *unstructured.Unstructured) { // just created, not scheduled yet
+				require.NoError(t, unstructured.SetNestedField(u.Object, "Pending", "status", "phase"))
+			},
+			succeeded: func(u *unstructured.Unstructured) {
+				require.NoError(t, unstructured.SetNestedField(u.Object, "Succeeded", "status", "phase"))
+			},
+			failed: func(u *unstructured.Unstructured) {
+				require.NoError(t, unstructured.SetNestedField(u.Object, "Failed", "status", "phase"))
+			},
+			setFinalizer: func(a *v1alpha1.Application) { a.SetPreDeleteFinalizer() },
+		},
+		{
+			hookType: PostDeleteHookType,
+			manifest: fakePostDeleteHook,
+			newHook:  newFakePostDeleteHook,
+			running:  func(*unstructured.Unstructured) {}, // a Job without conditions is progressing
+			succeeded: func(u *unstructured.Unstructured) {
+				require.NoError(t, unstructured.SetNestedField(u.Object, []any{map[string]any{"type": "Complete", "status": "True"}}, "status", "conditions"))
+			},
+			failed: func(u *unstructured.Unstructured) {
+				require.NoError(t, unstructured.SetNestedField(u.Object, []any{map[string]any{"type": "Failed", "status": "True"}}, "status", "conditions"))
+			},
+			setFinalizer: func(a *v1alpha1.Application) { a.SetPostDeleteFinalizer() },
+		},
+	}
+
+	for _, phase := range deleteHookPhases {
+		newApp := func() *v1alpha1.Application {
+			app := newFakeApp()
+			phase.setFinalizer(app)
+			app.Spec.Destination.Namespace = test.FakeArgoCDNamespace
+			return app
+		}
+
+		t.Run(string(phase.hookType)+"_HookAlreadyExistsIsJudgedByItsLiveState", func(t *testing.T) {
+			tests := []struct {
+				name        string
+				state       func(*unstructured.Unstructured)
+				expectPatch bool
+				expectErr   string
+			}{
+				// Still running: the finalizer stays, so cascade deletion does not
+				// remove the hook before it finishes. Before the fix the phase was
+				// reported complete here.
+				{name: "running", state: phase.running},
+				// Finished: deletion proceeds even though the cache never saw it.
+				{name: "succeeded", state: phase.succeeded, expectPatch: true},
+				// Failed: deleted for a retry, like a failed hook from the cache.
+				{name: "failed", state: phase.failed, expectErr: string(phase.hookType) + " hook(s) failed"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					app := newApp()
+					ctrl := newAlreadyExistsController(t, app, phase.manifest)
+					existing := &unstructured.Unstructured{Object: phase.newHook()}
+					require.NoError(t, setFakeAppInstance(t, ctrl, existing, app.InstanceName(test.FakeArgoCDNamespace)))
+					tt.state(existing)
+					ctrl.kubectl.(*MockKubectl).GetResourceResult = existing
+
+					patched, err := finalizeAndCheckPatched(t, ctrl, app)
+					if tt.expectErr != "" {
+						require.ErrorContains(t, err, tt.expectErr)
+						assert.Contains(t, ctrl.kubectl.(*MockKubectl).DeletedResources, kube.GetResourceKey(existing))
+					} else {
+						require.NoError(t, err)
+					}
+					assert.Equal(t, tt.expectPatch, patched)
+				})
+			}
+		})
+
+		t.Run(string(phase.hookType)+"_HookNameTakenBySomethingElseDoesNotBlockDeletion", func(t *testing.T) {
+			// None of these will ever run as this application's hook, and none
+			// show up in its cluster cache, so waiting would block deletion
+			// forever. They are skipped and deletion proceeds.
+			otherPhase := PostDeleteHookType
+			if phase.hookType == PostDeleteHookType {
+				otherPhase = PreDeleteHookType
+			}
+			tests := []struct {
+				name     string
+				existing func(t *testing.T, ctrl *ApplicationController, app *v1alpha1.Application) *unstructured.Unstructured
+			}{
+				{
+					name: "another application's resource",
+					existing: func(t *testing.T, ctrl *ApplicationController, _ *v1alpha1.Application) *unstructured.Unstructured {
+						t.Helper()
+						u := &unstructured.Unstructured{Object: phase.newHook()}
+						require.NoError(t, setFakeAppInstance(t, ctrl, u, "some-other-app"))
+						return u
+					},
+				},
+				{
+					name: "untracked resource",
+					existing: func(*testing.T, *ApplicationController, *v1alpha1.Application) *unstructured.Unstructured {
+						u := &unstructured.Unstructured{Object: phase.newHook()}
+						u.SetLabels(nil)
+						return u
+					},
+				},
+				{
+					// e.g. a resource turned into a hook in Git whose old object
+					// was never pruned.
+					name: "this application's resource, but not a hook of this phase",
+					existing: func(t *testing.T, ctrl *ApplicationController, app *v1alpha1.Application) *unstructured.Unstructured {
+						t.Helper()
+						u := &unstructured.Unstructured{Object: phase.newHook()}
+						require.NoError(t, setFakeAppInstance(t, ctrl, u, app.InstanceName(test.FakeArgoCDNamespace)))
+						annotations := u.GetAnnotations() // keep the tracking annotation, if any
+						annotations["argocd.argoproj.io/hook"] = string(otherPhase)
+						u.SetAnnotations(annotations)
+						return u
+					},
+				},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					app := newApp()
+					ctrl := newAlreadyExistsController(t, app, phase.manifest)
+					ctrl.kubectl.(*MockKubectl).GetResourceResult = tt.existing(t, ctrl, app)
+
+					patched, err := finalizeAndCheckPatched(t, ctrl, app)
+					require.NoError(t, err)
+					assert.True(t, patched, "deletion must not wait on a resource that is not this application's hook")
+				})
+			}
+		})
+
+		t.Run(string(phase.hookType)+"_HookAlreadyExistsLookupWithoutAnObject", func(t *testing.T) {
+			tests := []struct {
+				name      string
+				getErr    error
+				expectErr string
+			}{
+				// Deleted between the create attempt and the lookup: the hook has
+				// not run, so keep waiting and recreate it on the next pass.
+				{name: "not found", getErr: apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, "hook")},
+				// Nothing to inspect: no evidence the hook ran, keep waiting.
+				{name: "no object returned"},
+				// The state is unknown: fail the phase rather than guess.
+				{name: "lookup fails", getErr: errors.New("connection refused"), expectErr: "failed to get existing " + string(phase.hookType) + " hook"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					app := newApp()
+					ctrl := newAlreadyExistsController(t, app, phase.manifest)
+					ctrl.kubectl.(*MockKubectl).GetResourceError = tt.getErr
+
+					patched, err := finalizeAndCheckPatched(t, ctrl, app)
+					if tt.expectErr != "" {
+						require.ErrorContains(t, err, tt.expectErr)
+					} else {
+						require.NoError(t, err)
+					}
+					assert.False(t, patched, "finalizer must stay while there is no evidence the hook ran")
+				})
+			}
+		})
+	}
 
 	t.Run("PostDelete_HookIsCreatedForLongAppName", func(t *testing.T) {
 		// Post-delete counterpart of PreDelete_HookIsCreatedForLongAppName; see
@@ -2062,6 +2926,22 @@ func TestHandleAppUpdated(t *testing.T) {
 
 	ctrl.handleObjectUpdated(map[string]bool{app.InstanceName(ctrl.namespace): true}, corev1.ObjectReference{UID: "test", Kind: kube.DeploymentKind, Name: "test", Namespace: "default"})
 	isRequested, level = ctrl.isRefreshRequested(app.QualifiedName())
+	assert.True(t, isRequested)
+	assert.Equal(t, CompareWithRecent, level)
+}
+
+func TestHandleManagedCRDUpdated(t *testing.T) {
+	app := newFakeApp()
+	app.Spec.Destination.Server = v1alpha1.KubernetesInternalAPIServerAddr
+	app.Status.Resources = []v1alpha1.ResourceStatus{{Group: "apiextensions.k8s.io", Version: "v1", Kind: kube.CustomResourceDefinitionKind, Name: "dummies.argoproj.io"}}
+	ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, &defaultProj}}, nil)
+
+	objs, err := ctrl.appInformer.GetIndexer().ByIndex(statecache.ManagedCRDIndex, "dummies.argoproj.io")
+	require.NoError(t, err)
+	require.Len(t, objs, 1)
+
+	ctrl.handleObjectUpdated(map[string]bool{app.QualifiedName(): true}, corev1.ObjectReference{APIVersion: "apiextensions.k8s.io/v1", Kind: kube.CustomResourceDefinitionKind, Name: "dummies.argoproj.io"})
+	isRequested, level := ctrl.isRefreshRequested(app.QualifiedName())
 	assert.True(t, isRequested)
 	assert.Equal(t, CompareWithRecent, level)
 }
@@ -3811,6 +4691,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
+		statecache.ClusterCacheConfigFromEnv(),
 	)
 	require.NoError(t, err)
 
@@ -3875,6 +4756,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		[]string{}, []string{}, false, []string{},
 		0, true, nil, nil, nil, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
+		statecache.ClusterCacheConfigFromEnv(),
 	)
 	require.NoError(t, err)
 
@@ -4166,6 +5048,189 @@ func TestProcessRequestedAppOperation_HasRetriesTerminatedWithSizeLimitCause(t *
 	require.NotNil(t, patchedApp.Status.OperationState)
 	assert.Equal(t, synccommon.OperationFailed, patchedApp.Status.OperationState.Phase)
 	assert.Equal(t, "Operation terminated, triggered by "+sizeLimitMessage, patchedApp.Status.OperationState.Message)
+}
+
+type phaseSyncStateManager struct {
+	AppStateManager
+	phase synccommon.OperationPhase
+}
+
+func (m *phaseSyncStateManager) SyncAppState(_ context.Context, _ *v1alpha1.Application, _ *v1alpha1.AppProject, state *v1alpha1.OperationState) {
+	state.Phase = m.phase
+	state.Message = "waiting for completion of hook /Pod/hook"
+}
+
+func TestProcessRequestedAppOperation_TerminatedWhileSyncing(t *testing.T) {
+	tests := []struct {
+		name         string
+		syncPhase    synccommon.OperationPhase
+		retryLimit   int64
+		retryStarts  bool
+		newOperation bool
+		failFirstGet bool
+	}{
+		{name: "terminated while syncing", syncPhase: synccommon.OperationRunning},
+		{name: "terminated before a retry is scheduled", syncPhase: synccommon.OperationFailed, retryLimit: 1},
+		{name: "terminated before a retry starts", syncPhase: synccommon.OperationRunning, retryLimit: 1, retryStarts: true},
+		{name: "terminated before a new operation starts", syncPhase: synccommon.OperationRunning, newOperation: true},
+		{name: "terminated while syncing and the first read fails", syncPhase: synccommon.OperationRunning, failFirstGet: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.Project = "default"
+			app.Operation = &v1alpha1.Operation{
+				Sync:  &v1alpha1.SyncOperation{},
+				Retry: v1alpha1.RetryStrategy{Limit: tt.retryLimit},
+			}
+			if !tt.newOperation {
+				app.Status.OperationState.Operation = *app.Operation
+				app.Status.OperationState.Phase = synccommon.OperationRunning
+				if !tt.retryStarts {
+					app.Status.OperationState.FinishedAt = nil
+				}
+			}
+
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, &defaultProj}}, nil)
+			ctrl.appStateManager = &phaseSyncStateManager{AppStateManager: ctrl.appStateManager, phase: tt.syncPhase}
+			fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+			gvr := v1alpha1.SchemeGroupVersion.WithResource("applications")
+			terminate := func() error {
+				obj, err := fakeAppCs.Tracker().Get(gvr, app.Namespace, app.Name)
+				if err != nil {
+					return err
+				}
+				stored := obj.(*v1alpha1.Application).DeepCopy()
+				stored.Status.OperationState.Phase = synccommon.OperationTerminating
+				return fakeAppCs.Tracker().Update(gvr, stored, app.Namespace)
+			}
+			require.NoError(t, terminate())
+			if tt.failFirstGet {
+				failed := false
+				fakeAppCs.PrependReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+					if failed {
+						return false, nil, nil
+					}
+					failed = true
+					return true, nil, errors.New("connection refused")
+				})
+			}
+
+			ctrl.processRequestedAppOperation(app)
+
+			patchedApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, patchedApp.Status.OperationState)
+			assert.Equal(t, synccommon.OperationTerminating, patchedApp.Status.OperationState.Phase)
+			assert.Equal(t, "operation is terminating", patchedApp.Status.OperationState.Message)
+			assert.Nil(t, patchedApp.Status.OperationState.FinishedAt)
+			assert.Equal(t, *app.Operation, patchedApp.Status.OperationState.Operation)
+		})
+	}
+}
+
+func TestSetOperationStateIfPhase(t *testing.T) {
+	tests := []struct {
+		name          string
+		informerPhase synccommon.OperationPhase
+		storedPhase   synccommon.OperationPhase
+		tooLargePatch int
+		wantPhase     synccommon.OperationPhase
+		wantMessage   string
+	}{
+		{name: "writes when the stored phase matches", storedPhase: synccommon.OperationRunning, wantPhase: synccommon.OperationRunning, wantMessage: "waiting for completion of hook /Pod/hook"},
+		{name: "writes when the stored operation state is empty", wantPhase: synccommon.OperationRunning, wantMessage: "waiting for completion of hook /Pod/hook"},
+		{name: "keeps Terminating when the retried write is too large", storedPhase: synccommon.OperationTerminating, tooLargePatch: 2, wantPhase: synccommon.OperationTerminating, wantMessage: operationStateSizeLimitMessagePrefix},
+		{name: "ends as Error when the write is still too large after terminating", informerPhase: synccommon.OperationTerminating, storedPhase: synccommon.OperationTerminating, tooLargePatch: 1, wantPhase: synccommon.OperationError, wantMessage: operationStateSizeLimitMessagePrefix},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Operation = &v1alpha1.Operation{
+				Sync: &v1alpha1.SyncOperation{},
+			}
+			app.Status.OperationState.Operation = *app.Operation
+			app.Status.OperationState.Phase = synccommon.OperationRunning
+			if tt.informerPhase != "" {
+				app.Status.OperationState.Phase = tt.informerPhase
+			}
+			stored := app.DeepCopy()
+			if tt.storedPhase == "" {
+				stored.Status.OperationState = nil
+			} else {
+				stored.Status.OperationState.Phase = tt.storedPhase
+			}
+			patches := 0
+			ctrl := newFakeControllerWithFailingPatch(t, &fakeData{apps: []runtime.Object{stored}}, func(_ kubetesting.PatchAction) bool {
+				patches++
+				return patches == tt.tooLargePatch
+			})
+
+			state := app.Status.OperationState.DeepCopy()
+			state.Message = "waiting for completion of hook /Pod/hook"
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctrl.setOperationStateIfPhase(ctx, app, state, app.Status.OperationState.Phase)
+
+			patchedApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, patchedApp.Status.OperationState)
+			assert.Equal(t, tt.wantPhase, patchedApp.Status.OperationState.Phase)
+			assert.Contains(t, patchedApp.Status.OperationState.Message, tt.wantMessage)
+		})
+	}
+}
+
+func TestSetOperationStateIfPhase_ReadsAppOnlyAfterFailedPhaseTest(t *testing.T) {
+	tests := []struct {
+		name        string
+		storedPhase synccommon.OperationPhase
+		serverError bool
+		wantGets    int
+		wantPhase   synccommon.OperationPhase
+	}{
+		{name: "server error retries without reading the app", storedPhase: synccommon.OperationRunning, serverError: true, wantGets: 0, wantPhase: synccommon.OperationRunning},
+		{name: "failed phase test reads the app", storedPhase: synccommon.OperationTerminating, wantGets: 1, wantPhase: synccommon.OperationTerminating},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}
+			app.Status.OperationState.Operation = *app.Operation
+			app.Status.OperationState.Phase = synccommon.OperationRunning
+			stored := app.DeepCopy()
+			stored.Status.OperationState.Phase = tt.storedPhase
+
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{stored}}, nil)
+			fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+			patches := 0
+			fakeAppCs.PrependReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+				patches++
+				if tt.serverError && patches == 1 {
+					return true, nil, apierrors.NewInternalError(errors.New("etcd unavailable"))
+				}
+				return false, nil, nil
+			})
+			gets := 0
+			fakeAppCs.PrependReactor("get", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+				gets++
+				return false, nil, nil
+			})
+
+			state := app.Status.OperationState.DeepCopy()
+			state.Message = "waiting for completion of hook /Pod/hook"
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctrl.setOperationStateIfPhase(ctx, app, state, synccommon.OperationRunning)
+
+			assert.Equal(t, tt.wantGets, gets)
+			assert.Equal(t, 2, patches)
+			patchedApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, patchedApp.Status.OperationState)
+			assert.Equal(t, tt.wantPhase, patchedApp.Status.OperationState.Phase)
+		})
+	}
 }
 
 func TestProcessRequestedAppOperation_Successful(t *testing.T) {
@@ -4639,70 +5704,102 @@ func TestApplicationController_PersistAppStatus_FallbackPatchAlsoFails(t *testin
 	assert.Equal(t, 2, patchCalls, "fallback patch should be attempted exactly once after initial size-limit failure")
 }
 
+// mockHostsCache serves livePods and index from GetClusterHosts, counting calls.
+func mockHostsCache(livePods map[kube.ResourceKey]statecache.PodInfo, index *statecache.ClusterHosts) (*mockstatecache.LiveStateCache, *atomic.Int32) {
+	calls := &atomic.Int32{}
+	stateCache := &mockstatecache.LiveStateCache{}
+	stateCache.EXPECT().GetClusterHosts(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ *v1alpha1.Cluster, _ []kube.ResourceKey) (map[kube.ResourceKey]statecache.PodInfo, *statecache.ClusterHosts, error) {
+			calls.Add(1)
+			return livePods, index, nil
+		}).Maybe()
+	return stateCache, calls
+}
+
 func TestGetAppHosts(t *testing.T) {
-	app := newFakeApp()
-	data := &fakeData{
-		apps: []runtime.Object{app, &defaultProj},
-		manifestResponse: &apiclient.ManifestResponse{
-			Manifests: []string{},
-			Namespace: test.FakeDestNamespace,
-			Server:    test.FakeClusterURL,
-			Revision:  "abc123",
-		},
-		configMapData: map[string]string{
-			"application.allowedNodeLabels": "label1,label2",
-		},
+	cpu := func(q string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(q)}
 	}
-	ctrl := newFakeController(t.Context(), data, nil)
-	mockStateCache := &mockstatecache.LiveStateCache{}
-	mockStateCache.EXPECT().IterateResources(mock.Anything, mock.MatchedBy(func(callback func(res *clustercache.Resource, info *statecache.ResourceInfo)) bool {
-		// node resource
-		callback(&clustercache.Resource{
-			Ref: corev1.ObjectReference{Name: "minikube", Kind: "Node", APIVersion: "v1"},
-		}, &statecache.ResourceInfo{NodeInfo: &statecache.NodeInfo{
+	app := newFakeApp()
+	cluster := &v1alpha1.Cluster{Server: "test", Name: "test"}
+	pod1 := kube.NewResourceKey("", kube.PodKind, "default", "pod1")
+	pod2 := kube.NewResourceKey("", kube.PodKind, "default", "pod2")
+	appNodes := []v1alpha1.ResourceNode{{Name: "pod1", Namespace: "default", Kind: kube.PodKind}}
+	index := &statecache.ClusterHosts{
+		Nodes: map[string]statecache.NodeInfo{"minikube": {
 			Name:       "minikube",
 			SystemInfo: corev1.NodeSystemInfo{OSImage: "debian"},
-			Capacity:   map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("5")},
-			Labels:     map[string]string{"label1": "value1", "label2": "value2"},
-		}})
-
-		// app pod
-		callback(&clustercache.Resource{
-			Ref: corev1.ObjectReference{Name: "pod1", Kind: kube.PodKind, APIVersion: "v1", Namespace: "default"},
-		}, &statecache.ResourceInfo{PodInfo: &statecache.PodInfo{
-			NodeName:         "minikube",
-			ResourceRequests: map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("1")},
-		}})
-		// neighbor pod
-		callback(&clustercache.Resource{
-			Ref: corev1.ObjectReference{Name: "pod2", Kind: kube.PodKind, APIVersion: "v1", Namespace: "default"},
-		}, &statecache.ResourceInfo{PodInfo: &statecache.PodInfo{
-			NodeName:         "minikube",
-			ResourceRequests: map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("2")},
-		}})
-		return true
-	})).Return(nil).Maybe()
-	ctrl.stateCache = mockStateCache
-
-	hosts, err := ctrl.getAppHosts(&v1alpha1.Cluster{Server: "test", Name: "test"}, app, []v1alpha1.ResourceNode{{
-		Name: "pod1", Namespace: "default", Kind: kube.PodKind,
-		Info: []v1alpha1.InfoItem{{
-			Name:  "Host",
-			Value: "Minikube",
+			Capacity:   cpu("5"),
+			Labels:     map[string]string{"label1": "value1", "label2": "value2", "label3": "value3"},
 		}},
-	}})
-
-	require.NoError(t, err)
-	assert.Equal(t, []v1alpha1.HostInfo{{
-		Name:       "minikube",
-		SystemInfo: corev1.NodeSystemInfo{OSImage: "debian"},
-		ResourcesInfo: []v1alpha1.HostResourceInfo{
-			{
-				ResourceName: corev1.ResourceCPU, Capacity: 5000, RequestedByApp: 1000, RequestedByNeighbors: 2000,
-			},
+		Pods: map[kube.ResourceKey]statecache.PodInfo{
+			pod1: {NodeName: "minikube", ResourceRequests: cpu("1")},
+			pod2: {NodeName: "minikube", ResourceRequests: cpu("2")},
 		},
-		Labels: map[string]string{"label1": "value1", "label2": "value2"},
-	}}, hosts)
+		RequestsByNode: map[string]map[corev1.ResourceName]int64{"minikube": {corev1.ResourceCPU: 3000}},
+	}
+	newCtrl := func(t *testing.T) *ApplicationController {
+		t.Helper()
+		return newFakeController(t.Context(), &fakeData{
+			apps:          []runtime.Object{app, &defaultProj},
+			configMapData: map[string]string{"application.allowedNodeLabels": "label1,label2"},
+		}, nil)
+	}
+
+	t.Run("splits node requests between the app and its neighbors", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.stateCache, _ = mockHostsCache(map[kube.ResourceKey]statecache.PodInfo{pod1: index.Pods[pod1]}, index)
+		hosts, err := ctrl.getAppHosts(cluster, app, appNodes)
+		require.NoError(t, err)
+		assert.Equal(t, []v1alpha1.HostInfo{{
+			Name:       "minikube",
+			SystemInfo: corev1.NodeSystemInfo{OSImage: "debian"},
+			ResourcesInfo: []v1alpha1.HostResourceInfo{{
+				ResourceName: corev1.ResourceCPU, Capacity: 5000, RequestedByApp: 1000, RequestedByNeighbors: 2000,
+			}},
+			Labels: map[string]string{"label1": "value1", "label2": "value2"},
+		}}, hosts)
+	})
+
+	t.Run("uses the app's live pods over the index's copy", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.stateCache, _ = mockHostsCache(map[kube.ResourceKey]statecache.PodInfo{
+			pod1: {NodeName: "minikube", ResourceRequests: cpu("3")},
+		}, index)
+		hosts, err := ctrl.getAppHosts(cluster, app, appNodes)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, int64(3000), hosts[0].ResourcesInfo[0].RequestedByApp)
+		// The index still holds the old request; neighbors must not absorb the change.
+		assert.Equal(t, int64(2000), hosts[0].ResourcesInfo[0].RequestedByNeighbors)
+	})
+
+	t.Run("subtracts a pod listed twice once", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.stateCache, _ = mockHostsCache(map[kube.ResourceKey]statecache.PodInfo{pod1: index.Pods[pod1]}, index)
+		hosts, err := ctrl.getAppHosts(cluster, app, append(appNodes, appNodes...))
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, int64(2000), hosts[0].ResourcesInfo[0].RequestedByNeighbors)
+	})
+
+	t.Run("skips the cache for apps without pods", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		var calls *atomic.Int32
+		ctrl.stateCache, calls = mockHostsCache(nil, index)
+		hosts, err := ctrl.getAppHosts(cluster, app, nil)
+		require.NoError(t, err)
+		assert.Empty(t, hosts)
+		assert.Equal(t, int32(0), calls.Load())
+	})
+
+	t.Run("has no hosts while the app's pods are unscheduled", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.stateCache, _ = mockHostsCache(map[kube.ResourceKey]statecache.PodInfo{pod1: {}}, nil)
+		hosts, err := ctrl.getAppHosts(cluster, app, appNodes)
+		require.NoError(t, err)
+		assert.Empty(t, hosts)
+	})
 }
 
 func TestMetricsExpiration(t *testing.T) {
@@ -6513,4 +7610,19 @@ func TestFinalizeApplicationDeletion_EvictsApplicationGoneFromAPIServer(t *testi
 	_, exists, err := ctrl.appInformer.GetStore().Get(phantom)
 	require.NoError(t, err)
 	assert.False(t, exists)
+}
+
+func TestNewApplicationController_InvalidClusterCacheConfig(t *testing.T) {
+	ctrl, err := NewApplicationController(
+		test.FakeArgoCDNamespace, nil, nil, nil, nil, nil, nil, nil, nil,
+		time.Minute, time.Hour, time.Second, 0, time.Minute, nil, 0, 10*time.Second,
+		common.DefaultPortArgoCDMetrics, 0,
+		[]string{}, []string{}, false, []string{},
+		0, true, nil, nil, nil, false, false,
+		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
+		statecache.ClusterCacheConfig{},
+	)
+
+	require.ErrorContains(t, err, "invalid cluster cache configuration")
+	assert.Nil(t, ctrl)
 }

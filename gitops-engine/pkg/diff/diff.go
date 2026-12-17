@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/jsonmergepatch"
-	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -185,7 +184,7 @@ func serverSideDiff(ctx context.Context, config, live *unstructured.Unstructured
 	}
 
 	if o.ignoreMutationWebhook {
-		predictedLive, err = removeWebhookMutation(predictedLive, live, o.gvkParser, o.manager)
+		predictedLive, err = removeWebhookMutation(predictedLive, live, o.typeResolver, o.manager)
 		if err != nil {
 			return nil, fmt.Errorf("error removing non config mutations for resource %s/%s: %w", config.GetKind(), config.GetName(), err)
 		}
@@ -224,13 +223,19 @@ func serverSideDiff(ctx context.Context, config, live *unstructured.Unstructured
 // It is then merged with the live state and re-assigned to predictedLive. This means that any
 // fields not managed by the specified manager will be reverted with their state from live, including any webhook mutations.
 // If the given predictedLive does not have the managedFields, an error will be returned.
-func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, gvkParser *managedfields.GvkParser, manager string) (*unstructured.Unstructured, error) {
+func removeWebhookMutation(predictedLive, live *unstructured.Unstructured, typeResolver gescheme.TypeResolver, manager string) (*unstructured.Unstructured, error) {
 	plManagedFields := predictedLive.GetManagedFields()
 	if len(plManagedFields) == 0 {
 		return nil, fmt.Errorf("predictedLive for resource %s/%s must have the managedFields", predictedLive.GetKind(), predictedLive.GetName())
 	}
 	gvk := predictedLive.GetObjectKind().GroupVersionKind()
-	pt := gvkParser.Type(gvk)
+	if typeResolver == nil {
+		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind %s: no schema resolver", gvk)
+	}
+	pt, err := typeResolver.Type(gvk)
+	if err != nil {
+		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind %s: %w", gvk, err)
+	}
 	if pt == nil {
 		return nil, fmt.Errorf("unable to resolve parseableType for GroupVersionKind: %s", gvk)
 	}
@@ -467,7 +472,8 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 
 	// 2) Compare the original object (pre-defaulter funcs) with patched object (post-default funcs),
 	// and generate a patch that can be applied against the original
-	patch, success, err := CreateTwoWayMergePatch(kubeObj, patched, kubeObj.DeepCopyObject())
+	// The last argument only tells the patch which type it is for, so it needs no copy.
+	patch, success, err := CreateTwoWayMergePatch(kubeObj, patched, kubeObj)
 
 	// Ignore empty patch: this only means that kubescheme.Scheme.Default(...) made no changes.
 	if string(patch) == "{}" && err == nil {
@@ -516,9 +522,12 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 		// 2) Apply the default-funcs patch against the original "untainted" JSON
 		// This allows us to apply the scheme default values generated above, against JSON that does not fully conform
 		// to its k8s resource type (eg the JSON may contain those invalid fields that we do not wish to discard).
-		predictedLiveBytes, err = strategicpatch.StrategicMergePatch(predictedLiveBytes, patch, predictedLive.DeepCopyObject())
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to construct strategic merge patch for predicted state: %w", err)
+		// An empty patch (the defaults changed nothing) leaves the JSON as it is.
+		if string(patch) != "{}" {
+			predictedLiveBytes, err = strategicpatch.StrategicMergePatch(predictedLiveBytes, patch, predictedLive)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for predicted state: %w", err)
+			}
 		}
 
 		// 3) Unmarshall into a map[string]any, then back into byte[], to ensure the fields
@@ -549,9 +558,11 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 		if err != nil {
 			return nil, nil, err
 		}
-		liveBytes, err = strategicpatch.StrategicMergePatch(liveBytes, patch, live.DeepCopyObject())
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to construct strategic merge patch for live state: %w", err)
+		if string(patch) != "{}" {
+			liveBytes, err = strategicpatch.StrategicMergePatch(liveBytes, patch, live)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for live state: %w", err)
+			}
 		}
 
 		// Ensure the fields are sorted in a consistent order (as above)
@@ -923,6 +934,10 @@ func CreateTwoWayMergePatch(orig, new, dataStruct any) ([]byte, bool, error) {
 	newBytes, err := json.Marshal(new)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to marshal new object: %w", err)
+	}
+	if bytes.Equal(origBytes, newBytes) {
+		// Identical objects always give the empty patch, so there is nothing to compute.
+		return []byte("{}"), false, nil
 	}
 	patch, err := strategicpatch.CreateTwoWayMergePatch(origBytes, newBytes, dataStruct)
 	if err != nil {

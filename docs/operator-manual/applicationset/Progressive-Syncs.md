@@ -1,12 +1,10 @@
 # Progressive Syncs
 
-> [!WARNING]
-> **Beta Feature (Since v3.3.0)**
->
+This feature allows you to control the order in which the ApplicationSet controller will create or update the Applications
+owned by an ApplicationSet resource.
 
-    This feature is in the [Beta](https://github.com/argoproj/argoproj/blob/main/community/feature-status.md#beta) stage. It is generally considered stable, but there may be unhandled edge cases.
-    This feature allows you to control the order in which the ApplicationSet controller will create or update the Applications
-    owned by an ApplicationSet resource. 
+> [!NOTE]
+> The maintainers are exploring moving Progressive Syncs out of the ApplicationSet controller into a dedicated controller and CRD, to decouple sync orchestration from Application generation. This architectural change is still in the design/discussion stage. The capability described on this page will not be removed; if the change goes ahead, the current `strategy` configuration would keep working for a deprecation period before any migration is required, and the timeline for that would be announced well in advance. See [#28927](https://github.com/argoproj/argo-cd/issues/28927) for ongoing discussion.
 
 ## Use Cases
 
@@ -18,7 +16,7 @@ The Progressive Syncs feature set is intended to be light and flexible. The feat
 
 ## Enabling Progressive Syncs
 
-As an experimental feature, progressive syncs must be explicitly enabled, in one of these ways.
+Progressive syncs must be explicitly enabled, in one of these ways.
 
 1. Pass `--enable-progressive-syncs` to the ApplicationSet controller args.
 1. Set `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS=true` in the ApplicationSet controller environment variables.
@@ -61,6 +59,7 @@ When the ApplicationSet changes, the changes will be applied to each group of Ap
 - The `NotIn` operator has priority in the event that both a `NotIn` and `In` operator produce a match.
 - All Applications in each group must become Healthy before the ApplicationSet controller will proceed to update the next group of Applications.
 - The number of simultaneous Application updates in a group will not exceed its `maxUpdate` parameter (default is 100%, unbounded).
+- A step with an invalid `maxUpdate`, including a negative integer such as `-1` or a negative percentage such as `-10%`, updates one Application at a time, and the ApplicationSet reports an `InvalidRolloutConfig` condition that names the step.
 - RollingSync will capture external changes outside the ApplicationSet resource, since it relies on watching the OutOfSync status of the managed Applications.
 - RollingSync will force all generated Applications to have autosync disabled. Warnings are printed in the applicationset-controller logs for any Application specs with an automated syncPolicy enabled.
 - Sync operations are triggered the same way as if they were triggered by the UI or CLI (by directly setting the `operation` status field on the Application resource). This means that a RollingSync will respect sync windows just as if a user had clicked the "Sync" button in the Argo UI.

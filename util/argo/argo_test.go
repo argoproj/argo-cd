@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -1428,6 +1429,39 @@ func TestSetAppOperations(t *testing.T) {
 	})
 }
 
+func TestSetAppOperationChecked(t *testing.T) {
+	t.Parallel()
+	op := func() *argoappv1.Operation {
+		return &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}}
+	}
+	t.Run("check error leaves the application untouched", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default"}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		errStop := errors.New("stop")
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(*argoappv1.Application) error { return errStop })
+		require.ErrorIs(t, err, errStop)
+		assert.Nil(t, app)
+		got, err := appIf.Get(t.Context(), "someapp", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, got.Operation)
+	})
+
+	t.Run("check sees the stored application", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default", Status: argoappv1.ApplicationStatus{RolledBackRevision: "bad"}}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		var seen string
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(fresh *argoappv1.Application) error {
+			seen = fresh.Status.RolledBackRevision
+			return nil
+		})
+		require.NoError(t, err)
+		assert.NotNil(t, app)
+		assert.Equal(t, "bad", seen)
+	})
+}
+
 func TestGetDestinationCluster(t *testing.T) {
 	t.Parallel()
 	t.Run("Validate destination with server url", func(t *testing.T) {
@@ -2467,7 +2501,7 @@ func TestGetAppEventLabels(t *testing.T) {
 			var app argoappv1.Application
 			app.Name = "test-app"
 			app.Namespace = test.FakeArgoCDNamespace
-			app.Labels = tt.appLabels
+			app.Labels = maps.Clone(tt.appLabels)
 			appClientset := appclientset.NewSimpleClientset(proj)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -2481,6 +2515,8 @@ func TestGetAppEventLabels(t *testing.T) {
 			argoDB := db.NewDB("default", settingsMgr, kubeClient)
 
 			eventLabels := GetAppEventLabels(ctx, &app, applisters.NewAppProjectLister(informer.GetIndexer()), test.FakeArgoCDNamespace, settingsMgr, argoDB)
+			// The Application's own labels must not be modified (it may be shared with an informer cache).
+			assert.Equal(t, tt.appLabels, app.Labels)
 			assert.Len(t, eventLabels, len(tt.expectedEventLabels))
 			for ek, ev := range tt.expectedEventLabels {
 				v, found := eventLabels[ek]

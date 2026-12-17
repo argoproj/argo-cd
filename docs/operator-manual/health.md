@@ -22,6 +22,7 @@ with at least one value for `hostname` or `IP`.
 
 ### Job
 * If job `.spec.suspended` is set to 'true', then the job and app health will be marked as suspended.
+* A job that was suspended and then resumed is marked as progressing until it completes or fails.
 
 ### PersistentVolumeClaim
 * The `status.phase` is `Bound`
@@ -48,6 +49,24 @@ metadata:
 > The annotation has no effect on Pods that are used as [resource hooks](../user-guide/sync-waves.md).
 > Hook completion is derived from resource health, so honoring the annotation would mark the hook
 > successful while the Pod is still running.
+
+### HorizontalPodAutoscaler
+* An `AbleToScale` condition with reason `FailedGetScale` or `FailedUpdateScale`, or a `ScalingActive` condition with reason `FailedComputeMetricsReplicas` or `InvalidSelector`, makes the HPA "Degraded".
+* A `ScalingActive` condition with reason `FailedGetResourceMetric`, `FailedGetObjectMetric`, `FailedGetPodsMetric` or `FailedGetExternalMetric` leaves the HPA "Progressing" while the condition's `lastTransitionTime` is less than 2 minutes old. After that, or if the condition has no `lastTransitionTime`, the HPA is "Degraded". The HPA controller sets these conditions briefly during normal rollouts, while new pods have no usable metrics yet.
+* Otherwise, the HPA is "Healthy" if an `AbleToScale` or `ScalingLimited` condition has status `True`, and "Progressing" (`Waiting to Autoscale`) if not.
+
+> [!NOTE]
+> The 2-minute Progressing window for metric retrieval failures is in the `v3.5.11` and `v3.6.5`
+> source tags. Neither tag was published. The first published releases with the window are
+> [v3.5.12](https://github.com/argoproj/argo-cd/releases/tag/v3.5.12) and
+> [v3.6.6](https://github.com/argoproj/argo-cd/releases/tag/v3.6.6). Earlier published 3.5 and 3.6
+> releases mark the HPA "Degraded" immediately for these failures.
+>
+> Application health is re-evaluated when the resource changes or the application is refreshed. A lasting metric
+> failure can therefore turn the application "Degraded" up to one reconciliation later than 2 minutes.
+> The HPA's own node in the resource tree is only re-evaluated when the HPA object changes, and the HPA controller
+> doesn't rewrite an HPA whose status hasn't changed. During a lasting failure, that node can keep showing
+> "Progressing" while the application shows "Degraded".
 
 ### Argocd App
 
