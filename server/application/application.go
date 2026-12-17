@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	gosync "sync"
 	"time"
 
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
@@ -124,6 +125,10 @@ type Server struct {
 	// such as List. Everything else in this server uses appLister, which returns deep copies.
 	// Watch events also carry the informer's objects, so the watch path must not modify them either.
 	sharedAppLister applisters.ApplicationLister
+
+	// openAPISchemaCaches holds a schema cache per destination cluster server URL, so that each
+	// ServerSideDiff call does not fetch the cluster's OpenAPI schemas again.
+	openAPISchemaCaches gosync.Map
 }
 
 // NewServer returns a new instance of the Application service
@@ -3305,6 +3310,15 @@ func isCoreSecret(obj *unstructured.Unstructured) bool {
 	return gvk.Group == "" && gvk.Kind == kube.SecretKind
 }
 
+// openAPISchemaCache returns the OpenAPI schema cache of the cluster with the given server URL.
+func (s *Server) openAPISchemaCache(server string) *kube.OpenAPISchemaCache {
+	if cache, ok := s.openAPISchemaCaches.Load(server); ok {
+		return cache.(*kube.OpenAPISchemaCache)
+	}
+	cache, _ := s.openAPISchemaCaches.LoadOrStore(server, kube.NewOpenAPISchemaCache())
+	return cache.(*kube.OpenAPISchemaCache)
+}
+
 // ServerSideDiff gets the destination cluster and creates a server-side dry run applier and performs the diff
 // It returns the diff result in the form of a list of ResourceDiffs.
 func (s *Server) ServerSideDiff(ctx context.Context, q *application.ApplicationServerSideDiffQuery) (*application.ApplicationServerSideDiffResponse, error) {
@@ -3361,7 +3375,7 @@ func (s *Server) ServerSideDiff(ctx context.Context, q *application.ApplicationS
 		WithManager(argocommon.ArgoCDSSAManager).
 		WithServerSideDiff(true).
 		WithServerSideDryRunner(dryRunner).
-		WithOpenAPISchemaResolver(s.kubectl.NewOpenAPISchemaResolver(clusterConfig, nil)).
+		WithOpenAPISchemaResolver(s.kubectl.NewOpenAPISchemaResolver(clusterConfig, s.openAPISchemaCache(cluster.Server))).
 		WithIgnoreMutationWebhook(!resourceutil.HasAnnotationOption(a, argocommon.AnnotationCompareOptions, "IncludeMutationWebhook=true")).
 		Build()
 	if err != nil {
