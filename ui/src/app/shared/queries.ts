@@ -26,6 +26,18 @@ export const applicationQueries = {
         queryOptions({
             queryKey: ['applications', 'list', projects, objectListKind, 'names'],
             queryFn: () => services.applications.list(projects, objectListKind, {fields: ['items.metadata.name']}).then(list => list.items)
+        }),
+    // Every application (or ApplicationSet) the user can open, for the app switcher on the details page.
+    switcher: (objectListKind: string) =>
+        queryOptions({
+            queryKey: ['applications', 'list', [], objectListKind, 'switcher'],
+            queryFn: () => services.applications.list([], objectListKind, {fields: ['items.metadata.name', 'items.metadata.namespace']})
+        }),
+    // Best-effort: a user without `applicationsets, get` gets null instead of an error notification.
+    appSet: (name: string, namespace: string) =>
+        queryOptions({
+            queryKey: ['applications', 'appset', namespace, name],
+            queryFn: () => services.applications.getApplicationSet(name, namespace).catch((): models.ApplicationSet => null)
         })
 };
 
@@ -43,6 +55,20 @@ export const repoQueries = {
                     hydratorEnabled ? services.repos.listWrite() : Promise.resolve([]),
                     hydratorEnabled ? services.repocreds.listWrite() : Promise.resolve([])
                 ])
+        }),
+    // Best-effort, for revision suggestions: a failure shows no error notification, and the revision field still
+    // accepts any value. Keyed without the branches/tags filter, so switching it reuses the result.
+    refs: (repoURL: string, appProject?: string) =>
+        queryOptions({
+            queryKey: ['repos', 'refs', repoURL, appProject ?? ''],
+            queryFn: () => services.repos.revisions(repoURL, appProject),
+            meta: {silent: true}
+        }),
+    ociTags: (repoURL: string, appProject?: string) =>
+        queryOptions({
+            queryKey: ['repos', 'oci-tags', repoURL, appProject ?? ''],
+            queryFn: () => services.repos.ociTags(repoURL, appProject),
+            meta: {silent: true}
         })
 };
 
@@ -67,7 +93,15 @@ export const gpgkeyQueries = {
 
 export const accountQueries = {
     list: () => queryOptions({queryKey: ['accounts', 'list'], queryFn: () => services.accounts.list()}),
-    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)})
+    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)}),
+    canI: (resource: string, action: string, subresource: string) =>
+        queryOptions({
+            queryKey: ['account', 'can-i', resource, action, subresource],
+            queryFn: () => services.accounts.canI(resource, action, subresource),
+            staleTime: Infinity,
+            // callers swallow failures today; without this, newQueryClient would toast every failed check
+            meta: {silent: true}
+        })
 };
 
 export const userQueries = {
@@ -76,12 +110,19 @@ export const userQueries = {
 };
 
 export const settingsQueries = {
-    get: () => queryOptions({queryKey: ['settings'], queryFn: () => services.authService.settings()})
+    get: () => queryOptions({queryKey: ['settings'], queryFn: () => services.authService.settings()}),
+    // Own key because meta is per query and the last rendered observer's options win: on the shared key, another
+    // reader would undo the banner's silent polling, and the banner would silence that reader's failures.
+    banner: () => queryOptions({queryKey: ['settings', 'banner'], queryFn: () => services.authService.settings(), meta: {silent: true}})
 };
 
 export const notificationQueries = {
     triggers: () => queryOptions({queryKey: ['notifications', 'triggers'], queryFn: () => services.notification.listTriggers()}),
     services: () => queryOptions({queryKey: ['notifications', 'services'], queryFn: () => services.notification.listServices()})
+};
+
+export const versionQueries = {
+    get: () => queryOptions({queryKey: ['version'], queryFn: () => services.version.version(), meta: {silent: true}})
 };
 
 export const helpQueries = {

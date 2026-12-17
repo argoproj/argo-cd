@@ -3,14 +3,14 @@ import {ActionButton} from 'argo-ui/v2';
 import classNames from 'classnames';
 import * as React from 'react';
 import {ReactForm, FormApi, Text} from 'argo-ui';
-import * as moment from 'moment';
+import moment from 'moment';
 import {BehaviorSubject, combineLatest, concat, from, fromEvent, Observable, Observer, Subscription} from 'rxjs';
 import {debounceTime, map} from 'rxjs/operators';
 import {AppContext, Context, ContextApis} from '../../shared/context';
 import {isValidManagedByURL} from '../../shared/utils';
 import {ResourceTreeNode} from './application-resource-tree/application-resource-tree';
 
-import {CheckboxField, COLORS, ErrorNotification, Revision} from '../../shared/components';
+import {CheckboxField, COLORS, ErrorNotification, formatTimestamp, Revision} from '../../shared/components';
 import {
     appInstanceName,
     appQualifiedName,
@@ -29,6 +29,7 @@ import {
 } from '../../shared/components/app-utils';
 import * as appModels from '../../shared/models';
 import {services} from '../../shared/services';
+import {accountQueries} from '../../shared/queries';
 
 require('./utils.scss');
 
@@ -578,6 +579,13 @@ export const deletePopup = async (
     );
 };
 
+export const ResourceActionConfirmation = ({actionLabel, resource}: {actionLabel: string; resource: appModels.ResourceRef}) => (
+    <div>
+        Are you sure you want to perform the <strong>{actionLabel}</strong> action on <strong>{resource.kind}</strong> <kbd>{resource.name}</kbd>
+        {resource.namespace ? ` in namespace ${resource.namespace}` : ' (cluster-scoped)'}?
+    </div>
+);
+
 export async function getResourceActionsMenuItems(resource: ResourceTreeNode, metadata: models.ObjectMeta, apis: ContextApis): Promise<ActionMenuItem[]> {
     // Don't call API for missing resources
     if (!resource.uid) {
@@ -601,7 +609,7 @@ export async function getResourceActionsMenuItems(resource: ResourceTreeNode, me
                             <div>
                                 {!action.params && (
                                     <div className='argo-form-row'>
-                                        <div> Are you sure you want to perform {actionLabel} action?</div>
+                                        <ResourceActionConfirmation actionLabel={actionLabel} resource={resource} />
                                     </div>
                                 )}
                                 {action.params &&
@@ -696,8 +704,8 @@ function getActionItems(
     }
 
     const logsAction = isApp(application)
-        ? services.accounts
-              .canI('logs', 'get', appRBACName(application))
+        ? apis.queryClient
+              .fetchQuery(accountQueries.canI('logs', 'get', appRBACName(application)))
               .then(async allowed => {
                   if (allowed && (isPod || findChildPod(resource, tree as appModels.ApplicationTree))) {
                       return [
@@ -724,7 +732,7 @@ function getActionItems(
         ? services.authService
               .settings()
               .then(async settings => {
-                  const execAllowed = settings.execEnabled && (await services.accounts.canI('exec', 'create', appRBACName(application)));
+                  const execAllowed = settings.execEnabled && (await apis.queryClient.fetchQuery(accountQueries.canI('exec', 'create', appRBACName(application))));
                   if (isPod && execAllowed) {
                       return [
                           {
@@ -902,6 +910,51 @@ export function getSyncRevisionLabelSuffix(repoUrl: string, targetRevision: stri
     }
 
     return '';
+}
+
+/** Whether automated sync is configured and not turned off. */
+export function isAutomatedSyncEnabled(app: appModels.Application): boolean {
+    const automated = app.spec.syncPolicy?.automated;
+    return !!automated && automated.enabled !== false;
+}
+
+/**
+ * The automated sync policy to write back when one of its fields is edited. Fields the editor does not
+ * own, such as `rollbackAware`, are carried over from the current policy rather than dropped. An absent
+ * `enabled` means automated sync is on, here and on the server.
+ */
+export function updatedAutomatedSyncPolicy(current: appModels.Automated | undefined, changes: Partial<appModels.Automated>): appModels.Automated {
+    return {
+        ...current,
+        prune: current?.prune ?? false,
+        selfHeal: current?.selfHeal ?? false,
+        enabled: current?.enabled ?? true,
+        ...changes
+    };
+}
+
+/**
+ * Whether rollback-aware automated sync applies to this application. An explicit per-application
+ * `rollbackAware` wins over `rollbackAwareDefault`, the instance-wide default served by the settings API.
+ */
+export function isRollbackAwareAutoSync(app: appModels.Application, rollbackAwareDefault?: boolean): boolean {
+    return app.spec.syncPolicy?.automated?.rollbackAware ?? rollbackAwareDefault ?? false;
+}
+
+/** The key of the commit trailer that carries the resume code of a rollback. */
+export const AUTO_SYNC_RESUME_TRAILER_KEY = 'Argocd-Resume';
+
+/** The condition the controller sets while automated sync skips a rolled back revision. */
+export const AUTO_SYNC_PAUSED_WARNING_CONDITION = 'AutoSyncPausedWarning';
+
+/**
+ * Whether automated sync is currently paused because the application was rolled back. The controller decides
+ * this and reports it with the AutoSyncPausedWarning condition, which the CLI reads too. The record of the
+ * rolled back revision outlives the pause, so it is not on its own evidence that anything is being skipped.
+ */
+export function isAutoSyncPausedByRollback(app: appModels.Application): boolean {
+    const hasRecord = !!app.status.rolledBackRevisions?.length || !!app.status.rolledBackRevision;
+    return hasRecord && !!app.status.conditions?.some(condition => condition.type === AUTO_SYNC_PAUSED_WARNING_CONDITION);
 }
 
 export function syncStatusMessage(app: appModels.Application) {
@@ -1188,11 +1241,11 @@ export function getPodStateReason(pod: appModels.State): {message: string; reaso
 
         if (container.state.terminated) {
             if (container.state.terminated.reason) {
-                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
-            } else {
                 reason = `Init:${container.state.terminated.reason}`;
-                message = container.state.terminated.message;
+            } else {
+                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
             }
+            message = container.state.terminated.message;
         } else if (container.state.waiting && container.state.waiting.reason && container.state.waiting.reason !== 'PodInitializing') {
             reason = `Init:${container.state.waiting.reason}`;
             message = `Init:${container.state.waiting.message}`;
@@ -1764,7 +1817,7 @@ export function toggleFavorite(favorites: string[], app: appModels.AbstractAppli
 }
 
 export function formatCreationTimestamp(creationTimestamp: string) {
-    const createdAt = moment.utc(creationTimestamp).local().format('MM/DD/YYYY HH:mm:ss');
+    const createdAt = formatTimestamp(creationTimestamp);
     const fromNow = moment.utc(creationTimestamp).local().fromNow();
     return (
         <span>

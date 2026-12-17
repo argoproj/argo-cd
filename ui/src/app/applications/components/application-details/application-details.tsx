@@ -7,7 +7,7 @@ import {RouteComponentProps} from 'react-router';
 import {BehaviorSubject, combineLatest, from, merge, Observable} from 'rxjs';
 import {filter, map, mergeMap, repeat, retry} from 'rxjs/operators';
 
-import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp} from '../../../shared/components';
+import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp, ValidatedLink} from '../../../shared/components';
 import {AppContext, AuthSettingsCtx, Context, ContextApis} from '../../../shared/context';
 import * as appModels from '../../../shared/models';
 import {AppDetailsPreferences, AppsDetailsViewKey, AppsDetailsViewType, services} from '../../../shared/services';
@@ -20,6 +20,7 @@ import {PodGroupType, PodView} from '../application-pod-view/pod-view';
 import {ApplicationResourceTree, type ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
 import {ApplicationStatusPanel} from '../application-status-panel/application-status-panel';
 import {StatusPanelToggle} from './status-panel-toggle';
+import {terminateOperationMenuItems} from './terminate-operation-action';
 import {ApplicationSetStatusPanel} from '../application-status-panel/appset-status-panel';
 import {ApplicationSyncPanel} from '../application-sync-panel/application-sync-panel';
 import {isApp} from '../utils';
@@ -33,6 +34,7 @@ import {Filters, FiltersProps, getEffectiveResourceFilter} from './application-r
 import {getAppDefaultSource, getAppCurrentVersion, urlPattern, getApplicationDetailsContainerClass} from '../utils';
 import {ChartDetails, OCIMetadata} from '../../../shared/models';
 import {ApplicationsDetailsAppDropdown} from './application-details-app-dropdown';
+import {getRollbackConfirmation} from './rollback-confirmation';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 
 import './application-details.scss';
@@ -283,7 +285,10 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     app.metadata.annotations = {};
                 }
                 app.metadata.annotations[appModels.AppDeletionConfirmedAnnotation] = new Date().toISOString();
-                await services.applications.update(app);
+                // Only the annotation needs to be persisted. Validating the spec here would require
+                // regenerating manifests, which fails when the source directory no longer exists
+                // (e.g. after the ApplicationSet stopped generating the Application).
+                await services.applications.update(app, {validate: false});
             }
         },
         [appContext]
@@ -292,14 +297,9 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
     const rollbackApplication = useCallback(
         async (revisionHistory: appModels.RevisionHistory, application: appModels.Application) => {
             try {
-                const needDisableRollback = application.spec.syncPolicy && application.spec.syncPolicy.automated && application.spec.syncPolicy.automated.enabled !== false;
-                let confirmationMessage = `Are you sure you want to rollback application '${props.match.params.name}'?`;
-                if (needDisableRollback) {
-                    confirmationMessage = `Auto-Sync needs to be disabled in order for rollback to occur.
-Are you sure you want to disable auto-sync and rollback application '${props.match.params.name}'?`;
-                }
+                const {needDisableRollback, message} = getRollbackConfirmation(application, props.match.params.name, authSettings?.rollbackAwareAutoSyncEnabled);
 
-                const confirmed = await appContext.popup.confirm('Rollback application', confirmationMessage);
+                const confirmed = await appContext.popup.confirm('Rollback application', message);
                 if (confirmed) {
                     if (needDisableRollback) {
                         const update = JSON.parse(JSON.stringify(application)) as appModels.Application;
@@ -317,7 +317,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                 });
             }
         },
-        [props.match.params.name, getAppNamespace, appContext, objectListKind, appChanged, setRollbackPanelVisible]
+        [props.match.params.name, getAppNamespace, appContext, authSettings, objectListKind, appChanged, setRollbackPanelVisible]
     );
 
     const getPageTitle = useCallback(
@@ -465,14 +465,16 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         <div className='columns small-9'>
                                             {aSource.chart}&nbsp;
                                             {m.home && (
-                                                <a
+                                                <ValidatedLink
+                                                    url={m.home}
+                                                    target='_blank'
+                                                    rel='noopener noreferrer'
                                                     title={m.home}
                                                     onClick={e => {
                                                         e.stopPropagation();
-                                                        window.open(m.home);
                                                     }}>
                                                     <i className='fa fa-external-link-alt' />
-                                                </a>
+                                                </ValidatedLink>
                                             )}
                                         </div>
                                     </div>
@@ -926,7 +928,15 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                     title: isApplication ? 'Applications' : 'ApplicationSets',
                                                     path: isApplication ? '/applications' : '/applicationsets'
                                                 },
-                                                {title: <ApplicationsDetailsAppDropdown appName={props.match.params.name} objectListKind={objectListKind} />}
+                                                {
+                                                    title: (
+                                                        <ApplicationsDetailsAppDropdown
+                                                            appName={props.match.params.name}
+                                                            objectListKind={objectListKind}
+                                                            application={isApplication ? (application as appModels.Application) : undefined}
+                                                        />
+                                                    )
+                                                }
                                             ],
                                             actionMenu: {
                                                 items: isApplication
@@ -1445,6 +1455,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                           }
                       ]
                     : []),
+                ...terminateOperationMenuItems(app, appContext, <ActionMenuItem actionLabel='Terminate' />),
                 {
                     iconClassName: 'fa fa-info-circle',
                     title: <ActionMenuItem actionLabel='Sync Status' />,

@@ -3,12 +3,12 @@ import classNames from 'classnames';
 import * as dagre from 'dagre';
 import * as React from 'react';
 import Moment from 'react-moment';
-import * as moment from 'moment';
+import moment from 'moment';
 
 import * as models from '../../../shared/models';
 import {isValidManagedByURL, MANAGED_BY_URL_INVALID_TEXT, MANAGED_BY_URL_INVALID_COLOR} from '../../../shared/utils';
 
-import {EmptyState} from '../../../shared/components';
+import {EmptyState, formatTimestamp} from '../../../shared/components';
 import {AppContext, Consumer} from '../../../shared/context';
 import {ApplicationURLs} from '../application-urls';
 import {ResourceIcon} from '../resource-icon';
@@ -342,11 +342,13 @@ function renderGroupedNodes(props: ApplicationResourceTreeProps, node: {count: n
                     <div className='application-resource-tree__node-kind'>{ResourceLabel({kind: node.kind})}</div>
                 </div>
                 <div
-                    className='application-resource-tree__node-title application-resource-tree__direction-center-left'
+                    className='application-resource-tree__node-title application-resource-tree__direction-center-left application-resource-tree__grouped-node-title'
                     onClick={() => props.onGroupdNodeClick && props.onGroupdNodeClick(node.groupedNodeIds)}
                     title={`Click to see details of ${node.count} collapsed ${node.kind} and doesn't contains any active pods`}>
-                    {node.count} {node.kind.endsWith('s') ? node.kind : `${node.kind}s`}
-                    <span style={{paddingLeft: '.5em', fontSize: 'small'}}>
+                    <span className='application-resource-tree__grouped-node-title-text'>
+                        {node.count} {node.kind.endsWith('s') ? node.kind : `${node.kind}s`}
+                    </span>
+                    <span className='application-resource-tree__grouped-node-title-icon'>
                         {node.kind === 'ReplicaSet' ? (
                             <i
                                 className='fa-solid fa-cart-flatbed icon-background'
@@ -727,7 +729,7 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
                                                         <Moment fromNow={true} ago={true}>
                                                             {pod.createdAt}
                                                         </Moment>
-                                                        <span> ago ({<Moment local={true}>{pod.createdAt}</Moment>})</span>
+                                                        <span> ago ({formatTimestamp(pod.createdAt)})</span>
                                                     </span>
                                                 )}
                                             </div>
@@ -1141,7 +1143,9 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
     const podCount = nodes.filter(node => node.kind === 'Pod').length;
     const showPodGroupByStatus = props.tree.nodes.filter((rNode: ResourceTreeNode) => rNode.kind === 'Pod').length >= props.podGroupCount;
 
-    React.useEffect(() => {
+    // Show the pod grouping help tip (or switch to compact nodes) only when the pod count changes. The callbacks
+    // are recreated on every render and update view preferences, so they must not re-trigger the effect.
+    const onPodCountChange = React.useEffectEvent(() => {
         if (podCount > podGroupCount) {
             const userMsg = getUsrMsgKeyToDisplay(appNode.name, 'groupNodes', userMsgs);
             updateUsrHelpTipMsgs(userMsg);
@@ -1149,6 +1153,10 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                 setShowCompactNodes(true);
             }
         }
+    });
+
+    React.useEffect(() => {
+        onPodCountChange();
     }, [podCount]);
 
     function filterGraph(

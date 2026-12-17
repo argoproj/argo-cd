@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand"
 	"net/http"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	clustercache "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	synccommon "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
@@ -70,8 +71,10 @@ import (
 	appstatecache "github.com/argoproj/argo-cd/v3/util/cache/appstate"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/errors"
+	"github.com/argoproj/argo-cd/v3/util/git"
 	"github.com/argoproj/argo-cd/v3/util/glob"
 	"github.com/argoproj/argo-cd/v3/util/helm"
+	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	logutils "github.com/argoproj/argo-cd/v3/util/log"
 	settings_util "github.com/argoproj/argo-cd/v3/util/settings"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
@@ -82,6 +85,8 @@ const (
 	defaultDeploymentInformerResyncDuration = 10 * time.Second
 	// orphanedIndex contains application which monitor orphaned resources by namespace
 	orphanedIndex = "orphaned"
+	// hydrationDestinationIndex contains applications by the repository and branch they hydrate to
+	hydrationDestinationIndex = "hydrationDestination"
 	// appOperationRequeueDelay is the batching window used when a managed resource changes.
 	// The burst of resource change events during a sync is batched by the delaying queue into a
 	// single operation processing per window, batching status and operationState writes.
@@ -144,6 +149,7 @@ type ApplicationController struct {
 	selfHealBackoff               *wait.Backoff
 	syncTimeout                   time.Duration
 	db                            db.ArgoDB
+	repoClientset                 apiclient.Clientset
 	settingsMgr                   *settings_util.SettingsManager
 	refreshRequestedApps          map[string]CompareWith
 	refreshRequestedAppsMutex     *sync.Mutex
@@ -202,8 +208,12 @@ func NewApplicationController(
 	ignoreNormalizerOpts normalizers.IgnoreNormalizerOpts,
 	enableK8sEvent []string,
 	hydratorEnabled bool,
+	clusterCacheConfig statecache.ClusterCacheConfig,
 ) (*ApplicationController, error) {
 	log.Infof("appResyncPeriod=%v, appHardResyncPeriod=%v, appResyncJitter=%v", appResyncPeriod, appHardResyncPeriod, appResyncJitter)
+	if err := clusterCacheConfig.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid cluster cache configuration: %w", err)
+	}
 	db := db.NewDB(namespace, settingsMgr, kubeClientset)
 	if reconciledAtCache == nil {
 		reconciledAtCache = argoCache
@@ -226,6 +236,7 @@ func NewApplicationController(
 		appHydrateQueue:                   workqueue.NewTypedRateLimitingQueueWithConfig(ratelimiter.NewCustomAppControllerRateLimiter[string](rateLimiterConfig), workqueue.TypedRateLimitingQueueConfig[string]{Name: "app_hydration_queue"}),
 		hydrationQueue:                    workqueue.NewTypedRateLimitingQueueWithConfig(ratelimiter.NewCustomAppControllerRateLimiter[hydratortypes.HydrationQueueKey](rateLimiterConfig), workqueue.TypedRateLimitingQueueConfig[hydratortypes.HydrationQueueKey]{Name: "manifest_hydration_queue"}),
 		db:                                db,
+		repoClientset:                     repoClientset,
 		statusRefreshTimeout:              appResyncPeriod,
 		statusHardRefreshTimeout:          appHardResyncPeriod,
 		statusRefreshJitter:               appResyncJitter,
@@ -234,7 +245,7 @@ func NewApplicationController(
 		reconciledAtHeartbeat:             reconciledAtHeartbeat,
 		startedAt:                         time.Now(),
 		refreshRequestedAppsMutex:         &sync.Mutex{},
-		auditLogger:                       argo.NewAuditLogger(kubeClientset, namespace, common.CommandApplicationController, enableK8sEvent),
+		auditLogger:                       argo.NewAuditLogger(kubeClientset, common.CommandApplicationController, enableK8sEvent),
 		settingsMgr:                       settingsMgr,
 		selfHealTimeout:                   selfHealTimeout,
 		selfHealBackoff:                   selfHealBackoff,
@@ -318,7 +329,7 @@ func NewApplicationController(
 			return nil, err
 		}
 	}
-	stateCache := statecache.NewLiveStateCache(db, appInformer, ctrl.settingsMgr, ctrl.metricsServer, ctrl.handleObjectUpdated, clusterSharding, argo.NewResourceTracking())
+	stateCache := statecache.NewLiveStateCache(db, appInformer, ctrl.settingsMgr, ctrl.metricsServer, ctrl.handleObjectUpdated, clusterSharding, argo.NewResourceTracking(), clusterCacheConfig, ignoreNormalizerOpts)
 	appStateManager := NewAppStateManager(db, applicationClientset, repoClientset, namespace, kubectl, ctrl.onKubectlRun, ctrl.settingsMgr, stateCache, ctrl.metricsServer, argoCache, ctrl.statusRefreshTimeout, argo.NewResourceTracking(), persistResourceHealth, repoErrorGracePeriod, serverSideDiff, ignoreNormalizerOpts)
 	ctrl.appInformer = appInformer
 	ctrl.appLister = appLister
@@ -584,7 +595,7 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 		warnOrphaned = proj.Spec.OrphanedResources.IsWarn()
 	}
 	ts.AddCheckpoint("get_orphaned_resources_ms")
-	managedResourcesKeys := make([]kube.ResourceKey, 0)
+	managedResourcesKeys := make([]kube.ResourceKey, 0, len(managedResources))
 	for i := range managedResources {
 		managedResource := managedResources[i]
 		delete(orphanedNodesMap, kube.NewResourceKey(managedResource.Group, managedResource.Kind, managedResource.Namespace, managedResource.Name))
@@ -633,20 +644,25 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 	}
 	ts.AddCheckpoint("process_managed_resources_ms")
 	orphanedNodes := make([]appv1.ResourceNode, 0)
-	orphanedNodesKeys := make([]kube.ResourceKey, 0)
+	orphanedNodesKeys := make([]kube.ResourceKey, 0, len(orphanedNodesMap))
 	for k := range orphanedNodesMap {
 		if k.Namespace != "" && proj.IsGroupKindNamePermitted(k.GroupKind(), k.Name, true) && !isKnownOrphanedResourceExclusion(k, proj) {
 			orphanedNodesKeys = append(orphanedNodesKeys, k)
 		}
 	}
+	// Many resources in a namespace carry the same app name, so each name is looked up once.
+	appExists := map[string]bool{}
 	// Process orphaned resources
 	err = ctrl.stateCache.IterateHierarchyV2(destCluster, orphanedNodesKeys, func(child appv1.ResourceNode, appName string) bool {
 		belongToAnotherApp := false
 		if appName != "" {
-			appKey := ctrl.toAppKey(appName)
-			if _, exists, err := ctrl.appInformer.GetIndexer().GetByKey(appKey); exists && err == nil {
-				belongToAnotherApp = true
+			exists, checked := appExists[appName]
+			if !checked {
+				_, found, err := ctrl.appInformer.GetIndexer().GetByKey(ctrl.toAppKey(appName))
+				exists = found && err == nil
+				appExists[appName] = exists
 			}
+			belongToAnotherApp = exists
 		}
 
 		if belongToAnotherApp {
@@ -704,43 +720,37 @@ func (ctrl *ApplicationController) getAppHosts(destCluster *appv1.Cluster, a *ap
 		corev1.ResourceStorage: true,
 		corev1.ResourceMemory:  true,
 	}
-	appPods := map[kube.ResourceKey]bool{}
+	var appPods []kube.ResourceKey
 	for _, node := range appNodes {
 		if node.Group == "" && node.Kind == kube.PodKind {
-			appPods[kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name)] = true
+			appPods = append(appPods, kube.NewResourceKey(node.Group, node.Kind, node.Namespace, node.Name))
 		}
 	}
+	if len(appPods) == 0 {
+		return nil, nil
+	}
 
-	allNodesInfo := map[string]statecache.NodeInfo{}
-	allPodsByNode := map[string][]statecache.PodInfo{}
-	appPodsByNode := map[string][]statecache.PodInfo{}
-	err := ctrl.stateCache.IterateResources(destCluster, func(res *clustercache.Resource, info *statecache.ResourceInfo) {
-		key := res.ResourceKey()
-
-		switch {
-		case info.NodeInfo != nil && key.Group == "" && key.Kind == "Node":
-			allNodesInfo[key.Name] = *info.NodeInfo
-		case info.PodInfo != nil && key.Group == "" && key.Kind == kube.PodKind:
-			if appPods[key] {
-				appPodsByNode[info.PodInfo.NodeName] = append(appPodsByNode[info.PodInfo.NodeName], *info.PodInfo)
-			} else {
-				allPodsByNode[info.PodInfo.NodeName] = append(allPodsByNode[info.PodInfo.NodeName], *info.PodInfo)
-			}
-		}
-	})
-	ts.AddCheckpoint("iterate_resources_ms")
-	if err != nil {
+	// The app's own pods are read live, since their changes are what refresh
+	// the app; only neighbors come from the shared index.
+	livePods, index, err := ctrl.stateCache.GetClusterHosts(destCluster, appPods)
+	ts.AddCheckpoint("get_cluster_hosts_ms")
+	if err != nil || index == nil {
 		return nil, err
 	}
+	appPodsByNode := map[string][]statecache.PodInfo{}
+	for _, pod := range livePods {
+		appPodsByNode[pod.NodeName] = append(appPodsByNode[pod.NodeName], pod)
+	}
+	allNodesInfo := index.Nodes
+	neighborRequests := index.NeighborRequests(slices.Collect(maps.Keys(appPodsByNode)), appPods)
+	allowedNodeLabels := ctrl.settingsMgr.GetAllowedNodeLabels()
 
 	var hosts []appv1.HostInfo
-	for nodeName, appPods := range appPodsByNode {
+	for nodeName, podsOnNode := range appPodsByNode {
 		node, ok := allNodesInfo[nodeName]
 		if !ok {
 			continue
 		}
-
-		neighbors := allPodsByNode[nodeName]
 
 		resources := map[corev1.ResourceName]appv1.HostResourceInfo{}
 		for name, resource := range node.Capacity {
@@ -750,7 +760,7 @@ func (ctrl *ApplicationController) getAppHosts(destCluster *appv1.Cluster, a *ap
 			resources[name] = info
 		}
 
-		for _, pod := range appPods {
+		for _, pod := range podsOnNode {
 			for name, resource := range pod.ResourceRequests {
 				if !supportedResourceNames[name] {
 					continue
@@ -762,15 +772,13 @@ func (ctrl *ApplicationController) getAppHosts(destCluster *appv1.Cluster, a *ap
 			}
 		}
 
-		for _, pod := range neighbors {
-			for name, resource := range pod.ResourceRequests {
-				if !supportedResourceNames[name] || pod.Phase == corev1.PodSucceeded || pod.Phase == corev1.PodFailed {
-					continue
-				}
-				info := resources[name]
-				info.RequestedByNeighbors += resource.MilliValue()
-				resources[name] = info
+		for name, total := range neighborRequests[nodeName] {
+			if !supportedResourceNames[name] {
+				continue
 			}
+			info := resources[name]
+			info.RequestedByNeighbors += total
+			resources[name] = info
 		}
 
 		var resourcesInfo []appv1.HostResourceInfo
@@ -783,7 +791,6 @@ func (ctrl *ApplicationController) getAppHosts(destCluster *appv1.Cluster, a *ap
 			return resourcesInfo[i].ResourceName < resourcesInfo[j].ResourceName
 		})
 
-		allowedNodeLabels := ctrl.settingsMgr.GetAllowedNodeLabels()
 		nodeLabels := make(map[string]string)
 		for _, label := range allowedNodeLabels {
 			if val, ok := node.Labels[label]; ok {
@@ -885,7 +892,7 @@ func (ctrl *ApplicationController) hideSecretData(ctx context.Context, destClust
 					WithTracking(appLabelKey, trackingMethod).
 					WithNoCache().
 					WithLogger(logutils.NewLogrusLogger(logutils.NewWithCurrentConfig())).
-					WithGVKParser(clusterCache.GetGVKParser()).
+					WithOpenAPISchemaResolver(clusterCache.NewOpenAPISchemaResolver()).
 					Build()
 				if err != nil {
 					return nil, fmt.Errorf("appcontroller error building diff config: %w", err)
@@ -1727,14 +1734,18 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 			state.Message = fmt.Sprintf("Retrying operation%s. Attempt #%d", extraMsg, state.RetryCount)
 			state.FinishedAt = nil
 			state.SyncResult = nil
-			ctrl.setOperationState(ctx, app, state)
+			ctrl.setOperationStateIfPhase(ctx, app, state, synccommon.OperationRunning)
 			logCtx.Infof("Retrying operation%s. Attempt #%d", extraMsg, state.RetryCount)
 		default:
 			logCtx.Infof("Resuming in-progress operation. phase: %s, message: %s", state.Phase, state.Message)
 		}
 	} else {
 		state = NewOperationState(*app.Operation)
-		ctrl.setOperationState(ctx, app, state)
+		var expectedPhase synccommon.OperationPhase
+		if app.Status.OperationState != nil {
+			expectedPhase = app.Status.OperationState.Phase
+		}
+		ctrl.setOperationStateIfPhase(ctx, app, state, expectedPhase)
 		logCtx.Infof("Initialized new operation: %v", *app.Operation)
 	}
 	ts.AddCheckpoint("initial_operation_stage_ms")
@@ -1752,19 +1763,6 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 	ts.AddCheckpoint("sync_app_state_ms")
 
 	switch state.Phase {
-	case synccommon.OperationRunning:
-		// It's possible for an app to be terminated while we were operating on it. We do not want
-		// to clobber the Terminated state with Running. Get the latest app state to check for this.
-		freshApp, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(ctx, app.Name, metav1.GetOptions{})
-		if err == nil {
-			if freshApp.Status.OperationState != nil && freshApp.Status.OperationState.Phase == synccommon.OperationTerminating {
-				state.Phase = synccommon.OperationTerminating
-				state.Message = "operation is terminating"
-				// after this, we will get requeued to the workqueue, but next time the
-				// SyncAppState will operate in a Terminating phase, allowing the worker to perform
-				// cleanup (e.g. delete jobs, workflows, etc...)
-			}
-		}
 	case synccommon.OperationFailed, synccommon.OperationError:
 		if !terminating && (state.RetryCount < state.Operation.Retry.Limit || state.Operation.Retry.Limit < 0) {
 			now := metav1.Now()
@@ -1789,7 +1787,18 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 		}
 	}
 
-	ctrl.setOperationState(ctx, app, state)
+	var expectedPhase synccommon.OperationPhase
+	if state.Phase == synccommon.OperationRunning {
+		// It's possible for an app to be terminated while we were operating on it. We do not want
+		// to clobber the Terminated state with Running, so the patch only applies while the stored
+		// phase is still Running. If it was terminated, the patch is rejected and the retry writes
+		// Terminating instead. We will then get requeued to the workqueue, but next time the
+		// SyncAppState will operate in a Terminating phase, allowing the worker to perform cleanup
+		// (e.g. delete jobs, workflows, etc...)
+		expectedPhase = synccommon.OperationRunning
+	}
+
+	ctrl.setOperationStateIfPhase(ctx, app, state, expectedPhase)
 	ts.AddCheckpoint("final_set_operation_state_ms")
 	if state.Phase.Completed() && (app.Operation.Sync != nil && !app.Operation.Sync.DryRun) {
 		// if we just completed an operation, force a refresh so that UI will report up-to-date
@@ -1814,7 +1823,37 @@ func (ctrl *ApplicationController) processRequestedAppOperation(app *appv1.Appli
 	ts.AddCheckpoint("request_app_refresh_ms")
 }
 
+func keepTerminating(freshApp *appv1.Application, state *appv1.OperationState) synccommon.OperationPhase {
+	if freshApp.Status.OperationState == nil {
+		return ""
+	}
+	if freshApp.Status.OperationState.Phase == synccommon.OperationTerminating {
+		state.Phase = synccommon.OperationTerminating
+		state.Message = "operation is terminating"
+		state.FinishedAt = nil
+	}
+	return freshApp.Status.OperationState.Phase
+}
+
+func operationStatePatch(state *appv1.OperationState, expectedPhase synccommon.OperationPhase) ([]byte, error) {
+	var patchOps []map[string]any
+	if expectedPhase != "" {
+		patchOps = append(patchOps, map[string]any{"op": "test", "path": "/status/operationState/phase", "value": expectedPhase})
+	}
+	// Replace the whole operationState since we re-evaluated the whole object
+	patchOps = append(patchOps, map[string]any{"op": "add", "path": "/status/operationState", "value": state})
+	if state.Phase.Completed() {
+		// If operation is completed, clear the operation field to indicate no operation is in progress.
+		patchOps = append(patchOps, map[string]any{"op": "add", "path": "/operation", "value": nil})
+	}
+	return json.Marshal(patchOps)
+}
+
 func (ctrl *ApplicationController) setOperationState(ctx context.Context, app *appv1.Application, state *appv1.OperationState) {
+	ctrl.setOperationStateIfPhase(ctx, app, state, "")
+}
+
+func (ctrl *ApplicationController) setOperationStateIfPhase(ctx context.Context, app *appv1.Application, state *appv1.OperationState, expectedPhase synccommon.OperationPhase) {
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 	if state.Phase == "" {
 		// expose any bugs where we neglect to set phase
@@ -1829,20 +1868,13 @@ func (ctrl *ApplicationController) setOperationState(ctx context.Context, app *a
 		logCtx.Infof("No operation updates necessary to '%s'. Skipping patch", app.QualifiedName())
 		return
 	}
-	// Replace the whole operationState since we re-evaluated the whole object
-	patchOps := []map[string]any{
-		{"op": "add", "path": "/status/operationState", "value": state},
-	}
-	if state.Phase.Completed() {
-		// If operation is completed, clear the operation field to indicate no operation is in progress.
-		patchOps = append(patchOps, map[string]any{"op": "add", "path": "/operation", "value": nil})
-	}
-	patchJSON, err := json.Marshal(patchOps)
+	patchJSON, err := operationStatePatch(state, expectedPhase)
 	if err != nil {
 		logCtx.WithError(err).Error("error marshaling json")
 		return
 	}
 
+	var marshalErr error
 	var nonRetryableError error
 	kube.RetryUntilSucceed(ctx, updateOperationStateTimeout, "Update application operation state", logutils.NewLogrusLogger(logutils.NewWithCurrentConfig()), func() error {
 		_, err := ctrl.PatchAppWithWriteBack(ctx, app.Name, app.Namespace, types.JSONPatchType, patchJSON, metav1.PatchOptions{})
@@ -1857,6 +1889,14 @@ func (ctrl *ApplicationController) setOperationState(ctx context.Context, app *a
 				nonRetryableError = err
 				return nil
 			}
+			if expectedPhase != "" && apierrors.IsInvalid(err) {
+				if freshApp, getErr := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(ctx, app.Name, metav1.GetOptions{}); getErr == nil {
+					expectedPhase = keepTerminating(freshApp, state)
+					if patchJSON, marshalErr = operationStatePatch(state, expectedPhase); marshalErr != nil {
+						return nil
+					}
+				}
+			}
 			// kube.RetryUntilSucceed logs failed attempts at "debug" level, but we want to know if this fails. Log a
 			// warning.
 			logCtx.WithError(err).Warn("error patching application with operation state")
@@ -1864,6 +1904,10 @@ func (ctrl *ApplicationController) setOperationState(ctx context.Context, app *a
 		}
 		return nil
 	})
+	if marshalErr != nil {
+		logCtx.WithError(marshalErr).Error("error marshaling json")
+		return
+	}
 
 	// persistedState is the operation state actually written to the server. On the happy path
 	// that's the state we were asked to persist; on the fallback path it's a different, shrunken
@@ -2322,19 +2366,17 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 
 	canSync, _ := project.Spec.SyncWindows.Matches(app).CanSync(false, nil)
 	if canSync {
-		syncErrCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
+		autoSyncCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
 		setOpDuration = opDuration
-		if syncErrCond != nil {
-			app.Status.SetConditions(
-				[]appv1.ApplicationCondition{*syncErrCond},
-				map[appv1.ApplicationConditionType]bool{appv1.ApplicationConditionSyncError: true},
-			)
-		} else {
-			app.Status.SetConditions(
-				[]appv1.ApplicationCondition{},
-				map[appv1.ApplicationConditionType]bool{appv1.ApplicationConditionSyncError: true},
-			)
+		autoSyncConditions := []appv1.ApplicationCondition{}
+		if autoSyncCond != nil {
+			autoSyncConditions = append(autoSyncConditions, *autoSyncCond)
 		}
+		// autoSync owns both condition types: whichever it did not return this round is cleared.
+		app.Status.SetConditions(autoSyncConditions, map[appv1.ApplicationConditionType]bool{
+			appv1.ApplicationConditionSyncError:             true,
+			appv1.ApplicationConditionAutoSyncPausedWarning: true,
+		})
 	} else {
 		logCtx.Info("Sync prevented by sync window")
 	}
@@ -3005,6 +3047,11 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 		return nil, 0
 	}
 
+	checkedRollback := rolledBackRecord{app.Status.RolledBackRevision, slices.Clone(app.Status.RolledBackRevisions), app.Status.AutoSyncResumeCode}
+	if skip, cond := ctrl.skipRolledBackRevision(ctx, app, syncStatus, logCtx); skip {
+		return cond, 0
+	}
+
 	// Only perform auto-sync if we detect OutOfSync status. This is to prevent us from attempting
 	// a sync when application is already in a Synced or Unknown state
 	if syncStatus.Status != appv1.SyncStatusCodeOutOfSync {
@@ -3043,7 +3090,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 			Revisions:   syncStatus.Revisions,
 		},
 		InitiatedBy: appv1.OperationInitiator{Automated: true},
-		Retry:       appv1.RetryStrategy{Limit: 5},
+		Retry:       appv1.RetryStrategy{Limit: ctrl.settingsMgr.GetSyncRetryLimit()},
 	}
 	if app.Spec.SyncPolicy.Retry != nil {
 		op.Retry = *app.Spec.SyncPolicy.Retry
@@ -3108,10 +3155,24 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	appIf := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace)
 	ts.AddCheckpoint("get_applications_ms")
 	start := time.Now()
-	updatedApp, err := argo.SetAppOperation(appIf, app.Name, &op)
+	var rolledBackSkip *appv1.ApplicationCondition
+	updatedApp, err := argo.SetAppOperationChecked(appIf, app.Name, &op, func(fresh *appv1.Application) error {
+		if checkedRollback.equal(fresh) {
+			return nil
+		}
+		if skip, cond := ctrl.skipRolledBackRevision(ctx, fresh, syncStatus, logCtx); skip {
+			rolledBackSkip = cond
+			return errSkipRolledBackRevision
+		}
+		return nil
+	})
 	ts.AddCheckpoint("set_app_operation_ms")
 	setOpTime := time.Since(start)
 	if err != nil {
+		if stderrors.Is(err, errSkipRolledBackRevision) {
+			logCtx.Infof("Skipping auto-sync to %s: the application was rolled back while it was being refreshed", desiredRevisions)
+			return rolledBackSkip, 0
+		}
 		if stderrors.Is(err, argo.ErrAnotherOperationInProgress) {
 			// skipping auto-sync because another operation is in progress and was not noticed due to stale data in informer
 			// it is safe to skip auto-sync because it is already running
@@ -3129,6 +3190,190 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ctrl.logAppEvent(context.TODO(), app, argo.EventInfo{Reason: argo.EventReasonOperationStarted, Type: corev1.EventTypeNormal}, message)
 	logCtx.Info(message)
 	return nil, setOpTime
+}
+
+var errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
+
+type rolledBackRecord struct {
+	revision  string
+	revisions []string
+	code      string
+}
+
+func (r rolledBackRecord) equal(app *appv1.Application) bool {
+	return r.revision == app.Status.RolledBackRevision && slices.Equal(r.revisions, app.Status.RolledBackRevisions) && r.code == app.Status.AutoSyncResumeCode
+}
+
+// skipRolledBackRevision implements rollback-aware automated sync. It reports whether automated sync has to be
+// skipped, along with the condition explaining why when there is one worth surfacing. Automated sync is skipped
+// while the desired revision is still the revision the application was rolled back from, and also while the
+// desired revision cannot be established at all. A different desired revision that leaves the application
+// OutOfSync ends the pause only when autoSyncResumed says so: for a Git source that takes a commit carrying the
+// code generated by the rollback. The record and the code are then cleared in place (persisted with the rest of
+// the status by the caller) and automated sync proceeds. Applications without the feature enabled never consult
+// the record.
+func (ctrl *ApplicationController) skipRolledBackRevision(ctx context.Context, app *appv1.Application, syncStatus *appv1.SyncStatus, logCtx *log.Entry) (bool, *appv1.ApplicationCondition) {
+	if app.Status.RolledBackRevision == "" && len(app.Status.RolledBackRevisions) == 0 {
+		return false, nil
+	}
+	rollbackAwareDefault, err := ctrl.settingsMgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		if !app.Spec.SyncPolicy.HasExplicitRollbackAware() {
+			logCtx.WithError(err).Warn("Skipping auto-sync: cannot tell whether rollback-aware automated sync is enabled, and a rolled back revision is recorded")
+			return true, nil
+		}
+		rollbackAwareDefault = false
+	}
+	if !app.Spec.SyncPolicy.IsRollbackAwareAutoSync(rollbackAwareDefault) {
+		return false, nil
+	}
+
+	var rolledBack, desired []string
+	if app.Spec.HasMultipleSources() {
+		rolledBack, desired = app.Status.RolledBackRevisions, syncStatus.Revisions
+	} else {
+		rolledBack, desired = []string{app.Status.RolledBackRevision}, []string{syncStatus.Revision}
+	}
+
+	// The sync status only carries the revision the manifests were generated from when the comparison itself
+	// succeeded. A comparison that failed to load the target state reports Unknown and leaves the unresolved
+	// target revision of the application source in syncStatus.Revision (or no revision at all in
+	// syncStatus.Revisions), which is neither a match for the rolled back revision nor evidence that the source
+	// moved on. Fail closed there and keep the record: clearing it would let the next healthy reconciliation
+	// deploy the rolled back revision again, and syncing an unresolved revision would resolve straight back to
+	// it. The comparison error is already reported as its own condition, so do not add a misleading one here.
+	if syncStatus.Status == appv1.SyncStatusCodeUnknown || len(desired) == 0 || slices.Contains(desired, "") {
+		logCtx.Infof("Skipping auto-sync: cannot tell whether the application source still points at rolled back revision %s (sync status %s, desired revision %q)",
+			strings.Join(rolledBack, ", "), syncStatus.Status, strings.Join(desired, ", "))
+		return true, nil
+	}
+
+	paused := rollbackPauseCondition(app, rolledBack)
+	if slices.Equal(rolledBack, desired) {
+		// The source still points at the rolled-back revision. Pause while the application is OutOfSync, and
+		// otherwise leave the record alone: a comparison that reports the rolled-back revision as Synced can
+		// simply predate the rollback, and clearing on it would let the next sync deploy that revision again.
+		// A deliberate sync of the rolled-back revision clears the record through persistRevisionHistory.
+		if syncStatus.Status != appv1.SyncStatusCodeOutOfSync {
+			return false, nil
+		}
+		logCtx.Info(paused.Message)
+		return true, paused
+	}
+
+	if syncStatus.Status == appv1.SyncStatusCodeOutOfSync {
+		resumed, err := ctrl.autoSyncResumed(ctx, app, rolledBack, desired)
+		if err != nil {
+			logCtx.WithError(err).Warnf("Skipping auto-sync: cannot tell whether auto-sync can resume after rolled back revision %s", strings.Join(rolledBack, ", "))
+			return true, paused
+		}
+		if !resumed {
+			logCtx.Infof("%s (desired revision is now %s)", paused.Message, strings.Join(desired, ", "))
+			return true, paused
+		}
+	}
+
+	logCtx.Infof("Clearing rolled back revision %s: desired revision is now %s and the application is %s", strings.Join(rolledBack, ", "), strings.Join(desired, ", "), syncStatus.Status)
+	app.Status.RolledBackRevision = ""
+	app.Status.RolledBackRevisions = nil
+	app.Status.AutoSyncResumeCode = ""
+	return false, nil
+}
+
+func (ctrl *ApplicationController) autoSyncResumed(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if app.Spec.SourceHydrator != nil {
+		return ctrl.hydratedPathChanged(ctx, app, rolledBack, desired)
+	}
+	sources := app.Spec.GetSources()
+	if !resumesWithTrailer(app) || len(sources) != len(rolledBack) || len(sources) != len(desired) {
+		return true, nil
+	}
+
+	var changed []int
+	for i := range sources {
+		if rolledBack[i] == desired[i] {
+			continue
+		}
+		if !sources[i].HasCommitMessages() || !git.IsCommitSHA(rolledBack[i]) || !git.IsCommitSHA(desired[i]) {
+			return true, nil
+		}
+		changed = append(changed, i)
+	}
+
+	conn, repoClient, err := ctrl.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to connect to the repo server: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	var errs []error
+	for _, i := range changed {
+		repo, err := ctrl.db.GetRepository(ctx, sources[i].RepoURL, app.Spec.Project)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(sources[i].RepoURL), err))
+			continue
+		}
+		res, err := repoClient.FindCommitWithTrailer(ctx, &apiclient.FindCommitWithTrailerRequest{
+			Repo:          repo,
+			SinceRevision: rolledBack[i],
+			Revision:      desired[i],
+			Key:           appv1.AutoSyncResumeTrailerKey,
+			Value:         app.Status.AutoSyncResumeCode,
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to search the commits of repo %q: %w", git.SanitizeRepoURL(sources[i].RepoURL), err))
+			continue
+		}
+		if res.GetRevision() != "" {
+			return true, nil
+		}
+	}
+	return false, stderrors.Join(errs...)
+}
+
+func (ctrl *ApplicationController) hydratedPathChanged(ctx context.Context, app *appv1.Application, rolledBack, desired []string) (bool, error) {
+	if len(rolledBack) != 1 || len(desired) != 1 || !git.IsCommitSHA(rolledBack[0]) || !git.IsCommitSHA(desired[0]) {
+		return true, nil
+	}
+	source := app.Spec.SourceHydrator.GetSyncSource()
+	repo, err := ctrl.db.GetRepository(ctx, source.RepoURL, app.Spec.Project)
+	if err != nil {
+		return false, fmt.Errorf("failed to get repo %q: %w", git.SanitizeRepoURL(source.RepoURL), err)
+	}
+
+	conn, repoClient, err := ctrl.repoClientset.NewRepoServerClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to connect to the repo server: %w", err)
+	}
+	defer utilio.Close(conn)
+
+	res, err := repoClient.HasPathChanges(ctx, &apiclient.HasPathChangesRequest{
+		Repo:          repo,
+		SinceRevision: rolledBack[0],
+		Revision:      desired[0],
+		Paths:         []string{source.Path},
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to compare path %q of repo %q: %w", source.Path, git.SanitizeRepoURL(source.RepoURL), err)
+	}
+	return res.GetChanged(), nil
+}
+
+func resumesWithTrailer(app *appv1.Application) bool {
+	return app.Status.AutoSyncResumeCode != "" && app.Spec.AutoSyncResumesWithTrailer()
+}
+
+func rollbackPauseCondition(app *appv1.Application, rolledBack []string) *appv1.ApplicationCondition {
+	waitingFor := "a new revision"
+	if app.Spec.SourceHydrator != nil {
+		waitingFor = fmt.Sprintf("a new revision that changes path %q", app.Spec.SourceHydrator.SyncSource.Path)
+	} else if resumesWithTrailer(app) {
+		waitingFor = fmt.Sprintf("a commit with the trailer '%s: %s'", appv1.AutoSyncResumeTrailerKey, app.Status.AutoSyncResumeCode)
+	}
+	return &appv1.ApplicationCondition{
+		Type:    appv1.ApplicationConditionAutoSyncPausedWarning,
+		Message: fmt.Sprintf("Skipping auto-sync: revision %s was rolled back; waiting for %s", strings.Join(rolledBack, ", "), waitingFor),
+	}
 }
 
 // alreadyAttemptedSync returns whether the most recently synced revision(s) exactly match the given desiredRevisions
@@ -3301,7 +3546,9 @@ func (ctrl *ApplicationController) newApplicationInformerAndLister() (cache.Shar
 		&appv1.Application{},
 		refreshTimeout,
 		cache.Indexers{
-			cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
+			cache.NamespaceIndex:       cache.MetaNamespaceIndexFunc,
+			statecache.ManagedCRDIndex: statecache.ManagedCRDIndexFunc,
+			hydrationDestinationIndex:  ctrl.hydrationDestinationIndexFunc,
 			orphanedIndex: func(obj any) (i []string, e error) {
 				app, ok := obj.(*appv1.Application)
 				if !ok {
