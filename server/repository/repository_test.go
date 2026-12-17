@@ -1303,6 +1303,8 @@ func Test_isSourceInHistory(t *testing.T) {
 		app.Status.History[0].Revisions = nil
 		assert.False(t, isSourceInHistory(app, historicalSource, 0, 1))
 	})
+}
+
 // GetAppDetails compares the requested source with the application's history, and to do that it
 // rewrites the revision of the history entry. That must happen on a copy: the informer's object is
 // shared with every other reader, including the application list, which serializes it without copying.
