@@ -4,6 +4,7 @@ import {MemoryRouter} from 'react-router-dom';
 import {of} from 'rxjs';
 
 import {ARGO_WARNING_COLOR} from '../../../shared/components/colors';
+import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {PodsLogsViewer} from './pod-logs-viewer';
 
@@ -37,10 +38,13 @@ const logEntry = (podName: string, lineNum: number): models.LogEntry => ({
 
 const streamLogsFrom = (podNames: string[]) => getContainerLogs.mockReturnValue(of(...podNames.map(logEntry)));
 
+// The app always provides a Context; the toolbar's copy button reads notifications from it.
 const viewer = (containerName: string) => (
-    <MemoryRouter>
-        <PodsLogsViewer applicationName='app' applicationNamespace='argocd' namespace='argocd' containerName={containerName} kind='Pod' name='pod-a' podName='pod-a' />
-    </MemoryRouter>
+    <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        <MemoryRouter>
+            <PodsLogsViewer applicationName='app' applicationNamespace='argocd' namespace='argocd' containerName={containerName} kind='Pod' name='pod-a' podName='pod-a' />
+        </MemoryRouter>
+    </Context.Provider>
 );
 
 const renderViewer = (podNames: string[]) => {

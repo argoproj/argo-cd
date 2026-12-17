@@ -106,6 +106,8 @@ type apiMeta struct {
 type eventMeta struct {
 	event watch.EventType
 	un    *unstructured.Unstructured
+	// appliedRV is the producing watch's newest applied resource version, advanced under c.lock.
+	appliedRV *string
 }
 
 // ClusterInfo holds cluster cache stats
@@ -131,6 +133,11 @@ type OnEventHandler func(event watch.EventType, un *unstructured.Unstructured)
 
 // OnProcessEventsHandler handles process events event
 type OnProcessEventsHandler func(duration time.Duration, processedEventsNumber int)
+
+// OnRelistDriftHandler reports how a watch relist of gk differed from the cache: listed objects missing from
+// the cache or cached at a different resource version, counted apart when changed after the last event the
+// cache applied.
+type OnRelistDriftHandler func(gk schema.GroupKind, missing, stale, newerMissing, newerStale int)
 
 // OnPopulateResourceInfoHandler returns additional resource metadata that should be stored in cache
 type OnPopulateResourceInfoHandler func(un *unstructured.Unstructured, isRoot bool) (info any, cacheManifest bool)
@@ -175,6 +182,9 @@ type ClusterCache interface {
 	OnEvent(handler OnEventHandler) Unsubscribe
 	// OnProcessEventsHandler register event handler that is executed every time when events were processed
 	OnProcessEventsHandler(handler OnProcessEventsHandler) Unsubscribe
+	// OnRelistDrift register event handler that is executed every time a watch relist is compared with the cache.
+	// The handler runs under the cache's write lock, so it must not call back into the cache.
+	OnRelistDrift(handler OnRelistDriftHandler) Unsubscribe
 }
 
 type WeightedSemaphore interface {
@@ -212,6 +222,7 @@ func NewClusterCache(config *rest.Config, opts ...UpdateSettingsFunc) *clusterCa
 		resourceUpdatedHandlers: map[uint64]OnResourceUpdatedHandler{},
 		eventHandlers:           map[uint64]OnEventHandler{},
 		processEventsHandlers:   map[uint64]OnProcessEventsHandler{},
+		relistDriftHandlers:     map[uint64]OnRelistDriftHandler{},
 		log:                     log,
 		listRetryLimit:          1,
 		listRetryUseBackoff:     false,
@@ -292,6 +303,7 @@ type store struct {
 	resourceUpdatedHandlers     map[uint64]OnResourceUpdatedHandler
 	eventHandlers               map[uint64]OnEventHandler
 	processEventsHandlers       map[uint64]OnProcessEventsHandler
+	relistDriftHandlers         map[uint64]OnRelistDriftHandler
 
 	respectRBAC int
 
@@ -356,7 +368,7 @@ func (c *store) OnResourceUpdated(handler OnResourceUpdatedHandler) Unsubscribe 
 func (c *store) getResourceUpdatedHandlers() []OnResourceUpdatedHandler {
 	c.handlersLock.Lock()
 	defer c.handlersLock.Unlock()
-	var handlers []OnResourceUpdatedHandler
+	handlers := make([]OnResourceUpdatedHandler, 0, len(c.resourceUpdatedHandlers))
 	for _, h := range c.resourceUpdatedHandlers {
 		handlers = append(handlers, h)
 	}
@@ -406,6 +418,30 @@ func (c *store) getProcessEventsHandlers() []OnProcessEventsHandler {
 	defer c.handlersLock.Unlock()
 	handlers := make([]OnProcessEventsHandler, 0, len(c.processEventsHandlers))
 	for _, h := range c.processEventsHandlers {
+		handlers = append(handlers, h)
+	}
+	return handlers
+}
+
+// OnRelistDrift register event handler that is executed every time a watch relist is compared with the cache
+func (c *store) OnRelistDrift(handler OnRelistDriftHandler) Unsubscribe {
+	c.handlersLock.Lock()
+	defer c.handlersLock.Unlock()
+	key := c.handlerKey
+	c.handlerKey++
+	c.relistDriftHandlers[key] = handler
+	return func() {
+		c.handlersLock.Lock()
+		defer c.handlersLock.Unlock()
+		delete(c.relistDriftHandlers, key)
+	}
+}
+
+func (c *store) getRelistDriftHandlers() []OnRelistDriftHandler {
+	c.handlersLock.Lock()
+	defer c.handlersLock.Unlock()
+	handlers := make([]OnRelistDriftHandler, 0, len(c.relistDriftHandlers))
+	for _, h := range c.relistDriftHandlers {
 		handlers = append(handlers, h)
 	}
 	return handlers
@@ -497,21 +533,20 @@ func (c *store) crdVersionsToAPIResources(obj *unstructured.Unstructured) ([]kub
 	return resources, nil
 }
 
-func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource, ns string) {
-	objByKey := make(map[kube.ResourceKey]*Resource)
-	for i := range resources {
-		objByKey[resources[i].ResourceKey()] = resources[i]
-	}
+func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource, ns string) int {
+	objByKey := make(map[kube.ResourceKey]*Resource, len(resources))
+	for _, res := range resources {
+		key := res.ResourceKey()
+		objByKey[key] = res
 
-	// update existing nodes
-	for i := range resources {
-		res := resources[i]
-		oldRes := c.resources[res.ResourceKey()]
+		// update existing nodes
+		oldRes := c.resources[key]
 		if oldRes == nil || oldRes.ResourceVersion != res.ResourceVersion {
 			c.onNodeUpdated(oldRes, res)
 		}
 	}
 
+	removed := 0
 	for key := range c.resources {
 		if key.Kind != gk.Kind || key.Group != gk.Group || ns != "" && key.Namespace != ns {
 			continue
@@ -519,8 +554,10 @@ func (c *store) replaceResourceCache(gk schema.GroupKind, resources []*Resource,
 
 		if _, ok := objByKey[key]; !ok {
 			c.onNodeRemoved(key)
+			removed++
 		}
 	}
+	return removed
 }
 
 func (c *store) newResource(un *unstructured.Unstructured) *Resource {
@@ -591,7 +628,8 @@ func (c *store) updateIndexes(existing, n *Resource) {
 	c.updateParentUIDToChildren(key, existing, n)
 
 	// update inferred parent references
-	if n.isInferredParentOf != nil || mightHaveInferredOwner(n) {
+	nMightHaveInferredOwner := mightHaveInferredOwner(n)
+	if n.isInferredParentOf != nil || nMightHaveInferredOwner {
 		for k, v := range ns {
 			// update child resource owner references
 			if n.isInferredParentOf != nil && mightHaveInferredOwner(v) {
@@ -609,9 +647,8 @@ func (c *store) updateIndexes(existing, n *Resource) {
 					}
 				}
 			}
-			if mightHaveInferredOwner(n) && v.isInferredParentOf != nil {
-				childKey := n.ResourceKey()
-				shouldBeParent := v.isInferredParentOf(childKey)
+			if nMightHaveInferredOwner && v.isInferredParentOf != nil {
+				shouldBeParent := v.isInferredParentOf(key)
 				n.setOwnerRef(v.toOwnerRef(), shouldBeParent)
 				// Update index inline for inferred ref changes.
 				// Note: The removal case (shouldBeParent=false) is currently unreachable for
@@ -619,9 +656,9 @@ func (c *store) updateIndexes(existing, n *Resource) {
 				// immutable. We include it for defensive correctness and future-proofing.
 				if v.Ref.UID != "" {
 					if shouldBeParent {
-						c.addToParentUIDToChildren(v.Ref.UID, childKey)
+						c.addToParentUIDToChildren(v.Ref.UID, key)
 					} else {
-						c.removeFromParentUIDToChildren(v.Ref.UID, childKey)
+						c.removeFromParentUIDToChildren(v.Ref.UID, key)
 					}
 				}
 			}
@@ -992,17 +1029,12 @@ func (c *store) FindResources(namespace string, predicates ...func(r *Resource) 
 	c.lock.RLock()
 	defer c.lock.RUnlock()
 	result := map[kube.ResourceKey]*Resource{}
-	resources := map[kube.ResourceKey]*Resource{}
+	resources := c.resources
 	if namespace != "" {
-		if ns, ok := c.nsIndex[namespace]; ok {
-			resources = ns
-		}
-	} else {
-		resources = c.resources
+		resources = c.nsIndex[namespace] // nil, so nothing to iterate, if the namespace has no resources
 	}
 
-	for k := range resources {
-		r := resources[k]
+	for k, r := range resources {
 		matches := true
 		for i := range predicates {
 			if !predicates[i](r) {
@@ -1044,8 +1076,7 @@ func (c *store) IterateHierarchyV2(keys []kube.ResourceKey, action func(resource
 	// Process namespaced resources with standard hierarchy
 	for namespace, namespaceKeys := range keysPerNamespace {
 		nsNodes := c.nsIndex[namespace]
-		graph := buildGraph(nsNodes)
-		c.processNamespaceHierarchy(namespaceKeys, nsNodes, graph, actionCallState, action)
+		c.processNamespaceHierarchy(namespaceKeys, nsNodes, actionCallState, action)
 	}
 
 	// Process pre-computed cross-namespace children
@@ -1170,27 +1201,30 @@ func (c *store) iterateChildrenUsingIndex(
 func (c *store) processNamespaceHierarchy(
 	namespaceKeys []kube.ResourceKey,
 	nsNodes map[kube.ResourceKey]*Resource,
-	graph map[kube.ResourceKey]map[types.UID]*Resource,
 	actionCallState map[kube.ResourceKey]callState,
 	action func(resource *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool,
 ) {
+	// The graph of the whole namespace is expensive, so it is only built once a key's children are
+	// wanted. A caller whose action turns down every key never pays for it.
+	var graph map[kube.ResourceKey]map[types.UID]*Resource
 	for _, key := range namespaceKeys {
 		res := c.resources[key]
 		if actionCallState[key] == completed || !action(res, nsNodes) {
 			continue
 		}
+		if graph == nil {
+			graph = buildGraph(nsNodes)
+		}
 		actionCallState[key] = inProgress
-		if _, ok := graph[key]; ok {
-			for _, child := range graph[key] {
-				if actionCallState[child.ResourceKey()] == notCalled && action(child, nsNodes) {
-					child.iterateChildrenV2(graph, nsNodes, actionCallState, func(err error, child *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool {
-						if err != nil {
-							c.log.V(2).Info(err.Error())
-							return false
-						}
-						return action(child, namespaceResources)
-					})
-				}
+		for _, child := range graph[key] {
+			if actionCallState[child.ResourceKey()] == notCalled && action(child, nsNodes) {
+				child.iterateChildrenV2(graph, nsNodes, actionCallState, func(err error, child *Resource, namespaceResources map[kube.ResourceKey]*Resource) bool {
+					if err != nil {
+						c.log.V(2).Info(err.Error())
+						return false
+					}
+					return action(child, namespaceResources)
+				})
 			}
 		}
 		actionCallState[key] = completed
@@ -1220,19 +1254,21 @@ func buildGraph(nsNodes map[kube.ResourceKey]*Resource) map[kube.ResourceKey]map
 	link := func(uidNode, childNode *Resource) {
 		uidNodeKey := uidNode.ResourceKey()
 		// Update the graph for this owner to include the child.
-		if _, ok := graph[uidNodeKey]; !ok {
-			graph[uidNodeKey] = make(map[types.UID]*Resource)
-		}
-		r, ok := graph[uidNodeKey][childNode.Ref.UID]
+		children, ok := graph[uidNodeKey]
 		if !ok {
-			graph[uidNodeKey][childNode.Ref.UID] = childNode
+			children = make(map[types.UID]*Resource)
+			graph[uidNodeKey] = children
+		}
+		r, ok := children[childNode.Ref.UID]
+		if !ok {
+			children[childNode.Ref.UID] = childNode
 		} else if r != nil {
 			// The object might have multiple children with the same UID (e.g. replicaset from apps and extensions group).
 			// It is ok to pick any object, but we need to make sure we pick the same child after every refresh.
 			key1 := r.ResourceKey()
 			key2 := childNode.ResourceKey()
 			if key1.String() > key2.String() {
-				graph[uidNodeKey][childNode.Ref.UID] = childNode
+				children[childNode.Ref.UID] = childNode
 			}
 		}
 	}
@@ -1314,7 +1350,8 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 			}
 		}
 		for k, v := range c.resources {
-			if isManaged(v) && v.HasManifest() && len(v.OwnerRefs) == 0 {
+			// The cheap checks first: they rule out most resources without calling isManaged.
+			if len(v.OwnerRefs) == 0 && v.HasManifest() && isManaged(v) {
 				r := *v
 				managed[k] = &r
 			}
@@ -1384,19 +1421,23 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 		}
 
 		if managedObj != nil {
-			converted, err := c.kubectl.ConvertToVersion(managedObj, targetObj.GroupVersionKind().Group, targetObj.GroupVersionKind().Version)
-			if err != nil {
-				// fallback to loading resource from kubernetes if conversion fails
-				c.log.V(1).Info(fmt.Sprintf("Failed to convert resource: %v", err))
-				managedObj, err = c.kubectl.GetResource(context.TODO(), c.config, targetObj.GroupVersionKind(), managedObj.GetName(), managedObj.GetNamespace())
+			// managedObj was decoded or fetched for this call, so when it already has the target's
+			// version it is used as it is. ConvertToVersion would only copy it.
+			if managedObj.GroupVersionKind().GroupVersion() != targetObj.GroupVersionKind().GroupVersion() {
+				converted, err := c.kubectl.ConvertToVersion(managedObj, targetObj.GroupVersionKind().Group, targetObj.GroupVersionKind().Version)
 				if err != nil {
-					if apierrors.IsNotFound(err) {
-						return nil
+					// fallback to loading resource from kubernetes if conversion fails
+					c.log.V(1).Info(fmt.Sprintf("Failed to convert resource: %v", err))
+					managedObj, err = c.kubectl.GetResource(context.TODO(), c.config, targetObj.GroupVersionKind(), managedObj.GetName(), managedObj.GetNamespace())
+					if err != nil {
+						if apierrors.IsNotFound(err) {
+							return nil
+						}
+						return fmt.Errorf("unexpected error getting managed object: %w", err)
 					}
-					return fmt.Errorf("unexpected error getting managed object: %w", err)
+				} else {
+					managedObj = converted
 				}
-			} else {
-				managedObj = converted
 			}
 			lock.Lock()
 			managedObjs[key] = managedObj
@@ -1471,10 +1512,6 @@ func (c *store) onNodeRemoved(key kube.ResourceKey) {
 	}
 }
 
-var ignoredRefreshResources = map[string]bool{
-	"/" + kube.EndpointsKind: true,
-}
-
 // GetClusterInfo returns cluster cache statistics
 func (c *store) GetClusterInfo() ClusterInfo {
 	c.lock.RLock()
@@ -1496,5 +1533,5 @@ func (c *store) GetClusterInfo() ClusterInfo {
 // skipAppRequeuing checks if the object is an API type which we want to skip requeuing against.
 // We ignore API types which have a high churn rate, and/or whose updates are irrelevant to the app
 func skipAppRequeuing(key kube.ResourceKey) bool {
-	return ignoredRefreshResources[key.Group+"/"+key.Kind]
+	return key.Group == "" && key.Kind == kube.EndpointsKind
 }

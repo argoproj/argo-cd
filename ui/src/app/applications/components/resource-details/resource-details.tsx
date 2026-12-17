@@ -10,6 +10,7 @@ import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import {AppContext, Context} from '../../../shared/context';
 import {Application, ApplicationTree, Event, ResourceNode, State, SyncStatuses} from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {accountQueries} from '../../../shared/queries';
 import {ResourceTabExtension} from '../../../shared/services/extensions-service';
 import {NodeInfo, SelectNode} from '../application-details/application-details';
 import {ApplicationNodeInfo} from '../application-node-info/application-node-info';
@@ -377,8 +378,8 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
 
                         const settings = await services.authService.settings();
                         const execEnabled = settings.execEnabled;
-                        const logsAllowed = await services.accounts.canI('logs', 'get', AppUtils.appRBACName(application));
-                        const execAllowed = execEnabled && (await services.accounts.canI('exec', 'create', AppUtils.appRBACName(application)));
+                        const logsAllowed = await appContext.queryClient.fetchQuery(accountQueries.canI('logs', 'get', AppUtils.appRBACName(application)));
+                        const execAllowed = execEnabled && (await appContext.queryClient.fetchQuery(accountQueries.canI('exec', 'create', AppUtils.appRBACName(application))));
                         const links = await services.applications.getResourceLinks(application.metadata.name, application.metadata.namespace, selectedNode).catch((): null => null);
                         const resourceActionsMenuItems = await AppUtils.getResourceActionsMenuItems(selectedNode, application.metadata, appContext);
                         return {
