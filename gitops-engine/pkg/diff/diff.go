@@ -22,8 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/jsonmergepatch"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
-	"sigs.k8s.io/structured-merge-diff/v6/typed"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v7/typed"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/internal/kubernetes_vendor/pkg/api/v1/endpoints"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/resource"
@@ -327,7 +327,7 @@ func managerFieldSet(entries []metav1.ManagedFieldsEntry, manager string) (*fiel
 			continue
 		}
 		managedFieldsSet := &fieldpath.Set{}
-		if err := managedFieldsSet.FromJSON(bytes.NewReader(mfEntry.FieldsV1.Raw)); err != nil {
+		if err := managedFieldsSet.FromJSON(mfEntry.FieldsV1.GetRawReader()); err != nil {
 			return nil, fmt.Errorf("error building managedFields set: %w", err)
 		}
 		managerFieldsSet = managerFieldsSet.Union(managedFieldsSet)

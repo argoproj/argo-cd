@@ -40,7 +40,7 @@ APIMACHINERY_PKGS=(
     +k8s.io/apimachinery/pkg/runtime
     k8s.io/apimachinery/pkg/apis/meta/v1
     k8s.io/api/core/v1
-    k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1
+    k8s.io/apiextensions-api/pkg/apis/apiextensions/v1
 )
 
 export GO111MODULE=on
@@ -58,7 +58,7 @@ fi
 
 # go-to-protobuf expects dependency proto files to be in $GOPATH/src. Copy them there from the module cache,
 # made writable: go-to-protobuf rewrites generated.proto in the directory it loads each package from.
-DEP_MODULES=(github.com/gogo/protobuf k8s.io/apimachinery k8s.io/api k8s.io/apiextensions-apiserver)
+DEP_MODULES=(github.com/gogo/protobuf k8s.io/apimachinery k8s.io/api k8s.io/apiextensions-api)
 go mod download "${DEP_MODULES[@]}"
 # Load the k8s packages from those copies rather than the read-only module cache.
 PROTOGEN_TMP=$(mktemp -d)
