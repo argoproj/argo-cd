@@ -136,6 +136,11 @@ get the actual cluster state.
   not supported then the controller falls back to Kubernetes API query which slows down
   reconciliation. In this case, we advise to use the preferred resource version in Git.
 
+* The cluster cache holds every resource kind the controller can discover, not only the ones Argo CD manages. If a
+  cluster has a large number of resources of a kind that Argo CD does not need, exclude that kind with
+  [resource exclusions](declarative-setup.md#resource-exclusioninclusion) to reduce the controller's memory and CPU
+  usage.
+
 * The controller polls Git every 3m by default. You can change this duration using the `timeout.reconciliation` and
   `timeout.reconciliation.jitter` setting in the `argocd-cm` ConfigMap. The value of the fields is
   a [duration string](https://pkg.go.dev/time#ParseDuration) e.g `60s`, `1m` or `1h`.
@@ -276,7 +281,7 @@ stringData:
 
 * `resource.manifest.compression` - `argocd-cm` setting controlling the compression algorithm for cached resource
   manifests when manifest compression is enabled. Valid values: `gzip-bestspeed` (default), `gzip-default`, `s2-encode`,
-  `s2-encodebetter`, `zlib`, `none`.
+  `s2-encodebetter`, `zlib`, `zstd`, `none`.
 
 * `ARGOCD_APPLICATION_TREE_SHARD_SIZE` - environment variable controlling the max number of resources stored in one
   Redis
@@ -885,3 +890,39 @@ type: Opaque
 > You can use the `argocd repo add <repo-url> --depth` command to add a repository with shallow cloning enabled.
 
 When shallow cloning, the repository is cloned with a depth of 1, which means only the required commit is cloned as opposed to the full history. This approach makes sense when the repository has a large history.
+
+> [!WARNING]
+> Do not use shallow clone with Source Integrity GPG `strict` mode.
+> Source integrity checks will fail for shallow clone.
+> Use full clone or `head` mode of source integrity.
+> See [Source Integrity](../user-guide/source-integrity-git-gpg.md#verification-mode-strict).
+
+### Automatic unshallow when `depth` is set to `0` or omitted
+
+Setting `depth` back to `0` (or omitting it) converts an existing shallow cache to a
+full clone. The repo-server runs `git fetch --unshallow`, and if that is not enough it
+wipes the local cache and re-clones.
+
+If recovery still fails (for example the remote itself is shallow), sync fails with an
+error containing `Failed to ensure repo is not shallow`. Check whether the origin
+repository is not shallow. Restart the repo-server pods and if the
+repo-server cache directory is on a persistent volume, also wipe that cache directory.
+
+### Shared cache and mixed clone depths
+
+The repo-server cache is shared per repository URL, while clone `depth` comes from
+each repository secret. That means a project-scoped secret and a global secret for
+the same URL share one cached clone: whichever definition is used for a given
+operation applies its `depth` to that clone.
+
+If those secrets disagree on `depth` - for example project-scoped `depth: "1"` and
+global `depth: "0"` (or omitted), or two shallow depths such as `1` and `100` -
+Argo CD repeatedly re-shallows or unshallows the shared clone as different
+definitions win. Syncs still succeed, but reshaping the clone can add network cost
+on refresh and sync. Objects from earlier deeper fetches are often reused when
+unshallowing again; history rewrites with garbage collection can force a heavier
+recovery (see [Automatic unshallow](#automatic-unshallow-when-depth-is-set-to-0-or-omitted)).
+
+> [!WARNING]
+> Prefer a single repository definition for a given URL, or keep `depth` identical
+> across every secret that points at it to avoid changing the depth of the shared clone.

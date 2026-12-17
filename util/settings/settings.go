@@ -3,6 +3,7 @@ package settings
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -580,6 +581,9 @@ const (
 	settingsServerRBACDisableFineGrainedInheritance = "server.rbac.disableApplicationFineGrainedRBACInheritance"
 	// settingsServerRBACRollbackEnforceEnableKey enables the dedicated rollback RBAC action in argocd-cm
 	settingsServerRBACRollbackEnforceEnableKey = "server.rbac.rollback.enforce.enable"
+	// settingsRollbackAwareAutoSyncEnabledKey enables rollback-aware automated sync for applications that do not set
+	// spec.syncPolicy.automated.rollbackAware explicitly
+	settingsRollbackAwareAutoSyncEnabledKey = "application.rollbackAwareAutoSyncEnabled"
 	// MaxPodLogsToRender the maximum number of pod logs to render
 	settingsMaxPodLogsToRender = "server.maxPodLogsToRender"
 	// helmValuesFileSchemesKey is the key to configure the list of supported helm values file schemas
@@ -607,6 +611,8 @@ const (
 	impersonationEnforcedKey = "application.sync.impersonation.enforced"
 	// requireOverridePrivilegeForRevisionSyncKey is the key to configure whether giving an external revision during sync is considered an override
 	requireOverridePrivilegeForRevisionSyncKey = "application.sync.requireOverridePrivilegeForRevisionSync"
+	// syncRetryLimitKey is the key to configure the retry limit of automated syncs for Applications without a retry strategy
+	syncRetryLimitKey = "application.sync.retry.limit"
 )
 
 const (
@@ -615,6 +621,9 @@ const (
 
 	// default webhook refresh jitter threshold
 	defaultWebhookRefreshJitterThreshold = 10
+
+	// default retry limit of automated syncs for Applications without a retry strategy
+	defaultSyncRetryLimit = int64(5)
 
 	// application sync with impersonation feature is disabled by default.
 	defaultImpersonationEnabledFlag = false
@@ -1007,6 +1016,21 @@ func (mgr *SettingsManager) GetServerRBACRollbackEnforceEnable() (bool, error) {
 	}
 
 	return strconv.ParseBool(argoCDCM.Data[settingsServerRBACRollbackEnforceEnableKey])
+}
+
+// GetRollbackAwareAutoSyncEnabled returns the instance-wide default for rollback-aware automated sync.
+// Applications override it with spec.syncPolicy.automated.rollbackAware. Defaults to false.
+func (mgr *SettingsManager) GetRollbackAwareAutoSyncEnabled() (bool, error) {
+	argoCDCM, err := mgr.getConfigMap()
+	if err != nil {
+		return false, err
+	}
+
+	if argoCDCM.Data[settingsRollbackAwareAutoSyncEnabledKey] == "" {
+		return false, nil
+	}
+
+	return strconv.ParseBool(argoCDCM.Data[settingsRollbackAwareAutoSyncEnabledKey])
 }
 
 func (mgr *SettingsManager) GetMaxPodLogsToRender() (int64, error) {
@@ -2167,9 +2191,22 @@ func (a *ArgoCDSettings) IsDexConfigured() bool {
 	return len(dexCfg) > 0
 }
 
-// GetServerEncryptionKey generates a new server encryption key using the server signature as a passphrase
+// serverEncryptionKeyInfo is the HKDF info string for the server encryption key.
+const serverEncryptionKeyInfo = "argocd server encryption key"
+
+// GetServerEncryptionKey generates a new server encryption key using the server signature as a passphrase.
+// In FIPS 140-3 mode the key is derived with HKDF-SHA256, an approved key derivation function,
+// instead of scrypt. The key changes when FIPS mode is turned on or off, so data encrypted with it,
+// such as the OIDC state cookie, has to be created again (users sign in once more).
 func (a *ArgoCDSettings) GetServerEncryptionKey() ([]byte, error) {
-	return crypto.KeyFromPassphrase(string(a.ServerSignature))
+	return serverEncryptionKey(a.ServerSignature, fips140.Enabled())
+}
+
+func serverEncryptionKey(serverSignature []byte, fips bool) ([]byte, error) {
+	if fips {
+		return crypto.KeyFromSecret(serverSignature, serverEncryptionKeyInfo)
+	}
+	return crypto.KeyFromPassphrase(string(serverSignature))
 }
 
 func UnmarshalDexConfig(config string) (map[string]any, error) {
@@ -2964,6 +3001,27 @@ func (mgr *SettingsManager) GetMaxWebhookPayloadSize() int64 {
 	}
 
 	return maxPayloadSizeMB * 1024 * 1024
+}
+
+// GetSyncRetryLimit returns the retry limit of automated syncs for Applications without a retry strategy. As in a
+// retry strategy, 0 means no retries and a negative limit means unlimited retries.
+func (mgr *SettingsManager) GetSyncRetryLimit() int64 {
+	argoCDCM, err := mgr.getConfigMap()
+	if err != nil {
+		return defaultSyncRetryLimit
+	}
+
+	if argoCDCM.Data[syncRetryLimitKey] == "" {
+		return defaultSyncRetryLimit
+	}
+
+	limit, err := strconv.ParseInt(argoCDCM.Data[syncRetryLimitKey], 10, 64)
+	if err != nil {
+		log.Warnf("Failed to parse '%s' key: %v", syncRetryLimitKey, err)
+		return defaultSyncRetryLimit
+	}
+
+	return limit
 }
 
 func (mgr *SettingsManager) GetWebhookRefreshJitter() time.Duration {

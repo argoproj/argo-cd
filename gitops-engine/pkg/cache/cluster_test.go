@@ -780,6 +780,10 @@ func TestGetManagedLiveObjs_ConcurrentOwnerRefUpdates(t *testing.T) {
 func TestGetManagedLiveObjs_PanickingIsManagedReleasesLock(t *testing.T) {
 	t.Parallel()
 	cluster := newCluster(t, testPod1(), testRS(), testDeploy())
+	// isManaged is only asked about top-level resources that have a manifest
+	cluster.Invalidate(SetPopulateResourceInfoHandler(func(_ *unstructured.Unstructured, _ bool) (any, bool) {
+		return nil, true
+	}))
 	require.NoError(t, cluster.EnsureSynced())
 
 	assert.Panics(t, func() {
@@ -990,8 +994,9 @@ func TestGetManagedLiveObjsFailedConversion(t *testing.T) {
 			err = cluster.EnsureSynced()
 			require.NoError(t, err)
 
+			// The target asks for another version than the cached one, so that a conversion is needed.
 			targetDeploy := strToUnstructured(`
-apiVersion: stable.example.com/v1
+apiVersion: stable.example.com/v2
 kind: CronTab
 metadata:
   name: test-crontab
@@ -1580,6 +1585,30 @@ func TestIterateHierarchyV2(t *testing.T) {
 		assert.ElementsMatch(t,
 			[]kube.ResourceKey{
 				kube.GetResourceKey(mustToUnstructured(testDeploy())),
+			},
+			keys)
+	})
+
+	t.Run("DescendFromStartKeyAfterRejectedStartKey", func(t *testing.T) {
+		t.Parallel()
+		// The first start key is turned down, so the namespace graph is first needed for the second.
+		startKeys := []kube.ResourceKey{
+			kube.GetResourceKey(mustToUnstructured(testPod1())),
+			kube.GetResourceKey(mustToUnstructured(testDeploy())),
+		}
+		keys := []kube.ResourceKey{}
+		cluster.IterateHierarchyV2(startKeys, func(child *Resource, _ map[kube.ResourceKey]*Resource) bool {
+			keys = append(keys, child.ResourceKey())
+			return child.ResourceKey().Kind != kube.PodKind
+		})
+
+		assert.ElementsMatch(t,
+			[]kube.ResourceKey{
+				kube.GetResourceKey(mustToUnstructured(testPod1())),
+				kube.GetResourceKey(mustToUnstructured(testDeploy())),
+				kube.GetResourceKey(mustToUnstructured(testRS())),
+				kube.GetResourceKey(mustToUnstructured(testPod1())),
+				kube.GetResourceKey(mustToUnstructured(testPod2())),
 			},
 			keys)
 	})
@@ -2673,6 +2702,26 @@ func BenchmarkIterateHierarchyV2(b *testing.B) {
 	}
 }
 
+// BenchmarkIterateHierarchyV2_RejectAllStartKeys covers callers such as the orphaned resources
+// pass, which start from every top-level resource of a namespace and turn most of them down.
+func BenchmarkIterateHierarchyV2_RejectAllStartKeys(b *testing.B) {
+	cluster := newCluster(b)
+	testResources := buildTestResourceMap()
+	var startKeys []kube.ResourceKey
+	for key, resource := range testResources {
+		cluster.setNode(resource)
+		if len(resource.OwnerRefs) == 0 {
+			startKeys = append(startKeys, key)
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		cluster.IterateHierarchyV2(startKeys, func(_ *Resource, _ map[kube.ResourceKey]*Resource) bool {
+			return false
+		})
+	}
+}
+
 // buildClusterParentTestResourceMap creates test resources with configurable namespace distribution.
 // Parameters:
 //   - clusterParents: number of cluster-scoped parent resources (ClusterRoles)
@@ -3679,4 +3728,129 @@ func TestProcessEventsBatch_DropsBatchFromBeforeSync(t *testing.T) {
 	defer cluster.lock.RUnlock()
 	assert.NotContains(t, cluster.resources, kube.GetResourceKey(stale))
 	assert.Contains(t, cluster.resources, kube.GetResourceKey(mustToUnstructured(testPod1())))
+}
+
+func driftPod(name, rv string) *corev1.Pod {
+	pod := testPod1()
+	pod.SetName(name)
+	pod.SetUID(types.UID(name))
+	pod.SetResourceVersion(rv)
+	pod.SetOwnerReferences(nil)
+	return pod
+}
+
+func TestRelistDrift(t *testing.T) {
+	t.Parallel()
+	podGK := schema.GroupKind{Kind: kube.PodKind}
+	cluster := newCluster(t, driftPod("same", "100"), driftPod("stale", "100"), driftPod("updated-later", "100"), driftPod("applied-later", "170"))
+	require.NoError(t, cluster.EnsureSynced())
+	listed := []*Resource{
+		cluster.newResource(mustToUnstructured(driftPod("same", "100"))),
+		cluster.newResource(mustToUnstructured(driftPod("stale", "120"))),
+		cluster.newResource(mustToUnstructured(driftPod("missing", "110"))),
+		cluster.newResource(mustToUnstructured(driftPod("updated-later", "160"))),
+		cluster.newResource(mustToUnstructured(driftPod("created-later", "200"))),
+		cluster.newResource(mustToUnstructured(driftPod("applied-later", "170"))),
+	}
+
+	cluster.lock.Lock()
+	defer cluster.lock.Unlock()
+	e := watchEngineOf(cluster)
+
+	missing, stale, newerMissing, newerStale, ok := e.relistDrift(podGK, listed, "150")
+	assert.True(t, ok)
+	assert.Equal(t, 1, missing)
+	assert.Equal(t, 1, stale)
+	assert.Equal(t, 1, newerMissing)
+	assert.Equal(t, 1, newerStale, "updated-later only: applied-later matches the cache (defensive, appliedRV normally covers it)")
+
+	_, _, _, _, ok = e.relistDrift(podGK, listed, "")
+	assert.False(t, ok, "unknown applied version")
+	_, _, _, _, ok = e.relistDrift(schema.GroupKind{Kind: kube.EndpointsKind}, nil, "150")
+	assert.False(t, ok, "Endpoints")
+	_, _, _, _, ok = e.relistDrift(podGK, []*Resource{cluster.newResource(mustToUnstructured(driftPod("same", "abc")))}, "150")
+	assert.False(t, ok, "non-numeric version")
+	_, _, _, _, ok = e.relistDrift(podGK, nil, "abc")
+	assert.False(t, ok, "non-numeric applied version with an empty relist")
+}
+
+func TestProcessEventAdvancesAppliedRV(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t)
+	require.NoError(t, cluster.EnsureSynced())
+	e := watchEngineOf(cluster)
+
+	appliedRV := "100"
+	e.recordEvent(watch.Added, mustToUnstructured(driftPod("a", "120")), nil, &appliedRV)
+	assert.Equal(t, "120", appliedRV)
+	e.recordEvent(watch.Deleted, mustToUnstructured(driftPod("b", "110")), nil, &appliedRV)
+	assert.Equal(t, "120", appliedRV)
+	e.recordEvent(watch.Error, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Status", "code": int64(410)}}, nil, &appliedRV)
+	assert.Equal(t, "120", appliedRV, "a 410 Status must not stop the relist being measured")
+	e.recordEvent(watch.Modified, mustToUnstructured(driftPod("a", "abc")), nil, &appliedRV)
+	assert.Empty(t, appliedRV)
+	e.recordEvent(watch.Modified, mustToUnstructured(driftPod("a", "130")), nil, &appliedRV)
+	assert.Empty(t, appliedRV, "stays unknown until the next relist")
+}
+
+func TestCancelledRelistLeavesCacheAlone(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t, driftPod("cached", "100"))
+	require.NoError(t, cluster.EnsureSynced())
+	var calls int
+	cluster.OnRelistDrift(func(schema.GroupKind, int, int, int, int) { calls++ })
+
+	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("deleted-since", "110"))
+	api := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Kind: kube.PodKind},
+		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	// Cancel after the last page arrived, as Invalidate or a resync would while the relist waits for the lock.
+	ctx, cancel := context.WithCancel(t.Context())
+	cluster.lock.Lock()
+	cluster.populateResourceInfoHandler = func(*unstructured.Unstructured, bool) (any, bool) {
+		cancel()
+		return nil, false
+	}
+	cluster.lock.Unlock()
+
+	appliedRV := "150"
+	_, err := watchEngineOf(cluster).loadInitialState(ctx, api, client.Resource(api.GroupVersionResource), "", true, &appliedRV)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, calls)
+	assert.Equal(t, "150", appliedRV)
+	cluster.lock.RLock()
+	defer cluster.lock.RUnlock()
+	assert.Contains(t, cluster.resources, kube.NewResourceKey("", kube.PodKind, "default", "cached"))
+	assert.NotContains(t, cluster.resources, kube.NewResourceKey("", kube.PodKind, "default", "deleted-since"))
+}
+
+func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
+	t.Parallel()
+	cluster := newCluster(t, driftPod("cached", "100"), driftPod("deleted", "100"))
+	require.NoError(t, cluster.EnsureSynced())
+	var got [][4]int
+	cluster.OnRelistDrift(func(_ schema.GroupKind, missing, stale, newerMissing, newerStale int) {
+		got = append(got, [4]int{missing, stale, newerMissing, newerStale})
+	})
+
+	client := fake.NewSimpleDynamicClient(scheme.Scheme, driftPod("cached", "100"), driftPod("missed", "110"), driftPod("during-stall", "200"))
+	client.PrependReactor("list", "*", func(action testcore.Action) (bool, runtime.Object, error) {
+		_, ret, err := client.ReactionChain[1].React(action)
+		ret.(metav1.ListInterface).SetResourceVersion("300")
+		return true, ret, err
+	})
+	api := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Kind: kube.PodKind},
+		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+
+	appliedRV := "150"
+	rv, err := watchEngineOf(cluster).loadInitialState(t.Context(), api, client.Resource(api.GroupVersionResource), "", true, &appliedRV)
+	require.NoError(t, err)
+	assert.Equal(t, "300", rv)
+	assert.Equal(t, "300", appliedRV)
+	assert.Equal(t, [][4]int{{1, 0, 1, 0}}, got, "missing, stale, newerMissing, newerStale")
 }
