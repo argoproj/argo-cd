@@ -88,7 +88,12 @@ func TestGetAdditionalNamespaces(t *testing.T) {
 
 	t.Run("missing argocd-cmd-params-cm should warn that only the control plane namespace is covered", func(t *testing.T) {
 		hook := logtest.NewGlobal()
-		t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
+		origLevel := logrus.GetLevel()
+		logrus.SetLevel(logrus.WarnLevel)
+		t.Cleanup(func() {
+			logrus.SetLevel(origLevel)
+			logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{})
+		})
 		fakeDynClient := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
 		configMaps := fakeDynClient.Resource(configMapResource).Namespace("argocd")
 
