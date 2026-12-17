@@ -33,7 +33,7 @@ export const notificationSubscriptionsParser = {
                     subscriptions.push({trigger, service, value});
                 } catch (e) {
                     // console.error(`annotationsToSubscriptions parsing issue for ${key}`);
-                    throw new Error(e);
+                    throw new Error(String(e), {cause: e});
                 }
             }
         }
