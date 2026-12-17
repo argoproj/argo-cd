@@ -246,6 +246,51 @@ func TestSettingsManager_NotifiesWhenClusterCAConfigMapIsDeleted(t *testing.T) {
 	assert.Nil(t, after)
 }
 
+func TestSettingsManager_NotifiesWhenUnlabeledServerTLSSecretIsUpdated(t *testing.T) {
+	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
+		secret.Data["server.secretkey"] = []byte("test-secret-key")
+	})
+	// No part-of=argocd label, as when cert-manager creates the secret.
+	_, err := kubeClient.CoreV1().Secrets("default").Create(t.Context(), &corev1.Secret{
+		Name:            externalServerTLSSecretName,
+		Namespace:       "default",
+		ResourceVersion: "1",
+		Data: map[string][]byte{
+			"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+			"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+		},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		settings, err := settingsManager.GetSettings()
+		return err == nil && settings.CertificateIsExternal
+	}, 10*time.Second, 50*time.Millisecond)
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+
+	_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), &corev1.Secret{
+		Name:            externalServerTLSSecretName,
+		Namespace:       "default",
+		ResourceVersion: "2",
+		Data: map[string][]byte{
+			"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+			"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+		},
+	}, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	select {
+	case settings := <-updates:
+		require.NotNil(t, settings.Certificate)
+		assert.True(t, settings.CertificateIsExternal)
+		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(settings.Certificate))
+	case <-time.After(10 * time.Second):
+		t.Fatal("updating an unlabeled argocd-server-tls secret did not notify settings subscribers")
+	}
+}
+
 func TestGetSecretByName(t *testing.T) {
 	t.Run("data is never nil", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) { secret.Data = nil })
