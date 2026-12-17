@@ -24,7 +24,6 @@ protoc --version
 swagger version
 jq --version
 
-export GO111MODULE=off
 
 # Generate pkg/apis/<group>/<apiversion>/(generated.proto,generated.pb.go)
 # NOTE: any dependencies of our types to the k8s.io apimachinery types should be added to the
@@ -43,7 +42,6 @@ APIMACHINERY_PKGS=(
     k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1
 )
 
-export GO111MODULE=on
 [ -e ./v3 ] || ln -s . v3
 [ -e "${GOPATH_PROJECT_ROOT}" ] || (mkdir -p "$(dirname "${GOPATH_PROJECT_ROOT}")" && ln -s "${PROJECT_ROOT}" "${GOPATH_PROJECT_ROOT}")
 
