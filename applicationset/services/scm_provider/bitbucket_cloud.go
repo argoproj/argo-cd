@@ -23,13 +23,28 @@ type BitBucketCloudProvider struct {
 	client      *ExtendedClient
 	allBranches bool
 	owner       string
+	// bearer tokens (workspace access tokens, OAuth client credentials) have no
+	// user membership context, so the role=member filter must be omitted.
+	omitRoleFilter bool
 }
 
 type ExtendedClient struct {
 	*bitbucket.Client
 	username string
 	password string
-	owner    string
+	// go-bitbucket keeps its own credentials private, so requests built here need their own copy.
+	token string
+	owner string
+}
+
+// authenticate matches go-bitbucket's authenticateRequest: bearer token first, then basic auth
+// only when both halves are set, so anonymous access to a public repository keeps working.
+func (c *ExtendedClient) authenticate(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	} else if c.username != "" && c.password != "" {
+		req.SetBasicAuth(c.username, c.password)
+	}
 }
 
 func (c *ExtendedClient) GetContents(repo *Repository, path string) (bool, error) {
@@ -43,7 +58,7 @@ func (c *ExtendedClient) GetContents(repo *Repository, path string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	req.SetBasicAuth(c.username, c.password)
+	c.authenticate(req)
 	resp, err := c.HttpClient.Do(req)
 	if err != nil {
 		return false, err
@@ -87,11 +102,7 @@ func (c *ExtendedClient) getBranchPage(ctx context.Context, pageURL string) (*bi
 	if err != nil {
 		return nil, err
 	}
-	// Only send credentials when both halves are set, matching go-bitbucket's own
-	// authenticateRequest so that anonymous access to a public repository keeps working.
-	if c.username != "" && c.password != "" {
-		req.SetBasicAuth(c.username, c.password)
-	}
+	c.authenticate(req)
 
 	resp, err := c.HttpClient.Do(req)
 	if err != nil {
@@ -117,12 +128,25 @@ func NewBitBucketCloudProvider(owner string, user string, password string, allBr
 		return nil, fmt.Errorf("error creating BitBucket Cloud client with basic auth: %w", err)
 	}
 	client := &ExtendedClient{
-		bitbucketClient,
-		user,
-		password,
-		owner,
+		Client:   bitbucketClient,
+		username: user,
+		password: password,
+		owner:    owner,
 	}
 	return &BitBucketCloudProvider{client: client, owner: owner, allBranches: allBranches}, nil
+}
+
+func NewBitBucketCloudProviderBearerToken(owner string, token string, allBranches bool) (*BitBucketCloudProvider, error) {
+	bitbucketClient, err := bitbucket.NewOAuthbearerToken(token)
+	if err != nil {
+		return nil, fmt.Errorf("error creating BitBucket Cloud client with bearer token: %w", err)
+	}
+	client := &ExtendedClient{
+		Client: bitbucketClient,
+		token:  token,
+		owner:  owner,
+	}
+	return &BitBucketCloudProvider{client: client, owner: owner, allBranches: allBranches, omitRoleFilter: true}, nil
 }
 
 func (g *BitBucketCloudProvider) GetBranches(ctx context.Context, repo *Repository) ([]*Repository, error) {
@@ -156,7 +180,9 @@ func (g *BitBucketCloudProvider) ListRepos(_ context.Context, cloneProtocol stri
 	}
 	opt := &bitbucket.RepositoriesOptions{
 		Owner: g.owner,
-		Role:  "member",
+	}
+	if !g.omitRoleFilter {
+		opt.Role = "member"
 	}
 	repos := []*Repository{}
 	accountReposResp, err := g.client.Repositories.ListForAccount(opt)
