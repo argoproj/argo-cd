@@ -578,3 +578,37 @@ func TestRBACValidateCommandReportsInvalidPolicyWithoutPrintingIt(t *testing.T) 
 	assert.NotContains(t, stdout.String(), "<nil>")
 	assert.NotContains(t, stdout.String(), "role:secret-team")
 }
+
+func TestRBACCanCommandDoesNotLogInvalidPolicy(t *testing.T) {
+	withoutKubeConfig(t)
+	policyFile := filepath.Join(t.TempDir(), "policy.csv")
+	require.NoError(t, os.WriteFile(policyFile, []byte("p, role:secret-team, applications, get\n"), 0o600))
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACCanCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.Flags().Set("policy-file", policyFile))
+		command.Run(command, []string{"role:admin", "get", "applications", "*/*"})
+	})
+
+	assert.Contains(t, message, "invalid user policy")
+	assert.NotContains(t, message, "role:secret-team")
+}
+
+func TestRBACCanCommandRejectsBothSourcesWhenKubeConfigIsBroken(t *testing.T) {
+	kubeConfig := filepath.Join(t.TempDir(), "config")
+	require.NoError(t, os.WriteFile(kubeConfig, []byte("this is: [not a kubeconfig"), 0o600))
+	t.Setenv("KUBECONFIG", kubeConfig)
+	policyFile := filepath.Join(t.TempDir(), "policy.csv")
+	require.NoError(t, os.WriteFile(policyFile, []byte("p, role:user, applications, get, */*, allow\n"), 0o600))
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACCanCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.Flags().Set("policy-file", policyFile))
+		require.NoError(t, command.PersistentFlags().Set("namespace", "argocd"))
+		command.Run(command, []string{"role:user", "get", "applications", "*/*"})
+	})
+
+	assert.Equal(t, "please provide exactly one of --policy-file or --namespace", message)
+}
