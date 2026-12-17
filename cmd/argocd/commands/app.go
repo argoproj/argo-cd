@@ -2626,8 +2626,14 @@ func waitOnApplicationStatus(ctx context.Context, acdClient argocdclient.Client,
 		}
 	}
 
+	// The application this wait is for. A deletion of an earlier application with the same name
+	// can arrive after the fetch, and must not end the wait for this one.
+	fetchedUID := appWithLock.GetApp().UID
 	appEventCh := acdClient.WatchApplicationWithRetry(ctx, appName, appWithLock.GetApp().ResourceVersion)
 	for appEvent := range appEventCh {
+		if appEvent.Type == k8swatch.Deleted && fetchedUID != "" && appEvent.Application.UID != fetchedUID {
+			continue
+		}
 		appWithLock.SetApp(&appEvent.Application)
 		app = appWithLock.GetApp()
 
