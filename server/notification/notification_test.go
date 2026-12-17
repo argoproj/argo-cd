@@ -98,3 +98,43 @@ func TestNotificationServer(t *testing.T) {
 		assert.NotEmpty(t, templates.Items[0])
 	})
 }
+
+// TestNotificationServer_InvalidConfig verifies that an invalid notifications configuration is
+// reported as an error instead of crashing the request handler.
+func TestNotificationServer_InvalidConfig(t *testing.T) {
+	t.Parallel()
+	kubeclientset := fake.NewClientset(&corev1.ConfigMap{
+		Namespace: testNamespace,
+		Name:      "argocd-notifications-cm",
+		Data: map[string]string{
+			"trigger.on-created": "not: [valid",
+		},
+	},
+		&corev1.Secret{
+			Name:      "argocd-notifications-secret",
+			Namespace: testNamespace,
+			Data:      map[string][]byte{},
+		})
+
+	ctx := t.Context()
+	secretInformer := k8s.NewSecretInformer(kubeclientset, testNamespace, "argocd-notifications-secret")
+	configMapInformer := k8s.NewConfigMapInformer(kubeclientset, testNamespace, "argocd-notifications-cm")
+	go secretInformer.Run(ctx.Done())
+	go configMapInformer.Run(ctx.Done())
+	require.True(t, k8scache.WaitForCacheSync(ctx.Done(), secretInformer.HasSynced, configMapInformer.HasSynced))
+
+	mockRepoClient := &mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}}
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	argocdService, err := service.NewArgoCDService(kubeclientset, dynamicClient, testNamespace, mockRepoClient)
+	require.NoError(t, err)
+	t.Cleanup(argocdService.Close)
+	apiFactory := api.NewFactory(settings.GetFactorySettings(argocdService, "argocd-notifications-secret", "argocd-notifications-cm", false), testNamespace, secretInformer, configMapInformer)
+	server := NewServer(apiFactory)
+
+	_, err = server.ListTriggers(ctx, &notification.TriggersListRequest{})
+	require.Error(t, err)
+	_, err = server.ListServices(ctx, &notification.ServicesListRequest{})
+	require.Error(t, err)
+	_, err = server.ListTemplates(ctx, &notification.TemplatesListRequest{})
+	require.Error(t, err)
+}
