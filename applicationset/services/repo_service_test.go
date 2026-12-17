@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
@@ -96,7 +99,7 @@ func TestGetFiles(t *testing.T) {
 	type fields struct {
 		submoduleEnabled bool
 		getRepository    func(ctx context.Context, url, project string) (*v1alpha1.Repository, error)
-		getGitFiles      func(ctx context.Context, req *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error)
+		getGitFiles      func(ctx context.Context, req *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error)
 	}
 	type args struct {
 		ctx             context.Context
@@ -122,7 +125,7 @@ func TestGetFiles(t *testing.T) {
 			getRepository: func(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
 				return &v1alpha1.Repository{}, nil
 			},
-			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
 				return nil, errors.New("unable to get files")
 			},
 		}, args: args{}, want: nil, wantErr: assert.Error},
@@ -132,7 +135,7 @@ func TestGetFiles(t *testing.T) {
 					Repo: "foo",
 				}, nil
 			},
-			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
 				return &apiclient.GitFilesResponse{
 					Map: map[string][]byte{
 						"foo.json": []byte("hello: world!"),
@@ -150,7 +153,7 @@ func TestGetFiles(t *testing.T) {
 			getRepository: func(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
 				return &v1alpha1.Repository{}, nil
 			},
-			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
 				return nil, errors.New("revision HEAD is not signed")
 			},
 		}, args: args{}, want: nil, wantErr: assert.Error},
@@ -163,7 +166,7 @@ func TestGetFiles(t *testing.T) {
 				submoduleEnabled:          tt.fields.submoduleEnabled,
 				getGitFilesFromRepoServer: tt.fields.getGitFiles,
 			}
-			got, err := a.GetFiles(tt.args.ctx, tt.args.repoURL, tt.args.revision, tt.args.pattern, "", tt.args.noRevisionCache, tt.args.sourceIntegrity)
+			got, err := a.GetFiles(tt.args.ctx, tt.args.repoURL, tt.args.revision, "", []string{tt.args.pattern}, nil, tt.args.noRevisionCache, tt.args.sourceIntegrity)
 			if !tt.wantErr(t, err, fmt.Sprintf("GetFiles(%v, %v, %v, %v, %v)", tt.args.ctx, tt.args.repoURL, tt.args.revision, tt.args.pattern, tt.args.noRevisionCache)) {
 				return
 			}
@@ -246,7 +249,7 @@ func TestGetOciDirectories(t *testing.T) {
 func TestGetOciFiles(t *testing.T) {
 	type fields struct {
 		getRepository func(ctx context.Context, url, project string) (*v1alpha1.Repository, error)
-		getOciFiles   func(ctx context.Context, req *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error)
+		getOciFiles   func(ctx context.Context, req *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error)
 	}
 	type args struct {
 		ctx             context.Context
@@ -271,7 +274,7 @@ func TestGetOciFiles(t *testing.T) {
 			getRepository: func(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
 				return &v1alpha1.Repository{}, nil
 			},
-			getOciFiles: func(_ context.Context, _ *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+			getOciFiles: func(_ context.Context, _ *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
 				return nil, errors.New("unable to get OCI files")
 			},
 		}, args: args{}, want: nil, wantErr: assert.Error},
@@ -281,7 +284,7 @@ func TestGetOciFiles(t *testing.T) {
 					Repo: "oci://ghcr.io/example/manifests",
 				}, nil
 			},
-			getOciFiles: func(_ context.Context, _ *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+			getOciFiles: func(_ context.Context, _ *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
 				return &apiclient.OciFilesResponse{
 					Files: map[string][]byte{
 						"config.json": []byte(`{"cluster": "production"}`),
@@ -304,11 +307,124 @@ func TestGetOciFiles(t *testing.T) {
 				getRepository:             tt.fields.getRepository,
 				getOciFilesFromRepoServer: tt.fields.getOciFiles,
 			}
-			got, err := a.GetOciFiles(tt.args.ctx, tt.args.repoURL, tt.args.revision, "", tt.args.pattern, tt.args.noRevisionCache)
+			got, err := a.GetOciFiles(tt.args.ctx, tt.args.repoURL, tt.args.revision, "", []string{tt.args.pattern}, nil, tt.args.noRevisionCache)
 			if !tt.wantErr(t, err, fmt.Sprintf("GetOciFiles(%v, %v, %v, %v, %v)", tt.args.ctx, tt.args.repoURL, tt.args.revision, tt.args.pattern, tt.args.noRevisionCache)) {
 				return
 			}
 			assert.Equalf(t, tt.want, got, "GetOciFiles(%v, %v, %v, %v, %v)", tt.args.ctx, tt.args.repoURL, tt.args.revision, tt.args.pattern, tt.args.noRevisionCache)
 		})
 	}
+}
+
+func TestFilePatternsOnRequest(t *testing.T) {
+	t.Parallel()
+
+	includePatterns := []string{"apps/*/config.json", "shared/*.json"}
+	excludePatterns := []string{"apps/skip/config.json"}
+
+	t.Run("git", func(t *testing.T) {
+		t.Parallel()
+		var got *apiclient.GitFilesByPatternsRequest
+		sourceIntegrity := &v1alpha1.SourceIntegrity{}
+		a := &argoCDService{
+			getRepository: func(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
+				return &v1alpha1.Repository{Repo: "foo"}, nil
+			},
+			submoduleEnabled:       true,
+			newFileGlobbingEnabled: true,
+			getGitFilesFromRepoServer: func(_ context.Context, req *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
+				got = req
+				return &apiclient.GitFilesResponse{}, nil
+			},
+		}
+
+		_, err := a.GetFiles(t.Context(), "foo", "HEAD", "", includePatterns, excludePatterns, true, sourceIntegrity)
+		require.NoError(t, err)
+		assert.Equal(t, &apiclient.GitFilesByPatternsRequest{
+			Repo:                      &v1alpha1.Repository{Repo: "foo"},
+			SubmoduleEnabled:          true,
+			Revision:                  "HEAD",
+			NewGitFileGlobbingEnabled: true,
+			NoRevisionCache:           true,
+			SourceIntegrity:           sourceIntegrity,
+			IncludePatterns:           includePatterns,
+			ExcludePatterns:           excludePatterns,
+		}, got)
+	})
+
+	t.Run("oci", func(t *testing.T) {
+		t.Parallel()
+		var got *apiclient.OciFilesByPatternsRequest
+		a := &argoCDService{
+			getRepository: func(_ context.Context, _, _ string) (*v1alpha1.Repository, error) {
+				return &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"}, nil
+			},
+			getOciFilesFromRepoServer: func(_ context.Context, req *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
+				got = req
+				return &apiclient.OciFilesResponse{}, nil
+			},
+		}
+
+		_, err := a.GetOciFiles(t.Context(), "oci://ghcr.io/example/manifests", "v1.0.0", "", includePatterns, excludePatterns, true)
+		require.NoError(t, err)
+		assert.Equal(t, &apiclient.OciFilesByPatternsRequest{
+			Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
+			Revision:        "v1.0.0",
+			NoRevisionCache: true,
+			IncludePatterns: includePatterns,
+			ExcludePatterns: excludePatterns,
+		}, got)
+	})
+}
+
+// A repo-server that predates the pattern-set RPCs must fail generation rather than
+// return a partial result, which would make the controller delete Applications.
+func TestFilesFromRepoServerWithoutPatternRPCs(t *testing.T) {
+	t.Parallel()
+
+	getRepository := func(_ context.Context, url, _ string) (*v1alpha1.Repository, error) {
+		return &v1alpha1.Repository{Repo: url}, nil
+	}
+	unimplemented := status.Error(codes.Unimplemented, "unknown method")
+
+	t.Run("git", func(t *testing.T) {
+		t.Parallel()
+		a := &argoCDService{
+			getRepository: getRepository,
+			getGitFilesFromRepoServer: func(_ context.Context, _ *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
+				return nil, unimplemented
+			},
+		}
+		got, err := a.GetFiles(t.Context(), "foo", "HEAD", "", []string{"a/*", "b/*"}, nil, false, nil)
+		require.ErrorIs(t, err, unimplemented)
+		require.ErrorContains(t, err, "does not support GetGitFilesByPatterns")
+		assert.Nil(t, got)
+	})
+
+	t.Run("oci", func(t *testing.T) {
+		t.Parallel()
+		a := &argoCDService{
+			getRepository: getRepository,
+			getOciFilesFromRepoServer: func(_ context.Context, _ *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
+				return nil, unimplemented
+			},
+		}
+		got, err := a.GetOciFiles(t.Context(), "oci://ghcr.io/example/manifests", "v1.0.0", "", []string{"a/*", "b/*"}, nil, false)
+		require.ErrorIs(t, err, unimplemented)
+		require.ErrorContains(t, err, "does not support GetOciFilesByPatterns")
+		assert.Nil(t, got)
+	})
+
+	t.Run("other errors are not reported as unsupported", func(t *testing.T) {
+		t.Parallel()
+		a := &argoCDService{
+			getRepository: getRepository,
+			getGitFilesFromRepoServer: func(_ context.Context, _ *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
+				return nil, status.Error(codes.Internal, "boom")
+			},
+		}
+		_, err := a.GetFiles(t.Context(), "foo", "HEAD", "", []string{"a/*"}, nil, false, nil)
+		require.ErrorContains(t, err, "error retrieving Git files")
+		assert.NotContains(t, err.Error(), "does not support")
+	})
 }

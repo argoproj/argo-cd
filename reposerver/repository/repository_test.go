@@ -9,6 +9,7 @@ import (
 	"fmt"
 	goio "io"
 	"io/fs"
+	"maps"
 	"net/mail"
 	"os"
 	"os/exec"
@@ -5436,7 +5437,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 	}
 	type args struct {
 		ctx     context.Context
-		request *apiclient.GitFilesRequest
+		request *apiclient.GitFilesRequest //nolint:staticcheck // SA1019: tests the deprecated RPC.
 	}
 	tests := []struct {
 		name    string
@@ -5447,7 +5448,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 	}{
 		{name: "InvalidRepo", fields: fields{service: newService(t, ".")}, args: args{
 			ctx: t.Context(),
-			request: &apiclient.GitFilesRequest{
+			request: &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 				Repo:             nil,
 				SubmoduleEnabled: false,
 				Revision:         "HEAD",
@@ -5465,7 +5466,7 @@ func TestErrorGetGitFiles(t *testing.T) {
 			return s
 		}()}, args: args{
 			ctx: t.Context(),
-			request: &apiclient.GitFilesRequest{
+			request: &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 				Repo:             &v1alpha1.Repository{Repo: "not-a-valid-url"},
 				SubmoduleEnabled: false,
 				Revision:         "sadfsadf",
@@ -5504,7 +5505,7 @@ func TestGetGitFiles(t *testing.T) {
 		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
 	}, root)
-	filesRequest := &apiclient.GitFilesRequest{
+	filesRequest := &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 		Repo:             &v1alpha1.Repository{Repo: "a-url.com"},
 		SubmoduleEnabled: false,
 		Revision:         "HEAD",
@@ -5530,6 +5531,365 @@ func TestGetGitFiles(t *testing.T) {
 	cacheMocks.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{
 		ExternalSets: 1,
 		ExternalGets: 2,
+	})
+}
+
+func TestGetGitFilesIncludeExcludePatterns(t *testing.T) {
+	root := ""
+	matches := map[string][]string{
+		"**/config.yaml": {"./testdata/git-files-dirs/somedir/config.yaml", "./testdata/git-files-dirs/config.yaml"},
+		"app/**/*.yaml":  {"./testdata/git-files-dirs/app/foo/bar/config.yaml"},
+		"somedir/*":      {"./testdata/git-files-dirs/somedir/config.yaml"},
+	}
+
+	s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
+		// A single checkout covers every pattern in the request.
+		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
+		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
+		gitClient.EXPECT().Root().Return(root)
+		for pattern, files := range matches {
+			gitClient.EXPECT().LsFiles(mock.Anything, pattern, mock.Anything).Once().Return(files, nil)
+		}
+		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
+	}, root)
+
+	fileResponse, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "a-url.com"},
+		Revision:        "HEAD",
+		IncludePatterns: []string{"**/config.yaml", "app/**/*.yaml"},
+		ExcludePatterns: []string{"somedir/*"},
+	})
+	require.NoError(t, err)
+
+	// Union of the two includes, minus the file the exclude matched.
+	assert.Equal(t, []string{
+		"./testdata/git-files-dirs/app/foo/bar/config.yaml",
+		"./testdata/git-files-dirs/config.yaml",
+	}, slices.Sorted(maps.Keys(fileResponse.GetMap())))
+}
+
+// An empty pattern matches every tracked file in both globbing modes. New globbing used to
+// expand it to the repo root directory: an empty include failed reading it, and an empty
+// exclude removed only the directory entry. New globbing must still skip symlinks that
+// resolve outside the repo.
+// commitAll commits everything in the working tree of the git repo at repoPath.
+func commitAll(t *testing.T, repoPath string) {
+	t.Helper()
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", "files"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoPath
+		require.NoError(t, cmd.Run())
+	}
+}
+
+// localGitFilesRequester returns a function that requests files from the git repo at
+// repoPath through a real Service with the given globbing mode, and returns the sorted
+// paths of the files it got back.
+func localGitFilesRequester(t *testing.T, repoPath string, newGlobbing bool) func(include, exclude []string) []string {
+	t.Helper()
+	// A service per caller: the git files cache key ignores the globbing mode.
+	cacheMocks := newCacheMocks()
+	t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+	root := t.TempDir()
+	// The repo lock leaves the checkout at 0o000, which t.TempDir cannot remove.
+	t.Cleanup(func() {
+		entries, err := os.ReadDir(root)
+		require.NoError(t, err)
+		for _, e := range entries {
+			require.NoError(t, os.Chmod(filepath.Join(root, e.Name()), 0o700))
+		}
+	})
+	s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, root)
+
+	return func(include, exclude []string) []string {
+		t.Helper()
+		res, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
+			Repo:                      &v1alpha1.Repository{Repo: "file://" + repoPath},
+			Revision:                  "HEAD",
+			IncludePatterns:           include,
+			ExcludePatterns:           exclude,
+			NewGitFileGlobbingEnabled: newGlobbing,
+			NoRevisionCache:           true,
+		})
+		require.NoError(t, err)
+		return slices.Sorted(maps.Keys(res.GetMap()))
+	}
+}
+
+func TestGetGitFilesEmptyPatternMatchesAll(t *testing.T) {
+	tmp := t.TempDir()
+	repoPath := filepath.Join(tmp, "repo")
+	initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true})
+	require.NoError(t, os.MkdirAll(filepath.Join(repoPath, "dir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "a.yaml"), []byte("a: 1"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "dir", "b.yaml"), []byte("b: 2"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "secret.yaml"), []byte("secret: 1"), 0o644))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "secret.yaml"), filepath.Join(repoPath, "leak.yaml")))
+	commitAll(t, repoPath)
+
+	for newGlobbing, all := range map[bool][]string{
+		// Legacy globbing reads out-of-root symlinks for every pattern, as on master.
+		false: {"a.yaml", "dir/b.yaml", "leak.yaml"},
+		true:  {"a.yaml", "dir/b.yaml"},
+	} {
+		t.Run(fmt.Sprintf("newGlobbing=%t", newGlobbing), func(t *testing.T) {
+			request := localGitFilesRequester(t, repoPath, newGlobbing)
+			assert.Equal(t, all, request([]string{""}, nil))
+			assert.Empty(t, request([]string{"a.yaml"}, []string{""}))
+		})
+	}
+}
+
+// An exclude that matches a directory excludes every file beneath it in both globbing
+// modes. New globbing matches the directory path itself, which used to exclude nothing.
+func TestGetGitFilesExcludeDirectory(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "repo")
+	initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true})
+	for _, file := range []string{"apps/keep/config.json", "apps/skip/config.json", "apps/skip/nested/config.json", "dir/a.yaml"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repoPath, filepath.Dir(file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, file), []byte("{}"), 0o644))
+	}
+	require.NoError(t, os.Symlink("dir", filepath.Join(repoPath, "alias")))
+	commitAll(t, repoPath)
+
+	for _, newGlobbing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newGlobbing=%t", newGlobbing), func(t *testing.T) {
+			request := localGitFilesRequester(t, repoPath, newGlobbing)
+			assert.Equal(t, []string{"apps/keep/config.json"}, request([]string{"apps/**/config.json"}, []string{"apps/skip"}))
+			// A match-all exclude lists the alias symlink itself, which covers the files
+			// that new globbing reaches through it.
+			assert.Empty(t, request([]string{"alias/*.yaml"}, []string{""}))
+		})
+	}
+}
+
+// GetGitFilesByPatterns runs the legacy commit signature check whenever sourceIntegrity is
+// set, as the controller's GetGitFiles requests did, so the implicit RPC switch on upgrade
+// changes nothing. Here the policy passes while the legacy check finds no signature on the
+// commit, as for a signed annotated tag on an unsigned commit: both RPCs must refuse.
+func TestGetGitFilesLegacySignatureCheck(t *testing.T) {
+	newService := func(t *testing.T) *Service {
+		t.Helper()
+		s, gitClient, _ := newServiceWithMocks(t, "testdata/git-files-dirs")
+		gitClient.EXPECT().LsSignatures(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(LsSignaturesMockOk)
+		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, mock.Anything).Return([]string{"config.yaml"}, nil)
+		return s
+	}
+	repo := &v1alpha1.Repository{Repo: "https://fake.com/fake_group/fake_repo.git"}
+
+	t.Run("GetGitFilesByPatterns", func(t *testing.T) {
+		_, err := newService(t).GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
+			Repo:            repo,
+			Revision:        "HEAD",
+			SourceIntegrity: sourceIntegrityReqStrict,
+			IncludePatterns: []string{"config.yaml"},
+		})
+		require.ErrorContains(t, err, "is not signed")
+	})
+
+	t.Run("GetGitFiles", func(t *testing.T) {
+		_, err := newService(t).GetGitFiles(t.Context(), &apiclient.GitFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
+			Repo:            repo,
+			Revision:        "HEAD",
+			SourceIntegrity: sourceIntegrityReqStrict,
+			Path:            "config.yaml",
+			VerifyCommit:    true, //nolint:staticcheck // SA1019: the legacy field under test.
+		})
+		require.ErrorContains(t, err, "is not signed")
+	})
+}
+
+func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "config"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config", "prod.json"), []byte(`{"cluster": "production"}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config", "staging.json"), []byte(`{"cluster": "staging"}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config", "values.yaml"), []byte("foo: bar"), 0o644))
+
+	s, _, cacheMocks := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
+		ociClient.EXPECT().ResolveRevision(mock.Anything, mock.Anything, mock.Anything).Return("sha256:abc123", nil)
+		// The artifact is fetched and decompressed once for the whole pattern set, not once per pattern.
+		ociClient.EXPECT().Extract(mock.Anything, mock.Anything).Once().Return(tmpDir, utilio.NopCloser, nil)
+		paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
+	}, ".")
+
+	filesRequest := &apiclient.OciFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
+		Revision:        "v1.0.0",
+		IncludePatterns: []string{"config/*.json", "config/*.yaml"},
+		ExcludePatterns: []string{"config/staging.json"},
+	}
+
+	fileResponse, err := s.GetOciFilesByPatterns(t.Context(), filesRequest)
+	require.NoError(t, err)
+
+	files := fileResponse.GetFiles()
+	assert.Equal(t, []string{"config/prod.json", "config/values.yaml"}, slices.Sorted(maps.Keys(files)))
+	assert.JSONEq(t, `{"cluster": "production"}`, string(files["config/prod.json"]))
+
+	// The whole set is cached under one key, so a repeat request needs no second extraction.
+	fileResponse2, err := s.GetOciFilesByPatterns(t.Context(), filesRequest)
+	require.NoError(t, err)
+	assert.Equal(t, files, fileResponse2.GetFiles())
+	cacheMocks.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{
+		ExternalSets: 1,
+		ExternalGets: 2,
+	})
+}
+
+// An exclude that matches a directory excludes every file beneath it, as it does for git.
+func TestGetOciFilesExcludeDirectory(t *testing.T) {
+	tmpDir := t.TempDir()
+	for _, file := range []string{"apps/keep/config.json", "apps/skip/config.json", "apps/skip/nested/config.json"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, filepath.Dir(file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, file), []byte("{}"), 0o644))
+	}
+
+	s, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, ociClient *ocimocks.Client, paths *iomocks.TempPaths) {
+		ociClient.EXPECT().ResolveRevision(mock.Anything, mock.Anything, mock.Anything).Return("sha256:abc123", nil)
+		ociClient.EXPECT().Extract(mock.Anything, mock.Anything).Return(tmpDir, utilio.NopCloser, nil)
+		paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
+	}, ".")
+
+	request := func(exclude string) []string {
+		t.Helper()
+		res, err := s.GetOciFilesByPatterns(t.Context(), &apiclient.OciFilesByPatternsRequest{
+			Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
+			Revision:        "v1.0.0",
+			NoRevisionCache: true,
+			IncludePatterns: []string{"apps/**/config.json"},
+			ExcludePatterns: []string{exclude},
+		})
+		require.NoError(t, err)
+		return slices.Sorted(maps.Keys(res.GetFiles()))
+	}
+
+	assert.Equal(t, []string{"apps/keep/config.json"}, request("apps/skip"))
+	// apps/* matches the directories under apps, so everything beneath them goes too.
+	assert.Empty(t, request("apps/*"))
+}
+
+// With no include pattern there is nothing for the excludes to subtract from, so the
+// request is answered without resolving or fetching anything.
+func TestGetFilesByPatternsWithoutIncludes(t *testing.T) {
+	// No expectations are set on the git or OCI client, so any use of them fails the test.
+	s, _, _ := newServiceWithOpt(t, func(_ *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, _ *iomocks.TempPaths) {}, ".")
+
+	gitRes, err := s.GetGitFilesByPatterns(t.Context(), &apiclient.GitFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "a-url.com"},
+		Revision:        "HEAD",
+		ExcludePatterns: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, gitRes.GetMap())
+
+	ociRes, err := s.GetOciFilesByPatterns(t.Context(), &apiclient.OciFilesByPatternsRequest{
+		Repo:            &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
+		Revision:        "v1.0.0",
+		ExcludePatterns: []string{"*"},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, ociRes.GetFiles())
+}
+
+func TestMatchAllForEmpty(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-empty patterns are used as given", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"a/*", "b/*"}, matchAllForEmpty([]string{"a/*", "b/*"}, "**"))
+	})
+
+	t.Run("an empty pattern matches everything", func(t *testing.T) {
+		t.Parallel()
+		// git rejects an empty pathspec and a glob matches nothing, so an empty entry
+		// has to keep meaning "everything" as it did when requests carried one pattern.
+		assert.Equal(t, []string{"a/*", "**"}, matchAllForEmpty([]string{"a/*", ""}, "**"))
+	})
+
+	t.Run("no patterns stay empty", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, matchAllForEmpty(nil, "**"))
+	})
+
+	t.Run("patterns are not normalized in place", func(t *testing.T) {
+		t.Parallel()
+		given := []string{""}
+		assert.Equal(t, []string{"**"}, matchAllForEmpty(given, "**"))
+		assert.Equal(t, []string{""}, given, "the caller's slice must be left alone")
+	})
+}
+
+func TestMatchFilePatterns(t *testing.T) {
+	t.Parallel()
+
+	matches := map[string][]string{
+		"a/*":         {"a/one.yaml", "a/two.yaml"},
+		"b/*":         {"b/one.yaml", "a/two.yaml"}, // overlaps with a/*
+		"**/two.yaml": {"a/two.yaml"},
+		"boom":        nil,
+	}
+	match := func(pattern string) ([]string, error) {
+		if pattern == "boom" {
+			return nil, errors.New("match failed")
+		}
+		return matches[pattern], nil
+	}
+
+	t.Run("includes are unioned and deduplicated", func(t *testing.T) {
+		t.Parallel()
+		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, nil, match)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a/one.yaml", "a/two.yaml", "b/one.yaml"}, paths)
+	})
+
+	t.Run("excludes are subtracted from the union", func(t *testing.T) {
+		t.Parallel()
+		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, []string{"**/two.yaml"}, match)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a/one.yaml", "b/one.yaml"}, paths)
+	})
+
+	t.Run("an excluded directory excludes everything beneath it", func(t *testing.T) {
+		t.Parallel()
+		dirMatch := func(pattern string) ([]string, error) {
+			return map[string][]string{
+				"**/*.yaml": {"a/one.yaml", "a/b/two.yaml", "ab/three.yaml", "c.yaml"},
+				"a":         {"a"},
+				"./a/b":     {"./a/b"},
+				"all":       {"."},
+			}[pattern], nil
+		}
+		paths, err := matchFilePatterns([]string{"**/*.yaml"}, []string{"a"}, dirMatch)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ab/three.yaml", "c.yaml"}, paths, "a sibling sharing the prefix is kept")
+
+		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"./a/b"}, dirMatch)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a/one.yaml", "ab/three.yaml", "c.yaml"}, paths)
+
+		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"all"}, dirMatch)
+		require.NoError(t, err)
+		assert.Empty(t, paths)
+	})
+
+	t.Run("a failing include pattern surfaces", func(t *testing.T) {
+		t.Parallel()
+		_, err := matchFilePatterns([]string{"boom"}, nil, match)
+		require.EqualError(t, err, "match failed")
+	})
+
+	t.Run("a failing exclude pattern surfaces", func(t *testing.T) {
+		t.Parallel()
+		_, err := matchFilePatterns([]string{"a/*"}, []string{"boom"}, match)
+		require.EqualError(t, err, "match failed")
 	})
 }
 
@@ -7595,7 +7955,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 	}
 	type args struct {
 		ctx     context.Context
-		request *apiclient.OciFilesRequest
+		request *apiclient.OciFilesRequest //nolint:staticcheck // SA1019: tests the deprecated RPC.
 	}
 	tests := []struct {
 		name    string
@@ -7609,7 +7969,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			fields: fields{service: newService(t, ".")},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     nil,
 					Revision: "v1.0.0",
 					Glob:     "*.json",
@@ -7630,7 +7990,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			}()},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     &v1alpha1.Repository{Repo: "ghcr.io/example/invalid"},
 					Revision: "invalid-tag",
 					Glob:     "*.json",
@@ -7652,7 +8012,7 @@ func TestErrorGetOciFiles(t *testing.T) {
 			}()},
 			args: args{
 				ctx: t.Context(),
-				request: &apiclient.OciFilesRequest{
+				request: &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 					Repo:     &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
 					Revision: "v1.0.0",
 					Glob:     "*.json",
@@ -7693,7 +8053,7 @@ func TestGetOciFiles(t *testing.T) {
 			paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 		}, ".")
 
-		filesRequest := &apiclient.OciFilesRequest{
+		filesRequest := &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
 			Repo:     &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
 			Revision: "v1.0.0",
 			Glob:     "config/*.json",
@@ -7721,11 +8081,14 @@ func TestGetOciFiles(t *testing.T) {
 
 	t.Run("dot glob returns all regular files", func(t *testing.T) {
 		cases := []struct {
-			name string
-			glob string
+			name            string
+			glob            string
+			includePatterns []string
 		}{
 			{name: "empty string defaults to dot", glob: ""},
 			{name: "explicit dot", glob: "."},
+			{name: "empty include pattern", includePatterns: []string{""}},
+			{name: "explicit dot include pattern", includePatterns: []string{"."}},
 		}
 
 		for _, tc := range cases {
@@ -7745,13 +8108,22 @@ func TestGetOciFiles(t *testing.T) {
 					paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 				}, ".")
 
-				req := &apiclient.OciFilesRequest{
-					Repo:     &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"},
-					Revision: "v1.0.0",
-					Glob:     tc.glob,
+				repo := &v1alpha1.Repository{Repo: "oci://ghcr.io/example/manifests"}
+				var resp *apiclient.OciFilesResponse
+				var err error
+				if tc.includePatterns != nil {
+					resp, err = s.GetOciFilesByPatterns(t.Context(), &apiclient.OciFilesByPatternsRequest{
+						Repo:            repo,
+						Revision:        "v1.0.0",
+						IncludePatterns: tc.includePatterns,
+					})
+				} else {
+					resp, err = s.GetOciFiles(t.Context(), &apiclient.OciFilesRequest{ //nolint:staticcheck // SA1019: tests the deprecated RPC.
+						Repo:     repo,
+						Revision: "v1.0.0",
+						Glob:     tc.glob,
+					})
 				}
-
-				resp, err := s.GetOciFiles(t.Context(), req)
 				require.NoError(t, err)
 				require.NotNil(t, resp)
 

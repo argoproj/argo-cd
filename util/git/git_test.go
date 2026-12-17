@@ -592,6 +592,19 @@ func TestLsFiles(t *testing.T) {
 			safeGlobbing:   true,
 			expectedResult: nil,
 		},
+		{
+			// As a glob, "." would match only the root directory itself.
+			name:           "Safe globbing lists every tracked file for dot",
+			pattern:        ".",
+			safeGlobbing:   true,
+			expectedResult: []string{"a.yaml", "subdir/b.yaml"},
+		},
+		{
+			name:           "Old globbing lists every tracked file for dot",
+			pattern:        ".",
+			safeGlobbing:   false,
+			expectedResult: []string{"a.yaml", "link.yaml", "subdir/b.yaml"},
+		},
 	}
 
 	for _, tt := range tests {

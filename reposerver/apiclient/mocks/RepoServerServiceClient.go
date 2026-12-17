@@ -566,6 +566,93 @@ func (_c *RepoServerServiceClient_GetGitFiles_Call) RunAndReturn(run func(ctx co
 	return _c
 }
 
+// GetGitFilesByPatterns provides a mock function for the type RepoServerServiceClient
+func (_mock *RepoServerServiceClient) GetGitFilesByPatterns(ctx context.Context, in *apiclient.GitFilesByPatternsRequest, opts ...grpc.CallOption) (*apiclient.GitFilesResponse, error) {
+	// grpc.CallOption
+	_va := make([]any, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []any
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetGitFilesByPatterns")
+	}
+
+	var r0 *apiclient.GitFilesResponse
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.GitFilesByPatternsRequest, ...grpc.CallOption) (*apiclient.GitFilesResponse, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.GitFilesByPatternsRequest, ...grpc.CallOption) *apiclient.GitFilesResponse); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*apiclient.GitFilesResponse)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *apiclient.GitFilesByPatternsRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RepoServerServiceClient_GetGitFilesByPatterns_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetGitFilesByPatterns'
+type RepoServerServiceClient_GetGitFilesByPatterns_Call struct {
+	*mock.Call
+}
+
+// GetGitFilesByPatterns is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *apiclient.GitFilesByPatternsRequest
+//   - opts ...grpc.CallOption
+func (_e *RepoServerServiceClient_Expecter) GetGitFilesByPatterns(ctx any, in any, opts ...any) *RepoServerServiceClient_GetGitFilesByPatterns_Call {
+	return &RepoServerServiceClient_GetGitFilesByPatterns_Call{Call: _e.mock.On("GetGitFilesByPatterns",
+		append([]any{ctx, in}, opts...)...)}
+}
+
+func (_c *RepoServerServiceClient_GetGitFilesByPatterns_Call) Run(run func(ctx context.Context, in *apiclient.GitFilesByPatternsRequest, opts ...grpc.CallOption)) *RepoServerServiceClient_GetGitFilesByPatterns_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *apiclient.GitFilesByPatternsRequest
+		if args[1] != nil {
+			arg1 = args[1].(*apiclient.GitFilesByPatternsRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *RepoServerServiceClient_GetGitFilesByPatterns_Call) Return(gitFilesResponse *apiclient.GitFilesResponse, err error) *RepoServerServiceClient_GetGitFilesByPatterns_Call {
+	_c.Call.Return(gitFilesResponse, err)
+	return _c
+}
+
+func (_c *RepoServerServiceClient_GetGitFilesByPatterns_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.GitFilesByPatternsRequest, opts ...grpc.CallOption) (*apiclient.GitFilesResponse, error)) *RepoServerServiceClient_GetGitFilesByPatterns_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetHelmCharts provides a mock function for the type RepoServerServiceClient
 func (_mock *RepoServerServiceClient) GetHelmCharts(ctx context.Context, in *apiclient.HelmChartsRequest, opts ...grpc.CallOption) (*apiclient.HelmChartsResponse, error) {
 	// grpc.CallOption
@@ -910,6 +997,93 @@ func (_c *RepoServerServiceClient_GetOciFiles_Call) Return(ociFilesResponse *api
 }
 
 func (_c *RepoServerServiceClient_GetOciFiles_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.OciFilesRequest, opts ...grpc.CallOption) (*apiclient.OciFilesResponse, error)) *RepoServerServiceClient_GetOciFiles_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetOciFilesByPatterns provides a mock function for the type RepoServerServiceClient
+func (_mock *RepoServerServiceClient) GetOciFilesByPatterns(ctx context.Context, in *apiclient.OciFilesByPatternsRequest, opts ...grpc.CallOption) (*apiclient.OciFilesResponse, error) {
+	// grpc.CallOption
+	_va := make([]any, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []any
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetOciFilesByPatterns")
+	}
+
+	var r0 *apiclient.OciFilesResponse
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.OciFilesByPatternsRequest, ...grpc.CallOption) (*apiclient.OciFilesResponse, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *apiclient.OciFilesByPatternsRequest, ...grpc.CallOption) *apiclient.OciFilesResponse); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*apiclient.OciFilesResponse)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *apiclient.OciFilesByPatternsRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RepoServerServiceClient_GetOciFilesByPatterns_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetOciFilesByPatterns'
+type RepoServerServiceClient_GetOciFilesByPatterns_Call struct {
+	*mock.Call
+}
+
+// GetOciFilesByPatterns is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *apiclient.OciFilesByPatternsRequest
+//   - opts ...grpc.CallOption
+func (_e *RepoServerServiceClient_Expecter) GetOciFilesByPatterns(ctx any, in any, opts ...any) *RepoServerServiceClient_GetOciFilesByPatterns_Call {
+	return &RepoServerServiceClient_GetOciFilesByPatterns_Call{Call: _e.mock.On("GetOciFilesByPatterns",
+		append([]any{ctx, in}, opts...)...)}
+}
+
+func (_c *RepoServerServiceClient_GetOciFilesByPatterns_Call) Run(run func(ctx context.Context, in *apiclient.OciFilesByPatternsRequest, opts ...grpc.CallOption)) *RepoServerServiceClient_GetOciFilesByPatterns_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *apiclient.OciFilesByPatternsRequest
+		if args[1] != nil {
+			arg1 = args[1].(*apiclient.OciFilesByPatternsRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *RepoServerServiceClient_GetOciFilesByPatterns_Call) Return(ociFilesResponse *apiclient.OciFilesResponse, err error) *RepoServerServiceClient_GetOciFilesByPatterns_Call {
+	_c.Call.Return(ociFilesResponse, err)
+	return _c
+}
+
+func (_c *RepoServerServiceClient_GetOciFilesByPatterns_Call) RunAndReturn(run func(ctx context.Context, in *apiclient.OciFilesByPatternsRequest, opts ...grpc.CallOption) (*apiclient.OciFilesResponse, error)) *RepoServerServiceClient_GetOciFilesByPatterns_Call {
 	_c.Call.Return(run)
 	return _c
 }

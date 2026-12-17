@@ -8,6 +8,7 @@ import (
 	"fmt"
 	goio "io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -3237,18 +3238,111 @@ func (s *Service) ResolveRevision(ctx context.Context, q *apiclient.ResolveRevis
 	}, nil
 }
 
-func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+// matchAllForEmpty replaces every empty pattern with matchAll, leaving the caller's
+// slice untouched. An empty pattern means "everything": passing one through would not
+// just fail to match, since git rejects an empty pathspec outright and a glob matches
+// nothing, which would turn a generator that used to select every file into an error
+// or an empty result.
+func matchAllForEmpty(patterns []string, matchAll string) []string {
+	if !slices.Contains(patterns, "") {
+		return patterns
+	}
+	normalized := slices.Clone(patterns)
+	for i, pattern := range normalized {
+		if pattern == "" {
+			normalized[i] = matchAll
+		}
+	}
+	return normalized
+}
+
+// matchFilePatterns expands every include pattern with match and then drops
+// anything an exclude pattern matches. An excluded directory excludes every path
+// beneath it, as a git pathspec does: a glob can match a directory, while the
+// includes hold only the files under it. The returned paths are sorted and
+// deduplicated. Matching happens before any file is read, so excluded files
+// never hit the disk or the response.
+func matchFilePatterns(includePatterns, excludePatterns []string, match func(pattern string) ([]string, error)) ([]string, error) {
+	included := make(map[string]struct{})
+	for _, pattern := range includePatterns {
+		paths, err := match(pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			included[p] = struct{}{}
+		}
+	}
+
+	excluded := make(map[string]struct{})
+	for _, pattern := range excludePatterns {
+		paths, err := match(pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			excluded[path.Clean(p)] = struct{}{}
+		}
+	}
+	if len(excluded) > 0 {
+		for p := range included {
+			if underExcludedPath(p, excluded) {
+				delete(included, p)
+			}
+		}
+	}
+
+	return slices.Sorted(maps.Keys(included)), nil
+}
+
+// underExcludedPath reports whether p, or any directory above it, is in excluded.
+func underExcludedPath(p string, excluded map[string]struct{}) bool {
+	for p = path.Clean(p); ; p = path.Dir(p) {
+		if _, ok := excluded[p]; ok {
+			return true
+		}
+		if parent := path.Dir(p); parent == p {
+			return false
+		}
+	}
+}
+
+// GetGitFiles serves the deprecated single-pattern RPC by treating its path as the only
+// include pattern.
+func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) { //nolint:staticcheck // SA1019: serves the deprecated RPC until it is removed.
+	return s.getGitFiles(ctx, &apiclient.GitFilesByPatternsRequest{
+		Repo:                      request.GetRepo(),
+		SubmoduleEnabled:          request.GetSubmoduleEnabled(),
+		Revision:                  request.GetRevision(),
+		NewGitFileGlobbingEnabled: request.GetNewGitFileGlobbingEnabled(),
+		NoRevisionCache:           request.GetNoRevisionCache(),
+		SourceIntegrity:           request.GetSourceIntegrity(),
+		IncludePatterns:           []string{request.GetPath()},
+	}, request.VerifyCommit) //nolint:staticcheck // SA1019: still honoured for clients of the deprecated RPC.
+}
+
+func (s *Service) GetGitFilesByPatterns(ctx context.Context, request *apiclient.GitFilesByPatternsRequest) (*apiclient.GitFilesResponse, error) {
+	// GitFilesByPatternsRequest has no verifyCommit field. Clients of GetGitFiles set it
+	// whenever they set sourceIntegrity, so derive it the same way: switching RPCs must not
+	// drop the legacy commit signature check. Projects that still use signatureKeys rely on
+	// it, and the RPC switch happens implicitly on upgrade.
+	return s.getGitFiles(ctx, request, request.GetSourceIntegrity() != nil)
+}
+
+func (s *Service) getGitFiles(ctx context.Context, request *apiclient.GitFilesByPatternsRequest, verifyCommit bool) (*apiclient.GitFilesResponse, error) {
 	repo := request.GetRepo()
 	revision := request.GetRevision()
-	gitPath := request.GetPath()
 	noRevisionCache := request.GetNoRevisionCache()
 	enableNewGitFileGlobbing := request.GetNewGitFileGlobbingEnabled()
-	if gitPath == "" {
-		gitPath = "."
-	}
+	includePatterns := matchAllForEmpty(request.GetIncludePatterns(), ".")
+	excludePatterns := matchAllForEmpty(request.GetExcludePatterns(), ".")
 
 	if repo == nil {
 		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	// Excludes only subtract from what the includes matched.
+	if len(includePatterns) == 0 {
+		return &apiclient.GitFilesResponse{Map: map[string][]byte{}}, nil
 	}
 
 	gitClient, revision, err := s.newClientResolveRevision(repo, revision, git.WithCache(s.cache, !noRevisionCache))
@@ -3262,8 +3356,8 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 
 	// check the cache and return the results if present
-	if cachedFiles, err := s.cache.GetGitFiles(repo.Repo, revision, pathsSHA, gitPath); err == nil {
-		log.Debugf("cache hit for repo: %s revision: %s pattern: %s", repo.Repo, revision, gitPath)
+	if cachedFiles, err := s.cache.GetGitFiles(repo.Repo, revision, pathsSHA, includePatterns, excludePatterns); err == nil {
+		log.Debugf("cache hit for repo: %s revision: %s include: %v exclude: %v", repo.Repo, revision, includePatterns, excludePatterns)
 		return &apiclient.GitFilesResponse{
 			Map: cachedFiles,
 		}, nil
@@ -3277,7 +3371,7 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 		return s.checkoutRevision(ctx, gitClient, revision, request.GetSubmoduleEnabled(), repo.Depth, repo.SparsePaths, clean)
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
+		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s patterns %v: %v", repo.Repo, revision, includePatterns, err)
 	}
 	defer utilio.Close(closer)
 
@@ -3290,29 +3384,38 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 	}
 
 	if sourceIntegrityResult != nil {
-		if err := sourceintegrity.CommitSignatureError(ctx, request.VerifyCommit, gitClient, revision, repo); err != nil { // nolint:staticcheck
+		if err := sourceintegrity.CommitSignatureError(ctx, verifyCommit, gitClient, revision, repo); err != nil {
 			return nil, err
 		}
 	}
 
-	gitFiles, err := gitClient.LsFiles(ctx, gitPath, enableNewGitFileGlobbing)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "unable to list files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
+	lsFiles := func(pattern string) ([]string, error) {
+		files, err := gitClient.LsFiles(ctx, pattern, enableNewGitFileGlobbing)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to list files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, pattern, err)
+		}
+		return files, nil
 	}
-	log.Debugf("listed %d git files from %s under %s", len(gitFiles), repo.Repo, gitPath)
 
-	res := make(map[string][]byte)
+	// Match and subtract before reading any contents, so excluded files are never read.
+	gitFiles, err := matchFilePatterns(includePatterns, excludePatterns, lsFiles)
+	if err != nil {
+		return nil, err
+	}
+	log.Debugf("listed %d git files from %s under %v", len(gitFiles), repo.Repo, includePatterns)
+
+	res := make(map[string][]byte, len(gitFiles))
 	for _, filePath := range gitFiles {
 		fileContents, err := os.ReadFile(filepath.Join(gitClient.Root(), filePath))
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "unable to read files. repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
+			return nil, status.Errorf(codes.Internal, "unable to read files. repo %s with revision %s patterns %v: %v", repo.Repo, revision, includePatterns, err)
 		}
 		res[filePath] = fileContents
 	}
 
-	err = s.cache.SetGitFiles(repo.Repo, revision, pathsSHA, gitPath, res)
+	err = s.cache.SetGitFiles(repo.Repo, revision, pathsSHA, includePatterns, excludePatterns, res)
 	if err != nil {
-		log.Warnf("error caching git files for repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
+		log.Warnf("error caching git files for repo %s with revision %s patterns %v: %v", repo.Repo, revision, includePatterns, err)
 	}
 
 	return &apiclient.GitFilesResponse{
@@ -3779,17 +3882,30 @@ func (s *Service) updateCachedRevision(logCtx *log.Entry, oldRev string, newRev 
 	return nil
 }
 
-func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) {
+// GetOciFiles serves the deprecated single-pattern RPC by treating its glob as the only
+// include pattern.
+func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error) { //nolint:staticcheck // SA1019: serves the deprecated RPC until it is removed.
+	return s.GetOciFilesByPatterns(ctx, &apiclient.OciFilesByPatternsRequest{
+		Repo:            request.GetRepo(),
+		Revision:        request.GetRevision(),
+		NoRevisionCache: request.GetNoRevisionCache(),
+		IncludePatterns: []string{request.GetGlob()},
+	})
+}
+
+func (s *Service) GetOciFilesByPatterns(ctx context.Context, request *apiclient.OciFilesByPatternsRequest) (*apiclient.OciFilesResponse, error) {
 	repo := request.GetRepo()
 	revision := request.GetRevision()
-	ociPath := request.GetGlob()
 	noRevisionCache := request.GetNoRevisionCache()
-	if ociPath == "" {
-		ociPath = "."
-	}
+	includePatterns := matchAllForEmpty(request.GetIncludePatterns(), "**")
+	excludePatterns := matchAllForEmpty(request.GetExcludePatterns(), "**")
 
 	if repo == nil {
 		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	// Excludes only subtract from what the includes matched.
+	if len(includePatterns) == 0 {
+		return &apiclient.OciFilesResponse{Files: map[string][]byte{}}, nil
 	}
 
 	ociClient, digest, err := s.newOCIClientResolveRevision(ctx, repo, revision, noRevisionCache)
@@ -3798,8 +3914,8 @@ func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRe
 	}
 
 	// check the cache and return the results if present
-	if cachedFiles, err := s.cache.GetOciFiles(repo.Repo, digest, ociPath); err == nil {
-		log.Debugf("cache hit for OCI repo: %s revision: %s pattern: %s", repo.Repo, digest, ociPath)
+	if cachedFiles, err := s.cache.GetOciFiles(repo.Repo, digest, includePatterns, excludePatterns); err == nil {
+		log.Debugf("cache hit for OCI repo: %s revision: %s include: %v exclude: %v", repo.Repo, digest, includePatterns, excludePatterns)
 		return &apiclient.OciFilesResponse{
 			Files: cachedFiles,
 		}, nil
@@ -3808,29 +3924,38 @@ func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRe
 	s.metricsServer.IncPendingRepoRequest(repo.Repo)
 	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
 
-	// cache miss, extract the OCI artifact
+	// cache miss, extract the OCI artifact. Every pattern is matched against this one
+	// extraction rather than fetching and decompressing the artifact once per pattern.
 	extractedPath, closer, err := ociClient.Extract(ctx, digest)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to extract OCI artifact %s with revision %s: %v", repo.Repo, digest, err)
 	}
 	defer utilio.Close(closer)
 
-	globPattern := ociPath
-	if globPattern == "." {
-		globPattern = "**"
-	}
 	root, err := os.OpenRoot(extractedPath)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to open extracted path %s: %v", extractedPath, err)
 	}
 	defer root.Close()
 
-	matchedFiles, err := doublestar.Glob(root.FS(), globPattern)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "unable to match files. repo %s with revision %s pattern %s: %v", repo.Repo, digest, ociPath, err)
+	globFiles := func(pattern string) ([]string, error) {
+		if pattern == "." {
+			pattern = "**"
+		}
+		paths, err := doublestar.Glob(root.FS(), pattern)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to match files. repo %s with revision %s pattern %s: %v", repo.Repo, digest, pattern, err)
+		}
+		return paths, nil
 	}
 
-	log.Infof("matched %d OCI files from %s under %s", len(matchedFiles), repo.Repo, ociPath)
+	// Match and subtract before reading any contents, so excluded files are never read.
+	matchedFiles, err := matchFilePatterns(includePatterns, excludePatterns, globFiles)
+	if err != nil {
+		return nil, err
+	}
+
+	log.Infof("matched %d OCI files from %s under %v", len(matchedFiles), repo.Repo, includePatterns)
 
 	res := make(map[string][]byte)
 	for _, filePath := range matchedFiles {
@@ -3853,15 +3978,15 @@ func (s *Service) GetOciFiles(ctx context.Context, request *apiclient.OciFilesRe
 
 		fileContents, err := root.ReadFile(filePath)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "unable to read file. repo %s with revision %s pattern %s: %v", repo.Repo, digest, ociPath, err)
+			return nil, status.Errorf(codes.Internal, "unable to read file. repo %s with revision %s path %s: %v", repo.Repo, digest, filePath, err)
 		}
 
 		res[filePath] = fileContents
 	}
 
-	err = s.cache.SetOciFiles(repo.Repo, digest, ociPath, res)
+	err = s.cache.SetOciFiles(repo.Repo, digest, includePatterns, excludePatterns, res)
 	if err != nil {
-		log.Warnf("error caching OCI files for repo %s with revision %s pattern %s: %v", repo.Repo, digest, ociPath, err)
+		log.Warnf("error caching OCI files for repo %s with revision %s patterns %v: %v", repo.Repo, digest, includePatterns, err)
 	}
 
 	return &apiclient.OciFilesResponse{

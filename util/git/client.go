@@ -48,6 +48,7 @@ import (
 	certutil "github.com/argoproj/argo-cd/v3/util/cert"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	executil "github.com/argoproj/argo-cd/v3/util/exec"
+	"github.com/argoproj/argo-cd/v3/util/io/files"
 	"github.com/argoproj/argo-cd/v3/util/proxy"
 	"github.com/argoproj/argo-cd/v3/util/versions"
 )
@@ -984,60 +985,77 @@ func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) erro
 }
 
 // LsFiles lists the local working tree, including only files that are under source control
+//
+// With enableNewGitFileGlobbing, path is a doublestar glob matched against the working tree,
+// and any match that resolves outside the repository through a symlink is dropped. The
+// pattern "." is the exception: as a glob it would match only the root directory itself, so
+// it lists every tracked file instead, with the same out-of-root check applied.
 func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGitFileGlobbing bool) ([]string, error) {
-	if enableNewGitFileGlobbing {
-		// This is the new way with safer globbing
-
-		// evaluating the root path for symlinks
-		realRoot, err := filepath.EvalSymlinks(m.root)
-		if err != nil {
-			return nil, err
-		}
-		// searching for the pattern inside the root path
-		allFiles, err := doublestar.FilepathGlob(filepath.Join(realRoot, path))
-		if err != nil {
-			return nil, err
-		}
-		var files []string
-		for _, file := range allFiles {
-			link, err := filepath.EvalSymlinks(file)
-			if err != nil {
-				return nil, err
-			}
-			absPath, err := filepath.Abs(link)
-			if err != nil {
-				return nil, err
-			}
-
-			if strings.HasPrefix(absPath, realRoot) {
-				// removing the repository root prefix from the file path
-				relativeFile, err := filepath.Rel(realRoot, file)
-				if err != nil {
-					return nil, err
-				}
-				files = append(files, relativeFile)
-			} else {
-				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
-			}
-		}
-		return files, nil
+	if !enableNewGitFileGlobbing {
+		return m.lsTrackedFiles(ctx, path)
 	}
-	// This is the old and default way
+
+	// evaluating the root path for symlinks
+	realRoot, err := filepath.EvalSymlinks(m.root)
+	if err != nil {
+		return nil, err
+	}
+
+	var candidates []string
+	if path == "." {
+		tracked, err := m.lsTrackedFiles(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range tracked {
+			candidates = append(candidates, filepath.Join(realRoot, file))
+		}
+	} else {
+		// searching for the pattern inside the root path
+		candidates, err = doublestar.FilepathGlob(filepath.Join(realRoot, path))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var result []string
+	for _, candidate := range candidates {
+		_, inbound, err := files.ResolveInbound(candidate, realRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !inbound {
+			log.Warnf("Absolute path for %s is outside of repository, ignoring it", candidate)
+			continue
+		}
+		// removing the repository root prefix from the file path
+		relativeFile, err := filepath.Rel(realRoot, candidate)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, relativeFile)
+	}
+	return result, nil
+}
+
+// lsTrackedFiles lists the tracked files matching the git pathspec path, without resolving
+// symlinks.
+func (m *nativeGitClient) lsTrackedFiles(ctx context.Context, path string) ([]string, error) {
 	// -t tags each entry; "S" (skip-worktree) entries are outside the sparse cone
 	// and not on disk, so callers reading them would fail.
 	out, err := m.runCmd(ctx, "ls-files", "-t", "--full-name", "-z", "--", path)
 	if err != nil {
 		return nil, err
 	}
-	var files []string
+	var tracked []string
 	for entry := range strings.SplitSeq(out, "\000") {
 		tag, file, ok := strings.Cut(entry, " ")
 		if !ok || tag == "S" {
 			continue
 		}
-		files = append(files, file)
+		tracked = append(tracked, file)
 	}
-	return files, nil
+	return tracked, nil
 }
 
 // LsLargeFiles lists all files that have references to LFS storage

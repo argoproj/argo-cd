@@ -245,7 +245,9 @@ message HelmChartsResponse {
     repeated HelmChart items = 1;
 }
 
+// Deprecated: use GitFilesByPatternsRequest with GetGitFilesByPatterns instead. It will be removed in a future release.
 message GitFilesRequest {
+    option deprecated = true;
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
     bool submoduleEnabled = 2;
     string revision = 3;
@@ -261,6 +263,23 @@ message GitFilesRequest {
 message GitFilesResponse {
     // Map consisting of path of the path to its contents in bytes
     map<string, bytes> map = 1;
+}
+
+// GitFilesByPatternsRequest selects files in a git repo by a set of include and exclude glob patterns.
+message GitFilesByPatternsRequest {
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
+    bool submoduleEnabled = 2;
+    string revision = 3;
+    bool NewGitFileGlobbingEnabled = 4;
+    bool noRevisionCache = 5;
+    // Source integrity constrains to verify the sources before use
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.SourceIntegrity sourceIntegrity = 6;
+    // includePatterns are file glob patterns to match. The result is the union of all matches.
+    // An empty pattern matches every file.
+    repeated string includePatterns = 7;
+    // excludePatterns are file glob patterns whose matches are removed from the includePatterns result.
+    // An empty pattern matches every file.
+    repeated string excludePatterns = 8;
 }
 
 message GitDirectoriesRequest {
@@ -279,7 +298,9 @@ message GitDirectoriesResponse {
     repeated string paths = 1;
 }
 
+// Deprecated: use OciFilesByPatternsRequest with GetOciFilesByPatterns instead. It will be removed in a future release.
 message OciFilesRequest {
+    option deprecated = true;
     github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
     string revision = 2;
     // glob is the file glob pattern used to match files within the OCI artifact.
@@ -290,6 +311,19 @@ message OciFilesRequest {
 message OciFilesResponse {
     // files maps each matched file path to its contents in bytes.
     map<string, bytes> files = 1;
+}
+
+// OciFilesByPatternsRequest selects files in an OCI artifact by a set of include and exclude glob patterns.
+message OciFilesByPatternsRequest {
+    github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.Repository repo = 1;
+    string revision = 2;
+    bool noRevisionCache = 3;
+    // includePatterns are file glob patterns to match within the OCI artifact. The result is
+    // the union of all matches. An empty pattern matches every file.
+    repeated string includePatterns = 4;
+    // excludePatterns are file glob patterns whose matches are removed from the includePatterns result.
+    // An empty pattern matches every file.
+    repeated string excludePatterns = 5;
 }
 
 message OciDirectoriesRequest {
@@ -448,7 +482,15 @@ service RepoServerService {
     }
 
     // GetGitFiles returns a set of file paths and their contents for the given repo
+    //
+    // Deprecated: use GetGitFilesByPatterns instead. It will be removed in a future release.
     rpc GetGitFiles(GitFilesRequest) returns (GitFilesResponse) {
+        option deprecated = true;
+    }
+
+    // GetGitFilesByPatterns returns the paths and contents of the files in the given repo that
+    // match the include patterns and none of the exclude patterns
+    rpc GetGitFilesByPatterns(GitFilesByPatternsRequest) returns (GitFilesResponse) {
     }
 
     // GetGitDirectories returns a set of directory paths for the given repo
@@ -456,7 +498,15 @@ service RepoServerService {
     }
 
     // GetOciFiles returns a set of file paths and their contents for the given OCI artifact
+    //
+    // Deprecated: use GetOciFilesByPatterns instead. It will be removed in a future release.
     rpc GetOciFiles(OciFilesRequest) returns (OciFilesResponse) {
+        option deprecated = true;
+    }
+
+    // GetOciFilesByPatterns returns the paths and contents of the files in the given OCI artifact
+    // that match the include patterns and none of the exclude patterns
+    rpc GetOciFilesByPatterns(OciFilesByPatternsRequest) returns (OciFilesResponse) {
     }
 
     // GetOciDirectories returns a set of directory paths for the given OCI artifact
