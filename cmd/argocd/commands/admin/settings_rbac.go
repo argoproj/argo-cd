@@ -177,13 +177,14 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				subResource = args[3]
 			}
 
-			namespace, nsOverride, err := clientConfig.Namespace()
+			namespace, _, err := clientConfig.Namespace()
 			if err != nil && policyFile == "" {
 				log.Fatalf("could not create k8s client: %v", err)
 			}
 
 			// Exactly one of --namespace or --policy-file must be given.
-			if (!nsOverride && policyFile == "") || (nsOverride && policyFile != "") {
+			namespaceGiven := c.Flag("namespace").Changed
+			if (!namespaceGiven && policyFile == "") || (namespaceGiven && policyFile != "") {
 				c.HelpFunc()(c, args)
 				log.Fatal("please provide exactly one of --policy-file or --namespace")
 			}
@@ -402,8 +403,8 @@ func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPoli
 		}
 	}
 	if userPolicy != "" {
-		if err := rbac.ValidatePolicy(userPolicy); err != nil {
-			log.Fatalf("invalid user policy: %v", err)
+		if rbac.ValidatePolicy(userPolicy) != nil {
+			log.Fatal("invalid user policy")
 			return false
 		}
 		if err := enf.SetUserPolicy(userPolicy); err != nil {
