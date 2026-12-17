@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -550,4 +552,29 @@ func TestRBACCanCommandWithNamespaceNeedsKubeConfig(t *testing.T) {
 	})
 
 	assert.Contains(t, message, "could not create k8s client")
+}
+
+func TestRBACValidateCommandReportsInvalidPolicyWithoutPrintingIt(t *testing.T) {
+	if policyFile := os.Getenv("TEST_RBAC_VALIDATE_POLICY_FILE"); policyFile != "" {
+		command := NewRBACValidateCommand()
+		command.SetArgs([]string{"--policy-file", policyFile})
+		_ = command.Execute()
+		return
+	}
+
+	policyFile := filepath.Join(t.TempDir(), "policy.csv")
+	require.NoError(t, os.WriteFile(policyFile, []byte("p, role:secret-team, applications, get\n"), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRBACValidateCommandReportsInvalidPolicyWithoutPrintingIt$")
+	cmd.Env = append(os.Environ(), "TEST_RBAC_VALIDATE_POLICY_FILE="+policyFile, "KUBECONFIG="+filepath.Join(t.TempDir(), "does-not-exist"))
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Contains(t, stdout.String(), "Policy is invalid.")
+	assert.NotContains(t, stdout.String(), "<nil>")
+	assert.NotContains(t, stdout.String(), "role:secret-team")
 }
