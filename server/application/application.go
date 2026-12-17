@@ -1387,8 +1387,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			// from the subscription. Sending that older event would move the
 			// client backward. Later events are not recorded: the informer
 			// delivers them in order, and storing every name would grow for the
-			// life of the watch.
-			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil {
+			// life of the watch. DELETED events are always sent: one built from a
+			// tombstone carries the last known version, which can equal the listed one.
+			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil && event.Type != watch.Deleted {
 				if sent, ok := sentVersion[event.Application.QualifiedName()]; ok && rv <= sent {
 					continue
 				}

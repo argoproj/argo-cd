@@ -1637,6 +1637,53 @@ func TestWatchSuppressesEventsBufferedBeforeNewerSnapshot(t *testing.T) {
 	}
 }
 
+// A delete the informer missed is delivered as a tombstone carrying the last known version of the
+// application, which can equal the version sent in the initial list. The watch must still send it.
+func TestWatchDeliversTombstoneDeleteAtListedVersion(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "3"
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		name := app.Name
+		watchDone <- appServer.Watch(&application.ApplicationQuery{Name: &name}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	select {
+	case event := <-ws.got:
+		require.Equal(t, watch.Added, event.Type)
+		require.Equal(t, "3", event.Application.ResourceVersion)
+	case <-time.After(time.Second):
+		t.Fatal("watch did not deliver the initial application")
+	}
+
+	broadcaster.OnDelete(k8scache.DeletedFinalStateUnknown{Key: app.Namespace + "/" + app.Name, Obj: app.DeepCopy()})
+
+	select {
+	case event := <-ws.got:
+		require.Equal(t, watch.Deleted, event.Type)
+		require.Equal(t, app.Name, event.Application.Name)
+	case <-time.After(time.Second):
+		t.Fatal("watch did not deliver the DELETED event built from the tombstone")
+	}
+}
+
 func TestListApps(t *testing.T) {
 	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "bcd"
