@@ -1684,6 +1684,51 @@ func TestWatchDeliversTombstoneDeleteAtListedVersion(t *testing.T) {
 	}
 }
 
+// A watch resumed from a version above the tombstone's last known version must still receive the
+// DELETED event, since the deletion happened after that version.
+func TestWatchDeliversTombstoneDeleteBelowRequestedVersion(t *testing.T) {
+	app := newTestApp(func(app *v1alpha1.Application) {
+		app.ResourceVersion = "3"
+	})
+	appServer := newTestAppServer(t, app)
+
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		resourceVersion := "5"
+		watchDone <- appServer.Watch(&application.ApplicationQuery{ResourceVersion: &resourceVersion}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	tombstone := k8scache.DeletedFinalStateUnknown{Key: app.Namespace + "/" + app.Name, Obj: app.DeepCopy()}
+	deadline := time.After(time.Second)
+	for {
+		// The watch subscribes asynchronously; repeat the delete until it is subscribed.
+		broadcaster.OnDelete(tombstone)
+		select {
+		case event := <-ws.got:
+			require.Equal(t, watch.Deleted, event.Type)
+			require.Equal(t, app.Name, event.Application.Name)
+			return
+		case <-deadline:
+			t.Fatal("watch did not deliver the DELETED event built from the tombstone")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func TestListApps(t *testing.T) {
 	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "bcd"

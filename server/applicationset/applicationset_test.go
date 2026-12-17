@@ -1,6 +1,7 @@
 package applicationset
 
 import (
+	"context"
 	"sort"
 	"testing"
 	"time"
@@ -10,12 +11,15 @@ import (
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/pkg/v2/sync"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	googlegrpc "google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8scache "k8s.io/client-go/tools/cache"
@@ -25,6 +29,7 @@ import (
 	appsv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	apps "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned/fake"
 	appinformer "github.com/argoproj/argo-cd/v3/pkg/client/informers/externalversions"
+	"github.com/argoproj/argo-cd/v3/server/broadcast"
 	"github.com/argoproj/argo-cd/v3/server/rbacpolicy"
 	"github.com/argoproj/argo-cd/v3/test"
 	"github.com/argoproj/argo-cd/v3/util/argo"
@@ -942,4 +947,65 @@ func TestAppSet_Generate_Cluster(t *testing.T) {
 		_, err := appSetServer.Generate(t.Context(), &appsetQuery)
 		assert.EqualError(t, err, "namespace 'NOT-ALLOWED' is not permitted")
 	})
+}
+
+type recordingAppSetWatchServer struct {
+	googlegrpc.ServerStream
+	ctx context.Context
+	got chan *appsv1.ApplicationSetWatchEvent
+}
+
+func (s *recordingAppSetWatchServer) Send(event *appsv1.ApplicationSetWatchEvent) error {
+	s.got <- event
+	return nil
+}
+
+func (s *recordingAppSetWatchServer) Context() context.Context {
+	return s.ctx
+}
+
+// A delete the informer missed is delivered as a tombstone carrying the last known version of the
+// ApplicationSet, which can be below the version the watch was started from. It must still be sent.
+func TestWatchDeliversTombstoneDeleteBelowRequestedVersion(t *testing.T) {
+	appset := newTestAppSet(func(appset *appsv1.ApplicationSet) {
+		appset.Name = "my-appset"
+		appset.ResourceVersion = "3"
+	})
+	appSetServer := newTestAppSetServer(t)
+	broadcaster := broadcast.NewHandler[appsv1.ApplicationSet, appsv1.ApplicationSetWatchEvent](
+		func(appset *appsv1.ApplicationSet, eventType watch.EventType) *appsv1.ApplicationSetWatchEvent {
+			return &appsv1.ApplicationSetWatchEvent{ApplicationSet: *appset, Type: eventType}
+		},
+		func(appset *appsv1.ApplicationSet) log.Fields {
+			return log.Fields{"applicationset": appset.Name}
+		},
+	)
+	appSetServer.appSetBroadcaster = broadcaster
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingAppSetWatchServer{ctx: ctx, got: make(chan *appsv1.ApplicationSetWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- appSetServer.Watch(&applicationset.ApplicationSetWatchQuery{ResourceVersion: "5"}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	tombstone := k8scache.DeletedFinalStateUnknown{Key: appset.Namespace + "/" + appset.Name, Obj: appset}
+	deadline := time.After(time.Second)
+	for {
+		// The watch subscribes asynchronously; repeat the delete until it is subscribed.
+		broadcaster.OnDelete(tombstone)
+		select {
+		case event := <-ws.got:
+			require.Equal(t, watch.Deleted, event.Type)
+			require.Equal(t, "my-appset", event.ApplicationSet.Name)
+			return
+		case <-deadline:
+			t.Fatal("watch did not deliver the DELETED event built from the tombstone")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
