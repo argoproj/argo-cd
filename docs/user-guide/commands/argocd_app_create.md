@@ -102,6 +102,7 @@ argocd app create APPNAME [flags]
       --repo string                                       Repository URL, ignored if a file is set
       --revision string                                   The tracking source branch, tag, commit or Helm chart version the application will sync to
       --revision-history-limit int                        How many items to keep in revision history (default 10)
+      --rollback-aware[=true|false]                       Allow rollbacks while automated sync is enabled; automated sync skips the rolled-back revision until a commit carries the Argocd-Resume trailer shown by the rollback
       --self-heal[=true|false]                            Set self healing for automated sync policy
       --set-finalizer[=true|false]                        Sets deletion finalizer on the application, application resources will be cascaded on deletion
       --source-name string                                Name of the source from the list of sources of the app.
@@ -135,6 +136,7 @@ argocd app create APPNAME [flags]
       --config string                   Path to Argo CD config (default "/home/user/.config/argocd/config")
       --controller-name string          Name of the Argo CD Application controller; set this or the ARGOCD_APPLICATION_CONTROLLER_NAME environment variable when the controller's name label differs from the default, for example when installing via the Helm chart (default "argocd-application-controller")
       --core[=true|false]               If set to true then CLI talks directly to Kubernetes instead of talking to Argo CD API server
+      --core-namespace string           Namespace where Argo CD is installed, used in core mode instead of the namespace of the current kube context
       --grpc-web[=true|false]           Enables gRPC-web protocol. Useful if Argo CD server is behind proxy which does not support HTTP2.
       --grpc-web-root-path string       Enables gRPC-web protocol. Useful if Argo CD server is behind proxy which does not support HTTP2. Set web root.
   -H, --header strings                  Sets additional header to all requests made by Argo CD CLI. (Can be repeated multiple times to add multiple headers, also supports comma separated headers)

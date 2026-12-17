@@ -60,6 +60,18 @@ export const applicationQueries = {
         queryOptions({
             queryKey: ['applications', 'detail', namespace ?? '', name, 'appdetails', source, project, sourceIndex, versionId ?? null],
             queryFn: () => services.repos.appDetails(source, name, project, sourceIndex, versionId)
+        }),
+    // Every application (or ApplicationSet) the user can open, for the app switcher on the details page.
+    switcher: (objectListKind: string) =>
+        queryOptions({
+            queryKey: ['applications', 'list', [], objectListKind, 'switcher'],
+            queryFn: () => services.applications.list([], objectListKind, {fields: ['items.metadata.name', 'items.metadata.namespace']})
+        }),
+    // Best-effort: a user without `applicationsets, get` gets null instead of an error notification.
+    appSet: (name: string, namespace: string) =>
+        queryOptions({
+            queryKey: ['applications', 'appset', namespace, name],
+            queryFn: () => services.applications.getApplicationSet(name, namespace).catch((): models.ApplicationSet => null)
         })
 };
 
@@ -115,7 +127,15 @@ export const gpgkeyQueries = {
 
 export const accountQueries = {
     list: () => queryOptions({queryKey: ['accounts', 'list'], queryFn: () => services.accounts.list()}),
-    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)})
+    detail: (name: string) => queryOptions({queryKey: ['accounts', 'detail', name], queryFn: () => services.accounts.get(name)}),
+    canI: (resource: string, action: string, subresource: string) =>
+        queryOptions({
+            queryKey: ['account', 'can-i', resource, action, subresource],
+            queryFn: () => services.accounts.canI(resource, action, subresource),
+            staleTime: Infinity,
+            // callers swallow failures today; without this, newQueryClient would toast every failed check
+            meta: {silent: true}
+        })
 };
 
 export const userQueries = {
@@ -124,7 +144,10 @@ export const userQueries = {
 };
 
 export const settingsQueries = {
-    get: () => queryOptions({queryKey: ['settings'], queryFn: () => services.authService.settings()})
+    get: () => queryOptions({queryKey: ['settings'], queryFn: () => services.authService.settings()}),
+    // Own key because meta is per query and the last rendered observer's options win: on the shared key, another
+    // reader would undo the banner's silent polling, and the banner would silence that reader's failures.
+    banner: () => queryOptions({queryKey: ['settings', 'banner'], queryFn: () => services.authService.settings(), meta: {silent: true}})
 };
 
 export const notificationQueries = {

@@ -21,6 +21,7 @@ import {PodGroupType, PodView} from '../application-pod-view/pod-view';
 import {ApplicationResourceTree, type ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
 import {ApplicationStatusPanel} from '../application-status-panel/application-status-panel';
 import {StatusPanelToggle} from './status-panel-toggle';
+import {terminateOperationMenuItems} from './terminate-operation-action';
 import {ApplicationSetStatusPanel} from '../application-status-panel/appset-status-panel';
 import {ApplicationSyncPanel} from '../application-sync-panel/application-sync-panel';
 import {isApp} from '../utils';
@@ -35,6 +36,7 @@ import {getAppDefaultSource, getAppCurrentVersion, urlPattern, getApplicationDet
 import {ApplicationsDetailsAppDropdown} from './application-details-app-dropdown';
 import {applicationQueries} from '../../../shared/queries';
 import {loadFailed, loading} from '../../../shared/query-client';
+import {getRollbackConfirmation} from './rollback-confirmation';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 
 import './application-details.scss';
@@ -297,14 +299,9 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
     const rollbackApplication = useCallback(
         async (revisionHistory: appModels.RevisionHistory, application: appModels.Application) => {
             try {
-                const needDisableRollback = application.spec.syncPolicy && application.spec.syncPolicy.automated && application.spec.syncPolicy.automated.enabled !== false;
-                let confirmationMessage = `Are you sure you want to rollback application '${props.match.params.name}'?`;
-                if (needDisableRollback) {
-                    confirmationMessage = `Auto-Sync needs to be disabled in order for rollback to occur.
-Are you sure you want to disable auto-sync and rollback application '${props.match.params.name}'?`;
-                }
+                const {needDisableRollback, message} = getRollbackConfirmation(application, props.match.params.name, authSettings?.rollbackAwareAutoSyncEnabled);
 
-                const confirmed = await appContext.popup.confirm('Rollback application', confirmationMessage);
+                const confirmed = await appContext.popup.confirm('Rollback application', message);
                 if (confirmed) {
                     if (needDisableRollback) {
                         const update = JSON.parse(JSON.stringify(application)) as appModels.Application;
@@ -322,7 +319,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                 });
             }
         },
-        [props.match.params.name, getAppNamespace, appContext, objectListKind, appChanged, setRollbackPanelVisible]
+        [props.match.params.name, getAppNamespace, appContext, authSettings, objectListKind, appChanged, setRollbackPanelVisible]
     );
 
     const getPageTitle = useCallback(
@@ -1256,6 +1253,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                           }
                       ]
                     : []),
+                ...terminateOperationMenuItems(app, appContext, <ActionMenuItem actionLabel='Terminate' />),
                 {
                     iconClassName: 'fa fa-info-circle',
                     title: <ActionMenuItem actionLabel='Sync Status' />,

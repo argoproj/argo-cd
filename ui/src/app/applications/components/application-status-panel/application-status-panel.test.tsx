@@ -74,6 +74,119 @@ describe('ApplicationStatusPanel', () => {
         expect(screen.getByTitle('App Health')).not.toHaveStyle({color: COLORS.health.unknown});
     });
 
+    it('renders long health messages with break opportunities after colons and shows tooltip only when truncated', () => {
+        const message = 'Caused by apiextensions.k8s.io/CustomResourceDefinition:applicationsets.argoproj.io';
+        const makeApp = (msg: string) =>
+            ({
+                ...application,
+                status: {...application.status, health: {status: 'Unknown', message: msg}}
+            } as unknown as models.Application);
+        const {container, rerender} = render(<ApplicationStatusPanel application={makeApp(message)} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name--message') as HTMLElement;
+        expect(messageEl).not.toBeNull();
+        expect(messageEl).toHaveClass('application-status-panel__item-name');
+        expect(messageEl).toHaveTextContent(message);
+        expect(messageEl.querySelectorAll('wbr').length).toBe(1);
+        expect(messageEl).not.toHaveAttribute('tabindex');
+
+        const tippyInstance = (messageEl as unknown as {_tippy?: {popper?: HTMLElement; state?: {isVisible?: boolean}}})._tippy;
+        fireEvent.mouseEnter(messageEl);
+        expect(tippyInstance?.state?.isVisible).toBe(false);
+
+        Object.defineProperty(messageEl, 'scrollHeight', {value: 80, configurable: true});
+        Object.defineProperty(messageEl, 'clientHeight', {value: 48, configurable: true});
+        const truncatedMessage = `${message}:longer`;
+        rerender(<ApplicationStatusPanel application={makeApp(truncatedMessage)} />);
+
+        fireEvent.mouseEnter(messageEl);
+        expect(tippyInstance?.popper).toHaveTextContent(truncatedMessage);
+        expect(tippyInstance?.state?.isVisible).toBe(true);
+    });
+
+    it.each([
+        [0, 0, false],
+        [1, 0, false],
+        [2, 0, false],
+        [0, 1, false],
+        [14, 0, true],
+        [20, 0, true],
+        [0, 20, true]
+    ])('enables the message tooltip for height overflow %i and width overflow %i: %s', (heightOverflow, widthOverflow, enabled) => {
+        const makeApp = (message: string) =>
+            ({...application, status: {...application.status, health: {status: 'Unknown', message}}}) as unknown as models.Application;
+        const {container, rerender} = render(<ApplicationStatusPanel application={makeApp('Initial message')} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name--message') as HTMLElement;
+        messageEl.style.lineHeight = '13.44px';
+        Object.defineProperties(messageEl, {
+            clientHeight: {value: 27, configurable: true},
+            scrollHeight: {value: 27 + heightOverflow, configurable: true},
+            clientWidth: {value: 300, configurable: true},
+            scrollWidth: {value: 300 + widthOverflow, configurable: true}
+        });
+        rerender(<ApplicationStatusPanel application={makeApp('Updated message')} />);
+        const instance = (messageEl as unknown as {_tippy: {state: {isEnabled: boolean}}})._tippy;
+        expect(instance).toBeDefined();
+        expect(instance.state.isEnabled).toBe(enabled);
+
+        // A subsequent shorter message must disable an already enabled tooltip.
+        Object.defineProperty(messageEl, 'scrollHeight', {value: 27});
+        Object.defineProperty(messageEl, 'scrollWidth', {value: 300});
+        rerender(<ApplicationStatusPanel application={makeApp('Short message')} />);
+        expect(instance.state.isEnabled).toBe(false);
+    });
+
+    it('updates truncation on resize and uses viewport boundaries for message tooltips', () => {
+        const previousObserver = globalThis.ResizeObserver;
+        let onResize: () => void;
+        const observe = jest.fn();
+        const disconnect = jest.fn();
+        globalThis.ResizeObserver = jest.fn().mockImplementation(callback => {
+            onResize = callback;
+            return {observe, disconnect};
+        });
+        try {
+            const app = {...application, status: {...application.status, health: {status: 'Unknown', message: 'A long status message'}}} as unknown as models.Application;
+            const {container, unmount} = render(<ApplicationStatusPanel application={app} />);
+            const messageEl = container.querySelector('.application-status-panel__item-name--message') as HTMLElement;
+            const instance = (messageEl as unknown as {
+                _tippy: {state: {isEnabled: boolean}; props: {placement: string; popperOptions: unknown}}
+            })._tippy;
+            expect(observe).toHaveBeenCalledWith(messageEl);
+            expect(instance.props.placement).toBe('bottom');
+            expect(instance.props.popperOptions).toMatchObject({
+                modifiers: {
+                    preventOverflow: {boundariesElement: 'viewport'},
+                    flip: {boundariesElement: 'viewport'}
+                }
+            });
+            Object.defineProperties(messageEl, {
+                scrollHeight: {value: 100, configurable: true},
+                clientHeight: {value: 48, configurable: true}
+            });
+            act(() => onResize());
+            expect(instance.state.isEnabled).toBe(true);
+            Object.defineProperty(messageEl, 'clientHeight', {value: 100});
+            act(() => onResize());
+            expect(instance.state.isEnabled).toBe(false);
+            unmount();
+            expect(disconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            globalThis.ResizeObserver = previousObserver;
+        }
+    });
+
+    it('renders plain health messages without extra break elements', () => {
+        const message = 'Waiting for healthy deployment';
+        const progressing = {
+            ...application,
+            status: {...application.status, health: {status: 'Progressing', message}}
+        } as unknown as models.Application;
+        const {container} = render(<ApplicationStatusPanel application={progressing} />);
+        const messageEl = container.querySelector('.application-status-panel__item-name');
+        expect(messageEl).toHaveTextContent(message);
+        expect(messageEl?.querySelectorAll('wbr').length).toBe(0);
+    });
+
     it('spaces the expanded condition counters with sync-condition-details', () => {
         const {container} = render(<ApplicationStatusPanel application={application} />);
         expect(container.querySelectorAll('.application-status-panel__item .sync-condition-details').length).toBeGreaterThan(0);
@@ -93,6 +206,18 @@ describe('ApplicationStatusPanel', () => {
         expect(screen.getByText('OutOfSync')).toBeInTheDocument();
         expect(screen.queryByText('APP HEALTH')).toBeNull();
         expect(screen.queryByText('SYNC STATUS')).toBeNull();
+    });
+
+    it.each(['Succeeded', 'Failed', 'Running'])('does not color the sync status by a %s last sync result', phase => {
+        const withOperation = {
+            ...application,
+            status: {...application.status, operationState: {phase, startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z'}}
+        } as unknown as models.Application;
+        render(<ApplicationStatusPanel application={withOperation} />);
+        const syncStatus = screen.getByText('SYNC STATUS').closest('.application-status-panel__item');
+        const lastSync = screen.getByText('LAST SYNC').closest('.application-status-panel__item');
+        expect(syncStatus.querySelector(`.application-status-panel__item-value--${phase}`)).toBeNull();
+        expect(lastSync.querySelector(`.application-status-panel__item-value--${phase}`)).not.toBeNull();
     });
 
     it('opens the diff when the collapsed sync status is clicked', () => {
@@ -373,6 +498,119 @@ describe('ApplicationStatusPanel', () => {
             expect(screen.queryByTitle('Progressive Sync')).toBeNull();
         });
     });
+});
+
+const pausedCondition = {type: 'AutoSyncPausedWarning', message: 'Skipping auto-sync: revision was rolled back', lastTransitionTime: '2026-01-01T00:00:00Z'};
+
+const withRolledBack = (status: Partial<models.ApplicationStatus>) =>
+    ({
+        ...application,
+        spec: {...application.spec, syncPolicy: {automated: {prune: false, selfHeal: false, enabled: true, rollbackAware: true}}},
+        status: {...application.status, conditions: [pausedCondition], ...status}
+    }) as unknown as models.Application;
+
+const rolledBackSha = '9639592aa0f1e2d3c4b5a6978899aabbccddeeff';
+
+const pauseLine = (container: HTMLElement) => {
+    const icon = container.querySelector('.fa-pause-circle');
+    return icon && icon.parentElement.textContent.replace(/\s+/g, ' ').trim();
+};
+
+describe('ApplicationStatusPanel rolled back revision', () => {
+    it('does not mention a rolled back revision when none is recorded', () => {
+        const {container} = render(<ApplicationStatusPanel application={application} />);
+        expect(pauseLine(container)).toBeNull();
+    });
+
+    it('names the paused revision, abbreviated to seven characters', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: ['9639592aa0f1e2d3c4b5a6978899aabbccddeeff']})} />);
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592 until a new revision is available.');
+    });
+
+    it('names the sync path a hydrated application waits on, even with a leftover resume code', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp'});
+        const sourceHydrator: models.SourceHydrator = {
+            drySource: {repoURL: 'https://example.com/repo.git', targetRevision: 'main', path: 'apps'},
+            syncSource: {targetBranch: 'env/prod', path: 'envs/prod'}
+        };
+        const hydrated: models.Application = {...app, spec: {...app.spec, sourceHydrator}};
+        const {container} = render(<ApplicationStatusPanel application={hydrated} />);
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592 until a new revision changes the files under path envs/prod.');
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
+    it('keeps the full revisions in the tooltip', () => {
+        const revision = '9639592aa0f1e2d3c4b5a6978899aabbccddeeff';
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [revision]})} />);
+        expect(container.querySelector('.fa-pause-circle').parentElement.getAttribute('title')).toBe(revision);
+    });
+
+    it('lists one revision per source for a multi-source application', () => {
+        const {container} = render(
+            <ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: ['9639592aa0f1e2d3c4b5a6978899aabbccddeeff', '112f220bb1c2d3e4f5061728394a5b6c7d8e9f00']})} />
+        );
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592, 112f220 until a new revision is available.');
+    });
+
+    it('falls back to the singular revision field', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevision: '112f220bb1c2d3e4f5061728394a5b6c7d8e9f00'})} />);
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 112f220 until a new revision is available.');
+    });
+
+    it('prefers the plural field when an application carries both', () => {
+        const {container} = render(
+            <ApplicationStatusPanel
+                application={withRolledBack({
+                    rolledBackRevision: '112f220bb1c2d3e4f5061728394a5b6c7d8e9f00',
+                    rolledBackRevisions: ['9639592aa0f1e2d3c4b5a6978899aabbccddeeff']
+                })}
+            />
+        );
+        expect(pauseLine(container)).toBe('Auto sync skips rolled back revision 9639592 until a new revision is available.');
+    });
+
+    it('treats an empty plural field as no record rather than falling back', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: []})} />);
+        expect(pauseLine(container)).toBeNull();
+    });
+
+    it('leaves the collapsed panel unchanged', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: ['9639592aa0f1e2d3c4b5a6978899aabbccddeeff']})} collapsed={true} />);
+        expect(pauseLine(container)).toBeNull();
+    });
+
+    it('stays silent when the record outlives the pause and the controller reports none', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], sync: {status: 'Synced', revision: 'abc123def456'}, conditions: []} as Partial<models.ApplicationStatus>);
+        const {container} = render(<ApplicationStatusPanel application={app} />);
+        expect(pauseLine(container)).toBeNull();
+    });
+
+    it('ignores other conditions', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], conditions: application.status.conditions});
+        const {container} = render(<ApplicationStatusPanel application={app} />);
+        expect(pauseLine(container)).toBeNull();
+    });
+
+    it('shows the trailer that resumes automated sync, with a copy control', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp'})} />);
+        expect(pauseLine(container)).toContain('Auto sync skips rolled back revision 9639592 until a commit carries this trailer in its message:');
+        const trailer = container.querySelector('.application-status-panel__resume-trailer');
+        expect(trailer.textContent).toContain('Argocd-Resume: k3v9x2m7q4t8w1zp');
+        expect(trailer.querySelector('.fa-clipboard')).not.toBeNull();
+    });
+
+    it('shows no trailer when the rollback generated no resume code', () => {
+        const {container} = render(<ApplicationStatusPanel application={withRolledBack({rolledBackRevisions: [rolledBackSha]})} />);
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
+    it('stays silent when the controller reports no pause, as it does during an operation', () => {
+        const app = withRolledBack({rolledBackRevisions: [rolledBackSha], autoSyncResumeCode: 'k3v9x2m7q4t8w1zp', conditions: []});
+        const {container} = render(<ApplicationStatusPanel application={app} />);
+        expect(pauseLine(container)).toBeNull();
+        expect(container.querySelector('.application-status-panel__resume-trailer')).toBeNull();
+    });
+
 });
 
 describe('ApplicationSetStatusPanel', () => {

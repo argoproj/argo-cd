@@ -1,4 +1,4 @@
-import * as moment from 'moment';
+import moment from 'moment';
 import * as React from 'react';
 import classNames from 'classnames';
 import * as models from '../../../shared/models';
@@ -9,6 +9,8 @@ import {Repo, Revision} from '../../../shared/components';
 import {applicationQueries} from '../../../shared/queries';
 import {loadFailed, loading} from '../../../shared/query-client';
 import {ApplicationParameters} from '../application-parameters/application-parameters';
+import {appQualifiedName} from '../../../shared/components/app-utils';
+import {AuthSettingsCtx} from '../../../shared/context';
 import {RevisionMetadataRows} from './revision-metadata-rows';
 
 type props = {
@@ -25,6 +27,8 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
         return {...info, nextDeployedAt, durationMs: runEnd.diff(moment(info.deployedAt)) / 1000};
     });
 
+    const authSettingsCtx = React.useContext(AuthSettingsCtx);
+    const appName = appQualifiedName(app, authSettingsCtx?.appsInAnyNamespaceEnabled);
     const [showParameterDetails, setShowParameterDetails] = React.useState(Boolean);
     const [showSourceDetails, setShowSourceDetails] = React.useState([]);
     const updateMap = (i: number) => {
@@ -45,7 +49,7 @@ export const ApplicationDeploymentHistoryDetails = ({app, info, index}: props) =
             : {...info.sources[i], targetRevision: recentDeployments[index].revisions[i]};
     const expanded: number[] = info.sources === undefined ? (showParameterDetails ? [0] : []) : showSourceDetails;
     const appDetails = useQueries({
-        queries: expanded.map(i => applicationQueries.appDetails(sourceAt(i), app.metadata.name, app.metadata.namespace, app.spec.project, i, recentDeployments[index].id))
+        queries: expanded.map(i => applicationQueries.appDetails(sourceAt(i), appName, app.metadata.namespace, app.spec.project, i, recentDeployments[index].id))
     });
     const withAppDetails = (i: number, render: (details: models.RepoAppDetails) => React.ReactNode) => {
         const query = appDetails[expanded.indexOf(i)];

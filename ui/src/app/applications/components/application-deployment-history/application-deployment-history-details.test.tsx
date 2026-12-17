@@ -1,8 +1,9 @@
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 
+import {AuthSettingsCtx} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {repoQueries} from '../../../shared/queries';
 import {services} from '../../../shared/services';
@@ -57,5 +58,36 @@ describe('ApplicationDeploymentHistoryDetails', () => {
         fireEvent.click(screen.getByText('Source Parameters'));
         fireEvent.click(await screen.findByText('try again'));
         expect(await screen.findByText('parameters of Helm')).toBeInTheDocument();
+    });
+
+    test.each([
+        [false, true, 'apps/guestbook'],
+        [false, false, 'guestbook'],
+        [true, true, 'apps/guestbook'],
+        [true, false, 'guestbook']
+    ])('requests a deployment\'s repo details with the app name qualified per apps-in-any-namespace (multi-source: %s, enabled: %s)', async (multiSource, enabled, expectedName) => {
+        // Apps outside the control plane namespace must be requested as <namespace>/<name> (#21200).
+        jest.mocked(services.repos.appDetails).mockResolvedValue({type: 'Directory'} as any);
+        const src = {repoURL: 'https://github.com/example/repo', path: 'guestbook', targetRevision: 'HEAD'} as models.ApplicationSource;
+        const history = multiSource
+            ? {id: 5, revisions: ['abc123'], sources: [src], deployedAt: '2026-01-01T00:00:00Z'}
+            : {id: 5, revision: 'abc123', source: src, deployedAt: '2026-01-01T00:00:00Z'};
+        const nsApp = {
+            metadata: {name: 'guestbook', namespace: 'apps'},
+            spec: {project: 'default', ...(multiSource ? {sources: [src]} : {source: src})},
+            status: {history: [history]}
+        } as unknown as models.Application;
+        render(
+            <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+                <AuthSettingsCtx.Provider value={{appsInAnyNamespaceEnabled: enabled} as models.AuthSettings}>
+                    <ApplicationDeploymentHistoryDetails app={nsApp} info={nsApp.status.history[0]} index={0} />
+                </AuthSettingsCtx.Provider>
+            </QueryClientProvider>
+        );
+
+        fireEvent.click(screen.getByText(multiSource ? 'Source 1 Parameters' : 'Source Parameters'));
+
+        await waitFor(() => expect(services.repos.appDetails).toHaveBeenCalledTimes(1));
+        expect(services.repos.appDetails).toHaveBeenCalledWith(expect.objectContaining({targetRevision: 'abc123'}), expectedName, 'default', 0, 5);
     });
 });

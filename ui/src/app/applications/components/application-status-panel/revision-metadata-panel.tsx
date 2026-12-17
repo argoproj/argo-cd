@@ -5,10 +5,11 @@ import {Timestamp} from '../../../shared/components/timestamp';
 import {applicationQueries} from '../../../shared/queries';
 import {loading} from '../../../shared/query-client';
 
-export const RevisionMetadataPanel = (props: {appName: string; appNamespace: string; type: string; revision: string; versionId: number}) => {
-    const oci = useQuery({...applicationQueries.ociMetadata(props.appName, props.appNamespace, props.revision, 0, props.versionId), enabled: props.type === 'oci'});
+export const RevisionMetadataPanel = (props: {appName: string; appNamespace: string; type: string; revision: string; versionId: number; sourceIndex?: number}) => {
+    const sourceIndex = props.sourceIndex ?? 0;
+    const oci = useQuery({...applicationQueries.ociMetadata(props.appName, props.appNamespace, props.revision, sourceIndex, props.versionId), enabled: props.type === 'oci'});
     const git = useQuery({
-        ...applicationQueries.revisionMetadata(props.appName, props.appNamespace, props.revision, 0, props.versionId),
+        ...applicationQueries.revisionMetadata(props.appName, props.appNamespace, props.revision, sourceIndex, props.versionId),
         enabled: props.type !== 'oci' && props.type !== 'helm'
     });
     if (props.type === 'helm') {
