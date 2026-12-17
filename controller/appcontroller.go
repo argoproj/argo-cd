@@ -3021,7 +3021,7 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 }
 
 func isActionableAutoSyncResource(res appv1.ResourceStatus, liveObjs map[kube.ResourceKey]*unstructured.Unstructured, app *appv1.Application) bool {
-	if res.Hook || res.Status == appv1.SyncStatusCodeSynced {
+	if res.Hook || res.Status != appv1.SyncStatusCodeOutOfSync {
 		return false
 	}
 	return !res.RequiresPruning || !isResourcePruningDisabled(res, liveObjs, app)
@@ -3094,7 +3094,7 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 		}
 	}
 
-	if !app.HasChangedManagedNamespaceMetadata() && (len(resources) > 0 || !app.Spec.SyncPolicy.Automated.GetPrune()) {
+	if !app.Spec.SyncPolicy.Automated.GetPrune() && !app.HasChangedManagedNamespaceMetadata() {
 		requirePruneOnly := true
 		for _, r := range resources {
 			if isActionableAutoSyncResource(r, liveObjs, app) {
@@ -3103,11 +3103,7 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 			}
 		}
 		if requirePruneOnly {
-			if !app.Spec.SyncPolicy.Automated.GetPrune() {
-				logCtx.Infof("Skipping auto-sync: need to prune extra resources only but automated prune is disabled")
-			} else {
-				logCtx.Infof("Skipping auto-sync: need to prune extra resources only but pruning is disabled on those resources")
-			}
+			logCtx.Infof("Skipping auto-sync: need to prune extra resources only but automated prune is disabled")
 			return nil, 0
 		}
 	}
@@ -3154,6 +3150,20 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 		// Self heal will trigger a new sync operation when the desired state changes and cause the application to
 		// be OutOfSync when it was previously synced Successfully. This means SelfHeal should only ever be attempted
 		// when the revisions have not changed, and where the previous sync to these revision was successful
+		for _, resource := range resources {
+			if isActionableAutoSyncResource(resource, liveObjs, app) {
+				op.Sync.Resources = append(op.Sync.Resources, appv1.SyncOperationResource{
+					Kind:  resource.Kind,
+					Group: resource.Group,
+					Name:  resource.Name,
+				})
+			}
+		}
+		if len(op.Sync.Resources) == 0 && !app.HasChangedManagedNamespaceMetadata() {
+			logCtx.Infof("Skipping auto-sync: need to prune extra resources only but pruning is disabled on those resources")
+			return nil, 0
+		}
+
 		if app.Status.OperationState != nil && app.Status.OperationState.Operation.Sync != nil {
 			op.Sync.SelfHealAttemptsCount = app.Status.OperationState.Operation.Sync.SelfHealAttemptsCount
 		}
@@ -3165,15 +3175,6 @@ func (ctrl *ApplicationController) autoSyncWithManagedResources(ctx context.Cont
 		}
 
 		op.Sync.SelfHealAttemptsCount++
-		for _, resource := range resources {
-			if isActionableAutoSyncResource(resource, liveObjs, app) {
-				op.Sync.Resources = append(op.Sync.Resources, appv1.SyncOperationResource{
-					Kind:  resource.Kind,
-					Group: resource.Group,
-					Name:  resource.Name,
-				})
-			}
-		}
 	}
 	ts.AddCheckpoint("already_attempted_check_ms")
 
