@@ -173,18 +173,22 @@ func specsEqual(left, right unstructured.Unstructured) bool {
 }
 
 // Get additional namespaces from argocd-cmd-params
+// getAdditionalNamespacesForExport works like getAdditionalNamespaces, but treats a missing
+// argocd-cmd-params-cm as "no additional namespaces", because that ConfigMap is optional.
+func getAdditionalNamespacesForExport(ctx context.Context, configMapsClient dynamic.ResourceInterface) (*argocdAdditionalNamespaces, error) {
+	namespaces, err := getAdditionalNamespaces(ctx, configMapsClient)
+	if apierrors.IsNotFound(err) {
+		log.Warnf("ConfigMap %s not found, only Applications and ApplicationSets in the control plane namespace are exported. Use --application-namespaces and --applicationset-namespaces to export them from other namespaces", common.ArgoCDCmdParamsConfigMapName)
+		return &argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}, nil
+	}
+	return namespaces, err
+}
+
 func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.ResourceInterface) (*argocdAdditionalNamespaces, error) {
 	applicationNamespaces := make([]string, 0)
 	applicationsetNamespaces := make([]string, 0)
 
 	un, err := configMapsClient.Get(ctx, common.ArgoCDCmdParamsConfigMapName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		log.Warnf("ConfigMap %s not found, only the control plane namespace is used. Use --application-namespaces and --applicationset-namespaces to include Applications and ApplicationSets from other namespaces", common.ArgoCDCmdParamsConfigMapName)
-		return &argocdAdditionalNamespaces{
-			applicationNamespaces:    applicationNamespaces,
-			applicationsetNamespaces: applicationsetNamespaces,
-		}, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("error getting %s: %w", common.ArgoCDCmdParamsConfigMapName, err)
 	}
