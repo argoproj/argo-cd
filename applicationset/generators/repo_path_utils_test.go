@@ -2,6 +2,7 @@ package generators
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -513,7 +514,7 @@ func entriesWithMessage(entries []*log.Entry, message string) []*log.Entry {
 	return matching
 }
 
-func TestGenerateRepoSourceDirectoryParamsInfoLogOmitsDirectoryList(t *testing.T) {
+func TestGenerateRepoSourceDirectoryParamsInfoLogListsAllPathsOfSmallRepos(t *testing.T) {
 	entries := generateDirectoryParamsWithLogLevel(t, log.InfoLevel, []string{"app-a", "app-b", "app-c"})
 
 	summaries := entriesWithMessage(entries, "applications result from the repo service")
@@ -521,6 +522,22 @@ func TestGenerateRepoSourceDirectoryParamsInfoLogOmitsDirectoryList(t *testing.T
 	assert.Equal(t, log.InfoLevel, summaries[0].Level)
 	assert.Equal(t, 3, summaries[0].Data["total"])
 	assert.Equal(t, "https://example.com/monorepo.git", summaries[0].Data["repoURL"])
+	assert.Equal(t, []string{"app-a", "app-b", "app-c"}, summaries[0].Data["paths"])
+	assert.NotContains(t, summaries[0].Data, "allPaths")
+}
+
+func TestGenerateRepoSourceDirectoryParamsInfoLogListsOnlyFirstPathsOfLargeRepos(t *testing.T) {
+	directories := make([]string, 0, 25)
+	for i := range 25 {
+		directories = append(directories, fmt.Sprintf("app-%02d", i))
+	}
+
+	entries := generateDirectoryParamsWithLogLevel(t, log.InfoLevel, directories)
+
+	summaries := entriesWithMessage(entries, "applications result from the repo service")
+	require.Len(t, summaries, 1)
+	assert.Equal(t, 25, summaries[0].Data["total"])
+	assert.Equal(t, directories[:10], summaries[0].Data["paths"])
 	assert.NotContains(t, summaries[0].Data, "allPaths")
 }
 
