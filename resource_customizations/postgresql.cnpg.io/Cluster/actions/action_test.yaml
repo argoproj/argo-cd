@@ -1,3 +1,25 @@
+discoveryTests:
+  - inputPath: testdata/cluster_reconcile_suspended_no_status.yaml
+    result:
+      - name: restart
+        iconClass: fa fa-fw fa-recycle
+        displayName: Rollout restart Cluster
+      - name: reload
+        iconClass: fa fa-fw fa-rotate-right
+        displayName: Reload all Configuration
+      - name: promote
+        iconClass: fa fa-fw fa-angles-up
+        displayName: Promote Replica to Primary
+        disabled: true
+        params:
+          - name: instance
+            default: any
+      - name: resume
+        iconClass: fa fa-fw fa-play
+        displayName: Resume Reconciliation
+      - name: hibernate
+        iconClass: fa fa-fw fa-pause
+        displayName: Hibernate Cluster
 actionTests:
   - action: promote
     inputPath: testdata/cluster_healthy.yaml
