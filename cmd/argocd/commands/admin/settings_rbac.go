@@ -298,12 +298,11 @@ argocd admin settings rbac validate --namespace argocd
 
 			userPolicy, _, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
 			if userPolicy != "" {
-				err := rbac.ValidatePolicy(userPolicy)
-				if err == nil {
+				if rbac.ValidatePolicy(userPolicy) == nil {
 					fmt.Print("Policy is valid.\n")
 					os.Exit(0)
 				}
-				fmt.Printf("Policy is invalid: %v\n", err)
+				fmt.Print("Policy is invalid.\n")
 				os.Exit(1)
 			}
 			log.Fatal("Policy is empty or could not be loaded.")
