@@ -2475,6 +2475,38 @@ func TestWaitOnApplicationStatus_ReturnsFromWatchLoopWhenEventSatisfiesCondition
 	assert.NotNil(t, app)
 }
 
+// A Deleted event carries the application's last known state, which must not
+// satisfy a non-delete wait even when that state meets the wait conditions.
+func TestWaitOnApplicationStatus_DeletedEventFailsNonDeleteWait(t *testing.T) {
+	acdClient := &deletedReadyEventAcdClient{readyEventAcdClient: &readyEventAcdClient{fakeAcdClient: &fakeAcdClient{}}}
+	watch := watchOpts{sync: true, health: true}
+
+	app, _, err := waitOnApplicationStatus(t.Context(), acdClient, "app-name", 0, watch, nil, "json")
+	require.EqualError(t, err, "application 'app-name' was deleted")
+	assert.Nil(t, app)
+}
+
+// deletedReadyEventAcdClient emits a Deleted event whose application is Synced and Healthy.
+type deletedReadyEventAcdClient struct {
+	*readyEventAcdClient
+}
+
+func (c *deletedReadyEventAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent, 1)
+	appEventsCh <- &v1alpha1.ApplicationWatchEvent{
+		Type: watch.Deleted,
+		Application: v1alpha1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "argocd"},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+			},
+		},
+	}
+	close(appEventsCh)
+	return appEventsCh
+}
+
 // readyEventAcdClient returns an OutOfSync app from Get so the early-return is
 // skipped, then emits a single event carrying a Synced+Healthy app with a
 // pending non-dry-run Operation (to exercise the refresh side-effect branch in

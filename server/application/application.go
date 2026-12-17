@@ -1344,8 +1344,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			return
 		}
 		// Inferring resource health reads the application's resource tree from Redis, so skip it
-		// when the projection leaves out status.resources, the only field it changes.
-		if projection.Keeps("status.resources") {
+		// when the projection leaves out status.resources, the only field it changes. Also skip it
+		// for deletions: the tree cached under this name may belong to a newer application.
+		if eventType != watch.Deleted && projection.Keeps("status.resources") {
 			a.Status.Resources = s.resourcesWithInferredHealth(&a)
 		}
 		a = projection.Apply(&a)

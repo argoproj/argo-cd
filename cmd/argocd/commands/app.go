@@ -2639,6 +2639,10 @@ func waitOnApplicationStatus(ctx context.Context, acdClient argocdclient.Client,
 			}
 			return nil, nil, nil
 		}
+		// A deleted application's last known state cannot satisfy the wait conditions.
+		if appEvent.Type == k8swatch.Deleted {
+			return nil, finalOperationState, fmt.Errorf("application '%s' was deleted", appName)
+		}
 
 		selectedResourcesAreReady, operationInProgress := checkAppWaitConditions(app, watch, selectedResources)
 		if app.Operation != nil && !app.Operation.DryRun() {
