@@ -22,6 +22,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/webhook"
 
 	"github.com/go-playground/webhooks/v6/azuredevops"
+	"github.com/go-playground/webhooks/v6/gitea"
 	"github.com/go-playground/webhooks/v6/github"
 	"github.com/go-playground/webhooks/v6/gitlab"
 	log "github.com/sirupsen/logrus"
@@ -51,6 +52,13 @@ type prGeneratorInfo struct {
 	Azuredevops *prGeneratorAzuredevopsInfo
 	Github      *prGeneratorGithubInfo
 	Gitlab      *prGeneratorGitlabInfo
+	Gitea       *prGeneratorGiteaInfo
+}
+
+type prGeneratorGiteaInfo struct {
+	Owner       string
+	Repo        string
+	APIHostname string
 }
 
 type prGeneratorAzuredevopsInfo struct {
@@ -84,6 +92,8 @@ func appSetParserOptions() webhook.ParserOptions {
 			azuredevops.GitPullRequestUpdatedEventType,
 			azuredevops.GitPullRequestMergedEventType,
 		},
+		// Gitea and Forgejo deliver new commits and label changes on a PR as their own event types
+		GiteaEvents:  []gitea.Event{gitea.PushEvent, gitea.PullRequestEvent, gitea.PullRequestSyncEvent, gitea.PullRequestLabelEvent},
 		GitHubEvents: []github.Event{github.PushEvent, github.PullRequestEvent, github.PingEvent},
 		GitLabEvents: []gitlab.Event{gitlab.PushEvents, gitlab.TagEvents, gitlab.MergeRequestEvents, gitlab.SystemHookEvents},
 		GHCR:         true,
@@ -225,6 +235,20 @@ func getPRGeneratorInfo(payload any) *prGeneratorInfo {
 			Repo:    repo,
 			Project: project,
 		}
+	case gitea.PullRequestPayload:
+		if !slices.Contains(giteaAllowedPullRequestActions, string(payload.Action)) || payload.Repository == nil {
+			return nil
+		}
+		urlObj, err := url.Parse(payload.Repository.HTMLURL)
+		if err != nil {
+			log.Errorf("Failed to parse repoURL '%s'", payload.Repository.HTMLURL)
+			return nil
+		}
+		info.Gitea = &prGeneratorGiteaInfo{
+			Owner:       payload.Repository.Owner.UserName,
+			Repo:        payload.Repository.Name,
+			APIHostname: urlObj.Hostname(),
+		}
 	default:
 		return nil
 	}
@@ -254,6 +278,16 @@ var githubAllowedPullRequestActions = []string{
 	"labeled",
 	"reopened",
 	"unlabeled",
+}
+
+// giteaAllowedPullRequestActions is a list of Gitea/Forgejo actions that allow refresh
+var giteaAllowedPullRequestActions = []string{
+	"opened",
+	"closed",
+	"reopened",
+	"synchronized",
+	"label_updated",
+	"label_cleared",
 }
 
 // gitlabAllowedPullRequestActions is a list of gitlab actions that allow refresh
@@ -336,6 +370,18 @@ func shouldRefreshPRGenerator(gen *v1alpha1.PullRequestGenerator, info *prGenera
 		}
 
 		return true
+	}
+
+	if gen.Gitea != nil && info.Gitea != nil {
+		if !strings.EqualFold(gen.Gitea.Owner, info.Gitea.Owner) || !strings.EqualFold(gen.Gitea.Repo, info.Gitea.Repo) {
+			return false
+		}
+		urlObj, err := url.Parse(gen.Gitea.API)
+		if err != nil {
+			log.Errorf("Failed to parse Gitea API URL '%s'", gen.Gitea.API)
+			return false
+		}
+		return strings.EqualFold(urlObj.Hostname(), info.Gitea.APIHostname)
 	}
 
 	if gen.Github != nil && info.Github != nil {

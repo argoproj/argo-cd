@@ -4,6 +4,7 @@ import (
 	"github.com/go-playground/webhooks/v6/azuredevops"
 	"github.com/go-playground/webhooks/v6/bitbucket"
 	bitbucketserver "github.com/go-playground/webhooks/v6/bitbucket-server"
+	"github.com/go-playground/webhooks/v6/gitea"
 	"github.com/go-playground/webhooks/v6/github"
 	"github.com/go-playground/webhooks/v6/gitlab"
 	gogsclient "github.com/gogits/go-gogs-client"
@@ -99,6 +100,19 @@ func ParsePushEvent(payload any) *PushEventInfo {
 		// The payload doesn't carry the default branch, so report true as a safe
 		// fallback; the consumer can refine it via the Bitbucket Server API.
 		info.TouchedHead = true
+	case gitea.PushPayload:
+		info.Revision = ParseRevision(payload.Ref)
+		info.SHAAfter = ParseRevision(payload.After)
+		info.SHABefore = ParseRevision(payload.Before)
+		if payload.Repo != nil {
+			info.WebURLs = []string{payload.Repo.HTMLURL}
+			info.TouchedHead = payload.Repo.DefaultBranch == info.Revision
+		}
+		for _, commit := range payload.Commits {
+			info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
+			info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)
+			info.ChangedFiles = append(info.ChangedFiles, commit.Removed...)
+		}
 	case gogsclient.PushPayload:
 		info.Revision = ParseRevision(payload.Ref)
 		info.SHAAfter = ParseRevision(payload.After)
