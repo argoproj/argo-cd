@@ -277,6 +277,12 @@ Plugin commands have access to
              map:
                image.tag: v1.2.3
            # PARAM_SOME_MAP_PARAM_IMAGE_TAG=v1.2.3
+
+5. The trace context of the command, when the sidecar exports traces (see
+   [OpenTelemetry tracing](observability.md#config-management-plugin-commands)): `TRACEPARENT` and, when set,
+   `TRACESTATE`, as defined by the
+   [OpenTelemetry environment carrier specification](https://opentelemetry.io/docs/specs/otel/context/env-carriers/).
+   They replace any `TRACEPARENT` and `TRACESTATE` inherited from the sidecar environment.
    
 > [!WARNING]
 > **Sanitize/escape user input**

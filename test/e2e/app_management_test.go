@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -902,6 +903,35 @@ func TestOldStyleResourceAction(t *testing.T) {
 
 			assert.Equal(t, "test", deployment.Labels["sample"])
 		})
+}
+
+func TestResourceActionCreatesAuditEvents(t *testing.T) {
+	ctx := Given(t)
+	deploymentNamespace := ctx.DeploymentNamespace()
+	ctx.Path(guestbookPath).
+		ResourceOverrides(map[string]ResourceOverride{"apps/Deployment": {Actions: actionsConfig}}).
+		When().
+		CreateApp().
+		Sync().
+		Then().
+		And(func(app *Application) {
+			closer, client, err := fixture.ArgoCDClientset.NewApplicationClient()
+			require.NoError(t, err)
+			defer utilio.Close(closer)
+
+			_, err = client.RunResourceActionV2(t.Context(), &applicationpkg.ResourceActionRunRequestV2{
+				Name:         &app.Name,
+				Group:        new("apps"),
+				Kind:         new("Deployment"),
+				Version:      new("v1"),
+				Namespace:    new(deploymentNamespace),
+				ResourceName: new("guestbook-ui"),
+				Action:       new("sample"),
+			})
+			require.NoError(t, err)
+		}).
+		Expect(ResourceEvent(deploymentNamespace, "guestbook-ui", argo.EventReasonResourceActionRan, "ran action sample")).
+		Expect(Event(argo.EventReasonResourceActionRan, "ran action sample on resource apps/Deployment/guestbook-ui"))
 }
 
 const newStyleActionsConfig = `discovery.lua: return { sample = {} }
@@ -2166,6 +2196,134 @@ func TestCreateAppWithNoNameSpaceWhenRequired2(t *testing.T) {
 		})
 }
 
+func TestSyncReportsWarnings(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path(guestbookPath).
+		When().
+		And(func() {
+			errors.NewHandler(t).FailOnErr(fixture.Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn=restricted"))
+		}).
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		// The API server warning is kept in the resource's sync result message.
+		Expect(ResourceResultMatches(ResourceResult{
+			Group:     "apps",
+			Version:   "v1",
+			Kind:      "Deployment",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "guestbook-ui",
+			SyncPhase: SyncPhaseSync,
+			Status:    ResultCodeSynced,
+			HookPhase: OperationRunning,
+			Message:   `Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		// The condition only identifies the warned resource and never includes the warning text.
+		Expect(Condition(ApplicationConditionSyncWarning, "The last sync completed successfully but reported warnings for 1 resource: "+
+			"apps/Deployment:"+ctx.DeploymentNamespace()+"/guestbook-ui. "+
+			"See each resource's message in the sync result for details.")).
+		And(func(app *Application) {
+			assert.Len(t, app.Status.Conditions, 1)
+			assert.NotContains(t, app.Status.Conditions[0].Message, "Warning:")
+			assert.NotContains(t, app.Status.Conditions[0].Message, "PodSecurity")
+		}).
+		// Once the warning is resolved and the app is re-synced, SyncWarning clears.
+		When().
+		And(func() {
+			errors.NewHandler(t).FailOnErr(fixture.Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn-"))
+		}).
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(NoConditions())
+}
+
+func TestSyncReportsWarningsWithServerSideApply(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path(guestbookPath).
+		When().
+		And(func() {
+			errors.NewHandler(t).FailOnErr(fixture.Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn=restricted"))
+		}).
+		CreateApp("--sync-option", "ServerSideApply=true").
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(ResourceResultMatches(ResourceResult{
+			Group:     "apps",
+			Version:   "v1",
+			Kind:      "Deployment",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "guestbook-ui",
+			SyncPhase: SyncPhaseSync,
+			Status:    ResultCodeSynced,
+			HookPhase: OperationRunning,
+			Message:   `deployment\.apps/guestbook-ui serverside-applied\. Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		Expect(Condition(ApplicationConditionSyncWarning, "The last sync completed successfully but reported warnings for 1 resource: "+
+			"apps/Deployment:"+ctx.DeploymentNamespace()+"/guestbook-ui. "+
+			"See each resource's message in the sync result for details."))
+}
+
+func TestSyncReportsWarningsWithReplace(t *testing.T) {
+	ctx := Given(t)
+	expectedCondition := "The last sync completed successfully but reported warnings for 1 resource: " +
+		"apps/Deployment:" + ctx.DeploymentNamespace() + "/guestbook-ui. " +
+		"See each resource's message in the sync result for details."
+	ctx.
+		Path(guestbookPath).
+		When().
+		And(func() {
+			errors.NewHandler(t).FailOnErr(fixture.Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn=restricted"))
+		}).
+		CreateApp("--sync-option", "Replace=true").
+		// First sync with Replace=true uses CreateResource.
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(ResourceResultMatches(ResourceResult{
+			Group:     "apps",
+			Version:   "v1",
+			Kind:      "Deployment",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "guestbook-ui",
+			SyncPhase: SyncPhaseSync,
+			Status:    ResultCodeSynced,
+			HookPhase: OperationRunning,
+			Message:   `deployment\.apps/guestbook-ui created\. Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		Expect(Condition(ApplicationConditionSyncWarning, expectedCondition)).
+		// Subsequent sync with Replace=true against the live resource uses ReplaceResource.
+		When().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(ResourceResultMatches(ResourceResult{
+			Group:     "apps",
+			Version:   "v1",
+			Kind:      "Deployment",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "guestbook-ui",
+			SyncPhase: SyncPhaseSync,
+			Status:    ResultCodeSynced,
+			HookPhase: OperationRunning,
+			Message:   `deployment\.apps/guestbook-ui replaced\. Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		Expect(Condition(ApplicationConditionSyncWarning, expectedCondition))
+}
+
 func TestCreateAppWithInClusterDisabled(t *testing.T) {
 	Given(t).
 		Path(guestbookPath).
@@ -3221,5 +3379,45 @@ status:
 
 			// Verify the lastTransitionTime has not been updated
 			assert.Equal(t, "2023-01-01T00:00:00Z", app.Status.Health.LastTransitionTime.UTC().Format(time.RFC3339))
+		})
+}
+
+// TestStatusBadgeEscapesApplicationStatus verifies that Application status values are
+// XML-escaped when rendered into the status badge SVG.
+func TestStatusBadgeEscapesApplicationStatus(t *testing.T) {
+	ctx := Given(t)
+	require.NoError(t, fixture.SetParamInSettingConfigMap("statusbadge.enabled", "true"))
+	ctx.
+		Path(guestbookPath).
+		When().
+		CreateFromFile(func(app *Application) {
+			// keep the controller from overwriting the status set below
+			app.Annotations = map[string]string{common.AnnotationKeyAppSkipReconcile: "true"}
+		}).
+		Then().
+		And(func(app *Application) {
+			app.Status = ApplicationStatus{
+				Health: AppHealthStatus{Status: health.HealthStatusCode("<script>health</script>")},
+				OperationState: &OperationState{
+					Phase:      OperationSucceeded,
+					StartedAt:  metav1.Now(),
+					Operation:  Operation{Sync: &SyncOperation{Revision: "HEAD"}},
+					SyncResult: &SyncOperationResult{Revision: "</text><script>alert(1)</script><text>"},
+				},
+			}
+			_, err := fixture.AppClientset.ArgoprojV1alpha1().Applications(ctx.AppNamespace()).Update(t.Context(), app, metav1.UpdateOptions{})
+			require.NoError(t, err)
+
+			path := fmt.Sprintf("/api/badge?name=%s&revision=true&keepFullRevision=true", ctx.AppName())
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				resp, err := fixture.DoHttpRequestWithToken("", http.MethodGet, path, "", nil)
+				require.NoError(c, err)
+				defer resp.Body.Close()
+				require.Equal(c, http.StatusOK, resp.StatusCode)
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(c, err)
+				assert.Contains(c, string(body), "&lt;script&gt;health&lt;/script&gt;")
+				assert.NotContains(c, string(body), "<script>")
+			}, 30*time.Second, time.Second)
 		})
 }

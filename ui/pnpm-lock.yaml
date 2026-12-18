@@ -23,8 +23,8 @@ importers:
         specifier: ^6.1.6
         version: 6.2.6(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       argo-ui:
-        specifier: git+https://github.com/argoproj/argo-ui.git#b179d542ad350b0727ad03c2fe393f5b708f7ea8
-        version: https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12)
+        specifier: git+https://github.com/argoproj/argo-ui.git#5ba1b3343c486ea7ee0feb07fa7cd5f493391af0
+        version: https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0(@types/react@19.3.4)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12)
       classnames:
         specifier: ^2.2.5
         version: 2.5.1
@@ -34,9 +34,6 @@ importers:
       dagre:
         specifier: ^0.8.5
         version: 0.8.5
-      date-fns:
-        specifier: ^4.4.0
-        version: 4.4.0
       deepmerge:
         specifier: ^4.3.1
         version: 4.3.1
@@ -141,8 +138,8 @@ importers:
         specifier: ^2.0.1
         version: 2.0.1(webpack@5.111.1)
       '@eslint/js':
-        specifier: ^9.1.1
-        version: 9.39.4
+        specifier: ^10.0.1
+        version: 10.0.1(eslint@9.39.4(jiti@2.7.0)(supports-color@8.1.1))
       '@pmmmwh/react-refresh-webpack-plugin':
         specifier: ^0.6.3
         version: 0.6.3(react-refresh@0.18.0)(type-fest@4.41.0)(webpack-dev-server@5.2.6)(webpack@5.111.1)
@@ -154,7 +151,7 @@ importers:
         version: 7.0.1(@testing-library/dom@10.4.1)
       '@testing-library/react':
         specifier: ^16.3.3
-        version: 16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@testing-library/user-event':
         specifier: ^14.6.7
         version: 14.6.7(@testing-library/dom@10.4.1)
@@ -175,10 +172,10 @@ importers:
         version: 26.6.3
       '@types/react':
         specifier: ^19.0.0
-        version: 19.3.3
+        version: 19.3.4
       '@types/react-dom':
         specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
+        version: 19.3.0(@types/react@19.3.4)
       '@types/react-helmet':
         specifier: ^6.1.6
         version: 6.1.11
@@ -267,8 +264,8 @@ importers:
         specifier: ^1.105.0
         version: 1.105.0
       sass-loader:
-        specifier: ^14.2.1
-        version: 14.2.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1)
+        specifier: ^17.1.1
+        version: 17.1.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1)
       source-map-loader:
         specifier: ^5.0.0
         version: 5.0.0(webpack@5.111.1)
@@ -1263,6 +1260,15 @@ packages:
     resolution: {integrity: sha512-4IlJx0X0qftVsN5E+/vGujTRIFtwuLbNsVUe7TO6zYPDR1O6nFwvwhIKEKSrl6dZchmYBITazxKoUYOjdtjlRg==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
+  '@eslint/js@10.0.1':
+    resolution: {integrity: sha512-zeR9k5pd4gxjZ0abRoIaxdc7I3nDktoXZk2qOv9gCNWx3mVwEn32VRhyLaRsDiJjTs0xq/T8mfPtyuXu7GWBcA==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+    peerDependencies:
+      eslint: ^10.0.0
+    peerDependenciesMeta:
+      eslint:
+        optional: true
+
   '@eslint/js@9.39.4':
     resolution: {integrity: sha512-nE7DEIchvtiFTwBw4Lfbu59PG+kCofhjsKaCWzxTpt4lfRjRMqG6uMBzKXuEcyXhOHoUp9riAm7/aWYGhXZ9cw==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
@@ -2184,8 +2190,8 @@ packages:
   '@types/react-virtualized@9.22.3':
     resolution: {integrity: sha512-UKRWeBIrECaKhE4O//TSFhlgwntMwyiEIOA7WZoVkr52Jahv0dH6YIOorqc358N2V3oKFclsq5XxPmx2PiYB5A==}
 
-  '@types/react@19.3.3':
-    resolution: {integrity: sha512-K8uWpJc4teiuOPdiP1umjeA9rGMgVPiXuoL66fcS1QlwBT1WMqY8PORmub9FadopIs+RCW6siYEs7Lpq+vDlog==}
+  '@types/react@19.3.4':
+    resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
 
   '@types/retry@0.12.2':
     resolution: {integrity: sha512-XISRgDJ2Tc5q4TRqvgJtzsRkFYNJzZrhTdtMoGVBttwzzQJkPnS3WWTFc7kuDRoPtPakl+T+OfdEUjYJj7Jbow==}
@@ -2465,8 +2471,8 @@ packages:
     resolution: {integrity: sha512-KMReFUr0B4t+D+OBkjR3KYqvocp2XaSzO55UcB6mgQMd3KbcE+mWTyvVV7D/zsdEbNnV6acZUutkiHQXvTr1Rw==}
     engines: {node: '>= 8'}
 
-  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8:
-    resolution: {gitHosted: true, integrity: sha512-n6LFfFawN7uvw46xoObPRSMhR9K8wNNGRu4l7kwQ1RRjXjCmBlQCcqba4B6jE6j7ExevQ+AYiIDPqm7emPynrQ==, tarball: https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8}
+  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0:
+    resolution: {gitHosted: true, integrity: sha512-H0WaIfYX7xTdspIim6knjOmALMDG7BlThMctTmOmgN69uyCZTPVqIKsaqG9611ZmqQRd8qd8B4KJPILHbJzoQg==, tarball: https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0}
     version: 1.0.0
     peerDependencies:
       '@types/react': ^19.0.0
@@ -2925,9 +2931,6 @@ packages:
   data-view-byte-offset@1.0.1:
     resolution: {integrity: sha512-BS8PfmtDGnrgYdOonGZQdLZslWIeCGFP9tpan0hi1Co2Zr2NKADsvGYA8XxuG/4UWgJ6Cjtv+YJnB6MM69QGlQ==}
     engines: {node: '>= 0.4'}
-
-  date-fns@4.4.0:
-    resolution: {integrity: sha512-+1UMbeh68lH1SegH83CGWwpb6OHHbpSgr3+s5Eww5M4CAgswBpoWS0AjTOfEJ33HiYKz1hdj/KTFprzXHmq/6w==}
 
   debug@2.6.9:
     resolution: {integrity: sha512-bC7ElrdJaJnPbAP+1EotYvqZsb3ecl5wi6Bfi6BJTUcNowp6cvspg0jXznRTKDjm/E7AdgFBVeAPVMNcKGsHMA==}
@@ -5076,19 +5079,16 @@ packages:
     engines: {node: '>=20.19.0'}
     hasBin: true
 
-  sass-loader@14.2.1:
-    resolution: {integrity: sha512-G0VcnMYU18a4N7VoNDegg2OuMjYtxnqzQWARVWCIVSZwJeiL9kg8QMsuIZOplsJgTzZLF6jGxI3AClj8I9nRdQ==}
-    engines: {node: '>= 18.12.0'}
+  sass-loader@17.1.1:
+    resolution: {integrity: sha512-/0DqgO+5tTsXYdbnErt5XzPbRQqD+49brZ8+vKnzOTIRbrgPlPJGghGVFq6xgAjv9pf2TLHvLdrgEYYPEKGtGQ==}
+    engines: {node: '>= 22.11.0'}
     peerDependencies:
-      '@rspack/core': 0.x || 1.x
-      node-sass: ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0 || ^9.0.0
+      '@rspack/core': 0.x || ^1.0.0 || ^2.0.0-0
       sass: ^1.3.0
       sass-embedded: '*'
       webpack: ^5.0.0
     peerDependenciesMeta:
       '@rspack/core':
-        optional: true
-      node-sass:
         optional: true
       sass:
         optional: true
@@ -7040,6 +7040,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@eslint/js@10.0.1(eslint@9.39.4(jiti@2.7.0)(supports-color@8.1.1))':
+    optionalDependencies:
+      eslint: 9.39.4(jiti@2.7.0)(supports-color@8.1.1)
+
   '@eslint/js@9.39.4': {}
 
   '@eslint/object-schema@2.1.7': {}
@@ -7849,15 +7853,15 @@ snapshots:
       picocolors: 1.1.1
       redent: 3.0.0
 
-  '@testing-library/react@16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@testing-library/react@16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@babel/runtime': 7.29.2
       '@testing-library/dom': 10.4.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     optionalDependencies:
-      '@types/react': 19.3.3
-      '@types/react-dom': 19.3.0(@types/react@19.3.3)
+      '@types/react': 19.3.4
+      '@types/react-dom': 19.3.0(@types/react@19.3.4)
 
   '@testing-library/user-event@14.6.7(@testing-library/dom@10.4.1)':
     dependencies:
@@ -7994,31 +7998,31 @@ snapshots:
 
   '@types/range-parser@1.2.7': {}
 
-  '@types/react-dom@19.3.0(@types/react@19.3.3)':
+  '@types/react-dom@19.3.0(@types/react@19.3.4)':
     dependencies:
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
   '@types/react-helmet@6.1.11':
     dependencies:
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
   '@types/react-router-dom@5.3.3':
     dependencies:
       '@types/history': 4.7.11
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
       '@types/react-router': 5.1.20
 
   '@types/react-router@5.1.20':
     dependencies:
       '@types/history': 4.7.11
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
   '@types/react-virtualized@9.22.3':
     dependencies:
       '@types/prop-types': 15.7.15
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
-  '@types/react@19.3.3':
+  '@types/react@19.3.4':
     dependencies:
       csstype: 3.2.3
 
@@ -8379,10 +8383,10 @@ snapshots:
       normalize-path: 3.0.0
       picomatch: 2.3.2
 
-  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/b179d542ad350b0727ad03c2fe393f5b708f7ea8(@types/react@19.3.3)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12):
+  argo-ui@https://codeload.github.com/argoproj/argo-ui/tar.gz/5ba1b3343c486ea7ee0feb07fa7cd5f493391af0(@types/react@19.3.4)(jquery@4.0.0)(motion-ui@2.0.8(jquery@4.0.0))(react-dom@19.3.1(react@19.3.1))(react-router-dom@5.3.4(react@19.3.1))(react@19.3.1)(what-input@5.2.12):
     dependencies:
       '@fortawesome/fontawesome-free': 6.7.2
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
       classnames: 2.5.1
       core-js: 3.49.0
       downshift: 9.3.3(react@19.3.1)
@@ -8934,8 +8938,6 @@ snapshots:
       call-bound: 1.0.4
       es-errors: 1.3.0
       is-data-view: 1.0.2
-
-  date-fns@4.4.0: {}
 
   debug@2.6.9(supports-color@8.1.1):
     dependencies:
@@ -11443,9 +11445,7 @@ snapshots:
       sass-embedded-win32-arm64: 1.104.1
       sass-embedded-win32-x64: 1.104.1
 
-  sass-loader@14.2.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1):
-    dependencies:
-      neo-async: 2.6.2
+  sass-loader@17.1.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1):
     optionalDependencies:
       sass: 1.105.0
       sass-embedded: 1.104.1
