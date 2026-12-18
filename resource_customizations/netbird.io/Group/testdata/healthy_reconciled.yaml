@@ -1,0 +1,18 @@
+apiVersion: netbird.io/v1alpha1
+kind: Group
+metadata:
+  name: example
+  namespace: netbird
+  generation: 1
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  name: example
+status:
+  observedGeneration: 1
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Reconciled
+    message: ""
+    observedGeneration: 1
+    lastTransitionTime: "2026-01-01T00:01:00Z"
