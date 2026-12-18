@@ -1528,6 +1528,9 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	return command
 }
 
+// appNameFields selects the fields QualifiedName reads, for List calls that only need app names.
+const appNameFields = "items.metadata.name,items.metadata.namespace"
+
 // newApplicationListQuery builds the List query for `argocd app list`. For table and name output
 // it selects only the fields printing and client-side filtering read, so the server leaves out
 // operationState, history and resources, which dominate the response on large instances.
@@ -1711,7 +1714,7 @@ Note that the --hydrated and --operation flags evaluate the global application s
 			closer, appIf := acdClient.NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(closer)
 			if selector != "" {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector), Fields: new(appNameFields)})
 				errors.CheckError(err)
 				for _, i := range list.Items {
 					appNames = append(appNames, i.QualifiedName())
@@ -1903,6 +1906,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 					Selector:     new(selector),
 					AppNamespace: &appNamespace,
 					Projects:     projects,
+					Fields:       new(appNameFields),
 				})
 				errors.CheckError(err)
 
@@ -2221,7 +2225,7 @@ func resolveSyncStrategyFromFlags(sp *argoappv1.SyncPolicy, strategy string, for
 func getAppNamesBySelector(ctx context.Context, appIf application.ApplicationServiceClient, selector string) ([]string, error) {
 	appNames := []string{}
 	if selector != "" {
-		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector), Fields: new(appNameFields)})
 		if err != nil {
 			return []string{}, err
 		}

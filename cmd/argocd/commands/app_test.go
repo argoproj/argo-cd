@@ -3211,3 +3211,31 @@ func TestNewApplicationListQueryKeepsPrintedFields(t *testing.T) {
 	assert.Nil(t, projected.Status.OperationState)
 	assert.Empty(t, projected.Status.Resources)
 }
+
+// projectingAppServiceClient answers List like a server that applies the query's field selection.
+type projectingAppServiceClient struct {
+	fakeAppServiceClient
+	apps  []v1alpha1.Application
+	query *applicationpkg.ApplicationQuery
+}
+
+func (c *projectingAppServiceClient) List(_ context.Context, q *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationList, error) {
+	c.query = q
+	projection := applicationpkg.NewListProjection(q.GetFields())
+	list := &v1alpha1.ApplicationList{}
+	for i := range c.apps {
+		list.Items = append(list.Items, projection.Apply(&c.apps[i]))
+	}
+	return list, nil
+}
+
+func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
+	client := &projectingAppServiceClient{apps: []v1alpha1.Application{
+		{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}},
+		{Name: "b"},
+	}}
+	names, err := getAppNamesBySelector(t.Context(), client, "team=a")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-ns/a", "b"}, names)
+	assert.Equal(t, appNameFields, client.query.GetFields())
+}
