@@ -1,0 +1,16 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaRebalance
+metadata:
+  name: my-rebalance
+  namespace: kafka
+  generation: 1
+spec:
+  clusters: my-cluster
+status:
+  observedGeneration: 1
+  conditions:
+  - lastTransitionTime: "2026-12-15T10:00:00.000Z"
+    message: Cruise Control failed to propose optimizations
+    reason: ProposalCreationFailed
+    status: "True"
+    type: NotReady
