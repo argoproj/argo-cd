@@ -22,10 +22,6 @@ type ResourcesFilter struct {
 	ResourceSelectors []FilteredResource
 }
 
-func (rf *ResourcesFilter) getExcludedResources() []FilteredResource {
-	return append(coreExcludedResources, rf.ResourceExclusions...)
-}
-
 func (rf *ResourcesFilter) checkResourcePresence(apiGroup, kind, cluster string, filteredResources []FilteredResource) bool {
 	for _, includedResource := range filteredResources {
 		if includedResource.Match(apiGroup, kind, cluster) {
@@ -41,7 +37,8 @@ func (rf *ResourcesFilter) isIncludedResource(apiGroup, kind, cluster string) bo
 }
 
 func (rf *ResourcesFilter) isExcludedResource(apiGroup, kind, cluster string) bool {
-	return rf.checkResourcePresence(apiGroup, kind, cluster, rf.getExcludedResources())
+	return rf.checkResourcePresence(apiGroup, kind, cluster, coreExcludedResources) ||
+		rf.checkResourcePresence(apiGroup, kind, cluster, rf.ResourceExclusions)
 }
 
 // Behavior of this function is as follows:
