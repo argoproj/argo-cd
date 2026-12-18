@@ -472,7 +472,8 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 
 	// 2) Compare the original object (pre-defaulter funcs) with patched object (post-default funcs),
 	// and generate a patch that can be applied against the original
-	patch, success, err := CreateTwoWayMergePatch(kubeObj, patched, kubeObj.DeepCopyObject())
+	// The last argument only tells the patch which type it is for, so it needs no copy.
+	patch, success, err := CreateTwoWayMergePatch(kubeObj, patched, kubeObj)
 
 	// Ignore empty patch: this only means that kubescheme.Scheme.Default(...) made no changes.
 	if string(patch) == "{}" && err == nil {
@@ -521,9 +522,12 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 		// 2) Apply the default-funcs patch against the original "untainted" JSON
 		// This allows us to apply the scheme default values generated above, against JSON that does not fully conform
 		// to its k8s resource type (eg the JSON may contain those invalid fields that we do not wish to discard).
-		predictedLiveBytes, err = strategicpatch.StrategicMergePatch(predictedLiveBytes, patch, predictedLive.DeepCopyObject())
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to construct strategic merge patch for predicted state: %w", err)
+		// An empty patch (the defaults changed nothing) leaves the JSON as it is.
+		if string(patch) != "{}" {
+			predictedLiveBytes, err = strategicpatch.StrategicMergePatch(predictedLiveBytes, patch, predictedLive)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for predicted state: %w", err)
+			}
 		}
 
 		// 3) Unmarshall into a map[string]any, then back into byte[], to ensure the fields
@@ -554,9 +558,11 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 		if err != nil {
 			return nil, nil, err
 		}
-		liveBytes, err = strategicpatch.StrategicMergePatch(liveBytes, patch, live.DeepCopyObject())
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to construct strategic merge patch for live state: %w", err)
+		if string(patch) != "{}" {
+			liveBytes, err = strategicpatch.StrategicMergePatch(liveBytes, patch, live)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for live state: %w", err)
+			}
 		}
 
 		// Ensure the fields are sorted in a consistent order (as above)
@@ -928,6 +934,10 @@ func CreateTwoWayMergePatch(orig, new, dataStruct any) ([]byte, bool, error) {
 	newBytes, err := json.Marshal(new)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to marshal new object: %w", err)
+	}
+	if bytes.Equal(origBytes, newBytes) {
+		// Identical objects always give the empty patch, so there is nothing to compute.
+		return []byte("{}"), false, nil
 	}
 	patch, err := strategicpatch.CreateTwoWayMergePatch(origBytes, newBytes, dataStruct)
 	if err != nil {

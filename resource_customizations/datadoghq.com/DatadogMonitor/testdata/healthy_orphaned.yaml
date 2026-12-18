@@ -1,0 +1,19 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-errors
+  namespace: foo-namespace
+  annotations:
+    datadoghq.com/management-policy: orphan
+spec:
+  name: "[prod] [foo] has {{value}} errors"
+  type: log alert
+  query: logs("service:foo status:error env:prod").index("*").rollup("count").last("1h") > 10
+  message: "@slack-foo"
+status:
+  conditions:
+    - lastTransitionTime: "2026-12-03T09:12:02Z"
+      lastUpdateTime: "2026-12-03T09:12:02Z"
+      message: "Not managed by the Operator (datadoghq.com/management-policy: orphan); deleting this resource keeps the Datadog object"
+      status: "True"
+      type: Orphaned

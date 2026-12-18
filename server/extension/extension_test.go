@@ -458,6 +458,75 @@ func TestCallExtension(t *testing.T) {
 		f.metricsMock.AssertCalled(t, "IncExtensionRequestCounter", backendEndpoint, http.StatusOK)
 		f.metricsMock.AssertCalled(t, "ObserveExtensionRequestDuration", backendEndpoint, mock.Anything)
 	})
+	t.Run("will not forward client supplied identity or cluster headers", func(t *testing.T) {
+		// given
+		t.Parallel()
+		f := setup()
+		backendEndpoint := "some-backend"
+		clusterURL := "some-url"
+		backendSrv := startBackendTestSrv("some data")
+		defer backendSrv.Close()
+		withRbac(f, true, true)
+		withMetrics(f)
+		withUser(f, "", "", []string{})
+		withExtensionConfig(getExtensionConfig(backendEndpoint, backendSrv.URL), f)
+		ts := startTestServer(t, f)
+		defer ts.Close()
+		r := newExtensionRequest(t, "Get", fmt.Sprintf("%s/extensions/%s/", ts.URL, backendEndpoint))
+		r.Header.Set(extension.HeaderArgoCDUserId, "forged-user-id")
+		r.Header.Set(extension.HeaderArgoCDUsername, "forged-user")
+		r.Header.Set(extension.HeaderArgoCDGroups, "forged-group")
+		r.Header.Set(extension.HeaderArgoCDTargetClusterName, "forged-cluster")
+		app := getApp("", clusterURL, defaultProjectName)
+		proj := getProjectWithDestinations("project-name", nil, []string{clusterURL})
+		f.appGetterMock.EXPECT().Get(mock.Anything, mock.Anything).Return(app, nil).Maybe()
+		withProject(proj, f)
+
+		// when
+		resp, err := http.DefaultClient.Do(r)
+
+		// then
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, resp.Header.Get(extension.HeaderArgoCDUserId))
+		assert.Empty(t, resp.Header.Get(extension.HeaderArgoCDUsername))
+		assert.Empty(t, resp.Header.Get(extension.HeaderArgoCDGroups))
+		assert.Empty(t, resp.Header.Get(extension.HeaderArgoCDTargetClusterName))
+		assert.Equal(t, clusterURL, resp.Header.Get(extension.HeaderArgoCDTargetClusterURL))
+	})
+	t.Run("will not forward duplicate application or project headers", func(t *testing.T) {
+		// given
+		t.Parallel()
+		f := setup()
+		backendEndpoint := "some-backend"
+		clusterURL := "some-url"
+		backendSrv := startBackendTestSrv("some data")
+		defer backendSrv.Close()
+		withRbac(f, true, true)
+		withMetrics(f)
+		withUser(f, "some-user", "some-user", []string{"some-group"})
+		withExtensionConfig(getExtensionConfig(backendEndpoint, backendSrv.URL), f)
+		ts := startTestServer(t, f)
+		defer ts.Close()
+		r := newExtensionRequest(t, "Get", fmt.Sprintf("%s/extensions/%s/", ts.URL, backendEndpoint))
+		r.Header.Add(extension.HeaderArgoCDApplicationName, "other-namespace:other-app")
+		r.Header.Add(extension.HeaderArgoCDProjectName, "other-project")
+		app := getApp("", clusterURL, defaultProjectName)
+		proj := getProjectWithDestinations("project-name", nil, []string{clusterURL})
+		f.appGetterMock.EXPECT().Get(mock.Anything, mock.Anything).Return(app, nil).Maybe()
+		withProject(proj, f)
+
+		// when
+		resp, err := http.DefaultClient.Do(r)
+
+		// then
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "namespace:app-name", resp.Header.Get(extension.HeaderArgoCDApplicationName))
+		assert.Equal(t, defaultProjectName, resp.Header.Get(extension.HeaderArgoCDProjectName))
+	})
 	t.Run("proxy will return 404 if extension endpoint not registered", func(t *testing.T) {
 		// given
 		t.Parallel()
