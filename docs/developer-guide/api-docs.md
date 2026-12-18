@@ -56,36 +56,11 @@ existence of Applications to users who do not have access to them.
 
 #### Get a unified application diff
 
-Use `GET /api/v1/applications/{applicationName}/diff` to see changes from the application's last comparison.
-The caller needs `applications, get` access. Argo CD reads the same cached comparison as the DIFF tab.
-A cache miss can trigger a normal application refresh. The endpoint does not sync the application.
-
-For example, request the compact diff for a Deployment named `api` in the `prod` namespace.
+Argo CD returns a unified YAML diff for each changed resource using the same cached comparison as the UI's DIFF tab.
 
 ```bash
-curl --fail-with-body -H "Authorization: Bearer $ARGOCD_TOKEN" \
-  "$ARGOCD_SERVER/api/v1/applications/payments/diff?appNamespace=argocd&kind=Deployment&namespace=prod&name=api"
+curl -H "Authorization: Bearer $ARGOCD_TOKEN" \
+  "$ARGOCD_SERVER/api/v1/applications/payments/diff"
 ```
 
-Use `appNamespace` and `project` to scope the application. Filter resources by `group`, `kind`, `namespace`, or `name`.
-The default diff includes two lines of context around each change. Set `full=true` for all lines of each changed resource.
-
-```json
-{
-  "items": [
-    {
-      "group": "apps",
-      "kind": "Deployment",
-      "namespace": "prod",
-      "name": "api",
-      "changeType": "modified",
-      "diff": "--- a/apps/Deployment/prod/api\n+++ b/apps/Deployment/prod/api\n@@ -2,3 +2,3 @@\n kind: Deployment\n spec:\n-  replicas: 2\n+  replicas: 3\n"
-    }
-  ]
-}
-```
-
-Each diff shows normalized live YAML on the minus side and predicted live YAML on the plus side.
-A `missing-live` resource appears as an addition. A `live-only` resource appears as a removal, but sync may retain it depending on prune settings.
-Argo CD masks Kubernetes Secret values. An empty `items` array means no visible differences matched the filters.
-If a comparison cannot be rendered, the request fails without returning a partial result.
+By default, each diff includes two lines of context around each change. Set `full=true` to include all lines of each changed resource.
