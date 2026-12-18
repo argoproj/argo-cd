@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2248,6 +2252,171 @@ func TestStartMissingWatches_DoesNothingAfterInvalidate(t *testing.T) {
 	assert.Nil(t, cluster.apisMeta)
 }
 
+// Regression: a partial discovery that omits a watched kind dropped it from
+// namespacedResources while its watch kept running.
+func TestStartMissingWatches_KeepsScopeOfWatchedKindsOmittedByDiscovery(t *testing.T) {
+	cluster := newCluster(t)
+	require.NoError(t, cluster.EnsureSynced())
+	podGK := schema.GroupKind{Kind: "Pod"}
+	namespaced, err := cluster.IsNamespaced(podGK)
+	require.NoError(t, err)
+	require.True(t, namespaced)
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	partial := slices.DeleteFunc(slices.Clone(mock.APIResources), func(api kube.APIResourceInfo) bool {
+		return api.GroupKind == podGK
+	})
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		return partial, nil
+	})
+
+	require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+
+	namespaced, err = cluster.IsNamespaced(podGK)
+	require.NoError(t, err)
+	assert.True(t, namespaced)
+}
+
+// A scope reported by discovery must survive a later partial discovery that
+// omits the kind, instead of the scope the watch was started with.
+func TestStartMissingWatches_KeepsLatestScopeOmittedByDiscovery(t *testing.T) {
+	cluster := newCluster(t)
+	require.NoError(t, cluster.EnsureSynced())
+	podGK := schema.GroupKind{Kind: "Pod"}
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	base := slices.Clone(mock.APIResources)
+	clusterScoped := slices.Clone(base)
+	for i := range clusterScoped {
+		if clusterScoped[i].GroupKind == podGK {
+			clusterScoped[i].Meta.Namespaced = false
+		}
+	}
+	withoutPod := slices.DeleteFunc(slices.Clone(base), func(api kube.APIResourceInfo) bool {
+		return api.GroupKind == podGK
+	})
+	discovered := clusterScoped
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		return discovered, nil
+	})
+
+	require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+	discovered = withoutPod
+	require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+
+	namespaced, err := cluster.IsNamespaced(podGK)
+	require.NoError(t, err)
+	assert.False(t, namespaced)
+}
+
+// A watch whose permission check fails under RespectRbacStrict didn't start:
+// startMissingWatches must not leave it in apisMeta, or the kind is skipped by
+// later attempts and by the GET fallback of GetManagedLiveObjs.
+func TestStartMissingWatches_PermissionCheckErrorLeavesNoWatch(t *testing.T) {
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetRespectRBAC(RespectRbacStrict)}, testCronTab())
+	t.Cleanup(func() { cluster.Invalidate() })
+	require.NoError(t, cluster.EnsureSynced())
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	mock.APIResources = append(slices.Clone(mock.APIResources), cronTabAPI)
+	mock.DynamicClient.(*fake.FakeDynamicClient).PrependReactor("list", "crontabs", func(testcore.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(cronTabAPI.GroupVersionResource.GroupResource(), "", errors.New("forbidden"))
+	})
+	// The SelfSubjectAccessReview fails.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+
+	cluster.lock.Lock()
+	defer cluster.lock.Unlock()
+	cluster.config = &rest.Config{Host: server.URL}
+	require.ErrorContains(t, cluster.startMissingWatches(), "failed to check permissions")
+	assert.NotContains(t, cluster.apisMeta, cronTabAPI.GroupKind)
+}
+
+// When RBAC forbids listing a new kind in one of the managed namespaces,
+// startMissingWatches must skip the kind without leaving a watch running in
+// another namespace: its cancel func would be lost with the apisMeta entry.
+func TestStartMissingWatches_RestrictedNamespaceLeavesNoWatch(t *testing.T) {
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	cronTab := func(ns string) *unstructured.Unstructured {
+		return strToUnstructured(fmt.Sprintf(`
+apiVersion: stable.example.com/v1
+kind: CronTab
+metadata:
+  name: test-crontab
+  namespace: %s
+  resourceVersion: "1"`, ns))
+	}
+	for _, denied := range []string{"ns1", "ns2"} {
+		t.Run("denied in "+denied, func(t *testing.T) {
+			cluster := newClusterWithOptions(t, []UpdateSettingsFunc{
+				SetNamespaces([]string{"ns1", "ns2"}),
+				SetRespectRBAC(RespectRbacNormal),
+			}, cronTab("ns1"), cronTab("ns2"))
+			t.Cleanup(func() { cluster.Invalidate() })
+			require.NoError(t, cluster.EnsureSynced())
+
+			mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+			mock.APIResources = append(slices.Clone(mock.APIResources), cronTabAPI)
+			client := mock.DynamicClient.(*fake.FakeDynamicClient)
+			client.PrependReactor("list", "crontabs", func(action testcore.Action) (bool, runtime.Object, error) {
+				if action.GetNamespace() != denied {
+					return false, nil, nil
+				}
+				return true, nil, apierrors.NewForbidden(cronTabAPI.GroupVersionResource.GroupResource(), "", errors.New("forbidden"))
+			})
+			var watchersMu sync.Mutex
+			var watchers []*watch.FakeWatcher
+			client.PrependWatchReactor("crontabs", func(testcore.Action) (bool, watch.Interface, error) {
+				w := watch.NewFake()
+				watchersMu.Lock()
+				watchers = append(watchers, w)
+				watchersMu.Unlock()
+				return true, w, nil
+			})
+			client.ClearActions()
+
+			require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+
+			cluster.lock.RLock()
+			assert.NotContains(t, cluster.apisMeta, cronTabAPI.GroupKind)
+			for key := range cluster.resources {
+				assert.NotEqual(t, "CronTab", key.Kind, "%s is cached without a watch", key)
+			}
+			cluster.lock.RUnlock()
+			_, err := cluster.IsNamespaced(cronTabAPI.GroupKind)
+			require.Error(t, err)
+			for _, action := range client.Actions() {
+				if action.GetResource().Resource == "crontabs" && action.GetVerb() == "list" {
+					assert.LessOrEqual(t, action.GetNamespace(), denied, "listed %s after the denial", action.GetNamespace())
+				}
+			}
+			assert.Eventually(t, func() bool {
+				watchersMu.Lock()
+				defer watchersMu.Unlock()
+				for _, w := range watchers {
+					if !w.IsStopped() {
+						return false
+					}
+				}
+				return true
+			}, 5*time.Second, 50*time.Millisecond, "a CronTab watch is still running")
+		})
+	}
+}
+
 // Regression: stopWatching left the GroupKind in namespacedResources.
 func TestStopWatching_RemovesNamespacedResourcesEntry(t *testing.T) {
 	pod := testPod1()
@@ -2366,15 +2535,34 @@ func TestCRDVersionsToAPIResources(t *testing.T) {
 	}
 	cluster := newCluster(t)
 
-	resources, err := cluster.crdVersionsToAPIResources(crd(nil))
+	resources, err := cluster.crdVersionsToAPIResources(crd(nil), false)
 	require.NoError(t, err)
 	require.Len(t, resources, 1)
 	assert.Equal(t, "Dummy.example.com", resources[0].GroupKind.String())
 
 	// spec.versions decodes before the bad field, so a partial result is possible.
-	resources, err = cluster.crdVersionsToAPIResources(crd(map[string]any{"preserveUnknownFields": "not-a-bool"}))
+	resources, err = cluster.crdVersionsToAPIResources(crd(map[string]any{"preserveUnknownFields": "not-a-bool"}), false)
 	require.Error(t, err)
 	assert.Nil(t, resources)
+
+	// servedOnly skips the versions the cluster doesn't serve.
+	mixed := crd(map[string]any{"versions": []any{
+		map[string]any{"name": "v1alpha1", "served": false, "storage": false},
+		map[string]any{"name": "v1", "served": true, "storage": true},
+	}})
+	versions := func(resources []kube.APIResourceInfo) []string {
+		var vs []string
+		for _, r := range resources {
+			vs = append(vs, r.GroupVersionResource.Version)
+		}
+		return vs
+	}
+	resources, err = cluster.crdVersionsToAPIResources(mixed, true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v1"}, versions(resources))
+	resources, err = cluster.crdVersionsToAPIResources(mixed, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v1alpha1", "v1"}, versions(resources))
 }
 
 // lockProbe arms kubectl hooks on cluster that record whether c.lock is held
@@ -2530,6 +2718,519 @@ spec:
 	require.NotNil(t, cluster.NewOpenAPISchemaResolver())
 	require.Len(t, configs, 2)
 	assert.Same(t, newConfig, configs[1])
+}
+
+// TestHandleCRDRelist_LockContract checks that handleCRDRelist, called without
+// c.lock, holds the lock during mergeDiscoveredAPIResources and
+// startMissingWatches without taking it twice.
+func TestHandleCRDRelist_LockContract(t *testing.T) {
+	t.Parallel()
+	// Not newCluster, for the same reason as TestHandleCRDEvent_LockContract.
+	cluster := newClusterWithOptions(t, nil)
+	deadlocked := false
+	t.Cleanup(func() {
+		if !deadlocked {
+			cluster.Invalidate()
+		}
+	})
+	require.NoError(t, cluster.EnsureSynced())
+	probe := armLockProbe(cluster)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cluster.handleCRDRelist(watchEngineOf(cluster))
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		deadlocked = true
+		t.Fatal("handleCRDRelist did not return; store.lock is likely acquired twice")
+	}
+	// GetAPIResources for mergeDiscoveredAPIResources and startMissingWatches.
+	probe.assertHeld(t, 2)
+}
+
+func TestMergeDiscoveredAPIResources(t *testing.T) {
+	t.Parallel()
+	apiResource := func(group, kind, version string) kube.APIResourceInfo {
+		return kube.APIResourceInfo{
+			GroupKind:            schema.GroupKind{Group: group, Kind: kind},
+			GroupVersionResource: schema.GroupVersionResource{Group: group, Version: version, Resource: strings.ToLower(kind) + "s"},
+		}
+	}
+	cluster := newCluster(t)
+	// Known from an Added CRD event, not served by discovery yet.
+	fromEvent := apiResource("example.com", "Dummy", "v1")
+	existing := []kube.APIResourceInfo{apiResource("", "Pod", "v1"), fromEvent}
+	cluster.apiResources.Store(&existing)
+	cluster.kubectl.(*kubetest.MockKubectlCmd).APIResources = []kube.APIResourceInfo{
+		apiResource("", "Pod", "v1"),
+		apiResource("stable.example.com", "CronTab", "v1"),
+		apiResource("stable.example.com", "CronTab", "v2"),
+	}
+
+	var added []kube.APIResourceInfo
+	require.NoError(t, runSynced(&cluster.lock, func() (err error) {
+		added, err = cluster.mergeDiscoveredAPIResources()
+		return err
+	}))
+
+	assert.ElementsMatch(t, []kube.APIResourceInfo{
+		apiResource("stable.example.com", "CronTab", "v1"),
+		apiResource("stable.example.com", "CronTab", "v2"),
+	}, added)
+	assert.ElementsMatch(t, []kube.APIResourceInfo{
+		apiResource("", "Pod", "v1"),
+		fromEvent,
+		apiResource("stable.example.com", "CronTab", "v1"),
+		apiResource("stable.example.com", "CronTab", "v2"),
+	}, cluster.GetAPIResources())
+	assert.Len(t, existing, 2, "the previously published slice must not be modified")
+}
+
+// TestHandleCRDRelist_DiscoveryError checks that when discovery keeps failing
+// after a re-list, handleCRDRelist gives up after its bounded retries, so the
+// CRD watch still opens, and keeps the apiResources already published.
+func TestHandleCRDRelist_DiscoveryError(t *testing.T) {
+	t.Parallel()
+	cluster := newClusterWithOptions(t, nil)
+	t.Cleanup(func() {
+		cluster.Invalidate()
+	})
+	require.NoError(t, cluster.EnsureSynced())
+	before := cluster.GetAPIResources()
+	require.NotEmpty(t, before)
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		return nil, errors.New("discovery unavailable")
+	})
+
+	require.Error(t, runSynced(&cluster.lock, func() error {
+		_, err := cluster.mergeDiscoveredAPIResources()
+		return err
+	}))
+	cluster.handleCRDRelist(watchEngineOf(cluster))
+
+	assert.Equal(t, before, cluster.GetAPIResources())
+}
+
+// TestHandleCRDRelist_PublishesEveryWatchedKind covers a CRD that becomes
+// served between the two discovery calls of handleCRDRelist: every kind that
+// gets a watch must also be in apiResources, and CronTab must get a watch.
+func TestHandleCRDRelist_PublishesEveryWatchedKind(t *testing.T) {
+	t.Parallel()
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	// testCronTab registers CronTab in the fake dynamic client, so its watch can start.
+	cluster := newClusterWithOptions(t, nil, testCronTab())
+	t.Cleanup(func() { cluster.Invalidate() })
+	require.NoError(t, cluster.EnsureSynced())
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	baseAPIs := slices.Clone(mock.APIResources)
+	var calls atomic.Int32
+	// CronTab is served from the second discovery call on.
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		if calls.Add(1) >= 2 {
+			return append(slices.Clone(baseAPIs), cronTabAPI), nil
+		}
+		return slices.Clone(baseAPIs), nil
+	})
+
+	cluster.handleCRDRelist(watchEngineOf(cluster))
+
+	// Round 1 publishes CronTab without a watch, round 2 starts it.
+	assert.Equal(t, int32(4), calls.Load(), "handleCRDRelist must run two rounds of discovery")
+	published := map[schema.GroupKind]bool{}
+	for _, api := range cluster.GetAPIResources() {
+		published[api.GroupKind] = true
+	}
+	cluster.lock.Lock()
+	defer cluster.lock.Unlock()
+	for gk := range cluster.apisMeta {
+		assert.True(t, published[gk], "%s is watched but missing from apiResources", gk)
+	}
+	assert.Contains(t, cluster.apisMeta, cronTabAPI.GroupKind, "CronTab is published but not watched")
+}
+
+// TestHandleCRDRelist_RetriesFailedWatchStart covers a watch that fails to
+// start during a re-list for a kind already in apiResources: the merge adds
+// nothing, so handleCRDRelist must retry the watch start itself.
+func TestHandleCRDRelist_RetriesFailedWatchStart(t *testing.T) {
+	t.Parallel()
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	cluster := newClusterWithOptions(t, nil, testCronTab())
+	t.Cleanup(func() { cluster.Invalidate() })
+	require.NoError(t, cluster.EnsureSynced())
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	apis := append(slices.Clone(mock.APIResources), cronTabAPI)
+	// Already published, as from an Added CRD event.
+	published := slices.Clone(apis)
+	cluster.apiResources.Store(&published)
+	var failStart atomic.Bool
+	failStart.Store(true)
+	mock.WithGetAPIResourcesFunc(func(_ *rest.Config, preferred bool, _ kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		// Only startMissingWatches asks for preferred versions.
+		if preferred && failStart.CompareAndSwap(true, false) {
+			return nil, errors.New("discovery unavailable")
+		}
+		return slices.Clone(apis), nil
+	})
+
+	cluster.handleCRDRelist(watchEngineOf(cluster))
+
+	assert.False(t, failStart.Load(), "sanity: the first watch start must have failed")
+	cluster.lock.RLock()
+	defer cluster.lock.RUnlock()
+	assert.Contains(t, cluster.apisMeta, cronTabAPI.GroupKind, "the failed watch start must be retried")
+}
+
+// TestHandleCRDEvent_ModifiedAddsMissingAPIResource covers a CRD re-listed
+// before discovery served it: the re-list merge skips it, and the next watch
+// only delivers Modified events for it. Its kind must still reach apiResources,
+// once.
+func TestHandleCRDEvent_ModifiedAddsMissingAPIResource(t *testing.T) {
+	t.Parallel()
+	cluster := newClusterWithOptions(t, nil)
+	t.Cleanup(func() {
+		cluster.Invalidate()
+	})
+	require.NoError(t, cluster.EnsureSynced())
+
+	crd := strToUnstructured(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: dummies.example.com
+spec:
+  group: example.com
+  scope: Namespaced
+  names:
+    kind: Dummy
+    plural: dummies
+    singular: dummy
+  versions:
+  - name: v1
+    served: true
+    storage: true`)
+	countDummy := func() int {
+		n := 0
+		for _, api := range cluster.GetAPIResources() {
+			if api.GroupKind == (schema.GroupKind{Group: "example.com", Kind: "Dummy"}) && api.GroupVersionResource.Version == "v1" {
+				n++
+			}
+		}
+		return n
+	}
+	require.Zero(t, countDummy())
+
+	cluster.handleCRDEvent(watchEngineOf(cluster), watch.Modified, crd)
+	assert.Equal(t, 1, countDummy())
+
+	cluster.handleCRDEvent(watchEngineOf(cluster), watch.Modified, crd)
+	assert.Equal(t, 1, countDummy(), "a repeated Modified event must not duplicate the API resource")
+}
+
+// TestHandleCRDEvent_SkipsUnservedVersions checks that Added and Modified
+// events only publish the CRD versions the cluster serves, and that Deleted
+// removes every version, including one published before it stopped being
+// served and one the final spec no longer lists.
+func TestHandleCRDEvent_SkipsUnservedVersions(t *testing.T) {
+	t.Parallel()
+	crd := strToUnstructured(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: dummies.example.com
+spec:
+  group: example.com
+  scope: Namespaced
+  names:
+    kind: Dummy
+    plural: dummies
+    singular: dummy
+  versions:
+  - name: v1alpha1
+    served: false
+    storage: false
+  - name: v1
+    served: true
+    storage: true`)
+	dummyVersions := func(cluster *clusterCache) []string {
+		var vs []string
+		for _, api := range cluster.GetAPIResources() {
+			if api.GroupKind == (schema.GroupKind{Group: "example.com", Kind: "Dummy"}) {
+				vs = append(vs, api.GroupVersionResource.Version)
+			}
+		}
+		return vs
+	}
+
+	for _, event := range []watch.EventType{watch.Added, watch.Modified} {
+		t.Run(string(event), func(t *testing.T) {
+			t.Parallel()
+			cluster := newClusterWithOptions(t, nil)
+			t.Cleanup(func() {
+				cluster.Invalidate()
+			})
+			require.NoError(t, cluster.EnsureSynced())
+
+			cluster.handleCRDEvent(watchEngineOf(cluster), event, crd)
+			assert.Equal(t, []string{"v1"}, dummyVersions(cluster))
+		})
+	}
+
+	t.Run(string(watch.Deleted), func(t *testing.T) {
+		t.Parallel()
+		cluster := newClusterWithOptions(t, nil)
+		t.Cleanup(func() {
+			cluster.Invalidate()
+		})
+		require.NoError(t, cluster.EnsureSynced())
+		all, err := cluster.crdVersionsToAPIResources(crd, false)
+		require.NoError(t, err)
+		// Published by an earlier event, then dropped from the spec.
+		dropped := all[0]
+		dropped.GroupVersionResource.Version = "v1beta1"
+		all = append(all, dropped)
+		require.NoError(t, runSynced(&cluster.lock, func() error {
+			for i := range all {
+				cluster.appendAPIResource(all[i])
+			}
+			return nil
+		}))
+		require.ElementsMatch(t, []string{"v1alpha1", "v1beta1", "v1"}, dummyVersions(cluster))
+
+		cluster.handleCRDEvent(watchEngineOf(cluster), watch.Deleted, crd)
+		assert.Empty(t, dummyVersions(cluster))
+	})
+}
+
+// TestWatchEvents_CRDRelistAddsMissedAPIResources reproduces a CRD whose Added
+// event is never processed: the CRD watch delivers nothing, so the CRD only
+// shows up when the watch resync re-lists CRDs. Its kind must still reach
+// apiResources (and so Helm's --api-versions) without a full sync.
+func TestWatchEvents_CRDRelistAddsMissedAPIResources(t *testing.T) {
+	t.Parallel()
+	crdAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: "apiextensions.k8s.io", Kind: kube.CustomResourceDefinitionKind},
+		GroupVersionResource: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"},
+		Meta:                 metav1.APIResource{Namespaced: false},
+	}
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	// Unstructured, so the fake dynamic client can list apiextensions.k8s.io/v1
+	// (testCRD() only registers the internal version).
+	cronTabCRD := strToUnstructured(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: crontabs.stable.example.com
+  resourceVersion: "1"
+spec:
+  group: stable.example.com
+  scope: Namespaced
+  names:
+    kind: CronTab
+    plural: crontabs
+    singular: crontab
+  versions:
+  - name: v1
+    served: true
+    storage: true`)
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetWatchResyncTimeout(100 * time.Millisecond)}, cronTabCRD, testCronTab())
+	t.Cleanup(func() { cluster.Invalidate() })
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	baseAPIs := append(slices.Clone(mock.APIResources), crdAPI)
+	var cronTabServed atomic.Bool
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		if cronTabServed.Load() {
+			return append(slices.Clone(baseAPIs), cronTabAPI), nil
+		}
+		return slices.Clone(baseAPIs), nil
+	})
+	// The CRD watch never delivers an event, as if the CronTab CRD's Added
+	// event had been dropped when the previous watch stopped.
+	mock.DynamicClient.(*fake.FakeDynamicClient).PrependWatchReactor("customresourcedefinitions", func(testcore.Action) (bool, watch.Interface, error) {
+		return true, watch.NewFake(), nil
+	})
+
+	require.NoError(t, cluster.EnsureSynced())
+	hasCronTab := func() bool {
+		return slices.ContainsFunc(cluster.GetAPIResources(), func(r kube.APIResourceInfo) bool {
+			return r.GroupKind == cronTabAPI.GroupKind
+		})
+	}
+	require.False(t, hasCronTab(), "sanity: CronTab must not be served before the CRD is established")
+
+	// The CronTab CRD is now served, but no CRD event reports it.
+	cronTabServed.Store(true)
+
+	assert.Eventually(t, hasCronTab, 5*time.Second, 50*time.Millisecond,
+		"CronTab must reach apiResources once the CRD watch re-lists CRDs")
+}
+
+// TestWatchEvents_CRDRelistRetriesFailedMerge covers a re-list whose API
+// resource merge fails once: the merge must be retried, instead of watching on
+// with the CRD's kind missing from apiResources.
+func TestWatchEvents_CRDRelistRetriesFailedMerge(t *testing.T) {
+	t.Parallel()
+	crdAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: "apiextensions.k8s.io", Kind: kube.CustomResourceDefinitionKind},
+		GroupVersionResource: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"},
+		Meta:                 metav1.APIResource{Namespaced: false},
+	}
+	cronTabGroup := testCRD().Spec.Group
+	cronTabAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: cronTabGroup, Kind: "CronTab"},
+		GroupVersionResource: schema.GroupVersionResource{Group: cronTabGroup, Version: "v1", Resource: "crontabs"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+	cronTabCRD := strToUnstructured(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: crontabs.stable.example.com
+  resourceVersion: "1"
+spec:
+  group: stable.example.com
+  scope: Namespaced
+  names:
+    kind: CronTab
+    plural: crontabs
+    singular: crontab
+  versions:
+  - name: v1
+    served: true
+    storage: true`)
+	// No periodic resync: only the watch failure below re-lists CRDs.
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetWatchResyncTimeout(0)}, cronTabCRD, testCronTab())
+	t.Cleanup(func() { cluster.Invalidate() })
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	baseAPIs := append(slices.Clone(mock.APIResources), crdAPI)
+	var cronTabServed, failMerge atomic.Bool
+	mock.WithGetAPIResourcesFunc(func(_ *rest.Config, preferred bool, _ kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		if !cronTabServed.Load() {
+			return slices.Clone(baseAPIs), nil
+		}
+		// The merge is the only unfiltered, non-preferred call after the sync.
+		if !preferred && failMerge.CompareAndSwap(true, false) {
+			return nil, errors.New("discovery unavailable")
+		}
+		return append(slices.Clone(baseAPIs), cronTabAPI), nil
+	})
+	crdWatchers := make(chan *watch.FakeWatcher, 10)
+	mock.DynamicClient.(*fake.FakeDynamicClient).PrependWatchReactor("customresourcedefinitions", func(testcore.Action) (bool, watch.Interface, error) {
+		w := watch.NewFake()
+		crdWatchers <- w
+		return true, w, nil
+	})
+
+	require.NoError(t, cluster.EnsureSynced())
+	var first *watch.FakeWatcher
+	select {
+	case first = <-crdWatchers:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the CRD watch did not start")
+	}
+
+	cronTabServed.Store(true)
+	failMerge.Store(true)
+	// Not an *unstructured.Unstructured: the watch stops and re-lists CRDs.
+	first.Error(&metav1.Status{Code: http.StatusGone, Reason: metav1.StatusReasonExpired})
+
+	assert.Eventually(t, func() bool {
+		return slices.ContainsFunc(cluster.GetAPIResources(), func(r kube.APIResourceInfo) bool {
+			return r.GroupKind == cronTabAPI.GroupKind
+		})
+	}, 5*time.Second, 50*time.Millisecond, "CronTab must reach apiResources once the failed merge is retried")
+	assert.False(t, failMerge.Load(), "sanity: the merge must have failed once")
+}
+
+// TestWatchEvents_CRDRelistReopensWatchWhenMergeKeepsFailing covers a re-list
+// while all-version discovery keeps failing: the CRD watch must still reopen,
+// to handle CRD events, instead of listing CRDs again in a loop.
+func TestWatchEvents_CRDRelistReopensWatchWhenMergeKeepsFailing(t *testing.T) {
+	t.Parallel()
+	crdAPI := kube.APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: "apiextensions.k8s.io", Kind: kube.CustomResourceDefinitionKind},
+		GroupVersionResource: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"},
+		Meta:                 metav1.APIResource{Namespaced: false},
+	}
+	crd := strToUnstructured(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: crontabs.stable.example.com
+  resourceVersion: "1"
+spec:
+  group: stable.example.com
+  scope: Namespaced
+  names: {kind: CronTab, plural: crontabs, singular: crontab}
+  versions:
+  - {name: v1, served: true, storage: true}`)
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetWatchResyncTimeout(0)}, crd)
+	t.Cleanup(func() { cluster.Invalidate() })
+
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	baseAPIs := append(slices.Clone(mock.APIResources), crdAPI)
+	var mergeBroken atomic.Bool
+	mock.WithGetAPIResourcesFunc(func(_ *rest.Config, preferred bool, _ kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		if !preferred && mergeBroken.Load() {
+			return nil, errors.New("discovery unavailable")
+		}
+		return slices.Clone(baseAPIs), nil
+	})
+	client := mock.DynamicClient.(*fake.FakeDynamicClient)
+	crdWatchers := make(chan *watch.FakeWatcher, 10)
+	client.PrependWatchReactor("customresourcedefinitions", func(testcore.Action) (bool, watch.Interface, error) {
+		w := watch.NewFake()
+		crdWatchers <- w
+		return true, w, nil
+	})
+	nextWatcher := func() *watch.FakeWatcher {
+		t.Helper()
+		select {
+		case w := <-crdWatchers:
+			return w
+		case <-time.After(5 * time.Second):
+			t.Fatal("the CRD watch did not open")
+			return nil
+		}
+	}
+
+	require.NoError(t, cluster.EnsureSynced())
+	first := nextWatcher()
+	var crdLists atomic.Int32
+	client.PrependReactor("list", "customresourcedefinitions", func(testcore.Action) (bool, runtime.Object, error) {
+		crdLists.Add(1)
+		return false, nil, nil
+	})
+
+	mergeBroken.Store(true)
+	// Not an *unstructured.Unstructured: the watch stops and re-lists CRDs.
+	first.Error(&metav1.Status{Code: http.StatusGone, Reason: metav1.StatusReasonExpired})
+
+	nextWatcher()
+	assert.Equal(t, int32(1), crdLists.Load(), "CRDs must be listed once, not again until the merge succeeds")
 }
 
 func buildTestResourceMap() map[kube.ResourceKey]*Resource {

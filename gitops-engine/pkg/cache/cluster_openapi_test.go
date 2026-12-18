@@ -61,6 +61,10 @@ spec:
 	assert.Equal(t, int32(2), resolve())
 	assert.Equal(t, int32(2), resolve())
 
-	cluster.Invalidate()
+	cluster.handleCRDRelist(watchEngineOf(cluster))
 	assert.Equal(t, int32(3), resolve())
+	assert.Equal(t, int32(3), resolve())
+
+	cluster.Invalidate()
+	assert.Equal(t, int32(4), resolve())
 }
