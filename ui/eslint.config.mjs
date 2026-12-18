@@ -32,6 +32,48 @@ export default [
         }
     },
     {
+        // New code fetches with useQuery (shared/queries.ts) instead of argo-ui's DataLoader.
+        rules: {
+            'no-restricted-imports': [
+                'error',
+                {
+                    paths: [{name: 'argo-ui', importNames: ['DataLoader'], message: 'Use useQuery with an entry from shared/queries.ts.'}],
+                    patterns: [{group: ['**/shared/components'], importNames: ['DataLoader'], message: 'Use useQuery with an entry from shared/queries.ts.'}]
+                }
+            ]
+        }
+    },
+    {
+        // Existing DataLoader users, to be migrated. Don't add to this list.
+        files: [
+            'src/app/applications/components/application-create-panel/application-create-panel.tsx',
+            'src/app/applications/components/application-create-panel/create-panel-source-type-parameters.tsx',
+            'src/app/applications/components/application-create-panel/source-panel.tsx',
+            'src/app/applications/components/application-deployment-history/application-deployment-history-details.tsx',
+            'src/app/applications/components/application-deployment-history/revision-metadata-rows.tsx',
+            'src/app/applications/components/application-details/application-details-app-dropdown.tsx',
+            'src/app/applications/components/application-details/application-details.tsx',
+            'src/app/applications/components/application-node-info/application-node-info.tsx',
+            'src/app/applications/components/application-parameters/application-parameters.tsx',
+            'src/app/applications/components/application-parameters/source-panel.tsx',
+            'src/app/applications/components/application-pod-view/pod-view.tsx',
+            'src/app/applications/components/application-status-panel/application-status-panel.tsx',
+            'src/app/applications/components/application-status-panel/revision-metadata-panel.tsx',
+            'src/app/applications/components/application-summary/application-summary.tsx',
+            'src/app/applications/components/applications-list/application-sets-list.tsx',
+            'src/app/applications/components/applications-list/applications-list.tsx',
+            'src/app/applications/components/applications-list/applications-table.tsx',
+            'src/app/applications/components/applications-list/applications-tiles.tsx',
+            'src/app/applications/components/pod-logs-viewer/pod-logs-viewer.tsx',
+            'src/app/applications/components/resource-details/resource-details.tsx',
+            'src/app/applications/components/utils.tsx',
+            'src/app/resources/components/resources-list/resources-details-panel.tsx',
+            'src/app/resources/components/resources-list/resources-list.tsx',
+            'src/app/shared/components/index.ts'
+        ],
+        rules: {'no-restricted-imports': 'off'}
+    },
+    {
         ...reactX.configs.recommended,
         rules: {
             // ...reactX.configs.strict.rules,
