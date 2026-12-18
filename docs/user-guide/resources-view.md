@@ -7,10 +7,15 @@ applications without opening each application individually.
 
 !!! warning
 
-    Only managed resources are listed, that is, the resources directly declared in Git and deployed by Argo CD.
+    By default, only resources directly declared in Git and deployed by Argo CD are listed.
     Dependent resources created by controllers on the cluster (for example, the `ReplicaSet` and `Pod` objects
     generated from a `Deployment`) are not shown, because Argo CD does not deploy them directly. To inspect those
     child resources, open the owning application and use its resource tree.
+
+With [orphan monitoring](orphaned-resources.md) enabled, expand **Orphaned** to preview counts without changing
+the list or summary. Select **Include** (`/resources?orphaned=true`) for managed and orphaned resources or **Only**
+(`/resources?orphaned=only`) for orphaned resources alone. Results refresh every minute, even with `warn: false`.
+**Application** links to the app that reported the resource, not its owner.
 
 ## Disabling the Resources view
 

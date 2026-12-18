@@ -314,7 +314,8 @@ const ResourceTableRow = (props: {
                     <div className='resources-table__status-line'>
                         <AppUtils.HealthStatusIcon state={resourceHealthState(resource)} /> <span>{resourceHealthStatus(resource)}</span>
                     </div>
-                    {resource.status && (
+                    {resource.orphaned && <div className='resources-table__status-line'>Orphaned</div>}
+                    {!resource.orphaned && resource.status && (
                         <div className='resources-table__status-line'>
                             <AppUtils.ComparisonStatusIcon status={resource.status} resource={resource} label={true} />
                         </div>

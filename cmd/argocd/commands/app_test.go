@@ -2739,6 +2739,10 @@ func (c *fakeAppServiceClient) List(_ context.Context, _ *applicationpkg.Applica
 	return nil, nil
 }
 
+func (c *fakeAppServiceClient) ListOrphanedResources(_ context.Context, _ *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*applicationpkg.OrphanedResourcesResponse, error) {
+	return nil, nil
+}
+
 func (c *fakeAppServiceClient) ListResourceEvents(_ context.Context, _ *applicationpkg.ApplicationResourceEventsQuery, _ ...grpc.CallOption) (*eventspkg.EventList, error) {
 	return nil, nil
 }

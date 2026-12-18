@@ -16,7 +16,7 @@ export function resourceHealthState(resource: models.Resource): models.HealthSta
     return {status: HealthStatuses.Healthy, message: ''};
 }
 
-/** URL for an Application that owns a managed resource (always /applications, not /applicationsets). */
+/** URL of the owning or reporting application. */
 export function getManagingApplicationUrl(appName: string, appNamespace: string): string {
     return AppUtils.getAppUrl({
         kind: 'Application',
@@ -29,7 +29,7 @@ export function resourceNodeUrl(resource: models.Resource): string {
     return `${AppUtils.nodeKey(resource)}/0`;
 }
 
-/** `detailsApp` query value: owning application namespace/name. */
+/** `detailsApp` query value: application namespace/name. */
 export function resourceDetailsAppParam(resource: models.Resource): string {
     return `${resource.appNamespace}/${resource.appName}`;
 }
@@ -45,12 +45,13 @@ export function openResourceDetails(ctx: ContextApis, resource: models.Resource)
     );
 }
 
-/**
- * Navigate to the owning Application and open the resource's details panel there.
- * Matches the DETAILS button in the read-only resource panel (opens details in the app context).
- */
+/** Open resource details in the application. */
 export function openResourceDetailsInApplication(ctx: ContextApis, resource: models.Resource, e?: React.MouseEvent) {
-    ctx.navigation.goto(getManagingApplicationUrl(resource.appName, resource.appNamespace), {node: resourceNodeUrl(resource)}, e ? {event: e} : undefined);
+    ctx.navigation.goto(
+        getManagingApplicationUrl(resource.appName, resource.appNamespace),
+        {node: resourceNodeUrl(resource), ...(resource.orphaned && {orphaned: true})},
+        e ? {event: e} : undefined
+    );
 }
 
 /** `highlight` query value: highlight a resource in list/tree view without opening the details panel. */
@@ -58,9 +59,13 @@ export function resourceHighlightUrl(resource: models.Resource): string {
     return resourceNodeUrl(resource);
 }
 
-/** Navigate to the owning Application and highlight the resource in list/tree view. */
+/** Highlight the resource in the application. */
 export function navigateToManagingApplication(ctx: ContextApis, resource: models.Resource, e?: React.MouseEvent) {
-    ctx.navigation.goto(getManagingApplicationUrl(resource.appName, resource.appNamespace), {highlight: resourceHighlightUrl(resource)}, e ? {event: e} : undefined);
+    ctx.navigation.goto(
+        getManagingApplicationUrl(resource.appName, resource.appNamespace),
+        {highlight: resourceHighlightUrl(resource), ...(resource.orphaned && {orphaned: true})},
+        e ? {event: e} : undefined
+    );
 }
 
 /** A row/cell link: a real `href` for middle-click / open-in-new-tab plus an SPA `onClick`. */
@@ -95,18 +100,18 @@ export function getResourceRowLink(ctx: ContextApis, resource: models.Resource):
     };
 }
 
-/** Link to the owning Application, highlighting the resource in list/tree view (real route change). */
+/** Link to the highlighted resource in the application. */
 export function getResourceAppLink(ctx: ContextApis, resource: models.Resource): ResourceLink {
     const url = getManagingApplicationUrl(resource.appName, resource.appNamespace);
     const highlight = resourceHighlightUrl(resource);
     return {
-        href: `${ctx.baseHref}${url}?highlight=${encodeURIComponent(highlight)}`,
+        href: `${ctx.baseHref}${url}?highlight=${encodeURIComponent(highlight)}${resource.orphaned ? '&orphaned=true' : ''}`,
         onClick: (e: React.MouseEvent<HTMLAnchorElement>) => {
             if (isModifiedClick(e)) {
                 return;
             }
             e.preventDefault();
-            ctx.navigation.goto(`/${url}`, {highlight});
+            ctx.navigation.goto(`/${url}`, {highlight, ...(resource.orphaned && {orphaned: true})});
         }
     };
 }

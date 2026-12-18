@@ -129,6 +129,13 @@ export class ApplicationsService {
         return r.then(res => res.body as models.ChartDetails);
     }
 
+    public orphanedResources(projects: string[], appNamespace: string): Promise<models.OrphanedResourceTrees> {
+        return requests
+            .get('/orphaned-resources')
+            .query({projects, appNamespace: appNamespace || ''})
+            .then(res => res.body.items || {});
+    }
+
     public resourceTree(name: string, appNamespace: string, objectListKind: string): Promise<models.AbstractApplicationTree> {
         const isApplication = objectListKind === 'application';
         const endpoint = isApplication ? '/applications' : '/applicationsets';

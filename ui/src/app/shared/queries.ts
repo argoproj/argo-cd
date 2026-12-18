@@ -19,7 +19,24 @@ export const projectQueries = {
     events: (name: string) => queryOptions({queryKey: [...projectQueries.byName(name), 'events'], queryFn: () => services.projects.events(name)})
 };
 
+const ORPHANED_REFRESH_INTERVAL = 60_000;
+
 export const applicationQueries = {
+    orphanedResources: (projects: string[], appNamespace: string, applications: models.Application[]) =>
+        queryOptions({
+            queryKey: ['applications', 'orphaned-resources', projects, appNamespace],
+            queryFn: async () => {
+                // The application watch can replace destinations while this request is in flight.
+                const destinations = new Map(applications.map(app => [`${app.metadata.namespace}/${app.metadata.name}`, app.spec.destination]));
+                const trees = await services.applications.orphanedResources(projects, appNamespace);
+                return Object.fromEntries(Object.entries(trees).map(([key, tree]) => [key, {...tree, destination: destinations.get(key)}]));
+            },
+            // With warn: false, orphan changes may not trigger a watch event.
+            staleTime: ORPHANED_REFRESH_INTERVAL,
+            refetchInterval: ORPHANED_REFRESH_INTERVAL,
+            refetchOnWindowFocus: true,
+            gcTime: 0
+        }),
     list: (projects: string[], objectListKind: string) =>
         queryOptions({queryKey: ['applications', 'list', projects, objectListKind], queryFn: () => services.applications.list(projects, objectListKind)}),
     names: (projects: string[], objectListKind: string) =>
