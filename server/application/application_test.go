@@ -973,6 +973,13 @@ func TestNoAppEnumeration(t *testing.T) {
 		assert.EqualError(t, err, "rpc error: code = NotFound desc = applications.argoproj.io \"doest-not-exist\" not found", "when the request specifies a project, we can return the standard k8s error message")
 	})
 
+	t.Run("GetApplicationDiff", func(t *testing.T) {
+		_, err := appServer.GetApplicationDiff(noRoleCtx, &application.ApplicationDiffQuery{ApplicationName: new("test")})
+		require.EqualError(t, err, common.PermissionDeniedAPIError.Error())
+		_, err = appServer.GetApplicationDiff(adminCtx, &application.ApplicationDiffQuery{ApplicationName: new("does-not-exist")})
+		require.EqualError(t, err, common.PermissionDeniedAPIError.Error())
+	})
+
 	t.Run("ManagedResources", func(t *testing.T) {
 		_, err := appServer.ManagedResources(adminCtx, &application.ResourcesQuery{ApplicationName: new("test")})
 		require.NoError(t, err)
