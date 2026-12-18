@@ -10,6 +10,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	k8swatch "k8s.io/apimachinery/pkg/watch"
 
 	"github.com/mattn/go-isatty"
@@ -430,11 +432,23 @@ func NewApplicationSetDeleteCommand(clientOpts *argocdclient.ClientOptions) *cob
 					confirm, confirmAll = promptUtil.ConfirmBaseOnCount(messageForSingle, messageForAll, numOfApps)
 				}
 				if confirm || confirmAll {
+					// Record the UID before deleting, so the wait can tell this ApplicationSet from a recreated one.
+					var uid types.UID
+					if wait {
+						appSet, err := appIf.Get(ctx, &applicationset.ApplicationSetGetQuery{Name: appSetName, AppsetNamespace: appSetNs})
+						switch {
+						case err == nil:
+							uid = appSet.UID
+						case grpc.UnwrapGRPCStatus(err).Code() != codes.NotFound:
+							// Without the UID the wait cannot tell when it is gone; fail before deleting anything.
+							// On NotFound there is nothing to wait for, and Delete reports it.
+							errors.CheckError(err)
+						}
+					}
 					_, err := appIf.Delete(ctx, &appsetDeleteReq)
 					errors.CheckError(err)
-
-					if wait {
-						waitForApplicationSetDeletion(ctx, acdClient, appIf, appSetName, appSetNs)
+					if uid != "" {
+						waitForApplicationSetDeletion(ctx, appIf, appSetName, appSetNs, uid)
 					}
 					fmt.Printf("applicationset '%s' deleted\n", appSetQualifiedName)
 				} else {
@@ -449,23 +463,16 @@ func NewApplicationSetDeleteCommand(clientOpts *argocdclient.ClientOptions) *cob
 	return command
 }
 
-func waitForApplicationSetDeletion(ctx context.Context, acdClient argocdclient.Client, appIf applicationset.ApplicationSetServiceClient, appSetName, appSetNs string) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	appSetFullName := appSetName
-	if appSetNs != "" {
-		appSetFullName = appSetNs + "/" + appSetName
-	}
-	waitForDeletion(
-		acdClient.WatchApplicationSetWithRetry(ctx, appSetFullName, ""),
-		func(event *argoappsetv1.ApplicationSetWatchEvent) bool {
-			return event != nil && event.Type == k8swatch.Deleted
-		},
-		func() bool {
-			_, err := appIf.Get(ctx, &applicationset.ApplicationSetGetQuery{Name: appSetName, AppsetNamespace: appSetNs})
-			return grpc.UnwrapGRPCStatus(err).Code() == codes.NotFound
-		},
-	)
+func waitForApplicationSetDeletion(ctx context.Context, appIf applicationset.ApplicationSetServiceClient, appSetName, appSetNs string, uid types.UID) {
+	_ = wait.PollUntilContextCancel(ctx, deletionPollInterval, true, func(ctx context.Context) (bool, error) {
+		appSet, err := appIf.Get(ctx, &applicationset.ApplicationSetGetQuery{Name: appSetName, AppsetNamespace: appSetNs})
+		if err != nil {
+			code := grpc.UnwrapGRPCStatus(err).Code()
+			return code == codes.NotFound || code == codes.PermissionDenied, nil
+		}
+		// A new UID means the ApplicationSet was deleted and recreated.
+		return appSet.UID != uid, nil
+	})
 }
 
 // Print simple list of application names
