@@ -271,6 +271,48 @@ type refSourceResolver struct {
 	sourceRepoURL   string
 	sourceRevision  string
 	sourceCommitSHA string
+	// knownCommitSHAs, if set, holds the commits that ref targets have already been resolved to. A ref to one of them
+	// reuses its commit instead of resolving the revision again.
+	knownCommitSHAs map[string]string
+}
+
+// refTargetKey identifies the revision of a repository that a ref points to, as a key of knownCommitSHAs.
+func refTargetKey(normalizedRepoURL, targetRevision string) string {
+	return normalizedRepoURL + "\x00" + targetRevision
+}
+
+// refCandidates returns the value files and file parameter paths of source that may reference other sources.
+func refCandidates(source *v1alpha1.ApplicationSourceHelm) []string {
+	candidates := slices.Clone(source.ValueFiles)
+	for _, fileParam := range source.FileParameters {
+		candidates = append(candidates, fileParam.Path)
+	}
+	return candidates
+}
+
+// resolvedRefTargets returns the commit that each ref target referenced by source resolved to, keyed by refTargetKey,
+// given the repoRefs returned by resolveReferencedSources for source. All refs to one repository resolve to the same
+// commit, or resolveReferencedSources would have failed.
+func resolvedRefTargets(source *v1alpha1.ApplicationSourceHelm, refSources map[string]*v1alpha1.RefTarget, repoRefs map[string]string) map[string]string {
+	targets := map[string]string{}
+	if source == nil {
+		return targets
+	}
+	for _, candidate := range refCandidates(source) {
+		if !strings.HasPrefix(candidate, "$") {
+			continue
+		}
+		refVar, _, _ := strings.Cut(candidate, "/")
+		refSource, ok := refSources[refVar]
+		if !ok {
+			continue
+		}
+		normalizedRepoURL := refSource.Repo.NormalizeRepoURL()
+		if commitSHA, ok := repoRefs[normalizedRepoURL]; ok {
+			targets[refTargetKey(normalizedRepoURL, refSource.TargetRevision)] = commitSHA
+		}
+	}
+	return targets
 }
 
 // resolveReferencedSources resolves the revisions for the given referenced sources. This lets us invalidate the cached
@@ -298,13 +340,7 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 	}
 	referencedRevisions := make(map[string]referencedRevision)
 
-	refFileParams := make([]string, 0)
-	for _, fileParam := range source.FileParameters {
-		refFileParams = append(refFileParams, fileParam.Path)
-	}
-	refCandidates := append(source.ValueFiles, refFileParams...)
-
-	for _, valueFile := range refCandidates {
+	for _, valueFile := range refCandidates(source) {
 		if !strings.HasPrefix(valueFile, "$") {
 			continue
 		}
@@ -341,7 +377,10 @@ func resolveReferencedSources(ctx context.Context, resolver refSourceResolver) (
 		var referencedCommitSHA string
 		var err error
 
+		knownCommitSHA, known := resolver.knownCommitSHAs[refTargetKey(normalizedRepoURL, refSourceMapping.TargetRevision)]
 		switch {
+		case known:
+			referencedCommitSHA = knownCommitSHA
 		case refSourceMapping.Repo.IsOCI():
 			_, referencedCommitSHA, err = resolver.newOCIClientResolveRevision(ctx, &refSourceMapping.Repo, refSourceMapping.TargetRevision, resolver.ociNoRevisionCache)
 			if err != nil {

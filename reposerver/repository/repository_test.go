@@ -8459,26 +8459,7 @@ func TestGenerateManifest_ChartSourceReferencingGitSource(t *testing.T) {
 				"old-head": oldHead,
 				"new-head": newHead,
 			})
-			// Once repo B is checked out for the first request, another operation queues for it at another commit.
-			// When it gets the lock, it changes the values file, as checking out that commit would.
-			var service *Service
-			var probeOnce sync.Once
-			probeDone := make(chan struct{})
-			repoB.onCheckout = func() {
-				probeOnce.Do(func() {
-					go func() {
-						defer close(probeDone)
-						closer, err := service.repoLock.Lock(repoB.root, "other-commit", true, func(_ bool) (goio.Closer, error) {
-							return utilio.NopCloser, nil
-						})
-						if assert.NoError(t, err) {
-							assert.NoError(t, os.WriteFile(filepath.Join(repoB.root, "values.yaml"), []byte("from: other-commit\n"), 0o644))
-							utilio.Close(closer)
-						}
-					}()
-				})
-			}
-			service = newCrossRefService(t, 1, repoB)
+			service := newCrossRefService(t, 1, repoB)
 			var request func(refRevision string) *apiclient.ManifestRequest
 			switch kind {
 			case "oci":
@@ -8510,17 +8491,35 @@ func TestGenerateManifest_ChartSourceReferencingGitSource(t *testing.T) {
 				}
 			}
 
+			// While Helm reads repo B's values file, repo B must still be locked: another operation cannot take it at
+			// another commit.
+			nop := func(_ bool) (goio.Closer, error) { return utilio.NopCloser, nil }
+			var heldWhileRead atomic.Bool
+			valuesRead := serveFileOnce(t, filepath.Join(repoB.root, "values.yaml"), []byte("from: repo-b-values\n"), func() {
+				closer, acquired, err := service.repoLock.state(repoB.root).tryLock("probe", true, nop)
+				if assert.NoError(t, err) && acquired {
+					utilio.Close(closer)
+				}
+				heldWhileRead.Store(!acquired)
+			})
+
 			res, err := service.GenerateManifest(t.Context(), request("old-head"))
 			require.NoError(t, err)
 			require.Len(t, res.Manifests, 1)
-			// The values were read while repo B was still locked at the old commit.
 			assert.Contains(t, res.Manifests[0], `"from":"repo-b-values"`)
 			assert.Equal(t, []string{oldHead}, *repoB.checkouts)
 			select {
-			case <-probeDone:
+			case <-valuesRead:
 			case <-time.After(5 * time.Second):
-				t.Fatal("repo B was not released after the manifests were generated")
+				t.Fatal("Helm did not read repo B's values file")
 			}
+			assert.True(t, heldWhileRead.Load(), "repo B was released before Helm read its values")
+
+			// Repo B is released once the manifests are generated.
+			closer, acquired, err := service.repoLock.state(repoB.root).tryLock("probe", true, nop)
+			require.NoError(t, err)
+			require.True(t, acquired, "repo B was not released after the manifests were generated")
+			utilio.Close(closer)
 
 			// The lock on repo B was released, so it can be checked out at another commit.
 			waitAll(t, 15*time.Second, map[string]func(){
@@ -8807,6 +8806,151 @@ func TestGetAppDetails_SourceOverrideRefMovesWithCache(t *testing.T) {
 	details = getDetails()
 	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-moved"})
 	assert.Equal(t, []string{"ccccccccccccccccccccccccccccccccccccccc1", "ccccccccccccccccccccccccccccccccccccccc2"}, *repoC.checkouts)
+}
+
+// When GetAppDetails runs again to lock the refs added by the source's overrides (here $extra), the overrides' refs to
+// a repository that the source already references are handled as without the second run: two refs to it at revisions
+// that resolve to different commits are rejected, and a ref that the overrides move to another revision is read at the
+// commit of the cache key, as on master.
+func TestGetAppDetails_SourceOverrideRefToReferencedRepoAtAnotherRevision(t *testing.T) {
+	const (
+		b1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+		b2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+	)
+	for name, tc := range map[string]struct {
+		otherRevision string
+		// valueFiles are the value files of the overrides, besides $extra/values.yaml.
+		valueFiles string
+		wantErr    string
+	}{
+		"another commit": {
+			otherRevision: "new-head",
+			valueFiles:    "  - $ref/values.yaml\n  - $other/values.yaml\n",
+			wantErr:       "cannot reference multiple revisions for the same repository",
+		},
+		"same commit": {
+			otherRevision: b1,
+			valueFiles:    "  - $ref/values.yaml\n  - $other/values.yaml\n",
+		},
+		"moved to another commit": {
+			otherRevision: "new-head",
+			valueFiles:    "  - $other/values.yaml\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+				"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+			})
+			repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
+				"old-head": b1,
+				"new-head": b2,
+			})
+			repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{
+				"main": "ccccccccccccccccccccccccccccccccccccccc1",
+			})
+			// $extra is not locked on the first run, so the request runs again with the refs of the overrides.
+			require.NoError(t, os.WriteFile(filepath.Join(repoA.root, "chart", ".argocd-source.yaml"),
+				[]byte("helm:\n  valueFiles:\n"+tc.valueFiles+"  - $extra/values.yaml\n"), 0o644))
+			service := newCrossRefService(t, 1, repoA, repoB, repoC)
+			req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+			req.RefSources["$other"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoB.url, Type: "git"}, TargetRevision: tc.otherRevision}
+			req.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: "main"}
+
+			details, err := service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+				Repo:       req.Repo,
+				Source:     req.ApplicationSource.DeepCopy(),
+				RefSources: req.RefSources,
+				AppName:    "app",
+				NoCache:    true,
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.NotContains(t, *repoB.checkouts, b2)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, details.Helm)
+			assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-values"})
+			// Repo B is checked out at the commit of the cache key, once per run.
+			assert.Equal(t, []string{b1, b1}, *repoB.checkouts)
+		})
+	}
+}
+
+// When GetAppDetails runs again to lock the refs added by the source's overrides, it does not resolve the refs of the
+// cache key a second time to plan its locks: with NoCache, that lookup would go to the remote again, and the request
+// would fail if it did, although it has already resolved them.
+func TestGetAppDetails_SourceOverrideRetryReusesResolvedRefs(t *testing.T) {
+	repoA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", map[string]string{
+		"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+	})
+	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{})
+	// Each run of the request resolves repo B once for its cache key. Any further lookup fails.
+	var lookupsB atomic.Int32
+	repoB.lsRemote = func(string) (string, error) {
+		if lookupsB.Add(1) > 2 {
+			return "", errors.New("ls-remote failed")
+		}
+		return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1", nil
+	}
+	repoC := newCrossRefRepo(t, "https://git.example.com/org/repo-c.git", "repo-c", map[string]string{
+		"main": "ccccccccccccccccccccccccccccccccccccccc1",
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(repoA.root, "chart", ".argocd-source.yaml"),
+		[]byte("helm:\n  valueFiles:\n  - $ref/values.yaml\n  - $extra/values.yaml\n"), 0o644))
+	service := newCrossRefService(t, 1, repoA, repoB, repoC)
+	req := crossRefManifestRequest(repoA, "pr-1", repoB, "old-head")
+	req.RefSources["$extra"] = &v1alpha1.RefTarget{Repo: v1alpha1.Repository{Repo: repoC.url, Type: "git"}, TargetRevision: "main"}
+
+	details, err := service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+		Repo:       req.Repo,
+		Source:     req.ApplicationSource.DeepCopy(),
+		RefSources: req.RefSources,
+		AppName:    "app",
+		NoCache:    true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, details.Helm)
+	assert.Contains(t, details.Helm.Parameters, &v1alpha1.HelmParameter{Name: "from", Value: "repo-c-values"})
+	assert.Equal(t, int32(2), lookupsB.Load())
+}
+
+// If another request caches the result while this one fails to check out a referenced source, this request returns
+// the cached result, as it would have from its double-checked cache lookup before the referenced sources were locked
+// together with the source.
+func TestGenerateManifest_ReferencedSourceCheckoutFailsAfterResultWasCached(t *testing.T) {
+	shasA := map[string]string{"pr-1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"}
+	shasB := map[string]string{"old-head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"}
+	request := func(repo, refRepo crossRefRepo) *apiclient.ManifestRequest {
+		req := crossRefManifestRequest(repo, "pr-1", refRepo, "old-head")
+		req.NoCache = false
+		return req
+	}
+	// The other request runs on a service whose checkouts work, and which shares this service's cache.
+	peerA := newCrossRefRepo(t, "https://git.example.com/org/repo-a.git", "repo-a", shasA)
+	peerB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", shasB)
+	peer := newCrossRefService(t, 1, peerA, peerB)
+
+	repoA := newCrossRefRepo(t, peerA.url, "repo-a", shasA)
+	repoB := newCrossRefRepo(t, peerB.url, "repo-b", shasB)
+	repoB.checkoutErr = errors.New("checkout failed")
+	var peerRes *apiclient.ManifestResponse
+	repoB.onCheckout = func() {
+		res, err := peer.GenerateManifest(t.Context(), request(peerA, peerB))
+		if assert.NoError(t, err) {
+			peerRes = res
+		}
+	}
+	service := newCrossRefService(t, 1, repoA, repoB)
+	service.cache = peer.cache
+
+	res, err := service.GenerateManifest(t.Context(), request(repoA, repoB))
+	require.NoError(t, err)
+	require.NotNil(t, peerRes)
+	require.Len(t, res.Manifests, 1)
+	assert.Equal(t, peerRes.Manifests, res.Manifests)
+	assert.Contains(t, res.Manifests[0], `"from":"repo-b-values"`)
+	assert.Empty(t, *repoB.checkouts)
 }
 
 // Manifest generation from uploaded files (GenerateManifestWithFiles) holds no repository lock of its own, but must

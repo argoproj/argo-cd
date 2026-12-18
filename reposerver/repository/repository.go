@@ -540,6 +540,9 @@ func (s *Service) runRepoOperation(
 			lockHelmSource = source.Helm.DeepCopy()
 		}
 		lockHelmSource.ValueFiles = settings.lockValueFiles
+		// Refs to the same repository and target revision as those of the cache key reuse its commits instead of
+		// resolving them again.
+		refResolver.knownCommitSHAs = resolvedRefTargets(source.Helm, refSources, repoRefs)
 		refResolver.helmSource = lockHelmSource
 		lockRepoRefs, err = resolveReferencedSources(ctx, refResolver)
 		if err != nil {
@@ -679,6 +682,17 @@ func (s *Service) runRepoOperation(
 	}}, refLocks...)
 	closer, err := s.repoLock.LockAll(locks)
 	if err != nil {
+		// While this request waited for its locks, another one may have cached the result for the same key. The
+		// double-checked lookup below would have returned it, but a referenced source is checked out before it, so
+		// look it up here before failing (it also covers a failed checkout of the source itself, which on its own
+		// never reached that lookup). The key includes the referenced commits, so the entry is what this request
+		// would have produced.
+		if !settings.noCache {
+			if ok, cacheErr := cacheFn(revision, repoRefs, false); ok {
+				log.Warnf("serving the cached result of %s at %s after failing to lock its repositories: %v", repo.Repo, revision, err)
+				return cacheErr
+			}
+		}
 		return err
 	}
 
