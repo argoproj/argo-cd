@@ -72,6 +72,14 @@ func (t *syncTask) skipHealthCheck() bool {
 	return t.targetObj != nil && resourceutil.HasAnnotationOption(t.targetObj, common.AnnotationSyncOptions, common.SyncOptionSkipHealthCheck)
 }
 
+func (t *syncTask) waveGroup() string {
+	return syncwaves.WaveGroup(t.obj())
+}
+
+func (t *syncTask) waveGroupDependencies() []string {
+	return syncwaves.WaveGroupDependencies(t.obj())
+}
+
 func (t *syncTask) isHook() bool {
 	return hook.IsHook(t.obj())
 }

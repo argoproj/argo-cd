@@ -482,3 +482,113 @@ func Test_syncTasks_multiStep(t *testing.T) {
 		assert.True(t, tasks.multiStep())
 	})
 }
+
+func Test_syncTasks_getDependencyGraph(t *testing.T) {
+
+	var multiplePhasesTasks = syncTasks{
+		{
+			phase: common.SyncPhasePreSync, targetObj: &unstructured.Unstructured{},
+		},
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "a",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave": "1",
+						},
+					},
+				},
+			},
+		},
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "b",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave":       "1",
+							"argocd.argoproj.io/sync-wave-group": "Group1",
+						},
+					},
+				},
+			},
+		},
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "c",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave":       "1",
+							"argocd.argoproj.io/sync-wave-group": "Group2",
+							"argocd.argoproj.io/depends-on":      "Default,Group1",
+						},
+					},
+				},
+			},
+		},
+	}
+	var dependencyGraphMultiple, cycleFree = multiplePhasesTasks.getDependencyGraph()
+	assert.True(t, cycleFree)
+	assert.Equal(t, 1, len(dependencyGraphMultiple.Dependencies))
+	assert.ElementsMatch(t, []common.GroupIdentity{
+		{Phase: common.SyncPhaseSync, WaveGroup: "Default"},
+		{Phase: common.SyncPhaseSync, WaveGroup: "Group1"},
+	}, dependencyGraphMultiple.Dependencies[common.GroupIdentity{Phase: common.SyncPhaseSync, WaveGroup: "Group2"}])
+
+	var singlePhaseTasks = syncTasks{
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "a",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave": "1",
+						},
+					},
+				},
+			},
+		},
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "b",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave":       "1",
+							"argocd.argoproj.io/sync-wave-group": "Group1",
+						},
+					},
+				},
+			},
+		},
+		{
+			phase: common.SyncPhaseSync,
+			targetObj: &unstructured.Unstructured{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"name": "c",
+						"annotations": map[string]any{
+							"argocd.argoproj.io/sync-wave":       "1",
+							"argocd.argoproj.io/sync-wave-group": "Group2",
+							"argocd.argoproj.io/depends-on":      "Default,Group1",
+						},
+					},
+				},
+			},
+		},
+	}
+	dependencyGraphSingle, cycleFree := singlePhaseTasks.getDependencyGraph()
+	assert.True(t, cycleFree)
+	assert.Equal(t, 1, len(dependencyGraphSingle.Dependencies))
+	assert.ElementsMatch(t, []common.GroupIdentity{
+		{Phase: common.SyncPhaseSync, WaveGroup: "Default"},
+		{Phase: common.SyncPhaseSync, WaveGroup: "Group1"},
+	}, dependencyGraphSingle.Dependencies[common.GroupIdentity{Phase: common.SyncPhaseSync, WaveGroup: "Group2"}])
+}
