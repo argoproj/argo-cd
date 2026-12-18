@@ -157,6 +157,8 @@ jobs:
           set -xue
           GORELEASER_PREVIOUS_TAG=$(go run hack/get-previous-release/get-previous-version-for-release-notes.go ${GITHUB_REF_NAME}) || exit 1
           echo "GORELEASER_PREVIOUS_TAG=$GORELEASER_PREVIOUS_TAG" >> $GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # to skip tags without a published GitHub release
 
       - name: Set environment variables for ldflags
         id: set_ldflag
