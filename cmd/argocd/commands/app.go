@@ -1482,7 +1482,7 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects))
+			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects, output, len(files) != 0))
 
 			errors.CheckError(err)
 			appList := apps.Items
@@ -1528,15 +1528,26 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	return command
 }
 
-// newApplicationListQuery builds the List query for `argocd app list`. It passes projects and
-// repo so the server filters them; otherwise every application on the instance is sent.
-func newApplicationListQuery(selector, appNamespace, repo string, projects []string) *application.ApplicationQuery {
-	return &application.ApplicationQuery{
+// newApplicationListQuery builds the List query for `argocd app list`. For table and name output
+// it selects only the fields printing and client-side filtering read, so the server leaves out
+// operationState, history and resources, which dominate the response on large instances.
+func newApplicationListQuery(selector, appNamespace, repo string, projects []string, output string, filterByFiles bool) *application.ApplicationQuery {
+	q := &application.ApplicationQuery{
 		Selector:     new(selector),
 		AppNamespace: &appNamespace,
 		Projects:     projects,
 		Repo:         &repo,
 	}
+	if output == "json" || output == "yaml" {
+		return q
+	}
+	fields := []string{"items.metadata.name", "items.metadata.namespace", "items.spec", "items.status.sync.status", "items.status.health", "items.status.conditions"}
+	if filterByFiles {
+		// FilterByFiles reads the manifest-generate-paths annotation.
+		fields = append(fields, "items.metadata.annotations")
+	}
+	q.Fields = new(strings.Join(fields, ","))
+	return q
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {
