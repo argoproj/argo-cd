@@ -5676,8 +5676,10 @@ func TestGetOciFilesIncludeExcludePatterns(t *testing.T) {
 	})
 }
 
-// An exclude that matches a directory excludes every file beneath it, as it does for git.
-func TestGetOciFilesExcludeDirectory(t *testing.T) {
+// For OCI, an exclude that matches a directory removes nothing beneath it, as it did
+// before the pattern-set RPCs. Pinned so the behaviour does not change by accident: doing
+// so could delete generated Applications.
+func TestGetOciFilesExcludeDirectoryMatchesOnlyItself(t *testing.T) {
 	tmpDir := t.TempDir()
 	for _, file := range []string{"apps/keep/config.json", "apps/skip/config.json", "apps/skip/nested/config.json"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, filepath.Dir(file)), 0o755))
@@ -5704,9 +5706,10 @@ func TestGetOciFilesExcludeDirectory(t *testing.T) {
 		return slices.Sorted(maps.Keys(res.GetFiles()))
 	}
 
-	assert.Equal(t, []string{"apps/keep/config.json"}, request("apps/skip"))
-	// apps/* matches the directories under apps, so everything beneath them goes too.
-	assert.Empty(t, request("apps/*"))
+	all := []string{"apps/keep/config.json", "apps/skip/config.json", "apps/skip/nested/config.json"}
+	assert.Equal(t, all, request("apps/skip"))
+	assert.Equal(t, all, request("apps/*"))
+	assert.Equal(t, []string{"apps/keep/config.json", "apps/skip/nested/config.json"}, request("apps/skip/*.json"))
 }
 
 // With no include pattern there is nothing for the excludes to subtract from, so the
@@ -5778,14 +5781,14 @@ func TestMatchFilePatterns(t *testing.T) {
 
 	t.Run("includes are unioned and deduplicated", func(t *testing.T) {
 		t.Parallel()
-		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, nil, match)
+		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, nil, true, match)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a/one.yaml", "a/two.yaml", "b/one.yaml"}, paths)
 	})
 
 	t.Run("excludes are subtracted from the union", func(t *testing.T) {
 		t.Parallel()
-		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, []string{"**/two.yaml"}, match)
+		paths, err := matchFilePatterns([]string{"a/*", "b/*"}, []string{"**/two.yaml"}, true, match)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a/one.yaml", "b/one.yaml"}, paths)
 	})
@@ -5800,28 +5803,41 @@ func TestMatchFilePatterns(t *testing.T) {
 				"all":       {"."},
 			}[pattern], nil
 		}
-		paths, err := matchFilePatterns([]string{"**/*.yaml"}, []string{"a"}, dirMatch)
+		paths, err := matchFilePatterns([]string{"**/*.yaml"}, []string{"a"}, true, dirMatch)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ab/three.yaml", "c.yaml"}, paths, "a sibling sharing the prefix is kept")
 
-		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"./a/b"}, dirMatch)
+		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"./a/b"}, true, dirMatch)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a/one.yaml", "ab/three.yaml", "c.yaml"}, paths)
 
-		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"all"}, dirMatch)
+		paths, err = matchFilePatterns([]string{"**/*.yaml"}, []string{"all"}, true, dirMatch)
 		require.NoError(t, err)
 		assert.Empty(t, paths)
 	})
 
+	t.Run("without excludeDirectoryContents an excluded directory removes only itself", func(t *testing.T) {
+		t.Parallel()
+		dirMatch := func(pattern string) ([]string, error) {
+			return map[string][]string{
+				"**/*.yaml": {"a/one.yaml", "a/b/two.yaml", "c.yaml"},
+				"a/*":       {"a/b", "a/one.yaml"},
+			}[pattern], nil
+		}
+		paths, err := matchFilePatterns([]string{"**/*.yaml"}, []string{"a/*"}, false, dirMatch)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a/b/two.yaml", "c.yaml"}, paths)
+	})
+
 	t.Run("a failing include pattern surfaces", func(t *testing.T) {
 		t.Parallel()
-		_, err := matchFilePatterns([]string{"boom"}, nil, match)
+		_, err := matchFilePatterns([]string{"boom"}, nil, true, match)
 		require.EqualError(t, err, "match failed")
 	})
 
 	t.Run("a failing exclude pattern surfaces", func(t *testing.T) {
 		t.Parallel()
-		_, err := matchFilePatterns([]string{"a/*"}, []string{"boom"}, match)
+		_, err := matchFilePatterns([]string{"a/*"}, []string{"boom"}, true, match)
 		require.EqualError(t, err, "match failed")
 	})
 }

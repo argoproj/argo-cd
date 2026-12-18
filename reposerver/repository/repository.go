@@ -3250,12 +3250,14 @@ func matchAllForEmpty(patterns []string, matchAll string) []string {
 }
 
 // matchFilePatterns expands every include pattern with match and then drops
-// anything an exclude pattern matches. An excluded directory excludes every path
-// beneath it, as a git pathspec does: a glob can match a directory, while the
-// includes hold only the files under it. The returned paths are sorted and
+// anything an exclude pattern matches. The returned paths are sorted and
 // deduplicated. Matching happens before any file is read, so excluded files
 // never hit the disk or the response.
-func matchFilePatterns(includePatterns, excludePatterns []string, match func(pattern string) ([]string, error)) ([]string, error) {
+//
+// A glob can match a directory while the includes hold only the files under it.
+// With excludeDirectoryContents, an excluded directory excludes every path beneath
+// it, as a git pathspec does; otherwise an exclude removes only the paths it matched.
+func matchFilePatterns(includePatterns, excludePatterns []string, excludeDirectoryContents bool, match func(pattern string) ([]string, error)) ([]string, error) {
 	included := make(map[string]struct{})
 	for _, pattern := range includePatterns {
 		paths, err := match(pattern)
@@ -3277,11 +3279,9 @@ func matchFilePatterns(includePatterns, excludePatterns []string, match func(pat
 			excluded[path.Clean(p)] = struct{}{}
 		}
 	}
-	if len(excluded) > 0 {
-		for p := range included {
-			if underExcludedPath(p, excluded) {
-				delete(included, p)
-			}
+	for p := range included {
+		if _, ok := excluded[path.Clean(p)]; ok || (excludeDirectoryContents && underExcludedPath(p, excluded)) {
+			delete(included, p)
 		}
 	}
 
@@ -3391,7 +3391,9 @@ func (s *Service) getGitFiles(ctx context.Context, request *apiclient.GitFilesBy
 	}
 
 	// Match and subtract before reading any contents, so excluded files are never read.
-	gitFiles, err := matchFilePatterns(includePatterns, excludePatterns, lsFiles)
+	// git pathspecs already expand a directory to its files, so excluding directory
+	// contents changes nothing for legacy globbing and brings new globbing in line.
+	gitFiles, err := matchFilePatterns(includePatterns, excludePatterns, true, lsFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -3943,7 +3945,9 @@ func (s *Service) GetOciFilesByPatterns(ctx context.Context, request *apiclient.
 	}
 
 	// Match and subtract before reading any contents, so excluded files are never read.
-	matchedFiles, err := matchFilePatterns(includePatterns, excludePatterns, globFiles)
+	// An exclude that matches a directory removes nothing beneath it, as before the
+	// pattern-set RPCs; changing that could delete generated Applications.
+	matchedFiles, err := matchFilePatterns(includePatterns, excludePatterns, false, globFiles)
 	if err != nil {
 		return nil, err
 	}
