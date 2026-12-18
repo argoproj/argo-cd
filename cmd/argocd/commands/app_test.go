@@ -2795,6 +2795,10 @@ func (c *fakeAppServiceClient) Sync(_ context.Context, _ *applicationpkg.Applica
 	return nil, nil
 }
 
+func (c *fakeAppServiceClient) GetApplicationDiff(_ context.Context, _ *applicationpkg.ApplicationDiffQuery, _ ...grpc.CallOption) (*applicationpkg.ApplicationDiffResponse, error) {
+	return nil, nil
+}
+
 func (c *fakeAppServiceClient) ManagedResources(_ context.Context, _ *applicationpkg.ResourcesQuery, _ ...grpc.CallOption) (*applicationpkg.ManagedResourcesResponse, error) {
 	return nil, nil
 }
