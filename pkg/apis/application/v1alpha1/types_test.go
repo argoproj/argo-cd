@@ -8107,3 +8107,17 @@ users: []
 		})
 	}
 }
+
+func TestClusterRawRestConfigFakeInClusterMissingKubeconfig(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	t.Setenv(EnvVarFakeInClusterConfig, "true")
+	t.Setenv("KUBECONFIG", missing)
+	// Inside a pod these are set; a missing kubeconfig must not fall back to the pod's service account.
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+
+	cluster := &Cluster{Server: KubernetesInternalAPIServerAddr}
+	_, err := cluster.RawRestConfig()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), missing)
+}
