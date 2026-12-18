@@ -1097,6 +1097,17 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			},
 		}
 	}
+	noChangedPaths := func() *fakeData {
+		return &fakeData{
+			updateRevisionForPaths: func(_ *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+				return &apiclient.UpdateRevisionForPathsResponse{Revision: revB}, nil
+			},
+			hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+				return &apiclient.HasPathChangesResponse{}, nil
+			},
+		}
+	}
+
 	t.Run("manifest-generate-paths, commit compared while a sync ran", func(t *testing.T) {
 		// #27875
 		app := newFakeApp()
@@ -1130,6 +1141,68 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		require.NoError(t, err)
 		requireFullSyncTo(t, app, revB)
 	})
+
+	t.Run("manifest-generate-paths, drift without relevant commits since the last sync", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+
+		app = compareThenAutoSync(t, app, "HEAD", noChangedPaths())
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("manifest-generate-paths, drift after a dry run to an older revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		app.Status.OperationState.Operation.Sync = &v1alpha1.SyncOperation{Revision: revA, DryRun: true}
+
+		app = compareThenAutoSync(t, app, "HEAD", changedPaths())
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("manifest-generate-paths, drift after the last synced commit was force-pushed away", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+
+		data := noChangedPaths()
+		data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			return nil, fmt.Errorf("unable to fetch synced revision %s", req.SinceRevision)
+		}
+		app = compareThenAutoSync(t, app, "HEAD", data)
+		assert.Nil(t, app.Operation)
+	})
+
+	for _, pin := range []string{revA[:7], strings.ToUpper(revA)} {
+		t.Run("drift with the target revision pinned to "+pin, func(t *testing.T) {
+			// A manifest cache hit returns the pinned spelling; the last sync recorded the full lowercase SHA.
+			app := newFakeApp()
+			app.Spec.Source.TargetRevision = pin
+			app.Status.OperationState.SyncResult.Source.TargetRevision = pin
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: pin}
+			ctrl := newFakeController(t.Context(), &fakeData{
+				apps:             []runtime.Object{app},
+				manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: pin},
+			}, nil)
+
+			_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{pin}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+			require.NoError(t, err)
+			cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+			require.Nil(t, cond)
+
+			app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Nil(t, app.Operation)
+		})
+	}
 }
 
 func TestAutoSyncNotAllowEmpty(t *testing.T) {

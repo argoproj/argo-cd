@@ -2845,6 +2845,127 @@ func TestGetRepoObjs_CallUpdateRevisionForPaths_ForShallowClone(t *testing.T) {
 	require.False(t, revisionsMayHaveChanges)
 }
 
+func TestGetRepoObjs_ManifestCacheCarriesOverWhileOutOfSync(t *testing.T) {
+	revW := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	revX := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	unrelatedCommits := []string{"cccccccccccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddddddddddd"}
+
+	head := ""
+	cached := map[string]bool{revX: true}
+	var cacheHits []bool
+	manifest := &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL}
+	data := &fakeData{
+		manifestResponses: []*apiclient.ManifestResponse{manifest, manifest},
+		updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+			if cached[req.SyncedRevision] {
+				delete(cached, req.SyncedRevision)
+				cached[head] = true
+			}
+			return &apiclient.UpdateRevisionForPathsResponse{Revision: head}, nil
+		},
+		hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			return &apiclient.HasPathChangesResponse{}, nil
+		},
+		onGenerateManifest: func(req *apiclient.ManifestRequest) {
+			cacheHits = append(cacheHits, cached[req.Revision])
+			cached[req.Revision] = true
+		},
+	}
+
+	app := newFakeApp()
+	app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+	app.Spec.Source.TargetRevision = "HEAD"
+	app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+	require.Equal(t, revW, app.Status.OperationState.SyncResult.Revision)
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revX}
+	ctrl := newFakeController(t.Context(), data, nil)
+
+	for _, commit := range unrelatedCommits {
+		head = commit
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{"HEAD"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		assert.False(t, revisionsMayHaveChanges)
+		app.Status.Sync.Revision = head
+	}
+	assert.Equal(t, []bool{true, true}, cacheHits, "manifests of each unrelated commit must come from the cache")
+}
+
+func TestGetRepoObjs_LastSyncOfAnotherPathIsNotCompared(t *testing.T) {
+	revA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	app := newFakeApp()
+	app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+	app.Spec.Source.TargetRevision = "HEAD"
+	app.Status.OperationState.SyncResult.Source = v1alpha1.ApplicationSource{RepoURL: app.Spec.Source.RepoURL, Path: "other/path", TargetRevision: "HEAD"}
+	require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+
+	hasPathChangesCalls := 0
+	ctrl := newFakeController(t.Context(), &fakeData{
+		manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB},
+		updateRevisionForPaths: func(_ *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+			return &apiclient.UpdateRevisionForPathsResponse{Revision: revB}, nil
+		},
+		hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			hasPathChangesCalls++
+			return &apiclient.HasPathChangesResponse{Changed: true}, nil
+		},
+	}, nil)
+
+	_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{"HEAD"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+	require.NoError(t, err)
+	assert.Zero(t, hasPathChangesCalls)
+	assert.False(t, revisionsMayHaveChanges)
+}
+
+func TestGetRepoObjs_UnresolvedLastSyncIsNotCompared(t *testing.T) {
+	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	app := newFakeApp()
+	app.Spec.Source.TargetRevision = "HEAD"
+	app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+	// A sync that failed before resolving its revision records the target revision.
+	app.Status.OperationState.SyncResult.Revision = "HEAD"
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+	ctrl := newFakeController(t.Context(), &fakeData{
+		manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB},
+	}, nil)
+
+	_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{revB}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+	require.NoError(t, err)
+	assert.False(t, revisionsMayHaveChanges)
+}
+
+func TestCompareAppState_LastSyncFromAnotherSource(t *testing.T) {
+	revX := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	app := newFakeApp()
+	app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+	app.Spec.Source.TargetRevision = "main"
+	app.Status.OperationState.SyncResult.Source = v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "1.2.3"}
+	app.Status.OperationState.SyncResult.Revision = "1.2.3"
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revX}
+
+	cm := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","namespace":"` + test.FakeDestNamespace + `"}}`
+	manifest := &apiclient.ManifestResponse{Manifests: []string{cm}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revX}
+	ctrl := newFakeController(t.Context(), &fakeData{
+		manifestResponses: []*apiclient.ManifestResponse{manifest, manifest},
+		managedLiveObjs:   map[kube.ResourceKey]*unstructured.Unstructured{},
+		updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+			if req.SyncedRevision != revX {
+				return nil, fmt.Errorf("unable to resolve git revision %s", req.SyncedRevision)
+			}
+			return &apiclient.UpdateRevisionForPathsResponse{Revision: revX}, nil
+		},
+	}, nil)
+
+	for i := range 2 {
+		res, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{"main"}, app.Spec.GetSources(), false, false, nil, false)
+		require.NoError(t, err, "comparison %d", i+1)
+		assert.Equal(t, v1alpha1.SyncStatusCodeOutOfSync, res.syncStatus.Status, "comparison %d", i+1)
+		assert.Empty(t, app.Status.GetConditions(map[v1alpha1.ApplicationConditionType]bool{v1alpha1.ApplicationConditionComparisonError: true}), "comparison %d", i+1)
+		app.Status.Sync = *res.syncStatus
+	}
+}
+
 func TestGetRepoObjs_CallUpdateRevisionForPaths_ForMultiSource(t *testing.T) {
 	app := newFakeApp()
 	// Enable the manifest-generate-paths annotation and set a synced revision
