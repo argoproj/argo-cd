@@ -1,0 +1,17 @@
+apiVersion: netbird.io/v1alpha1
+kind: NetworkEgress
+metadata:
+  name: example
+  namespace: netbird
+  generation: 1
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  networkRouterRef:
+    name: example
+    namespace: netbird
+  target:
+    fqdn:
+      hostname: example.com
+  ports:
+  - name: https
+    port: 443
