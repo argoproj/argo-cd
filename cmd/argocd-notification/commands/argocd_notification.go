@@ -101,16 +101,11 @@ func NewCommand() *cobra.Command {
 			}
 			log.SetLevel(level)
 
-			switch strings.ToLower(logFormat) {
-			case "json":
-				log.SetFormatter(&log.JSONFormatter{})
-			case "text":
-				if os.Getenv("FORCE_LOG_COLORS") == "1" {
-					log.SetFormatter(&log.TextFormatter{ForceColors: true})
-				}
-			default:
-				return fmt.Errorf("unknown log format '%s'", logFormat)
+			formatter, err := newNotificationLogFormatter(logFormat)
+			if err != nil {
+				return err
 			}
+			log.SetFormatter(formatter)
 
 			// Recover from panic and log the error using the configured logger instead of the default.
 			defer func() {
@@ -184,4 +179,22 @@ func NewCommand() *cobra.Command {
 	command.Flags().BoolVar(&selfServiceNotificationEnabled, "self-service-notification-enabled", env.ParseBoolFromEnv("ARGOCD_NOTIFICATION_CONTROLLER_SELF_SERVICE_NOTIFICATION_ENABLED", false), "Allows the Argo CD notification controller to pull notification config from the namespace that the resource is in. This is useful for self-service notification.")
 	repoServerClientTLSConfigSrc = tls.AddClientTLSFlagsToCmdWithPrefix(&command, "NOTIFICATION_CONTROLLER")
 	return &command
+}
+
+func newNotificationLogFormatter(logFormat string) (log.Formatter, error) {
+	var formatter log.Formatter
+	switch strings.ToLower(logFormat) {
+	case "json":
+		formatter = &log.JSONFormatter{}
+	case "text":
+		textFormatter := &log.TextFormatter{}
+		if os.Getenv("FORCE_LOG_COLORS") == "1" {
+			textFormatter.ForceColors = true
+		}
+		formatter = textFormatter
+	default:
+		return nil, fmt.Errorf("unknown log format '%s'", logFormat)
+	}
+
+	return cli.NewNotificationTriggerResultFormatter(formatter), nil
 }
