@@ -8,6 +8,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubejson "k8s.io/apimachinery/pkg/util/json"
 
@@ -52,7 +53,9 @@ func UnifiedDiff(item *v1alpha1.ResourceDiff, full bool, sensitiveAnnotations ma
 			}
 			// HideSecretData masks unparsable annotations. A parseable embedded
 			// object must also be a Secret for stringData normalization to run.
-			if applied, _ := enginediff.GetLastAppliedConfigAnnotation(obj); applied != nil && !validSecret(applied) {
+			// The engine masks only one level of last-applied configuration.
+			applied, _ := enginediff.GetLastAppliedConfigAnnotation(obj)
+			if applied != nil && (!validSecret(applied) || applied.GetAnnotations()[corev1.LastAppliedConfigAnnotation] != "") {
 				return "", "", errors.New("invalid last-applied Secret")
 			}
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
@@ -97,6 +98,29 @@ func BenchmarkUnifiedDiff(b *testing.B) {
 				b.ReportMetric(float64(len(text)), "bytes/diff")
 			}
 		})
+	}
+}
+
+func TestUnifiedDiffRejectsNestedLastAppliedSecret(t *testing.T) {
+	wrap := func(applied string) string {
+		t.Helper()
+		state, err := json.Marshal(map[string]any{
+			"apiVersion": "v1", "kind": "Secret",
+			"metadata": map[string]any{"annotations": map[string]string{corev1.LastAppliedConfigAnnotation: applied}},
+		})
+		require.NoError(t, err)
+		return string(state)
+	}
+	nested := wrap(wrap(`{"apiVersion":"v1","kind":"Secret","stringData":{"password":"test-canary"}}`))
+	for _, full := range []bool{false, true} {
+		for _, pair := range [][2]string{{nested, "null"}, {"null", nested}} {
+			item := &v1alpha1.ResourceDiff{Kind: "Secret", Name: "example", NormalizedLiveState: pair[0], PredictedLiveState: pair[1]}
+			text, _, err := UnifiedDiff(item, full, nil)
+			assert.NotContains(t, text, "test-canary")
+			assert.Empty(t, text)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "test-canary")
+		}
 	}
 }
 
