@@ -1403,6 +1403,38 @@ func TestListAppWithNamespacedNames(t *testing.T) {
 	})
 }
 
+func TestListAppWithNameFilterSameNameInOtherNamespace(t *testing.T) {
+	// The same application name in the control plane namespace and in a
+	// namespace that is not enabled. The name filter must not let the
+	// hidden application shadow the visible one.
+	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "App1"
+	}), newTestApp(func(app *v1alpha1.Application) {
+		app.Name = "App1"
+		app.Namespace = "argocd-1"
+	}))
+
+	t.Run("Name filter returns the visible app when the other namespace is not enabled", func(t *testing.T) {
+		appQuery := application.ApplicationQuery{Name: new("App1")}
+		appList, err := appServer.List(t.Context(), &appQuery)
+		require.NoError(t, err)
+		require.Len(t, appList.Items, 1)
+		assert.Equal(t, testNamespace, appList.Items[0].Namespace)
+	})
+
+	t.Run("Name filter returns every visible app with that name", func(t *testing.T) {
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		defer func() { appServer.enabledNamespaces = nil }()
+		appQuery := application.ApplicationQuery{Name: new("App1")}
+		appList, err := appServer.List(t.Context(), &appQuery)
+		require.NoError(t, err)
+		require.Len(t, appList.Items, 2)
+		// Sorted by name, then namespace, so the order is deterministic.
+		assert.Equal(t, "argocd-1", appList.Items[0].Namespace)
+		assert.Equal(t, testNamespace, appList.Items[1].Namespace)
+	})
+}
+
 func TestWatchAppsWithNamesFilter(t *testing.T) {
 	matchApp := newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "match-app"
