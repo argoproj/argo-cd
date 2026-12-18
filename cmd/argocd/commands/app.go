@@ -1388,7 +1388,7 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 					_, err := appIf.Delete(ctx, &appDeleteReq)
 					errors.CheckError(err)
 					if wait {
-						checkForDeleteEvent(ctx, acdClient, appFullName)
+						checkForDeleteEvent(ctx, acdClient, appIf, appName, appNs)
 					}
 					fmt.Printf("application '%s' deleted\n", appFullName)
 				} else {
@@ -1406,13 +1406,50 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 	return command
 }
 
-func checkForDeleteEvent(ctx context.Context, acdClient argocdclient.Client, appFullName string) {
-	appEventCh := acdClient.WatchApplicationWithRetry(ctx, appFullName, "")
-	for appEvent := range appEventCh {
-		if appEvent.Type == k8swatch.Deleted {
-			return
+// deletionCheckInterval is how often a delete wait checks whether the object still exists.
+var deletionCheckInterval = 2 * time.Second
+
+// waitForDeletion returns once events delivers a deletion, the stream closes, or isGone reports that
+// the object no longer exists. The watch alone is not enough: an object without finalizers is removed
+// by the delete call itself, before the watch starts, so its DELETED event is never received.
+func waitForDeletion[E any](events <-chan E, isDeleted func(E) bool, isGone func() bool) {
+	if isGone() {
+		return
+	}
+	ticker := time.NewTicker(deletionCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok || isDeleted(event) {
+				return
+			}
+		case <-ticker.C:
+			if isGone() {
+				return
+			}
 		}
 	}
+}
+
+func checkForDeleteEvent(ctx context.Context, acdClient argocdclient.Client, appIf application.ApplicationServiceClient, appName, appNs string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	appFullName := appName
+	if appNs != "" {
+		appFullName = appNs + "/" + appName
+	}
+	waitForDeletion(
+		acdClient.WatchApplicationWithRetry(ctx, appFullName, ""),
+		func(event *argoappv1.ApplicationWatchEvent) bool { return event.Type == k8swatch.Deleted },
+		func() bool {
+			_, err := appIf.Get(ctx, &application.ApplicationQuery{Name: &appName, AppNamespace: &appNs})
+			// The API returns PermissionDenied rather than NotFound for an application that does not exist
+			// when the project is not known (CVE-2022-41354).
+			code := grpc.UnwrapGRPCStatus(err).Code()
+			return code == codes.NotFound || code == codes.PermissionDenied
+		},
+	)
 }
 
 // Print simple list of application names

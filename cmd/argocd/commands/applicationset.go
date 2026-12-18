@@ -434,17 +434,7 @@ func NewApplicationSetDeleteCommand(clientOpts *argocdclient.ClientOptions) *cob
 					errors.CheckError(err)
 
 					if wait {
-						_, getErr := appIf.Get(ctx, &applicationset.ApplicationSetGetQuery{
-							Name: appSetName, AppsetNamespace: appSetNs,
-						})
-						if getErr == nil {
-							appEventCh := acdClient.WatchApplicationSetWithRetry(ctx, appSetQualifiedName, "")
-							for appEvent := range appEventCh {
-								if appEvent != nil && appEvent.Type == k8swatch.Deleted {
-									break
-								}
-							}
-						}
+						waitForApplicationSetDeletion(ctx, acdClient, appIf, appSetName, appSetNs)
 					}
 					fmt.Printf("applicationset '%s' deleted\n", appSetQualifiedName)
 				} else {
@@ -457,6 +447,25 @@ func NewApplicationSetDeleteCommand(clientOpts *argocdclient.ClientOptions) *cob
 	command.Flags().BoolVar(&wait, "wait", false, "Wait until deletion of the applicationset(s) completes")
 	command.Flags().StringVarP(&appSetNamespace, "appset-namespace", "N", "", "Namespace where the ApplicationSet will be deleted from (ignored when qualified name is provided)")
 	return command
+}
+
+func waitForApplicationSetDeletion(ctx context.Context, acdClient argocdclient.Client, appIf applicationset.ApplicationSetServiceClient, appSetName, appSetNs string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	appSetFullName := appSetName
+	if appSetNs != "" {
+		appSetFullName = appSetNs + "/" + appSetName
+	}
+	waitForDeletion(
+		acdClient.WatchApplicationSetWithRetry(ctx, appSetFullName, ""),
+		func(event *argoappsetv1.ApplicationSetWatchEvent) bool {
+			return event != nil && event.Type == k8swatch.Deleted
+		},
+		func() bool {
+			_, err := appIf.Get(ctx, &applicationset.ApplicationSetGetQuery{Name: appSetName, AppsetNamespace: appSetNs})
+			return grpc.UnwrapGRPCStatus(err).Code() == codes.NotFound
+		},
+	)
 }
 
 // Print simple list of application names

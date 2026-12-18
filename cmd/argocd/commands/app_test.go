@@ -1164,7 +1164,94 @@ func TestTargetObjects_invalid(t *testing.T) {
 func TestCheckForDeleteEvent(t *testing.T) {
 	fakeClient := new(fakeAcdClient)
 
-	checkForDeleteEvent(t.Context(), fakeClient, "testApp")
+	checkForDeleteEvent(t.Context(), fakeClient, &fakeAppServiceClient{}, "testApp", "")
+}
+
+// silentWatchAcdClient's watches never deliver an event, as for an object deleted before the watch started.
+type silentWatchAcdClient struct {
+	*fakeAcdClient
+}
+
+func (c *silentWatchAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	return make(chan *v1alpha1.ApplicationWatchEvent)
+}
+
+func (c *silentWatchAcdClient) WatchApplicationSetWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationSetWatchEvent {
+	return make(chan *v1alpha1.ApplicationSetWatchEvent)
+}
+
+// deletingAppServiceClient reports the application as existing for the first existsFor Get calls,
+// then fails with getErr.
+type deletingAppServiceClient struct {
+	*fakeAppServiceClient
+	existsFor int
+	getErr    error
+	gets      int
+}
+
+func (c *deletingAppServiceClient) Get(ctx context.Context, q *applicationpkg.ApplicationQuery, opts ...grpc.CallOption) (*v1alpha1.Application, error) {
+	c.gets++
+	if c.gets <= c.existsFor {
+		return c.fakeAppServiceClient.Get(ctx, q, opts...)
+	}
+	return nil, c.getErr
+}
+
+type deletingAppSetServiceClient struct {
+	applicationsetpkg.ApplicationSetServiceClient
+	getErr error
+}
+
+func (c *deletingAppSetServiceClient) Get(_ context.Context, _ *applicationsetpkg.ApplicationSetGetQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationSet, error) {
+	return nil, c.getErr
+}
+
+func requireReturns(t *testing.T, wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return although the object is gone")
+	}
+}
+
+func TestCheckForDeleteEvent_ApplicationGoneBeforeWatch(t *testing.T) {
+	for name, getErr := range map[string]error{
+		"not found":         grpcstatus.Error(grpccodes.NotFound, "application not found"),
+		"permission denied": grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &silentWatchAcdClient{fakeAcdClient: &fakeAcdClient{}}
+			appIf := &deletingAppServiceClient{fakeAppServiceClient: &fakeAppServiceClient{}, getErr: getErr}
+			requireReturns(t, func() { checkForDeleteEvent(t.Context(), client, appIf, "demo", "argocd") })
+		})
+	}
+}
+
+func TestCheckForDeleteEvent_DeletionEventMissedAfterWatchStarts(t *testing.T) {
+	interval := deletionCheckInterval
+	deletionCheckInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionCheckInterval = interval })
+
+	client := &silentWatchAcdClient{fakeAcdClient: &fakeAcdClient{}}
+	appIf := &deletingAppServiceClient{
+		fakeAppServiceClient: &fakeAppServiceClient{},
+		existsFor:            2,
+		getErr:               grpcstatus.Error(grpccodes.NotFound, "application not found"),
+	}
+	requireReturns(t, func() { checkForDeleteEvent(t.Context(), client, appIf, "demo", "argocd") })
+	assert.Equal(t, 3, appIf.gets)
+}
+
+func TestWaitForApplicationSetDeletion_GoneBeforeWatch(t *testing.T) {
+	client := &silentWatchAcdClient{fakeAcdClient: &fakeAcdClient{}}
+	appIf := &deletingAppSetServiceClient{getErr: grpcstatus.Error(grpccodes.NotFound, "applicationset not found")}
+	requireReturns(t, func() { waitForApplicationSetDeletion(t.Context(), client, appIf, "demo", "argocd") })
 }
 
 func TestPrintApplicationNames(t *testing.T) {
