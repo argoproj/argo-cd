@@ -40,6 +40,27 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 )
 
+func TestPersistHydrationBaseline(t *testing.T) {
+	t.Parallel()
+	app := newFakeApp()
+	app.Status.SourceHydrator.LastComparedDryRevision = "transient-sha"
+	app.Status.SourceHydrator.CurrentOperation = &v1alpha1.HydrateOperation{Phase: v1alpha1.HydrateOperationPhaseHydrated}
+	client := appclientset.NewSimpleClientset(app)
+	ctrl := &ApplicationController{applicationClientset: client}
+
+	patchErr := errors.New("status patch failed")
+	client.PrependReactor("patch", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		patch := action.(kubetesting.PatchAction)
+		assert.Equal(t, app.Name, patch.GetName())
+		assert.Equal(t, app.Namespace, patch.GetNamespace())
+		assert.JSONEq(t, `{"status":{"sourceHydrator":{"lastComparedDryRevision":"abc123"}}}`, string(patch.GetPatch()))
+		return true, nil, patchErr
+	})
+
+	require.ErrorIs(t, ctrl.PersistHydrationBaseline(app, "abc123"), patchErr)
+	assert.Equal(t, "transient-sha", app.Status.SourceHydrator.LastComparedDryRevision)
+}
+
 func TestGetRepoObjs(t *testing.T) {
 	cm := test.NewConfigMap()
 	cm.SetAnnotations(map[string]string{
