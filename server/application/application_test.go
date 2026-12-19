@@ -5929,6 +5929,27 @@ func TestServerSideDiff(t *testing.T) {
 		assert.Contains(t, err.Error(), "error unmarshaling live state")
 	})
 
+	t.Run("ReusesTheClusterSchemaCacheAcrossCalls", func(t *testing.T) {
+		kubectl := &schemaCacheRecordingKubectl{}
+		appServerWithMock := newTestAppServer(t, testProj, testApp)
+		appServerWithMock.kubectl = kubectl
+
+		query := &application.ApplicationServerSideDiffQuery{
+			AppName:         new(testApp.Name),
+			AppNamespace:    new(testApp.Namespace),
+			Project:         new(testApp.Spec.Project),
+			LiveResources:   []*v1alpha1.ResourceDiff{},
+			TargetManifests: []string{},
+		}
+		for range 2 {
+			_, err := appServerWithMock.ServerSideDiff(t.Context(), query)
+			require.NoError(t, err)
+		}
+		require.Len(t, kubectl.caches, 2)
+		assert.NotNil(t, kubectl.caches[0])
+		assert.Same(t, kubectl.caches[0], kubectl.caches[1])
+	})
+
 	t.Run("EmptyRequest", func(t *testing.T) {
 		// Test with empty resources - should succeed without errors but no diffs
 		query := &application.ApplicationServerSideDiffQuery{
@@ -7560,4 +7581,15 @@ func TestInspectGitSourceIntegrity(t *testing.T) {
 			})
 		}
 	})
+}
+
+// schemaCacheRecordingKubectl records the schema cache each OpenAPI schema resolver is created with.
+type schemaCacheRecordingKubectl struct {
+	kubetest.MockKubectlCmd
+	caches []*kube.OpenAPISchemaCache
+}
+
+func (k *schemaCacheRecordingKubectl) NewOpenAPISchemaResolver(config *rest.Config, cache *kube.OpenAPISchemaCache) kube.OpenAPISchemaResolver {
+	k.caches = append(k.caches, cache)
+	return k.MockKubectlCmd.NewOpenAPISchemaResolver(config, cache)
 }
