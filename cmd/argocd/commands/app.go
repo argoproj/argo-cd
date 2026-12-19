@@ -1506,14 +1506,12 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, &application.ApplicationQuery{
-				Selector:     new(selector),
-				AppNamespace: &appNamespace,
-			})
+			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects))
 
 			errors.CheckError(err)
 			appList := apps.Items
 
+			// Servers filter on projects and repo too; filtering again keeps older servers correct.
 			if len(projects) != 0 {
 				appList = argo.FilterByProjects(appList, projects)
 			}
@@ -1552,6 +1550,17 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().StringVarP(&appPath, "path", "P", "", "List apps by source path")
 	command.Flags().StringArrayVarP(&files, "file", "f", []string{}, "List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)")
 	return command
+}
+
+// newApplicationListQuery builds the List query for `argocd app list`. It passes projects and
+// repo so the server filters them; otherwise every application on the instance is sent.
+func newApplicationListQuery(selector, appNamespace, repo string, projects []string) *application.ApplicationQuery {
+	return &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Repo:         &repo,
+	}
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {

@@ -3237,3 +3237,11 @@ func TestIsContextCanceledErr(t *testing.T) {
 		assert.False(t, isContextCanceledErr(errors.New("some other error")))
 	})
 }
+
+func TestNewApplicationListQuery(t *testing.T) {
+	q := newApplicationListQuery("team=a", "argocd", "https://repo", []string{"p1", "p2"})
+	assert.Equal(t, []string{"p1", "p2"}, q.Projects)
+	assert.Equal(t, "https://repo", q.GetRepo())
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+}
