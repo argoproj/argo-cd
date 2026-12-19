@@ -10,5 +10,10 @@ export function formatSyncResultMessage(resource: Pick<ResourceResult, 'group' |
         message = message.slice(reconciledPrefix.length);
     }
 
-    return message.startsWith(resourcePrefix) ? message.slice(resourcePrefix.length) : message;
+    if (message.startsWith(resourcePrefix)) {
+        return message.slice(resourcePrefix.length);
+    }
+
+    const warningPrefix = `warning: ${resourcePrefix}`;
+    return message.startsWith(warningPrefix) ? `warning: ${message.slice(warningPrefix.length)}` : message;
 }

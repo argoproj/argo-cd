@@ -11,7 +11,8 @@ describe('formatSyncResultMessage', () => {
         ['', ''],
         ['service/other unchanged', 'service/other unchanged'],
         ['service/rabbitmq-headless unchanged', 'service/rabbitmq-headless unchanged'],
-        ['warning: service/rabbitmq unchanged', 'warning: service/rabbitmq unchanged'],
+        ['warning: service/rabbitmq unchanged', 'warning: unchanged'],
+        ['warning: service/other unchanged', 'warning: service/other unchanged'],
         ['service/rabbitmq failed: admission denied', 'failed: admission denied']
     ])('formats %s as %s', (message, expected) => {
         expect(formatSyncResultMessage({...resource, message})).toBe(expected);
