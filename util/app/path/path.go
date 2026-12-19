@@ -157,12 +157,11 @@ func GetSourceRefreshPaths(app *v1alpha1.Application, source v1alpha1.Applicatio
 	return paths
 }
 
-// AppFilesHaveChanged returns true if any of the changed files are under the given refresh paths
-// If refreshPaths or changedFiles are empty, it will always return true
+// AppFilesHaveChanged returns true if any of the changed files are under the given refresh paths.
+// It always returns true if refreshPaths is empty or changedFiles is nil (the list is unknown).
+// Otherwise, an empty changedFiles means that no files changed, so it returns false.
 func AppFilesHaveChanged(refreshPaths []string, changedFiles []string) bool {
-	// an empty slice of changed files means that the payload didn't include a list
-	// of changed files and we have to assume that a refresh is required
-	if len(changedFiles) == 0 {
+	if changedFiles == nil {
 		return true
 	}
 

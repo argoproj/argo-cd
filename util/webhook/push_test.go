@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-playground/webhooks/v6/azuredevops"
@@ -36,6 +37,20 @@ func TestParsePushEvent(t *testing.T) {
 			{"new": {"name": "other", "target": {"hash": "ignored"}}, "old": {"target": {"hash": "ignored"}}}
 		]}
 	}`), &bitbucketPush))
+
+	// githubEmptyCommits decodes a GitHub push of n commits that change no files.
+	githubEmptyCommits := func(n int, flags string) github.PushPayload {
+		commits := strings.TrimSuffix(strings.Repeat(`{"added": [], "modified": [], "removed": []},`, n), ",")
+		var payload github.PushPayload
+		require.NoError(t, json.Unmarshal([]byte(`{"ref": "refs/heads/main",`+flags+` "commits": [`+commits+`]}`), &payload))
+		return payload
+	}
+	var gitlabEmptyCommit gitlab.PushEventPayload
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"ref": "refs/heads/main",
+		"total_commits_count": 1,
+		"commits": [{"added": [], "modified": [], "removed": []}]
+	}`), &gitlabEmptyCommit))
 
 	tests := []struct {
 		name    string
@@ -80,6 +95,55 @@ func TestParsePushEvent(t *testing.T) {
 				WebURLs:     []string{"https://gitlab.com/group/name"},
 				Revision:    "main",
 				TouchedHead: false,
+			},
+		},
+		{
+			name:    "GitHub push with an empty commit",
+			payload: githubEmptyCommits(1, ""),
+			want: &PushEventInfo{
+				WebURLs:      []string{""},
+				Revision:     "main",
+				ChangedFiles: []string{},
+			},
+		},
+		{
+			name:    "GitHub push without commits",
+			payload: githubEmptyCommits(0, ""),
+			want: &PushEventInfo{
+				WebURLs:  []string{""},
+				Revision: "main",
+			},
+		},
+		{
+			name:    "GitHub forced push with an empty commit",
+			payload: githubEmptyCommits(1, `"forced": true,`),
+			want: &PushEventInfo{
+				WebURLs:  []string{""},
+				Revision: "main",
+			},
+		},
+		{
+			name:    "GitHub push creating a branch with an empty commit",
+			payload: githubEmptyCommits(1, `"created": true,`),
+			want: &PushEventInfo{
+				WebURLs:  []string{""},
+				Revision: "main",
+			},
+		},
+		{
+			name:    "GitHub push with as many empty commits as the payload lists",
+			payload: githubEmptyCommits(githubMaxPushCommits, ""),
+			want: &PushEventInfo{
+				WebURLs:  []string{""},
+				Revision: "main",
+			},
+		},
+		{
+			name:    "GitLab push with an empty commit",
+			payload: gitlabEmptyCommit,
+			want: &PushEventInfo{
+				WebURLs:  []string{""},
+				Revision: "main",
 			},
 		},
 		{
