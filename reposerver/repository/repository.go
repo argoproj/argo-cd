@@ -2672,7 +2672,7 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 		}
 	}
 
-	gitClient, _, err := s.newClientResolveRevision(q.Repo, q.Revision)
+	gitClient, _, err := s.newClientResolveRevision(q.Repo, q.Revision, git.WithCache(s.cache, true))
 	if err != nil {
 		return nil, err
 	}
