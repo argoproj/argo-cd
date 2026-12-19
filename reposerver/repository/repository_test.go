@@ -9072,23 +9072,7 @@ func TestGenerateManifestWithFiles_HoldsReferencedSourcesUntilGenerated(t *testi
 	repoB := newCrossRefRepo(t, "https://git.example.com/org/repo-b.git", "repo-b", map[string]string{
 		"b1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
 	})
-	var probeAcquired atomic.Bool
-	probeDone := make(chan struct{})
-	var service *Service
-	// Once repo B is checked out for the request, another operation queues for it at another commit.
-	repoB.onCheckout = func() {
-		go func() {
-			defer close(probeDone)
-			closer, err := service.repoLock.Lock(repoB.root, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", true, func(_ bool) (goio.Closer, error) {
-				return utilio.NopCloser, nil
-			})
-			if assert.NoError(t, err) {
-				probeAcquired.Store(true)
-				utilio.Close(closer)
-			}
-		}()
-	}
-	service = newCrossRefService(t, 0, repoB)
+	service := newCrossRefService(t, 0, repoB)
 	uploaded := newCrossRefRepo(t, "https://git.example.com/org/uploaded.git", "uploaded", nil)
 	q := &apiclient.ManifestRequest{
 		Repo:    &v1alpha1.Repository{Repo: uploaded.url, Type: "git"},
@@ -9106,16 +9090,32 @@ func TestGenerateManifestWithFiles_HoldsReferencedSourcesUntilGenerated(t *testi
 		ProjectName:        "default",
 		ProjectSourceRepos: []string{"*"},
 	}
+	// tryLockB reports whether another operation could take repo B at another commit now.
+	nop := func(_ bool) (goio.Closer, error) { return utilio.NopCloser, nil }
+	tryLockB := func() bool {
+		closer, acquired, err := service.repoLock.state(repoB.root).tryLock("probe", true, nop)
+		if assert.NoError(t, err) && acquired {
+			utilio.Close(closer)
+		}
+		return acquired
+	}
+	// While Helm reads repo B's values file, repo B must still be locked.
+	var heldWhileRead atomic.Bool
+	valuesRead := serveFileOnce(t, filepath.Join(repoB.root, "values.yaml"), []byte("from: repo-b-values\n"), func() {
+		heldWhileRead.Store(!tryLockB())
+	})
+
 	promise := service.runManifestGen(t.Context(), uploaded.root, "streamed", "streamed", func() (*operationContext, error) {
 		return &operationContext{appPath: filepath.Join(uploaded.root, "chart")}, nil
 	}, q, nil)
-	// Manifest generation sends its result and then releases its locks, so until the result is received, repo B
-	// must stay locked.
 	select {
-	case <-probeDone:
-		t.Fatal("repo B was released before the manifests were generated")
-	case <-time.After(1 * time.Second):
+	case <-valuesRead:
+	case err := <-promise.errCh:
+		t.Fatalf("manifest generation failed before reading repo B's values file: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("Helm did not read repo B's values file")
 	}
+	assert.True(t, heldWhileRead.Load(), "repo B was released before Helm read its values")
 	select {
 	case err := <-promise.errCh:
 		require.NoError(t, err)
@@ -9125,10 +9125,6 @@ func TestGenerateManifestWithFiles_HoldsReferencedSourcesUntilGenerated(t *testi
 	case <-time.After(15 * time.Second):
 		t.Fatal("manifest generation did not finish")
 	}
-	select {
-	case <-probeDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("repo B was not released after the manifests were generated")
-	}
-	assert.True(t, probeAcquired.Load())
+	// Repo B is released once the manifests are generated.
+	assert.Eventually(t, tryLockB, 5*time.Second, 10*time.Millisecond, "repo B was not released after the manifests were generated")
 }
