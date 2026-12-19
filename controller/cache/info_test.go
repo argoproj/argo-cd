@@ -1473,7 +1473,7 @@ func TestGetNegAnnotatedServiceInfoEdgeCases(t *testing.T) {
 			expectedNeg: nil,
 		},
 		{
-			name: "zones deduplicated and trimmed without negs",
+			name: "zones sorted deduplicated and trimmed without negs",
 			manifest: `
   apiVersion: v1
   kind: Service
@@ -1481,7 +1481,7 @@ func TestGetNegAnnotatedServiceInfoEdgeCases(t *testing.T) {
     name: zones-only
     namespace: default
     annotations:
-      cloud.google.com/neg-status: '{"zones":[" us-central1-a ","us-central1-a","us-central1-b"]}'
+      cloud.google.com/neg-status: '{"zones":["us-central1-b"," us-central1-a ","us-central1-b","us-central1-a"]}'
   spec:
     type: ClusterIP`,
 			expectedNeg: &v1alpha1.NEGStatus{

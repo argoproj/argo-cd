@@ -152,6 +152,7 @@ func getNEGStatus(un *unstructured.Unstructured) *v1alpha1.NEGStatus {
 		}
 		zones = append(zones, z)
 	}
+	slices.Sort(zones)
 	if len(neps) == 0 && len(zones) == 0 {
 		return nil
 	}
