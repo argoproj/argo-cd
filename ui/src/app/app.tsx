@@ -235,12 +235,20 @@ export class App extends React.Component<
             trackPageView();
             history.listen(trackPageView);
         }
-        if (authSettings.uiCssURL) {
+        // argocd-server adds this link to index.html. Keep it in line with the settings, which can be newer, and add
+        // it only if it is missing, at the end of the body like the server does so it comes after the UI's styles.
+        const cssLink = document.getElementById('argocd-ui-css');
+        if (!cssLink && authSettings.uiCssURL) {
             const link = document.createElement('link');
+            link.id = 'argocd-ui-css';
             link.href = authSettings.uiCssURL;
             link.rel = 'stylesheet';
             link.type = 'text/css';
-            document.head.appendChild(link);
+            document.body.appendChild(link);
+        } else if (cssLink && !authSettings.uiCssURL) {
+            cssLink.remove();
+        } else if (cssLink && cssLink.getAttribute('href') !== authSettings.uiCssURL) {
+            cssLink.setAttribute('href', authSettings.uiCssURL);
         }
 
         const pathname = history.location.pathname;
