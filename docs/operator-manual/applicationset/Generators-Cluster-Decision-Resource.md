@@ -84,7 +84,7 @@ The labels and annotations of the matched Argo CD cluster secret are also passed
 - `metadata.labels.<key>` for each label in the cluster secret
 - `metadata.annotations.<key>` for each annotation in the cluster secret
 
-With `goTemplate: true`, these are available as the `.metadata.labels` and `.metadata.annotations` maps. For example, given a cluster secret with the label `environment: staging`:
+With `goTemplate: true`, these are available as the `.metadata.labels` and `.metadata.annotations` maps. Both maps are always set, and are empty when the cluster secret has no labels or annotations. For example, given a cluster secret with the label `environment: staging`:
 
 ```yaml
  template:
@@ -96,6 +96,9 @@ With `goTemplate: true`, these are available as the `.metadata.labels` and `.met
 > The `argocd.argoproj.io/secret-type` label and the `managed-by` annotation are not passed to the template. As with the Cluster generator, annotations that Argo CD or kubectl write onto the Secret as their own state, or that trigger actions on an Application, are not passed either: `argocd.argoproj.io/refresh`, `argocd.argoproj.io/refresh-timestamp`, `argocd.argoproj.io/hydrate`, `argocd.argoproj.io/hydrate-timestamp`, `argocd.argoproj.io/tracking-id`, `argocd.argoproj.io/installation-id` and `kubectl.kubernetes.io/last-applied-configuration`.
 >
 > Because the parameters depend on the cluster secret, a change to any cluster secret requeues ApplicationSets that use a ClusterDecisionResource generator, including ones nested in Matrix or Merge generators.
+
+> [!WARNING]
+> Keys from the duck-type resource's decision list take precedence over the cluster metadata. If a decision contains a key named `metadata`, it replaces the whole `.metadata` map when `goTemplate: true` is set, and the cluster's labels and annotations are not available to the template. With fasttemplate, a decision key such as `metadata.labels.environment` replaces the value of that one label.
 
 > [!NOTE]
 > **Clusters listed as `Status.Decisions` must be predefined in Argo CD**

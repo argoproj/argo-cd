@@ -661,7 +661,7 @@ func TestAddClusterMetadataParamsExcludesReservedAnnotations(t *testing.T) {
 	t.Run("fasttemplate", func(t *testing.T) {
 		t.Parallel()
 		params := map[string]any{}
-		addClusterMetadataParams(&argoprojiov1alpha1.ApplicationSet{}, params, cluster)
+		addClusterMetadataParams(false, params, cluster.Labels, cluster.Annotations)
 
 		assert.Equal(t, map[string]any{
 			"metadata.annotations.foo.argoproj.io": "production",
@@ -672,8 +672,7 @@ func TestAddClusterMetadataParamsExcludesReservedAnnotations(t *testing.T) {
 	t.Run("goTemplate", func(t *testing.T) {
 		t.Parallel()
 		params := map[string]any{}
-		appSet := &argoprojiov1alpha1.ApplicationSet{Spec: argoprojiov1alpha1.ApplicationSetSpec{GoTemplate: true}}
-		addClusterMetadataParams(appSet, params, cluster)
+		addClusterMetadataParams(true, params, cluster.Labels, cluster.Annotations)
 
 		assert.Equal(t, map[string]any{
 			"metadata": map[string]any{
@@ -681,5 +680,43 @@ func TestAddClusterMetadataParamsExcludesReservedAnnotations(t *testing.T) {
 				"labels":      map[string]string{"environment": "production"},
 			},
 		}, params)
+	})
+}
+
+func TestAddClusterMetadataParamsClusterWithoutLabels(t *testing.T) {
+	t.Parallel()
+
+	cluster := &utils.ClusterSpecifier{
+		Name:   "production-01",
+		Server: "https://production-01.example.com",
+	}
+
+	t.Run("fasttemplate", func(t *testing.T) {
+		t.Parallel()
+		params := map[string]any{}
+		addClusterMetadataParams(false, params, cluster.Labels, cluster.Annotations)
+
+		assert.Empty(t, params)
+	})
+
+	t.Run("goTemplate", func(t *testing.T) {
+		t.Parallel()
+		params := map[string]any{}
+		addClusterMetadataParams(true, params, cluster.Labels, cluster.Annotations)
+
+		assert.Equal(t, map[string]any{
+			"metadata": map[string]any{
+				"annotations": map[string]string{},
+				"labels":      map[string]string{},
+			},
+		}, params)
+
+		for _, tmpl := range []string{
+			`{{ if .metadata.labels }}labels{{ else }}none{{ end }}`,
+			`{{ range $k, $v := .metadata.annotations }}{{ $k }}{{ end }}`,
+		} {
+			_, err := (&utils.Render{}).Replace(tmpl, params, true, []string{"missingkey=error"})
+			require.NoError(t, err, tmpl)
+		}
 	})
 }
