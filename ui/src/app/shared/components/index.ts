@@ -31,3 +31,4 @@ export * from './action-menu/action-menu';
 export * from './icon-column/icon-column';
 export * from './validated-link';
 export * from './status-bar/status-bar';
+export * from './non-disclosure-tooltip';
