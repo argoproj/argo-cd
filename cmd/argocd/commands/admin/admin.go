@@ -2,11 +2,14 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -170,15 +173,30 @@ func specsEqual(left, right unstructured.Unstructured) bool {
 }
 
 // Get additional namespaces from argocd-cmd-params
-func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.ResourceInterface) *argocdAdditionalNamespaces {
+// getAdditionalNamespacesForExport works like getAdditionalNamespaces, but treats a missing
+// argocd-cmd-params-cm as "no additional namespaces", because that ConfigMap is optional.
+func getAdditionalNamespacesForExport(ctx context.Context, configMapsClient dynamic.ResourceInterface) (*argocdAdditionalNamespaces, error) {
+	namespaces, err := getAdditionalNamespaces(ctx, configMapsClient)
+	if apierrors.IsNotFound(err) {
+		log.Warnf("ConfigMap %s not found, only Applications and ApplicationSets in the control plane namespace are exported. Use --application-namespaces and --applicationset-namespaces to export them from other namespaces", common.ArgoCDCmdParamsConfigMapName)
+		return &argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}, nil
+	}
+	return namespaces, err
+}
+
+func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.ResourceInterface) (*argocdAdditionalNamespaces, error) {
 	applicationNamespaces := make([]string, 0)
 	applicationsetNamespaces := make([]string, 0)
 
 	un, err := configMapsClient.Get(ctx, common.ArgoCDCmdParamsConfigMapName, metav1.GetOptions{})
-	errors.CheckError(err)
+	if err != nil {
+		return nil, fmt.Errorf("error getting %s: %w", common.ArgoCDCmdParamsConfigMapName, err)
+	}
 	var cm corev1.ConfigMap
 	err = runtime.DefaultUnstructuredConverter.FromUnstructured(un.Object, &cm)
-	errors.CheckError(err)
+	if err != nil {
+		return nil, fmt.Errorf("error converting %s: %w", common.ArgoCDCmdParamsConfigMapName, err)
+	}
 
 	namespacesListFromString := func(namespaces string) []string {
 		listOfNamespaces := []string{}
@@ -205,5 +223,5 @@ func getAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.Resou
 	return &argocdAdditionalNamespaces{
 		applicationNamespaces:    applicationNamespaces,
 		applicationsetNamespaces: applicationsetNamespaces,
-	}
+	}, nil
 }
