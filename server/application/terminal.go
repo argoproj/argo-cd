@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/util/exec"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/streaming/pkg/httpstream"
 
@@ -234,7 +236,9 @@ func (s *terminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	fieldLog.Info("terminal session starting")
 
-	session, err := newTerminalSession(ctx, w, r, nil, s.sessionManager, appRBACName, s.terminalOptions)
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	session, err := newTerminalSession(ctx, cancel, w, r, nil, s.sessionManager, appRBACName, s.terminalOptions)
 	if err != nil {
 		http.Error(w, "Failed to start terminal session", http.StatusBadRequest)
 		return
@@ -247,23 +251,26 @@ func (s *terminalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if slices.Contains(s.allowedShells, shell) {
 		cmd := []string{shell}
-		err = startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session)
+		err = startProcess(execCtx, kubeClientset, config, namespace, podName, container, cmd, session)
 	} else {
 		// No shell given or the given shell was not allowed: try the configured shells until one succeeds or all fail.
 		for _, testShell := range s.allowedShells {
 			cmd := []string{testShell}
-			if err = startProcess(ctx, kubeClientset, config, namespace, podName, container, cmd, session); err == nil {
+			err = startProcess(execCtx, kubeClientset, config, namespace, podName, container, cmd, session)
+			// Only a shell that failed to start falls through. A disconnect cancels execCtx, and a
+			// shell that ran and exited non-zero returns CodeExitError; a missing binary does not
+			// (verified on containerd 2.2/runc, #31318).
+			var exitErr exec.CodeExitError
+			if err == nil || execCtx.Err() != nil || errors.As(err, &exitErr) {
 				break
 			}
 		}
 	}
 
-	if err != nil {
-		http.Error(w, "Failed to exec container", http.StatusBadRequest)
-		session.Close()
-		return
+	// The connection is hijacked, so errors can only be logged. A cancelled exec is a disconnect.
+	if err != nil && execCtx.Err() == nil {
+		fieldLog.Errorf("terminal exec failed: %v", err)
 	}
-
 	session.Close()
 }
 

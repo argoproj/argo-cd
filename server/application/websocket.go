@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/client-go/tools/remotecommand"
 )
 
@@ -36,7 +37,12 @@ var upgrader = func() websocket.Upgrader {
 
 // terminalSession implements PtyHandler
 type terminalSession struct {
-	ctx            context.Context
+	// cancel stops the Kubernetes exec. The hijacked request context stays live
+	// until the handler returns, so a browser disconnect must cancel it (#31318).
+	// spanCtx parents spans started from Read, which has no caller context.
+	cancel         context.CancelFunc
+	spanCtx        trace.SpanContext
+	claims         any
 	wsConn         *websocket.Conn
 	sizeChan       chan remotecommand.TerminalSize
 	doneChan       chan struct{}
@@ -75,7 +81,7 @@ func getToken(r *http.Request) (string, error) {
 }
 
 // newTerminalSession create terminalSession
-func newTerminalSession(ctx context.Context, w http.ResponseWriter, r *http.Request, responseHeader http.Header, sessionManager *util_session.SessionManager, appRBACName string, terminalOpts *TerminalOptions) (*terminalSession, error) {
+func newTerminalSession(ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, r *http.Request, responseHeader http.Header, sessionManager *util_session.SessionManager, appRBACName string, terminalOpts *TerminalOptions) (*terminalSession, error) {
 	token, err := getToken(r)
 	if err != nil {
 		return nil, err
@@ -86,7 +92,9 @@ func newTerminalSession(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return nil, err
 	}
 	session := &terminalSession{
-		ctx:            ctx,
+		cancel:         cancel,
+		spanCtx:        trace.SpanContextFromContext(ctx),
+		claims:         ctx.Value("claims"),
 		wsConn:         conn,
 		sizeChan:       make(chan remotecommand.TerminalSize),
 		doneChan:       make(chan struct{}),
@@ -101,6 +109,7 @@ func newTerminalSession(ctx context.Context, w http.ResponseWriter, r *http.Requ
 // Done close the done channel.
 func (t *terminalSession) Done() {
 	close(t.doneChan)
+	t.cancel()
 }
 
 func (t *terminalSession) StartKeepalives(dur time.Duration) {
@@ -112,6 +121,7 @@ func (t *terminalSession) StartKeepalives(dur time.Duration) {
 			err := t.Ping()
 			if err != nil {
 				log.Errorf("ping error: %v", err)
+				t.cancel()
 				return
 			}
 		case <-t.doneChan:
@@ -159,7 +169,7 @@ func (t *terminalSession) validatePermissions(p []byte) (int, error) {
 		Operation: "stdout",
 		Data:      "Permission denied",
 	})
-	if err := t.terminalOpts.Enf.EnforceErr(t.ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, t.appRBACName); err != nil {
+	if err := t.terminalOpts.Enf.EnforceErr(t.claims, rbac.ResourceApplications, rbac.ActionGet, t.appRBACName); err != nil {
 		err = t.wsConn.WriteMessage(websocket.TextMessage, permissionDeniedMessage)
 		if err != nil {
 			log.Errorf("permission denied message err: %v", err)
@@ -167,7 +177,7 @@ func (t *terminalSession) validatePermissions(p []byte) (int, error) {
 		return copy(p, EndOfTransmission), common.PermissionDeniedAPIError
 	}
 
-	if err := t.terminalOpts.Enf.EnforceErr(t.ctx.Value("claims"), rbac.ResourceExec, rbac.ActionCreate, t.appRBACName); err != nil {
+	if err := t.terminalOpts.Enf.EnforceErr(t.claims, rbac.ResourceExec, rbac.ActionCreate, t.appRBACName); err != nil {
 		err = t.wsConn.WriteMessage(websocket.TextMessage, permissionDeniedMessage)
 		if err != nil {
 			log.Errorf("permission denied message err: %v", err)
@@ -184,7 +194,7 @@ func (t *terminalSession) performValidationsAndReconnect(p []byte) (int, error) 
 	}
 
 	// check if token still valid
-	_, newToken, err := t.sessionManager.VerifyToken(t.ctx, *t.token)
+	_, newToken, err := t.sessionManager.VerifyToken(trace.ContextWithSpanContext(context.Background(), t.spanCtx), *t.token)
 	// err in case if token is revoked, newToken in case if refresh happened
 	if err != nil || newToken != "" {
 		// need to send reconnect code in case if token was refreshed
@@ -199,7 +209,13 @@ func (t *terminalSession) performValidationsAndReconnect(p []byte) (int, error) 
 }
 
 // Read called in a loop from remote command as long as the process is running
-func (t *terminalSession) Read(p []byte) (int, error) {
+func (t *terminalSession) Read(p []byte) (n int, err error) {
+	// client-go stops reading stdin after any error, so the exec can't be used again.
+	defer func() {
+		if err != nil {
+			t.cancel()
+		}
+	}()
 	code, err := t.performValidationsAndReconnect(p)
 	if err != nil {
 		return code, err
@@ -225,7 +241,10 @@ func (t *terminalSession) Read(p []byte) (int, error) {
 	case "stdin":
 		return copy(p, msg.Data), nil
 	case "resize":
-		t.sizeChan <- remotecommand.TerminalSize{Width: msg.Cols, Height: msg.Rows}
+		select {
+		case t.sizeChan <- remotecommand.TerminalSize{Width: msg.Cols, Height: msg.Rows}:
+		case <-t.doneChan:
+		}
 		return 0, nil
 	default:
 		return copy(p, EndOfTransmission), fmt.Errorf("unknown message type %s", msg.Operation)
@@ -258,6 +277,7 @@ func (t *terminalSession) Write(p []byte) (int, error) {
 	t.writeLock.Unlock()
 	if err != nil {
 		log.Errorf("write message err: %v", err)
+		t.cancel()
 		return 0, err
 	}
 	return len(p), nil
