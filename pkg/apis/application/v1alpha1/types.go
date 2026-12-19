@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,6 +54,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/helm"
 	utilhttp "github.com/argoproj/argo-cd/v3/util/http"
+	"github.com/argoproj/argo-cd/v3/util/oci"
 	"github.com/argoproj/argo-cd/v3/util/security"
 )
 
@@ -297,6 +301,19 @@ func (spec *ApplicationSpec) HasMultipleSources() bool {
 	return spec.SourceHydrator == nil && len(spec.Sources) > 0
 }
 
+// AutoSyncResumesWithTrailer reports whether automated sync that a rollback paused waits for a commit carrying the
+// resume trailer. Helm chart repository and OCI sources have no commit message to carry it, so such applications
+// resume on any new revision. Applications that use the source hydrator resume when a new revision changes the files
+// under their sync path instead.
+func (spec *ApplicationSpec) AutoSyncResumesWithTrailer() bool {
+	if spec.SourceHydrator != nil {
+		return false
+	}
+	return slices.ContainsFunc(spec.GetSources(), func(source ApplicationSource) bool {
+		return source.HasCommitMessages()
+	})
+}
+
 // GetSourcePtrByPosition returns the source pointer by position.
 // The position is 1-based index.
 // If the source is using hydrator, use 0 to return the dry source or 1 for the sync source.
@@ -336,8 +353,30 @@ func (source *ApplicationSource) AllowsConcurrentProcessing() bool {
 	return true
 }
 
+// IsOCIURL returns true if the URL is an OCI registry URL.
+func IsOCIURL(url string) bool {
+	return strings.HasPrefix(url, oci.URLPrefix)
+}
+
+// NormalizeOCIURL returns a canonical representation of an OCI repository URL, suitable
+// for map keys and equality checks. Only a lowercase oci:// scheme is recognized. The host
+// is lowercased; the repository path is preserved as-is because OCI repository names are
+// case-sensitive. The oci:// prefix is kept to avoid collisions with Git
+// repository URLs. Non-OCI URLs are returned unchanged.
+func NormalizeOCIURL(repoURL string) string {
+	if !IsOCIURL(repoURL) {
+		return repoURL
+	}
+	host, repoPath, hasPath := strings.Cut(repoURL[len(oci.URLPrefix):], "/")
+	normalized := oci.URLPrefix + strings.ToLower(host)
+	if hasPath {
+		normalized += "/" + repoPath
+	}
+	return normalized
+}
+
 func (source *ApplicationSource) IsOCI() bool {
-	return strings.HasPrefix(source.RepoURL, "oci://")
+	return IsOCIURL(source.RepoURL)
 }
 
 // IsRef returns true when the application source is of type Ref
@@ -348,6 +387,12 @@ func (source *ApplicationSource) IsRef() bool {
 // IsHelm returns true when the application source is of type Helm
 func (source *ApplicationSource) IsHelm() bool {
 	return source.Chart != ""
+}
+
+// HasCommitMessages returns true when the revisions of the application source are Git commits, which is every
+// source other than a Helm chart repository or an OCI artifact
+func (source *ApplicationSource) HasCommitMessages() bool {
+	return !source.IsHelm() && !source.IsOCI()
 }
 
 // IsHelmOci returns true when the application source is of type Helm OCI
@@ -491,13 +536,14 @@ func (in DrySource) Equals(other DrySource) bool {
 	if !in.Plugin.Equals(other.Plugin) {
 		return false
 	}
-	// reflect.DeepEqual works fine for the other fields. Since the plugin fields are equal, set them to null so they're
-	// not considered in the DeepEqual comparison.
+	// A semantic DeepEqual works for the other fields. Since the plugin fields are equal, set them to null so they're
+	// not considered in the comparison. The comparison is semantic so that an empty list or map equals a missing one:
+	// the hydrator compares the spec with a copy stored in the status, and the copy loses empty fields (omitempty).
 	sourceCopy := in
 	otherCopy := other
 	sourceCopy.Plugin = nil
 	otherCopy.Plugin = nil
-	return reflect.DeepEqual(sourceCopy, otherCopy)
+	return apiequality.Semantic.DeepEqual(sourceCopy, otherCopy)
 }
 
 // SyncSource specifies a location from which hydrated manifests may be synced. If RepoURL is not set, it is assumed
@@ -1163,7 +1209,8 @@ func (c *ApplicationSourcePlugin) Equals(other *ApplicationSourcePlugin) bool {
 	rightCopy := other.DeepCopy()
 	leftCopy.Parameters = nil
 	rightCopy.Parameters = nil
-	return reflect.DeepEqual(leftCopy, rightCopy)
+	// Semantic, so that an empty env equals a missing one.
+	return apiequality.Semantic.DeepEqual(leftCopy, rightCopy)
 }
 
 // IsZero returns true if the ApplicationSourcePlugin is considered empty
@@ -1249,6 +1296,17 @@ type ApplicationStatus struct {
 	ControllerNamespace string `json:"controllerNamespace,omitempty" protobuf:"bytes,13,opt,name=controllerNamespace"`
 	// SourceHydrator stores information about the current state of source hydration
 	SourceHydrator SourceHydratorStatus `json:"sourceHydrator,omitempty" protobuf:"bytes,14,opt,name=sourceHydrator"`
+	// RolledBackRevision is the revision that was deployed before the most recent rollback. When rollback-aware
+	// automated sync is enabled, automated sync skips this revision. A Git source resumes on a commit that carries
+	// AutoSyncResumeCode in an Argocd-Resume trailer, any other source on a different revision.
+	// It is cleared when any other revision is successfully synced.
+	RolledBackRevision string `json:"rolledBackRevision,omitempty" protobuf:"bytes,15,opt,name=rolledBackRevision"`
+	// RolledBackRevisions is the multi-source equivalent of RolledBackRevision
+	RolledBackRevisions []string `json:"rolledBackRevisions,omitempty" protobuf:"bytes,16,opt,name=rolledBackRevisions"`
+	// AutoSyncResumeCode is the code generated by the most recent rollback. While the rolled back revision is
+	// recorded, automated sync resumes for a Git source only when a commit made after the rolled back revision
+	// carries the code in an Argocd-Resume trailer. It is set and cleared together with RolledBackRevision.
+	AutoSyncResumeCode string `json:"autoSyncResumeCode,omitempty" protobuf:"bytes,17,opt,name=autoSyncResumeCode"`
 }
 
 // SourceHydratorStatus contains information about the current state of source hydration
@@ -1451,6 +1509,27 @@ type SyncOperation struct {
 	Revisions []string `json:"revisions,omitempty" protobuf:"bytes,11,opt,name=revisions"`
 	// SelfHealAttemptsCount contains the number of auto-heal attempts
 	SelfHealAttemptsCount int64 `json:"autoHealAttemptsCount,omitempty" protobuf:"bytes,12,opt,name=autoHealAttemptsCount"`
+	// RolledBackFromRevision is the revision that was deployed when a rollback operation was initiated.
+	// It is only set by rollback operations when rollback-aware automated sync is enabled, and is recorded in
+	// the application status once the rollback succeeds so that automated sync can skip that revision.
+	RolledBackFromRevision string `json:"rolledBackFromRevision,omitempty" protobuf:"bytes,13,opt,name=rolledBackFromRevision"`
+	// RolledBackFromRevisions is the multi-source equivalent of RolledBackFromRevision
+	RolledBackFromRevisions []string `json:"rolledBackFromRevisions,omitempty" protobuf:"bytes,14,opt,name=rolledBackFromRevisions"`
+}
+
+const (
+	// AutoSyncResumeTrailerKey is the key of the commit message trailer that carries the code generated by a
+	// rollback. Automated sync resumes when a commit made after the rolled back revision has this trailer with
+	// the recorded code as its value.
+	AutoSyncResumeTrailerKey = "Argocd-Resume"
+	// AutoSyncResumeCodeLength is the length of the code generated by a rollback
+	AutoSyncResumeCodeLength = 16
+)
+
+// IsRollback returns true if the sync operation was initiated by a rollback that recorded the revision it
+// rolled back from.
+func (o *SyncOperation) IsRollback() bool {
+	return o != nil && (o.RolledBackFromRevision != "" || len(o.RolledBackFromRevisions) > 0)
 }
 
 // IsApplyStrategy returns true if the sync strategy is "apply"
@@ -1535,6 +1614,8 @@ type SyncPolicy struct {
 	Retry *RetryStrategy `json:"retry,omitempty" protobuf:"bytes,3,opt,name=retry"`
 	// ManagedNamespaceMetadata controls metadata in the given namespace (if CreateNamespace=true)
 	ManagedNamespaceMetadata *ManagedNamespaceMetadata `json:"managedNamespaceMetadata,omitempty" protobuf:"bytes,4,opt,name=managedNamespaceMetadata"`
+	// ManualDefaults controls the default behavior of a manual sync
+	ManualDefaults *SyncPolicyManualDefaults `json:"manualDefaults,omitempty" protobuf:"bytes,5,opt,name=manualDefaults"`
 	// If you add a field here, be sure to update IsZero.
 }
 
@@ -1546,9 +1627,136 @@ func (p *SyncPolicy) IsAutomatedSyncEnabled() bool {
 	return false
 }
 
+// IsRollbackAwareAutoSync returns whether rollback-aware automated sync applies to this policy. An explicit
+// per-application value wins; otherwise the given instance-wide default applies.
+func (p *SyncPolicy) IsRollbackAwareAutoSync(defaultValue bool) bool {
+	if p != nil && p.Automated != nil && p.Automated.RollbackAware != nil {
+		return *p.Automated.RollbackAware
+	}
+	return defaultValue
+}
+
+// HasExplicitRollbackAware returns whether this policy sets rollback-aware automated sync explicitly, rather than
+// leaving it to the instance-wide default.
+func (p *SyncPolicy) HasExplicitRollbackAware() bool {
+	return p != nil && p.Automated != nil && p.Automated.RollbackAware != nil
+}
+
+// GetPrune returns whether manual syncs should prune by default.
+// This is independent of SyncPolicyAutomated.Prune, which only applies to automated syncs.
+// When ManualDefaults is nil (every existing app without the opt-in), returns false so behavior
+// matches legacy Argo CD. When ManualDefaults is set and prune is omitted, defaults to true.
+func (p *SyncPolicy) GetPrune() bool {
+	if p == nil || p.ManualDefaults == nil {
+		return false
+	}
+	return p.ManualDefaults.GetPrune()
+}
+
+// GetDryRun returns whether manual syncs should dry-run by default when manualDefaults is set.
+// When ManualDefaults is nil, returns the field-level default (false).
+func (p *SyncPolicy) GetDryRun() bool {
+	if p == nil {
+		return false
+	}
+	return p.ManualDefaults.GetDryRun()
+}
+
+// GetApplyOnly returns whether manual syncs should use apply-only strategy by default when manualDefaults is set.
+// When ManualDefaults is nil, returns the field-level default (false — hook strategy).
+func (p *SyncPolicy) GetApplyOnly() bool {
+	if p == nil {
+		return false
+	}
+	return p.ManualDefaults.GetApplyOnly()
+}
+
+// GetForce returns whether manual syncs should force by default when manualDefaults is set.
+// When ManualDefaults is nil, returns the field-level default (false).
+func (p *SyncPolicy) GetForce() bool {
+	if p == nil {
+		return false
+	}
+	return p.ManualDefaults.GetForce()
+}
+
+// GetSyncStrategy returns the default sync strategy from syncPolicy.manualDefaults.
+// When ManualDefaults is nil, returns the field-level defaults (hook, no force).
+func (p *SyncPolicy) GetSyncStrategy() *SyncStrategy {
+	if p == nil {
+		return (&SyncPolicyManualDefaults{}).SyncStrategy()
+	}
+	return p.ManualDefaults.SyncStrategy()
+}
+
 // IsZero returns true if the sync policy is empty
 func (p *SyncPolicy) IsZero() bool {
-	return p == nil || (p.Automated == nil && len(p.SyncOptions) == 0 && p.Retry == nil && p.ManagedNamespaceMetadata == nil)
+	return p == nil || (p.Automated == nil && p.ManualDefaults == nil && len(p.SyncOptions) == 0 && p.Retry == nil && p.ManagedNamespaceMetadata == nil)
+}
+
+// SyncPolicyManualDefaults controls the default behavior of a manual sync
+type SyncPolicyManualDefaults struct {
+	// Prune specifies whether to delete resources from the cluster that are not found in the sources anymore as part of manual sync (default: true)
+	Prune *bool `json:"prune,omitempty" protobuf:"bytes,1,opt,name=prune"`
+	// DryRun specifies whether manual syncs should be performed as a dry run by default (default: false)
+	DryRun *bool `json:"dryRun,omitempty" protobuf:"bytes,2,opt,name=dryRun"`
+	// ApplyOnly specifies whether manual syncs should use apply-only strategy by default (default: false)
+	ApplyOnly *bool `json:"applyOnly,omitempty" protobuf:"bytes,3,opt,name=applyOnly"`
+	// Force specifies whether manual syncs should supply --force to kubectl by default (default: false)
+	Force *bool `json:"force,omitempty" protobuf:"bytes,4,opt,name=force"`
+}
+
+// NewSyncPolicyManualDefaults returns ManualDefaults with prune explicitly false.
+// Use this when creating the object for dryRun/applyOnly/force so GetPrune()'s
+// true-when-nil default does not unexpectedly enable pruning. Callers that intend
+// prune-by-default should set Prune explicitly (or leave it nil after constructing
+// ManualDefaults{} themselves).
+func NewSyncPolicyManualDefaults() *SyncPolicyManualDefaults {
+	return &SyncPolicyManualDefaults{Prune: new(false)}
+}
+
+// GetPrune returns the value of Prune, defaulting to true if nil.
+// Writers that create ManualDefaults for a non-prune field should set prune:false
+// explicitly (see NewSyncPolicyManualDefaults) so enabling force/dryRun/applyOnly
+// alone does not opt into pruning.
+func (m *SyncPolicyManualDefaults) GetPrune() bool {
+	if m == nil || m.Prune == nil {
+		return true
+	}
+	return *m.Prune
+}
+
+// GetDryRun returns the value of DryRun, defaulting to false if nil.
+func (m *SyncPolicyManualDefaults) GetDryRun() bool {
+	if m == nil || m.DryRun == nil {
+		return false
+	}
+	return *m.DryRun
+}
+
+// GetApplyOnly returns the value of ApplyOnly, defaulting to false if nil.
+func (m *SyncPolicyManualDefaults) GetApplyOnly() bool {
+	if m == nil || m.ApplyOnly == nil {
+		return false
+	}
+	return *m.ApplyOnly
+}
+
+// GetForce returns the value of Force, defaulting to false if nil.
+func (m *SyncPolicyManualDefaults) GetForce() bool {
+	if m == nil || m.Force == nil {
+		return false
+	}
+	return *m.Force
+}
+
+// SyncStrategy returns the SyncStrategy implied by ApplyOnly and Force.
+func (m *SyncPolicyManualDefaults) SyncStrategy() *SyncStrategy {
+	force := m.GetForce()
+	if m.GetApplyOnly() {
+		return &SyncStrategy{Apply: &SyncStrategyApply{Force: force}}
+	}
+	return &SyncStrategy{Hook: &SyncStrategyHook{Force: force}}
 }
 
 // RetryStrategy contains information about the strategy to apply when a sync failed
@@ -1625,6 +1833,11 @@ type SyncPolicyAutomated struct {
 	AllowEmpty *bool `json:"allowEmpty,omitempty" protobuf:"bytes,3,opt,name=allowEmpty"`
 	// Enable allows apps to explicitly control automated sync
 	Enabled *bool `json:"enabled,omitempty" protobuf:"bytes,4,opt,name=enabled"`
+	// RollbackAware allows rollbacks while automated sync is enabled. After a rollback, automated sync skips the
+	// rolled-back revision until a commit carries the Argocd-Resume trailer generated by the rollback, or until a
+	// different revision is available for sources that have no commit messages. When unset, the value of the
+	// `application.rollbackAwareAutoSyncEnabled` key in the argocd-cm ConfigMap applies (default: false).
+	RollbackAware *bool `json:"rollbackAware,omitempty" protobuf:"bytes,5,opt,name=rollbackAware"`
 }
 
 // GetPrune returns the value of Prune, defaulting to false if nil.
@@ -1915,6 +2128,8 @@ const (
 	ApplicationConditionComparisonError = "ComparisonError"
 	// ApplicationConditionSyncError indicates controller failed to automatically sync the application
 	ApplicationConditionSyncError = "SyncError"
+	// ApplicationConditionAutoSyncPausedWarning indicates that automated sync is skipping a revision that was rolled back
+	ApplicationConditionAutoSyncPausedWarning = "AutoSyncPausedWarning"
 	// ApplicationConditionUnknownError indicates an unknown controller error
 	ApplicationConditionUnknownError = "UnknownError"
 	// ApplicationConditionSharedResourceWarning indicates that controller detected resources which belongs to more than one application
@@ -1925,6 +2140,8 @@ const (
 	ApplicationConditionExcludedResourceWarning = "ExcludedResourceWarning"
 	// ApplicationConditionOrphanedResourceWarning indicates that application has orphaned resources
 	ApplicationConditionOrphanedResourceWarning = "OrphanedResourceWarning"
+	// ApplicationConditionSyncWarning indicates that the last successful sync reported resource warnings
+	ApplicationConditionSyncWarning = "SyncWarning"
 )
 
 // ApplicationCondition contains details about an application condition, which is usually an error or warning
@@ -2224,7 +2441,7 @@ type ResourceNode struct {
 // FullName returns a resource node's full name in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (n *ResourceNode) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", n.Group, n.Kind, n.Namespace, n.Name)
+	return n.Group + "/" + n.Kind + "/" + n.Namespace + "/" + n.Name
 }
 
 // GroupKindVersion returns the GVK schema type for given resource node
@@ -2304,7 +2521,7 @@ type ResourceDiff struct {
 // FullName returns full name of a node that was used for diffing in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (r *ResourceDiff) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", r.Group, r.Kind, r.Namespace, r.Name)
+	return r.Group + "/" + r.Kind + "/" + r.Namespace + "/" + r.Name
 }
 
 // ConnectionStatus represents the status indicator for a connection to a remote resource
@@ -2333,6 +2550,10 @@ type ConnectionState struct {
 type Cluster struct {
 	// ID is an internal field cluster identifier. Not exposed via API.
 	ID string `json:"-"`
+	// DefaultCABundle is the default CA bundle (from the argocd-default-cluster-ca-cm ConfigMap) used to verify the
+	// cluster API server only when Config.CAData is empty and Config.Insecure is false. It is populated at runtime by the
+	// DB layer and is neither persisted in the cluster secret nor exposed via API.
+	DefaultCABundle []byte `json:"-"`
 	// Server is the API server URL of the Kubernetes cluster
 	Server string `json:"server" protobuf:"bytes,1,opt,name=server"`
 	// Name of the cluster. If omitted, will use the server address
@@ -2393,6 +2614,7 @@ func (c *Cluster) Sanitized() *Cluster {
 			TLSClientConfig: TLSClientConfig{
 				Insecure:   c.Config.Insecure,
 				ServerName: c.Config.ServerName,
+				CATrust:    c.Config.CATrust,
 			},
 			// We can't know what the user has put into args or
 			// env vars on the exec provider that might be sensitive
@@ -2595,7 +2817,23 @@ type TLSClientConfig struct {
 	// CAData holds PEM-encoded bytes (typically read from a root certificates bundle).
 	// CAData takes precedence over CAFile
 	CAData []byte `json:"caData,omitempty" protobuf:"bytes,5,opt,name=caData"`
+	// CATrust selects the certificate authorities trusted when CAData is empty. "bundle" trusts only the CAs in the
+	// argocd-default-cluster-ca-cm ConfigMap, "system" trusts only the system roots, and "bundle-and-system" trusts both.
+	// When empty, the CAs in argocd-default-cluster-ca-cm are trusted if it has any, and the system roots otherwise.
+	CATrust ClusterCATrust `json:"caTrust,omitempty" protobuf:"bytes,6,opt,name=caTrust"`
 }
+
+// ClusterCATrust selects the certificate authorities a cluster without its own CA data trusts
+type ClusterCATrust string
+
+const (
+	// ClusterCATrustBundle trusts only the CAs in argocd-default-cluster-ca-cm, and fails when it has none
+	ClusterCATrustBundle ClusterCATrust = "bundle"
+	// ClusterCATrustSystem trusts only the system roots and ignores argocd-default-cluster-ca-cm
+	ClusterCATrustSystem ClusterCATrust = "system"
+	// ClusterCATrustBundleAndSystem trusts both the CAs in argocd-default-cluster-ca-cm and the system roots
+	ClusterCATrustBundleAndSystem ClusterCATrust = "bundle-and-system"
+)
 
 // KnownTypeField contains a mapping between a Custom Resource Definition (CRD) field
 // and a well-known Kubernetes type. This mapping is primarily used for unit conversions
@@ -3544,9 +3782,7 @@ func (w *SyncWindows) hasDeny() (bool, bool) {
 	var denyFound, manualEnabled bool
 	for _, a := range *w {
 		if a.Kind == "deny" {
-			if !denyFound {
-				manualEnabled = a.ManualSync
-			} else if manualEnabled {
+			if !denyFound || manualEnabled {
 				manualEnabled = a.ManualSync
 			}
 			denyFound = true
@@ -3942,11 +4178,7 @@ func (app *Application) UnSetCascadedDeletion() {
 
 func isPropagationPolicyFinalizer(finalizer string) bool {
 	switch finalizer {
-	case ResourcesFinalizerName:
-		return true
-	case ForegroundPropagationPolicyFinalizer:
-		return true
-	case BackgroundPropagationPolicyFinalizer:
+	case ResourcesFinalizerName, ForegroundPropagationPolicyFinalizer, BackgroundPropagationPolicyFinalizer:
 		return true
 	default:
 		return false
@@ -3982,7 +4214,7 @@ func (app *Application) IsFinalizerPresent(finalizer string) bool {
 func (status *ApplicationStatus) SetConditions(conditions []ApplicationCondition, evaluatedTypes map[ApplicationConditionType]bool) {
 	appConditions := make([]ApplicationCondition, 0)
 	now := metav1.Now()
-	for i := 0; i < len(status.Conditions); i++ {
+	for i := range status.Conditions {
 		condition := status.Conditions[i]
 		if _, ok := evaluatedTypes[condition.Type]; !ok {
 			if condition.LastTransitionTime == nil {
@@ -4170,6 +4402,10 @@ func setFinalizer(meta *metav1.ObjectMeta, name string, exist bool) {
 
 // SetK8SConfigDefaults sets Kubernetes REST config default settings
 func SetK8SConfigDefaults(config *rest.Config) error {
+	return setK8SConfigDefaults(config, nil)
+}
+
+func setK8SConfigDefaults(config *rest.Config, rootCAs *x509.CertPool) error {
 	if config.QPS <= 0 {
 		config.QPS = K8sClientConfigQPS
 	}
@@ -4179,6 +4415,12 @@ func SetK8SConfigDefaults(config *rest.Config) error {
 	tlsConfig, err := rest.TLSConfigFor(config)
 	if err != nil {
 		return err
+	}
+	if rootCAs != nil {
+		if tlsConfig == nil {
+			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tlsConfig.RootCAs = rootCAs
 	}
 
 	dial := (&net.Dialer{
@@ -4289,16 +4531,17 @@ func (c *Cluster) rawRestConfig() (*rest.Config, error) {
 
 	switch {
 	case c.Server == KubernetesInternalAPIServerAddr && env.ParseBoolFromEnv(EnvVarFakeInClusterConfig, false):
-		conf, exists := os.LookupEnv("KUBECONFIG")
-		if exists {
-			config, err = clientcmd.BuildConfigFromFlags("", conf)
-		} else {
-			var homeDir string
-			homeDir, err = os.UserHomeDir()
-			if err != nil {
-				homeDir = ""
+		// The default loading rules match kubectl: KUBECONFIG may list several files, which are merged,
+		// and ~/.kube/config is used when it is unset. Load directly rather than via the deferred loader,
+		// which silently falls back to the pod's service account when no file is found.
+		loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+		var kubeconfig *api.Config
+		kubeconfig, err = loadingRules.Load()
+		if err == nil {
+			config, err = clientcmd.NewDefaultClientConfig(*kubeconfig, &clientcmd.ConfigOverrides{}).ClientConfig()
+			if clientcmd.IsEmptyConfig(err) {
+				err = fmt.Errorf("no kubeconfig found in %v: %w", loadingRules.Precedence, err)
 			}
-			config, err = clientcmd.BuildConfigFromFlags("", filepath.Join(homeDir, ".kube", "config"))
 		}
 	case c.Server == KubernetesInternalAPIServerAddr && c.Config.Username == "" && c.Config.Password == "" && c.Config.BearerToken == "":
 		config, err = rest.InClusterConfig()
@@ -4311,12 +4554,21 @@ func (c *Cluster) rawRestConfig() (*rest.Config, error) {
 			config.BearerTokenFile = ""
 		}
 	default:
+		var trust *defaultCABundleTrust
+		trust, err = c.defaultCABundleTrust()
+		if err != nil {
+			return nil, fmt.Errorf("unable to create K8s REST config: %w", err)
+		}
+		caData := c.Config.CAData
+		if trust != nil {
+			caData = trust.caData
+		}
 		tlsClientConfig := rest.TLSClientConfig{
 			Insecure:   c.Config.Insecure,
 			ServerName: c.Config.ServerName,
 			CertData:   c.Config.CertData,
 			KeyData:    c.Config.KeyData,
-			CAData:     c.Config.CAData,
+			CAData:     caData,
 		}
 		switch {
 		case c.Config.AWSAuthConfig != nil:
@@ -4402,6 +4654,11 @@ func (c *Cluster) RawRestConfig() (*rest.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if config.ExecProvider != nil && config.ExecProvider.ProvideClusterInfo &&
+		c.Config.CATrust == ClusterCATrustBundleAndSystem && c.DependsOnDefaultCABundle() && len(c.DefaultCABundle) > 0 {
+		return nil, fmt.Errorf("caTrust %q cannot be used with an exec provider that sets provideClusterInfo: the system root CAs would be passed to the plugin in its environment, which exceeds the size the operating system allows; use caTrust %q or set caData on the cluster",
+			string(ClusterCATrustBundleAndSystem), string(ClusterCATrustBundle))
+	}
 	if K8sServerSideTimeout > 0 {
 		appendTransportWrapper(config, utilhttp.WithServerSideTimeout(K8sServerSideTimeout))
 	}
@@ -4414,7 +4671,16 @@ func (c *Cluster) RESTConfig() (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to get K8s RAW REST config: %w", err)
 	}
-	err = SetK8SConfigDefaults(config)
+	trust, err := c.defaultCABundleTrust()
+	if err != nil {
+		return nil, fmt.Errorf("unable to get K8s RAW REST config: %w", err)
+	}
+	var rootCAs *x509.CertPool
+	if trust != nil {
+		rootCAs = trust.pool
+		config.CAData = nil
+	}
+	err = setK8SConfigDefaults(config, rootCAs)
 	if err != nil {
 		return nil, fmt.Errorf("unable to apply K8s REST config defaults: %w", err)
 	}

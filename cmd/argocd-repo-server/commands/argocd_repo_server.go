@@ -54,6 +54,8 @@ var (
 func NewCommand() *cobra.Command {
 	var (
 		parallelismLimit                   int64
+		parallelismLimitFailFast           bool
+		maxConcurrentGRPCRequests          int64
 		listenPort                         int
 		listenHost                         string
 		metricsPort                        int
@@ -62,6 +64,8 @@ func NewCommand() *cobra.Command {
 		otlpInsecure                       bool
 		otlpHeaders                        map[string]string
 		otlpAttrs                          []string
+		otlpMetricsEnabled                 bool
+		otlpMetricsInterval                time.Duration
 		otlpSampleRatio                    float64
 		cacheSrc                           func() (*reposervercache.Cache, error)
 		tlsConfigCustomizer                tls.ConfigCustomizer
@@ -146,7 +150,9 @@ func NewCommand() *cobra.Command {
 			}
 
 			server, err := reposerver.NewServer(metricsServer, cache, tlsConfigCustomizer, repository.RepoServerInitConstants{
-				ParallelismLimit: parallelismLimit,
+				ParallelismLimit:                             parallelismLimit,
+				ParallelismLimitFailFast:                     parallelismLimitFailFast,
+				MaxConcurrentGRPCRequests:                    maxConcurrentGRPCRequests,
 				PauseGenerationAfterFailedGenerationAttempts: pauseGenerationAfterFailedGenerationAttempts,
 				PauseGenerationOnFailureForMinutes:           pauseGenerationOnFailureForMinutes,
 				PauseGenerationOnFailureForRequests:          pauseGenerationOnFailureForRequests,
@@ -178,6 +184,16 @@ func NewCommand() *cobra.Command {
 					log.Fatalf("failed to initialize tracing: %v", err)
 				}
 				defer closer()
+
+				if otlpMetricsEnabled {
+					metricsCloser, err := traceutil.InitMeter(ctx, "argocd-repo-server", otlpAddress, otlpInsecure, otlpHeaders, otlpAttrs, otlpMetricsInterval, metricsServer.PrometheusRegistry)
+					if err != nil {
+						log.Fatalf("failed to initialize metrics: %v", err)
+					}
+					defer metricsCloser()
+				}
+			} else if otlpMetricsEnabled {
+				log.Warn("--otlp-metrics-enabled is set but --otlp-address is empty, no metrics will be pushed")
 			}
 
 			grpc := server.CreateGRPC()
@@ -254,6 +270,8 @@ func NewCommand() *cobra.Command {
 	command.Flags().StringVar(&cmdutil.LogFormat, "logformat", env.StringFromEnv("ARGOCD_REPO_SERVER_LOGFORMAT", "json"), "Set the logging format. One of: json|text")
 	command.Flags().StringVar(&cmdutil.LogLevel, "loglevel", env.StringFromEnv("ARGOCD_REPO_SERVER_LOGLEVEL", "info"), "Set the logging level. One of: debug|info|warn|error")
 	command.Flags().Int64Var(&parallelismLimit, "parallelismlimit", int64(env.ParseNumFromEnv("ARGOCD_REPO_SERVER_PARALLELISM_LIMIT", 0, 0, math.MaxInt32)), "Limit on number of concurrent manifests generate requests. Any value less the 1 means no limit.")
+	command.Flags().BoolVar(&parallelismLimitFailFast, "parallelism-limit-fail-fast", env.ParseBoolFromEnv("ARGOCD_REPO_SERVER_PARALLELISM_LIMIT_FAIL_FAST", false), "When true, manifest generation requests that exceed --parallelismlimit are rejected immediately with ResourceExhausted instead of queuing until a slot is free, so clients can retry on a different replica (graceful scale-out). File-streamed requests (GenerateManifestWithFiles) do not acquire the parallelism semaphore, so this setting does not apply to them. Defaults to false, which preserves the previous blocking behaviour.")
+	command.Flags().Int64Var(&maxConcurrentGRPCRequests, "max-concurrent-grpc-requests", int64(env.ParseNumFromEnv("ARGOCD_REPO_SERVER_MAX_CONCURRENT_GRPC_REQUESTS", 0, 0, math.MaxInt32)), "Maximum number of concurrent gRPC requests the repo server will handle. Requests exceeding this limit are rejected with ResourceExhausted so clients can retry on a different replica, enabling graceful scale-out. Health-check and client-streaming RPCs (including GenerateManifestWithFiles) are exempt and never counted or rejected. 0 means no limit.")
 	command.Flags().StringVar(&listenHost, "address", env.StringFromEnv("ARGOCD_REPO_SERVER_LISTEN_ADDRESS", common.DefaultAddressRepoServer), "Listen on given address for incoming connections")
 	command.Flags().IntVar(&listenPort, "port", common.DefaultPortRepoServer, "Listen on given port for incoming connections")
 	command.Flags().StringVar(&metricsHost, "metrics-address", env.StringFromEnv("ARGOCD_REPO_SERVER_METRICS_LISTEN_ADDRESS", common.DefaultAddressRepoServerMetrics), "Listen on given address for metrics")
@@ -262,6 +280,8 @@ func NewCommand() *cobra.Command {
 	command.Flags().BoolVar(&otlpInsecure, "otlp-insecure", env.ParseBoolFromEnv("ARGOCD_REPO_SERVER_OTLP_INSECURE", true), "OpenTelemetry collector insecure mode")
 	command.Flags().StringToStringVar(&otlpHeaders, "otlp-headers", env.ParseStringToStringFromEnv("ARGOCD_REPO_SERVER_OTLP_HEADERS", map[string]string{}, ","), "List of OpenTelemetry collector extra headers sent with traces, headers are comma-separated key-value pairs(e.g. key1=value1,key2=value2)")
 	command.Flags().StringSliceVar(&otlpAttrs, "otlp-attrs", env.StringsFromEnv("ARGOCD_REPO_SERVER_OTLP_ATTRS", []string{}, ","), "List of OpenTelemetry collector extra attrs when send traces, each attribute is separated by a colon(e.g. key:value)")
+	command.Flags().BoolVar(&otlpMetricsEnabled, "otlp-metrics-enabled", env.ParseBoolFromEnv("ARGOCD_REPO_SERVER_OTLP_METRICS_ENABLED", false), "Push the Prometheus metrics to the OpenTelemetry collector at --otlp-address")
+	command.Flags().DurationVar(&otlpMetricsInterval, "otlp-metrics-interval", env.ParseDurationFromEnv("ARGOCD_REPO_SERVER_OTLP_METRICS_INTERVAL", 30*time.Second, time.Second, math.MaxInt64), "Interval at which Prometheus metrics are pushed to the OpenTelemetry collector")
 	cli.BoundedFloat64Var(command.Flags(), &otlpSampleRatio, "otlp-sample-ratio", env.ParseFloat64FromEnv("ARGOCD_REPO_SERVER_OTLP_SAMPLE_RATIO", 1.0, 0.0, 1.0), 0.0, 1.0, "Fraction of traces to sample, from 0.0 (none) to 1.0 (all). Parent-based, so downstream services honor the upstream sampling decision")
 	command.Flags().StringVar(&maxCombinedDirectoryManifestsSize, "max-combined-directory-manifests-size", env.StringFromEnv("ARGOCD_REPO_SERVER_MAX_COMBINED_DIRECTORY_MANIFESTS_SIZE", "10M"), "Max combined size of manifest files in a directory-type Application")
 	command.Flags().StringArrayVar(&cmpTarExcludedGlobs, "plugin-tar-exclude", env.StringsFromEnv("ARGOCD_REPO_SERVER_PLUGIN_TAR_EXCLUSIONS", []string{}, ";"), "Globs to filter when sending tarballs to plugins.")

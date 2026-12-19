@@ -92,7 +92,8 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
             });
         }
 
-        if (repoType === 'git' && !template) {
+        // Depth only affects clones for manifest generation; the hydrator always fetches write repositories in full.
+        if (repoType === 'git' && !template && !write) {
             items.push({
                 title: 'Depth (optional)',
                 view: (repository?.depth || 0).toString(),
@@ -102,6 +103,14 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
                         <HelpIcon title='Depth for shallow clones. Leave empty or 0 for a full clone.' />
                     </>
                 )
+            });
+        }
+
+        if (repoType === 'git' && !template) {
+            items.push({
+                title: 'Sparse paths (comma-separated)',
+                view: repository?.sparsePaths ? repository.sparsePaths.join(',') : '',
+                edit: (formApi: FormApi) => <FormField formApi={formApi} field='sparsePaths' component={Text} />
             });
         }
 
@@ -120,7 +129,8 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
         username,
         password: '',
         bearerToken: repository?.bearerToken || '',
-        depth: repository?.depth || 0
+        depth: repository?.depth || 0,
+        sparsePaths: repository?.sparsePaths ? repository.sparsePaths.join(',') : ''
     };
 
     const baseUpdateParams = repository && {
@@ -141,7 +151,8 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
         forceHttpBasicAuth: repository.forceHttpBasicAuth || false,
         useAzureWorkloadIdentity: repository.useAzureWorkloadIdentity || false,
         insecureOCIForceHttp: repository.insecureOCIForceHttp || false,
-        depth: repository.depth || 0
+        depth: repository.depth || 0,
+        sparsePaths: repository.sparsePaths ? repository.sparsePaths.join(',') : ''
     };
 
     return (
@@ -163,6 +174,7 @@ export const RepoDetails = (props: {item: UnifiedRepo; save?: (params: NewHTTPSR
                           params.password = input.password || '';
                           params.bearerToken = input.bearerToken || '';
                           params.depth = input.depth || 0;
+                          params.sparsePaths = input.sparsePaths || '';
                           await save(params);
                       }
             }

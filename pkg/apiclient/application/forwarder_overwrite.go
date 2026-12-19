@@ -1,17 +1,21 @@
 package application
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	gohttp "net/http"
 	"net/textproto"
-	"sort"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/argoproj/argo-cd/v3/util/kube"
 
@@ -26,68 +30,182 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
-// appFields is a map of fields that can be selected from an application.
+// appField is one field that can be selected from an application in the list and watch APIs.
+type appField struct {
+	// get returns the value the HTTP list response writes for this field.
+	get func(app *v1alpha1.Application) any
+	// copy sets this field on dst from src, sharing src's values instead of copying them. It
+	// copies the field's real value even where get writes a reduced one, because the watch
+	// API filters the whole object generically and writes that real value.
+	copy func(dst, src *v1alpha1.Application)
+}
+
+// appFields lists the fields that can be selected from an application. The HTTP gateway uses get
+// to write the selected fields, and Server.List and Server.Watch use copy to build applications
+// that hold only those fields, so the gateway never receives data it would drop.
 // The manually maintained list is required because application list response might include thousands of applications
 // and JSON based field handling is too slow.
-var appFields = map[string]func(app *v1alpha1.Application) any{
-	"metadata.name":              func(app *v1alpha1.Application) any { return app.Name },
-	"metadata.namespace":         func(app *v1alpha1.Application) any { return app.Namespace },
-	"metadata.annotations":       func(app *v1alpha1.Application) any { return app.Annotations },
-	"metadata.labels":            func(app *v1alpha1.Application) any { return app.Labels },
-	"metadata.creationTimestamp": func(app *v1alpha1.Application) any { return app.CreationTimestamp },
-	"metadata.deletionTimestamp": func(app *v1alpha1.Application) any { return app.DeletionTimestamp },
-	"spec":                       func(app *v1alpha1.Application) any { return app.Spec },
-	"spec.destination":           func(app *v1alpha1.Application) any { return app.Spec.Destination },
-	"spec.project":               func(app *v1alpha1.Application) any { return app.Spec.Project },
-	"spec.source":                func(app *v1alpha1.Application) any { return app.Spec.Source },
-	"spec.sources":               func(app *v1alpha1.Application) any { return app.Spec.Sources },
-	"spec.sourceHydrator":        func(app *v1alpha1.Application) any { return app.Spec.SourceHydrator },
-	"spec.syncPolicy":            func(app *v1alpha1.Application) any { return app.Spec.SyncPolicy },
-	"status.sourceHydrator":      func(app *v1alpha1.Application) any { return app.Status.SourceHydrator },
-	"status.summary":             func(app *v1alpha1.Application) any { return app.Status.Summary },
-	"status.sync.status":         func(app *v1alpha1.Application) any { return app.Status.Sync.Status },
-	"status.sync.revision":       func(app *v1alpha1.Application) any { return app.Status.Sync.Revision },
-	"status.health":              func(app *v1alpha1.Application) any { return app.Status.Health },
-	"status.operationState.startedAt": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.StartedAt
-		}
-		return nil
+var appFields = map[string]appField{
+	"metadata.name": {
+		get:  func(app *v1alpha1.Application) any { return app.Name },
+		copy: func(dst, src *v1alpha1.Application) { dst.Name = src.Name },
 	},
-	"status.operationState.finishedAt": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.FinishedAt
-		}
-		return nil
+	"metadata.namespace": {
+		get:  func(app *v1alpha1.Application) any { return app.Namespace },
+		copy: func(dst, src *v1alpha1.Application) { dst.Namespace = src.Namespace },
 	},
-	"status.resources": func(app *v1alpha1.Application) any {
-		if len(app.Status.Resources) > 0 {
-			return app.Status.Resources
-		}
-		return nil
+	"metadata.annotations": {
+		get:  func(app *v1alpha1.Application) any { return app.Annotations },
+		copy: func(dst, src *v1alpha1.Application) { dst.Annotations = src.Annotations },
 	},
-	"operation.sync": func(app *v1alpha1.Application) any {
-		if app.Operation != nil {
-			return app.Operation.Sync
-		}
-		return nil
+	"metadata.labels": {
+		get:  func(app *v1alpha1.Application) any { return app.Labels },
+		copy: func(dst, src *v1alpha1.Application) { dst.Labels = src.Labels },
 	},
-	"status.operationState.phase": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.Phase
-		}
-		return nil
+	"metadata.creationTimestamp": {
+		get:  func(app *v1alpha1.Application) any { return app.CreationTimestamp },
+		copy: func(dst, src *v1alpha1.Application) { dst.CreationTimestamp = src.CreationTimestamp },
 	},
-	"status.operationState.operation.sync": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil && app.Status.OperationState.Operation.Sync != nil {
-			// The UI only needs the field's presence to classify the operation type,
-			// so project an empty object as a pure presence marker and drop the
-			// potentially large fields such as resources, manifests and sources to
-			// keep the list/watch payload small.
-			return &v1alpha1.SyncOperation{}
-		}
-		return nil
+	"metadata.deletionTimestamp": {
+		get:  func(app *v1alpha1.Application) any { return app.DeletionTimestamp },
+		copy: func(dst, src *v1alpha1.Application) { dst.DeletionTimestamp = src.DeletionTimestamp },
 	},
+	"spec": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec = src.Spec },
+	},
+	"spec.destination": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Destination },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Destination = src.Spec.Destination },
+	},
+	"spec.project": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Project },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Project = src.Spec.Project },
+	},
+	"spec.source": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Source },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Source = src.Spec.Source },
+	},
+	"spec.sources": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Sources },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Sources = src.Spec.Sources },
+	},
+	"spec.sourceHydrator": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.SourceHydrator },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.SourceHydrator = src.Spec.SourceHydrator },
+	},
+	"spec.syncPolicy": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.SyncPolicy },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.SyncPolicy = src.Spec.SyncPolicy },
+	},
+	"status.sourceHydrator": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.SourceHydrator },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.SourceHydrator = src.Status.SourceHydrator },
+	},
+	"status.summary": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Summary },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Summary = src.Status.Summary },
+	},
+	"status.sync.status": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Sync.Status },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Sync.Status = src.Status.Sync.Status },
+	},
+	"status.sync.revision": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Sync.Revision },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Sync.Revision = src.Status.Sync.Revision },
+	},
+	"status.health": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Health },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Health = src.Status.Health },
+	},
+	"status.operationState.startedAt": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.StartedAt
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).StartedAt = src.Status.OperationState.StartedAt
+			}
+		},
+	},
+	"status.operationState.finishedAt": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.FinishedAt
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).FinishedAt = src.Status.OperationState.FinishedAt
+			}
+		},
+	},
+	"status.resources": {
+		get: func(app *v1alpha1.Application) any {
+			if len(app.Status.Resources) > 0 {
+				return app.Status.Resources
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Resources = src.Status.Resources },
+	},
+	"operation.sync": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Operation != nil {
+				return app.Operation.Sync
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Operation != nil {
+				dst.Operation = &v1alpha1.Operation{Sync: src.Operation.Sync}
+			}
+		},
+	},
+	"status.operationState.phase": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.Phase
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).Phase = src.Status.OperationState.Phase
+			}
+		},
+	},
+	"status.operationState.operation.sync": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil && app.Status.OperationState.Operation.Sync != nil {
+				// The UI only needs the field's presence to classify the operation type,
+				// so project an empty object as a pure presence marker and drop the
+				// potentially large fields such as resources, manifests and sources to
+				// keep the list/watch payload small.
+				return &v1alpha1.SyncOperation{}
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			// The watch API writes an empty operation for an operation state without a sync
+			// operation, so create the operation state even then.
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).Operation.Sync = src.Status.OperationState.Operation.Sync
+			}
+		},
+	},
+}
+
+// operationStateOf returns dst's operation state, creating an empty one if it has none.
+func operationStateOf(dst *v1alpha1.Application) *v1alpha1.OperationState {
+	if dst.Status.OperationState == nil {
+		dst.Status.OperationState = &v1alpha1.OperationState{}
+	}
+	return dst.Status.OperationState
 }
 
 // appFieldSpec is a precomputed appFields entry: the dotted field name, its
@@ -96,6 +214,7 @@ type appFieldSpec struct {
 	field string
 	parts []string
 	fn    func(app *v1alpha1.Application) any
+	copy  func(dst, src *v1alpha1.Application)
 }
 
 // selectAppFields resolves the fields/exclude selection against appFields once
@@ -104,10 +223,9 @@ type appFieldSpec struct {
 //
 // appFields may contain both a field and its descendants (e.g. "spec" and
 // "spec.destination"). When an ancestor is selected its value already covers
-// every descendant, so descendant specs are dropped; otherwise the write order
-// of the shared "spec" key would depend on map iteration order and could fail
-// with "field ... is not a map". The result is sorted to keep output
-// deterministic across requests.
+// every descendant, so descendant specs are dropped; otherwise the encoded item
+// would repeat the shared "spec" key. Sorted by path segment, as
+// encodeSelectedFields requires.
 func selectAppFields(fields map[string]any, exclude bool) []appFieldSpec {
 	selected := make(map[string]bool, len(appFields))
 	for field := range appFields {
@@ -128,118 +246,99 @@ func selectAppFields(fields map[string]any, exclude bool) []appFieldSpec {
 		if coveredByAncestor {
 			continue
 		}
-		specs = append(specs, appFieldSpec{field: field, parts: parts, fn: appFields[field]})
+		specs = append(specs, appFieldSpec{field: field, parts: parts, fn: appFields[field].get, copy: appFields[field].copy})
 	}
-	sort.Slice(specs, func(i, j int) bool { return specs[i].field < specs[j].field })
+	slices.SortFunc(specs, func(a, b appFieldSpec) int { return slices.Compare(a.parts, b.parts) })
 	return specs
 }
 
-// processAppFields extracts the selected fields from a single application into a map.
-func processAppFields(app *v1alpha1.Application, specs []appFieldSpec) (map[string]any, error) {
-	converted := make(map[string]any)
+// streamApplicationListJSON streams appList to w. The encoder walks the struct,
+// so list-level fields need no listing here; DefaultOptionsV1 keeps
+// json.Marshal semantics.
+func streamApplicationListJSON(w io.Writer, appList *v1alpha1.ApplicationList, fields map[string]any, exclude bool) error {
+	if len(fields) == 0 {
+		return jsonv2.MarshalWrite(w, appList, json.DefaultOptionsV1())
+	}
+	return writeFilteredList(w, appList, selectAppFields(fields, exclude))
+}
+
+// filteredApplicationList is the event-stream processor's result, encoded like
+// the streaming branch.
+type filteredApplicationList struct {
+	list  *v1alpha1.ApplicationList
+	specs []appFieldSpec
+}
+
+func (f filteredApplicationList) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	if err := writeFilteredList(&buf, f.list, f.specs); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// writeFilteredList encodes each application as its selected fields. Filtered
+// responses never carried kind/apiVersion.
+func writeFilteredList(w io.Writer, appList *v1alpha1.ApplicationList, specs []appFieldSpec) error {
+	filtered := *appList
+	filtered.TypeMeta = metav1.TypeMeta{}
+	encodeApp := jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, app *v1alpha1.Application) error {
+		return encodeSelectedFields(enc, app, specs)
+	})
+	return jsonv2.MarshalWrite(w, &filtered, json.DefaultOptionsV1(), jsonv2.WithMarshalers(encodeApp))
+}
+
+// encodeSelectedFields writes the selected fields as one nested object, opening
+// a parent only once a child has a value. specs must be sorted as
+// selectAppFields sorts them.
+func encodeSelectedFields(enc *jsontext.Encoder, app *v1alpha1.Application, specs []appFieldSpec) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	var open []string
 	for _, spec := range specs {
 		value := spec.fn(app)
 		if value == nil {
 			continue
 		}
-		item := converted
-		for i, subField := range spec.parts {
-			if i == len(spec.parts)-1 {
-				item[subField] = value
-			} else {
-				if _, ok := item[subField]; !ok {
-					item[subField] = make(map[string]any)
-				}
-				nestedMap, ok := item[subField].(map[string]any)
-				if !ok {
-					return nil, fmt.Errorf("field %s is not a map", spec.field)
-				}
-				item = nestedMap
+		parents := spec.parts[:len(spec.parts)-1]
+		shared := commonPrefixLen(open, parents)
+		for range len(open) - shared {
+			if err := enc.WriteToken(jsontext.EndObject); err != nil {
+				return err
 			}
 		}
-	}
-	return converted, nil
-}
-
-// streamApplicationListJSON writes the ApplicationList as JSON directly to w,
-// streaming one application at a time to avoid buffering the entire response.
-func streamApplicationListJSON(w io.Writer, appList *v1alpha1.ApplicationList, fields map[string]any, exclude bool) error {
-	useFieldFilter := len(fields) > 0
-	var specs []appFieldSpec
-	if useFieldFilter {
-		specs = selectAppFields(fields, exclude)
-	}
-	enc := json.NewEncoder(w)
-
-	if _, err := w.Write([]byte("{")); err != nil {
-		return err
-	}
-
-	// When not field-filtering, include TypeMeta fields to match json.Marshal(ApplicationList) output.
-	if !useFieldFilter {
-		if err := writeInlineTypeMeta(w, &appList.TypeMeta); err != nil {
+		open = open[:shared]
+		for _, p := range parents[shared:] {
+			if err := enc.WriteToken(jsontext.String(p)); err != nil {
+				return err
+			}
+			if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+				return err
+			}
+			open = append(open, p)
+		}
+		if err := enc.WriteToken(jsontext.String(spec.parts[len(spec.parts)-1])); err != nil {
+			return err
+		}
+		if err := jsonv2.MarshalEncode(enc, value); err != nil {
 			return err
 		}
 	}
-
-	if _, err := w.Write([]byte(`"metadata":`)); err != nil {
-		return err
-	}
-	if err := enc.Encode(appList.ListMeta); err != nil {
-		return err
-	}
-	if appList.Items == nil {
-		if _, err := w.Write([]byte(`,"items":null}`)); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	if _, err := w.Write([]byte(`,"items":[`)); err != nil {
-		return err
-	}
-
-	for i := range appList.Items {
-		if i > 0 {
-			if _, err := w.Write([]byte(",")); err != nil {
-				return err
-			}
-		}
-		if useFieldFilter {
-			converted, err := processAppFields(&appList.Items[i], specs)
-			if err != nil {
-				return err
-			}
-			if err := enc.Encode(converted); err != nil {
-				return err
-			}
-		} else {
-			if err := enc.Encode(&appList.Items[i]); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := w.Write([]byte("]}")); err != nil {
-		return err
-	}
-	return nil
-}
-
-// writeInlineTypeMeta writes the TypeMeta fields as inline JSON key-value pairs
-// (with trailing comma), matching the behavior of json:",inline" on the struct tag.
-// Respects omitempty: fields are only written when non-empty.
-func writeInlineTypeMeta(w io.Writer, tm *metav1.TypeMeta) error {
-	if tm.Kind != "" {
-		if _, err := fmt.Fprintf(w, `"kind":"%s",`, tm.Kind); err != nil {
-			return err
-		}
-	}
-	if tm.APIVersion != "" {
-		if _, err := fmt.Fprintf(w, `"apiVersion":"%s",`, tm.APIVersion); err != nil {
+	for range len(open) + 1 {
+		if err := enc.WriteToken(jsontext.EndObject); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func commonPrefixLen(a, b []string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
 }
 
 // parseFieldSelection parses the "fields" query parameter into a field map and exclude flag.
@@ -247,7 +346,12 @@ func writeInlineTypeMeta(w io.Writer, tm *metav1.TypeMeta) error {
 // (used via UnaryForwarderWithFieldProcessor on the Accept: text/event-stream branch),
 // so both branches of the List endpoint filter identically.
 func parseFieldSelection(req *gohttp.Request) (fields map[string]any, exclude bool) {
-	fieldsQuery := req.URL.Query().Get("fields")
+	return parseFields(req.URL.Query().Get("fields"))
+}
+
+// parseFields parses a "fields" value: a comma-separated list of field paths, or, with a leading
+// "-", the paths to leave out.
+func parseFields(fieldsQuery string) (fields map[string]any, exclude bool) {
 	if fieldsQuery == "" {
 		return nil, false
 	}
@@ -263,22 +367,11 @@ func parseFieldSelection(req *gohttp.Request) (fields map[string]any, exclude bo
 }
 
 func processApplicationListField(v any, fields map[string]any, exclude bool) (any, error) {
-	if appList, ok := v.(*v1alpha1.ApplicationList); ok {
-		specs := selectAppFields(fields, exclude)
-		var items []map[string]any
-		for i := range appList.Items {
-			converted, err := processAppFields(&appList.Items[i], specs)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, converted)
-		}
-		return map[string]any{
-			"items":    items,
-			"metadata": appList.ListMeta,
-		}, nil
+	appList, ok := v.(*v1alpha1.ApplicationList)
+	if !ok {
+		return nil, errors.New("not an application list")
 	}
-	return nil, errors.New("not an application list")
+	return filteredApplicationList{list: appList, specs: selectAppFields(fields, exclude)}, nil
 }
 
 func init() {
@@ -288,8 +381,19 @@ func init() {
 			fileName := "log"
 			namespace := req.URL.Query().Get("namespace")
 			podName := req.URL.Query().Get("podName")
+			fromResourceName := podName == ""
+			if fromResourceName {
+				podName = req.URL.Query().Get("resourceName")
+			}
 			container := req.URL.Query().Get("container")
-			if kube.IsValidResourceName(namespace) && kube.IsValidResourceName(podName) && kube.IsValidResourceName(container) {
+			// Pod names are DNS-1123 labels, but Deployment/ReplicaSet names (passed via
+			// resourceName) are DNS-1123 subdomains, which additionally allow dots and are
+			// longer, so they need the more permissive check.
+			validName := kube.IsValidResourceName(podName)
+			if fromResourceName {
+				validName = len(validation.IsDNS1123Subdomain(podName)) == 0
+			}
+			if kube.IsValidResourceName(namespace) && validName && kube.IsValidResourceName(container) {
 				fileName = fmt.Sprintf("%s-%s-%s", namespace, podName, container)
 			}
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment;filename="%s.log"`, fileName))

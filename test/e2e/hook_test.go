@@ -117,8 +117,14 @@ func TestPreDeleteHookFailureAndRetry(t *testing.T) {
 // error instead of silently creating the resource in the forbidden namespace.
 func TestPreDeleteHookProjectRestriction(t *testing.T) {
 	ctx := Given(t)
+	// Cleanup can still be creating this hook for a previous attempt after the
+	// default project has been opened to every namespace. A name unique to this
+	// attempt keeps that leftover from failing the assertion below.
+	prefix := ctx.ShortID() + "-"
+	hookName := prefix + "restricted-pre-delete-hook"
 	ctx.
 		Path("pre-delete-hook-restricted").
+		NamePrefix(prefix).
 		// Restrict the project to only the app's own destination namespace, so a
 		// delete hook pinned to kube-system is out of bounds.
 		ProjectSpec(AppProjectSpec{
@@ -140,7 +146,7 @@ func TestPreDeleteHookProjectRestriction(t *testing.T) {
 		And(func(_ *Application) {
 			// The forbidden hook must never be created in kube-system.
 			_, err := KubeClientset.CoreV1().Pods("kube-system").Get(
-				t.Context(), "restricted-pre-delete-hook", metav1.GetOptions{},
+				t.Context(), hookName, metav1.GetOptions{},
 			)
 			require.True(t, apierrors.IsNotFound(err),
 				"forbidden PreDelete hook must not be created in kube-system (got err=%v)", err)
@@ -765,4 +771,56 @@ spec:
 		Expect(podWithoutFinalizer("complete-delete-on-success")).
 		Expect(podWithoutFinalizer("complete-delete-on-create")).
 		Expect(podWithoutFinalizer("complete-delete-on-failed"))
+}
+
+// TestSyncHookPreservesWarnings verifies that an API server warning captured when
+// applying a hook is preserved after a subsequent health update sets a new message,
+// and that the SyncWarning condition is still emitted for the hook.
+func TestSyncHookPreservesWarnings(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path("hook").
+		When().
+		And(func() {
+			_, err := Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn=restricted")
+			require.NoError(t, err)
+			require.NoError(t, SetResourceOverrides(map[string]ResourceOverride{
+				lua.GetConfigMapKey(schema.FromAPIVersionAndKind("v1", "Pod")): {
+					HealthLua: `return { status = "Healthy", message = "hook completed" }`,
+				},
+			}))
+		}).
+		PatchFile("hook.yaml", `[{"op": "replace", "path": "/metadata/annotations", "value": {"argocd.argoproj.io/hook": "PreSync"}}]`).
+		DeleteFile("pod.yaml").
+		AddFile("cm.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-cm
+`).
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		// The health update sets "hook completed", while preserving the API server warning from apply.
+		Expect(ResourceResultMatches(ResourceResult{
+			Version:   "v1",
+			Kind:      "Pod",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "hook",
+			SyncPhase: SyncPhasePreSync,
+			Status:    ResultCodeSynced,
+			HookType:  HookTypePreSync,
+			HookPhase: OperationSucceeded,
+			Message:   `hook completed\. Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		Expect(Condition(ApplicationConditionSyncWarning, "The last sync completed successfully but reported warnings for 1 resource: "+
+			"Pod:"+ctx.DeploymentNamespace()+"/hook. "+
+			"See each resource's message in the sync result for details.")).
+		And(func(app *Application) {
+			assert.Len(t, app.Status.Conditions, 1)
+			assert.NotContains(t, app.Status.Conditions[0].Message, "Warning:")
+			assert.NotContains(t, app.Status.Conditions[0].Message, "PodSecurity")
+		})
 }
