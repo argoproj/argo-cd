@@ -1303,6 +1303,30 @@ func (s *Server) isApplicationPermitted(selector labels.Selector, minVersion int
 	return true
 }
 
+// initialWatchApps returns the applications a watch sends when it starts, sorted
+// by qualified name. A watch for one application gets it from the lister instead
+// of listing every application. Watch's checks still apply to the result.
+func (s *Server) initialWatchApps(selector labels.Selector, appName, appNs string) ([]*v1alpha1.Application, error) {
+	if appName != "" {
+		a, err := s.appLister.Applications(appNs).Get(appName)
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error getting application %s/%s: %w", appNs, appName, err)
+		}
+		return []*v1alpha1.Application{a}, nil
+	}
+	apps, err := s.appLister.List(selector)
+	if err != nil {
+		return nil, fmt.Errorf("error listing apps with selector: %w", err)
+	}
+	sort.Slice(apps, func(i, j int) bool {
+		return apps[i].QualifiedName() < apps[j].QualifiedName()
+	})
+	return apps, nil
+}
+
 func (s *Server) Watch(q *application.ApplicationQuery, ws application.ApplicationService_WatchServer) error {
 	appName := q.GetName()
 	appNs := s.appNamespaceOrDefault(q.GetAppNamespace())
@@ -1357,7 +1381,15 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	// Subscribe before listing. An update that lands after the list and before
 	// the subscription is otherwise discarded, and a sync watch then blocks until
 	// timeout because the application never changes again.
-	unsubscribe := s.appBroadcaster.Subscribe(events)
+	// A watch for one application only receives that application's events, so
+	// its cost does not grow with the number of applications on the instance.
+	var filters []func(event *v1alpha1.ApplicationWatchEvent) bool
+	if appName != "" {
+		filters = append(filters, func(event *v1alpha1.ApplicationWatchEvent) bool {
+			return event.Application.Name == appName && event.Application.Namespace == appNs
+		})
+	}
+	unsubscribe := s.appBroadcaster.Subscribe(events, filters...)
 	defer unsubscribe()
 
 	// Mimic watch API behavior: send ADDED events if no resource version provided.
@@ -1365,14 +1397,11 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	// version is provided. Single-app watches back operations such as sync, so
 	// missing the current state means the client waits until timeout.
 	sentVersion := map[string]int{}
-	if q.GetResourceVersion() == "" || q.GetName() != "" {
-		apps, err := s.appLister.List(selector)
+	if q.GetResourceVersion() == "" || appName != "" {
+		apps, err := s.initialWatchApps(selector, appName, appNs)
 		if err != nil {
-			return fmt.Errorf("error listing apps with selector: %w", err)
+			return err
 		}
-		sort.Slice(apps, func(i, j int) bool {
-			return apps[i].QualifiedName() < apps[j].QualifiedName()
-		})
 		for i := range apps {
 			if rv, err := strconv.Atoi(apps[i].ResourceVersion); err == nil {
 				sentVersion[apps[i].QualifiedName()] = rv
