@@ -87,6 +87,7 @@ func NewCommand() *cobra.Command {
 	command.PersistentFlags().BoolVar(&clientOpts.PortForward, "port-forward", config.GetBoolFlag("port-forward"), "Connect to a random argocd-server port using port forwarding")
 	command.PersistentFlags().StringVar(&clientOpts.PortForwardNamespace, "port-forward-namespace", config.GetFlag("port-forward-namespace", ""), "Namespace name which should be used for port forwarding")
 	command.PersistentFlags().IntVar(&clientOpts.HttpRetryMax, "http-retry-max", config.GetIntFlag("http-retry-max", 0), "Maximum number of retries to establish http connection to Argo CD server")
+	command.PersistentFlags().DurationVar(&clientOpts.AuthRefreshTimeout, "auth-refresh-timeout", config.GetDurationFlag("auth-refresh-timeout", argocdclient.DefaultAuthRefreshTimeout), "Maximum time to wait when refreshing an expired auth token with the stored refresh token")
 	command.PersistentFlags().BoolVar(&clientOpts.Core, "core", config.GetBoolFlag("core"), "If set to true then CLI talks directly to Kubernetes instead of talking to Argo CD API server")
 	command.PersistentFlags().StringVar(&clientOpts.CoreNamespace, "core-namespace", config.GetFlag("core-namespace", ""), "Namespace where Argo CD is installed, used in core mode instead of the namespace of the current kube context")
 	command.PersistentFlags().StringVar(&clientOpts.Context, "argocd-context", "", "The name of the Argo-CD server context to use")
