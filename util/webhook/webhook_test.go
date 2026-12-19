@@ -1844,6 +1844,27 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 	}
 }
 
+// Bitbucket Cloud removed the diffstat "merge" parameter (CHANGE-3407) and
+// returns 410 Gone when it is present, so the request must not carry it.
+func TestFetchDiffStatBitbucketClientOmitsMergeParameter(t *testing.T) {
+	httpmock.Activate()
+	defer httpmock.DeactivateAndReset()
+	var requestQuery string
+	httpmock.RegisterResponder("GET",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/abcdef..ghijkl",
+		func(req *http.Request) (*http.Response, error) {
+			requestQuery = req.URL.RawQuery
+			return getDiffstatResponderFn()(req)
+		})
+	client, err := bb.NewOAuthbearerToken("")
+	require.NoError(t, err)
+
+	changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, "test-owner", "test-repo", "abcdef..ghijkl")
+	require.NoError(t, err)
+	require.Equal(t, []string{"guestbook/guestbook-ui-deployment.yaml"}, changedFiles)
+	require.NotContains(t, requestQuery, "merge=")
+}
+
 func TestIsHeadTouched(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
