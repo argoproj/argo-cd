@@ -925,7 +925,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                         toolbar={{
                                             breadcrumbs: [
                                                 {
-                                                    title: isApplication ? 'Applications' : 'ApplicationSets',
+                                                    title: isApplication ? 'Applications' : 'Application Sets',
                                                     path: isApplication ? '/applications' : '/applicationsets'
                                                 },
                                                 {
