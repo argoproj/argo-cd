@@ -1457,34 +1457,51 @@ func TestWatchAppsWithNamespacedNamesFilter(t *testing.T) {
 	}
 }
 
+// getHookNamespaceLister replaces Get, which a watch for one application uses to
+// read its initial state.
+type getHookNamespaceLister struct {
+	applisters.ApplicationNamespaceLister
+	get func(name string) (*v1alpha1.Application, error)
+}
+
+func (l *getHookNamespaceLister) Get(name string) (*v1alpha1.Application, error) {
+	return l.get(name)
+}
+
 // listThenPublishLister returns the informer snapshot and then publishes a newer
-// application. That is the update Watch must not miss between subscribing and listing.
+// application. That is the update Watch must not miss between subscribing and
+// reading the initial state.
 type listThenPublishLister struct {
 	applisters.ApplicationLister
 	publish func()
 }
 
-func (l *listThenPublishLister) List(selector labels.Selector) ([]*v1alpha1.Application, error) {
-	apps, err := l.ApplicationLister.List(selector)
-	if err != nil {
-		return nil, err
-	}
-	l.publish()
-	return apps, nil
+func (l *listThenPublishLister) Applications(namespace string) applisters.ApplicationNamespaceLister {
+	nsLister := l.ApplicationLister.Applications(namespace)
+	return &getHookNamespaceLister{ApplicationNamespaceLister: nsLister, get: func(name string) (*v1alpha1.Application, error) {
+		app, err := nsLister.Get(name)
+		if err != nil {
+			return nil, err
+		}
+		l.publish()
+		return app, nil
+	}}
 }
 
-// publishThenReturnLister publishes while Watch is inside List, then returns a
-// fixed snapshot. Events published here are already buffered when the snapshot
-// resource versions are recorded.
+// publishThenReturnLister publishes while Watch is reading the initial state, then
+// returns a fixed snapshot. Events published here are already buffered when the
+// snapshot resource version is recorded.
 type publishThenReturnLister struct {
 	applisters.ApplicationLister
 	publish func()
-	apps    []*v1alpha1.Application
+	app     *v1alpha1.Application
 }
 
-func (l *publishThenReturnLister) List(labels.Selector) ([]*v1alpha1.Application, error) {
-	l.publish()
-	return l.apps, nil
+func (l *publishThenReturnLister) Applications(namespace string) applisters.ApplicationNamespaceLister {
+	return &getHookNamespaceLister{ApplicationNamespaceLister: l.ApplicationLister.Applications(namespace), get: func(string) (*v1alpha1.Application, error) {
+		l.publish()
+		return l.app, nil
+	}}
 }
 
 type recordingWatchServer struct {
@@ -1594,7 +1611,7 @@ func TestWatchSuppressesEventsBufferedBeforeNewerSnapshot(t *testing.T) {
 				broadcaster.OnUpdate(app, updated)
 			}
 		},
-		apps: []*v1alpha1.Application{snapshot},
+		app: snapshot,
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1635,6 +1652,234 @@ func TestWatchSuppressesEventsBufferedBeforeNewerSnapshot(t *testing.T) {
 			return
 		}
 	}
+}
+
+// failOnListLister fails the test if Watch lists applications.
+type failOnListLister struct {
+	applisters.ApplicationLister
+	t *testing.T
+}
+
+func (l *failOnListLister) List(labels.Selector) ([]*v1alpha1.Application, error) {
+	l.t.Error("a watch for one application listed every application")
+	return nil, nil
+}
+
+// filterRecordingBroadcaster records the filters a watch subscribes with.
+type filterRecordingBroadcaster struct {
+	broadcasterMock
+	filters chan []func(event *v1alpha1.ApplicationWatchEvent) bool
+}
+
+func (b filterRecordingBroadcaster) Subscribe(_ chan *v1alpha1.ApplicationWatchEvent, filters ...func(event *v1alpha1.ApplicationWatchEvent) bool) func() {
+	b.filters <- filters
+	return func() {}
+}
+
+// A watch for one application reads only that application, so its start-up cost
+// does not grow with the number of applications.
+func TestWatchSingleAppDoesNotListApplications(t *testing.T) {
+	appServer := newTestAppServer(t,
+		newTestApp(func(app *v1alpha1.Application) { app.Name = "app-a" }),
+		newTestApp(func(app *v1alpha1.Application) { app.Name = "app-b" }),
+	)
+	appServer.appLister = &failOnListLister{ApplicationLister: appServer.appLister, t: t}
+	// The test server's broadcaster replays the application, which would race the initial event.
+	appServer.appBroadcaster = broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	// Cancel immediately so Watch returns after the initial event.
+	cancel()
+	ws := &mockApplicationWatchServer{ctx: ctx}
+	require.NoError(t, appServer.Watch(&application.ApplicationQuery{Name: ptr.To("app-a")}, ws))
+	require.Len(t, ws.sent, 1)
+	assert.Equal(t, watch.Added, ws.sent[0].Type)
+	assert.Equal(t, "app-a", ws.sent[0].Application.Name)
+}
+
+// A watch for one application subscribes with a filter, so the broadcaster does
+// not deliver other applications' events to it. A watch over all applications
+// subscribes without one.
+func TestWatchSubscribesWithApplicationFilter(t *testing.T) {
+	watchFilters := func(t *testing.T, q *application.ApplicationQuery) []func(event *v1alpha1.ApplicationWatchEvent) bool {
+		t.Helper()
+		appServer := newTestAppServer(t, newTestApp())
+		appServer.enabledNamespaces = []string{"argocd-1"}
+		broadcaster := filterRecordingBroadcaster{filters: make(chan []func(event *v1alpha1.ApplicationWatchEvent) bool, 1)}
+		appServer.appBroadcaster = broadcaster
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.NoError(t, appServer.Watch(q, &mockApplicationWatchServer{ctx: ctx}))
+		return <-broadcaster.filters
+	}
+	event := func(name, namespace string) *v1alpha1.ApplicationWatchEvent {
+		return &v1alpha1.ApplicationWatchEvent{Application: v1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}}
+	}
+	matchesAll := func(filters []func(event *v1alpha1.ApplicationWatchEvent) bool, e *v1alpha1.ApplicationWatchEvent) bool {
+		for _, f := range filters {
+			if !f(e) {
+				return false
+			}
+		}
+		return true
+	}
+
+	t.Run("one application", func(t *testing.T) {
+		filters := watchFilters(t, &application.ApplicationQuery{Name: ptr.To("test-app")})
+		require.NotEmpty(t, filters)
+		assert.True(t, matchesAll(filters, event("test-app", testNamespace)))
+		assert.False(t, matchesAll(filters, event("other-app", testNamespace)))
+		assert.False(t, matchesAll(filters, event("test-app", "argocd-1")), "an application with the same name in another namespace")
+	})
+
+	t.Run("one application in another namespace", func(t *testing.T) {
+		filters := watchFilters(t, &application.ApplicationQuery{Name: ptr.To("test-app"), AppNamespace: ptr.To("argocd-1")})
+		assert.True(t, matchesAll(filters, event("test-app", "argocd-1")))
+		assert.False(t, matchesAll(filters, event("test-app", testNamespace)))
+	})
+
+	t.Run("all applications", func(t *testing.T) {
+		assert.Empty(t, watchFilters(t, &application.ApplicationQuery{}))
+	})
+}
+
+// A watch for an application that does not exist yet sends nothing at first and
+// then sends the application once it is created, as it did when Watch listed
+// every application.
+func TestWatchSingleAppNotFoundThenCreated(t *testing.T) {
+	appServer := newTestAppServer(t)
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 8)}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- appServer.Watch(&application.ApplicationQuery{Name: ptr.To("new-app")}, ws)
+	}()
+	defer func() {
+		cancel()
+		require.NoError(t, <-watchDone)
+	}()
+
+	// Publish until the watch has subscribed and delivered the event. Another
+	// application's events must never reach the client.
+	other := newTestApp(func(app *v1alpha1.Application) { app.Name = "other-app" })
+	created := newTestApp(func(app *v1alpha1.Application) { app.Name = "new-app" })
+	deadline := time.Now().Add(time.Second)
+	for {
+		broadcaster.OnAdd(other, false)
+		broadcaster.OnAdd(created, false)
+		select {
+		case event := <-ws.got:
+			assert.Equal(t, "new-app", event.Application.Name)
+			assert.Equal(t, watch.Added, event.Type)
+			return
+		case <-time.After(10 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("watch did not deliver the application created after it started")
+			}
+		}
+	}
+}
+
+// A watch for one application still checks RBAC: a caller who may not get the
+// application receives neither its initial state nor its updates.
+func TestWatchSingleAppDeniedByRBAC(t *testing.T) {
+	allowed := newTestApp(func(app *v1alpha1.Application) { app.Name = "allowed-app" })
+	denied := newTestApp(func(app *v1alpha1.Application) { app.Name = "denied-app" })
+	appServer := newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+		_ = enf.SetUserPolicy("p, role:limited, applications, get, default/allowed-app, allow")
+		enf.SetDefaultRole("role:limited")
+	}, map[string]string{}, allowed, denied)
+	broadcaster := broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	appServer.appBroadcaster = broadcaster
+
+	watchApp := func(t *testing.T, name string) []string {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		// Room for the initial event and every update, so Send never blocks.
+		ws := &recordingWatchServer{ctx: ctx, got: make(chan *v1alpha1.ApplicationWatchEvent, 64)}
+		watchDone := make(chan error, 1)
+		go func() {
+			watchDone <- appServer.Watch(&application.ApplicationQuery{Name: ptr.To(name)}, ws)
+		}()
+		// Publish updates to both applications for a while, then collect what was sent.
+		for i := range 20 {
+			for _, app := range []*v1alpha1.Application{allowed, denied} {
+				updated := app.DeepCopy()
+				updated.ResourceVersion = strconv.Itoa(100 + i)
+				broadcaster.OnUpdate(app, updated)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		require.NoError(t, <-watchDone)
+		close(ws.got)
+		var sent []string
+		for event := range ws.got {
+			sent = append(sent, event.Application.Name)
+		}
+		return sent
+	}
+
+	t.Run("permitted application", func(t *testing.T) {
+		sent := watchApp(t, "allowed-app")
+		require.NotEmpty(t, sent)
+		for _, name := range sent {
+			assert.Equal(t, "allowed-app", name)
+		}
+	})
+
+	t.Run("denied application", func(t *testing.T) {
+		assert.Empty(t, watchApp(t, "denied-app"))
+	})
+}
+
+// A watch for one application with an invalid selector fails before sending anything.
+func TestWatchSingleAppInvalidSelector(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp())
+	ws := &mockApplicationWatchServer{ctx: t.Context()}
+	err := appServer.Watch(&application.ApplicationQuery{Name: ptr.To("test-app"), Selector: ptr.To("key1>value1")}, ws)
+	require.ErrorContains(t, err, "error parsing labels with selectors")
+	assert.Empty(t, ws.sent)
+}
+
+// A lister failure other than NotFound is logged and returned as a generic error.
+type failingGetLister struct {
+	applisters.ApplicationLister
+}
+
+func (l *failingGetLister) Applications(namespace string) applisters.ApplicationNamespaceLister {
+	return &getHookNamespaceLister{ApplicationNamespaceLister: l.ApplicationLister.Applications(namespace), get: func(string) (*v1alpha1.Application, error) {
+		return nil, errors.New("internal lister detail")
+	}}
+}
+
+func TestWatchSingleAppListerErrorIsGeneric(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp())
+	appServer.appLister = &failingGetLister{ApplicationLister: appServer.appLister}
+	ws := &mockApplicationWatchServer{ctx: t.Context()}
+	err := appServer.Watch(&application.ApplicationQuery{Name: ptr.To("test-app")}, ws)
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.NotContains(t, err.Error(), "internal lister detail")
+	assert.Empty(t, ws.sent)
 }
 
 func TestListApps(t *testing.T) {
@@ -1962,6 +2207,42 @@ func generateTestApp(num int) []*v1alpha1.Application {
 
 	return apps
 }
+
+// benchmarkWatchSingleAppStart measures starting a watch for one application on an
+// instance with total applications. The cost must not depend on total.
+func benchmarkWatchSingleAppStart(b *testing.B, total int) {
+	b.Helper()
+	apps := generateTestApp(total)
+	obj := make([]runtime.Object, len(apps))
+	for i, v := range apps {
+		obj[i] = v
+	}
+	appServer := newTestAppServerWithBenchmark(b, obj...)
+	// Without the test broadcaster's replay, Watch returns right after the initial event.
+	appServer.appBroadcaster = broadcast.NewHandler[v1alpha1.Application, v1alpha1.ApplicationWatchEvent](
+		func(app *v1alpha1.Application, eventType watch.EventType) *v1alpha1.ApplicationWatchEvent {
+			return &v1alpha1.ApplicationWatchEvent{Application: *app, Type: eventType}
+		},
+		applog.GetAppLogFields,
+	)
+	ctx, cancel := context.WithCancel(b.Context())
+	cancel()
+	q := &application.ApplicationQuery{Name: ptr.To(apps[0].Name)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ws := &mockApplicationWatchServer{ctx: ctx}
+		if err := appServer.Watch(q, ws); err != nil {
+			b.Fatal(err)
+		}
+		if len(ws.sent) != 1 {
+			b.Fatalf("got %d initial events, want 1", len(ws.sent))
+		}
+	}
+}
+
+func BenchmarkWatchSingleAppStart300Apps(b *testing.B)  { benchmarkWatchSingleAppStart(b, 300) }
+func BenchmarkWatchSingleAppStart3000Apps(b *testing.B) { benchmarkWatchSingleAppStart(b, 3000) }
 
 func BenchmarkListMuchApps(b *testing.B) {
 	// 10000 apps
