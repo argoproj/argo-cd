@@ -4,6 +4,7 @@ import * as React from 'react';
 import {useEffect, useRef, useState} from 'react';
 
 import {MonacoEditor} from '../../../shared/components/monaco-editor';
+import {yamlDumpOptions} from '../../../shared/components/yaml-editor/yaml-merge-patch';
 import * as models from '../../../shared/models';
 import {AppSetGeneratedAppsDiff} from './appset-generated-apps-diff';
 
@@ -13,7 +14,7 @@ interface AppSetPreviewTabProps {
 
 export const AppSetPreviewTab = (props: AppSetPreviewTabProps) => {
     const {appSet} = props;
-    const initialYaml = React.useMemo(() => jsYaml.dump(appSet.spec || {}), [appSet]);
+    const initialYaml = React.useMemo(() => jsYaml.dump(appSet.spec || {}, yamlDumpOptions), [appSet]);
     const modelRef = useRef<monacoEditor.editor.ITextModel | null>(null);
     const resultRef = useRef<HTMLDivElement | null>(null);
     const [editing, setEditing] = useState(false);

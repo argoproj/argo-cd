@@ -4,6 +4,7 @@ import * as React from 'react';
 import {useEffect, useState} from 'react';
 
 import {MonacoEditor} from '../../../shared/components/monaco-editor';
+import {yamlDumpOptions} from '../../../shared/components/yaml-editor/yaml-merge-patch';
 import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
@@ -45,7 +46,7 @@ function isPermissionDeniedError(err: any): boolean {
 }
 
 const AppManifestCard = ({app}: {app: models.Application}) => {
-    const yaml = React.useMemo(() => jsYaml.dump(app.spec || {}), [app]);
+    const yaml = React.useMemo(() => jsYaml.dump(app.spec || {}, yamlDumpOptions), [app]);
     const name = app.metadata?.name || '(unnamed)';
     const namespace = app.metadata?.namespace || '';
     return (

@@ -29,6 +29,7 @@ import {ImageTagFieldEditor} from './kustomize';
 import * as kustomize from './kustomize-image';
 import {VarsInputField} from './vars-input-field';
 import {ARGO_WARNING_COLOR} from '../../../shared/components/colors';
+import {yamlDumpOptions} from '../../../shared/components/yaml-editor/yaml-merge-patch';
 import {concatMaps} from '../../../shared/utils';
 import {deleteSourceAction, getAppDefaultSource, getAppDrySource, helpTip} from '../utils';
 import * as jsYaml from 'js-yaml';
@@ -808,7 +809,7 @@ function gatherDetails(
         }
     } else if (repoDetails.type === 'Helm' && repoDetails.helm) {
         const isValuesObject = source?.helm?.valuesObject;
-        const helmValues = isValuesObject ? jsYaml.dump(source.helm.valuesObject) : source?.helm?.values;
+        const helmValues = isValuesObject ? jsYaml.dump(source.helm.valuesObject, yamlDumpOptions) : source?.helm?.values;
         const valueFilesHint = isMultiSource
             ? 'To use a file from another Git source, set its Ref and enter $<ref>/path/to/values.yaml. The path is relative to that repository root.'
             : undefined;
