@@ -1313,7 +1313,9 @@ func (s *Server) initialWatchApps(selector labels.Selector, appName, appNs strin
 			return nil, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("error getting application %s/%s: %w", appNs, appName, err)
+			// Log the lister error and return a generic one, so internal details do not reach the caller.
+			log.WithError(err).WithFields(log.Fields{"application": appName, "namespace": appNs}).Error("unable to get application for watch")
+			return nil, status.Error(codes.Internal, "unable to get application")
 		}
 		return []*v1alpha1.Application{a}, nil
 	}

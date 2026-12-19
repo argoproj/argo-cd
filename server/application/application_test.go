@@ -1851,6 +1851,37 @@ func TestWatchSingleAppDeniedByRBAC(t *testing.T) {
 	})
 }
 
+// A watch for one application with an invalid selector fails before sending anything.
+func TestWatchSingleAppInvalidSelector(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp())
+	ws := &mockApplicationWatchServer{ctx: t.Context()}
+	err := appServer.Watch(&application.ApplicationQuery{Name: ptr.To("test-app"), Selector: ptr.To("key1>value1")}, ws)
+	require.ErrorContains(t, err, "error parsing labels with selectors")
+	assert.Empty(t, ws.sent)
+}
+
+// A lister failure other than NotFound is logged and returned as a generic error.
+type failingGetLister struct {
+	applisters.ApplicationLister
+}
+
+func (l *failingGetLister) Applications(namespace string) applisters.ApplicationNamespaceLister {
+	return &getHookNamespaceLister{ApplicationNamespaceLister: l.ApplicationLister.Applications(namespace), get: func(string) (*v1alpha1.Application, error) {
+		return nil, errors.New("internal lister detail")
+	}}
+}
+
+func TestWatchSingleAppListerErrorIsGeneric(t *testing.T) {
+	appServer := newTestAppServer(t, newTestApp())
+	appServer.appLister = &failingGetLister{ApplicationLister: appServer.appLister}
+	ws := &mockApplicationWatchServer{ctx: t.Context()}
+	err := appServer.Watch(&application.ApplicationQuery{Name: ptr.To("test-app")}, ws)
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.NotContains(t, err.Error(), "internal lister detail")
+	assert.Empty(t, ws.sent)
+}
+
 func TestListApps(t *testing.T) {
 	appServer := newTestAppServer(t, newTestApp(func(app *v1alpha1.Application) {
 		app.Name = "bcd"
