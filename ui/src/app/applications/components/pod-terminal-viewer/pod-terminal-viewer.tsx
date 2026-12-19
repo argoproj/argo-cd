@@ -67,6 +67,7 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
     const incommingMessageRef = React.useRef(new Subject<ShellFrame>());
     const unsubscribeRef = React.useRef(new Subject<void>());
     const connectedRef = React.useRef(false);
+    const execErrorRef = React.useRef(false);
 
     function showErrorMsg(msg: string, err: any) {
         appContext.notifications.show({
@@ -119,6 +120,10 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
     };
 
     const handleConnectionMessage = (frame: ShellFrame) => {
+        if (frame.operation === 'error') {
+            execErrorRef.current = true;
+            showErrorMsg('Terminal Execution Error', new Error(frame.data));
+        }
         terminalRefObj.current.write(frame.data);
         incommingMessageRef.current.next(frame);
     };
@@ -188,6 +193,7 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
     function setupConnection() {
         const {name = '', namespace = ''} = selectedNode || {};
         const url = `${location.host}${appContext.baseHref}`.replace(/\/$/, '');
+        execErrorRef.current = false;
         webSocketRef.current = new WebSocket(
             `${
                 location.protocol === 'https:' ? 'wss' : 'ws'
@@ -196,7 +202,9 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
         webSocketRef.current.onopen = onConnectionOpen;
         webSocketRef.current.onclose = onConnectionClose;
         webSocketRef.current.onerror = e => {
-            showErrorMsg('Terminal Connection Error', e);
+            if (!execErrorRef.current) {
+                showErrorMsg('Terminal Connection Error', e);
+            }
             onConnectionClose();
         };
         webSocketRef.current.onmessage = onConnectionMessage;

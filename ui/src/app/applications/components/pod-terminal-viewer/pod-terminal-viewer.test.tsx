@@ -2,6 +2,7 @@ import * as React from 'react';
 import {act, fireEvent, render, screen} from '@testing-library/react';
 import {Provider} from '../../../shared/context';
 import {PodTerminalViewer, PodTerminalViewerProps} from './pod-terminal-viewer';
+import {NotificationType} from 'argo-ui';
 
 // xterm 4 needs a 2D canvas context in Terminal.open(), which jsdom does not provide,
 // so the terminal is stubbed. Instances are collected to assert dispose() and write() calls.
@@ -396,5 +397,38 @@ describe('PodTerminalViewer', () => {
         expect(showNotification).toHaveBeenCalledTimes(1);
         expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
         expect(socket.closeCalls).toBe(1);
+    });
+
+    it('shows an exec permission error from the server in the terminal and a notification', () => {
+        render(<Harness />);
+        const [socket] = FakeWebSocket.instances;
+        act(() => socket.simulateOpen());
+
+        const message = 'Kubernetes denied access to pods/exec';
+        act(() => socket.simulateMessage(JSON.stringify({operation: 'error', data: message})));
+        act(() => socket.onerror(new Event('error')));
+        act(() => FakeWebSocket.flush());
+
+        expect(mockTerminals[0].written).toEqual([message]);
+        expect(showNotification).toHaveBeenCalledTimes(1);
+        expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+        expect(showNotification.mock.calls[0][0].type).toBe(NotificationType.Error);
+        expect(showNotification.mock.calls[0][0].content.props.title).toBe('Terminal Execution Error');
+        expect(showNotification.mock.calls[0][0].content.props.e.message).toBe(message);
+    });
+
+    it('shows a transport error on a new container after the previous exec failed', () => {
+        render(<Harness />);
+        const [apache] = FakeWebSocket.instances;
+        act(() => apache.simulateOpen());
+        act(() => apache.simulateMessage(JSON.stringify({operation: 'error', data: 'exec denied'})));
+
+        fireEvent.click(screen.getByText('php'));
+        const php = FakeWebSocket.instances[1];
+        act(() => php.simulateOpen());
+        act(() => php.onerror(new Event('error')));
+
+        expect(showNotification).toHaveBeenCalledTimes(2);
+        expect(showNotification.mock.calls[1][0].content.props.title).toBe('Terminal Connection Error');
     });
 });
