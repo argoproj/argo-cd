@@ -41,6 +41,8 @@ const (
 	SyncOptionApplyOutOfSyncOnly = "ApplyOutOfSyncOnly=true"
 	// Sync option that disables sync only out of sync resources
 	SyncOptionDisableApplyOutOfSyncOnly = "ApplyOutOfSyncOnly=false"
+	// Sync option that makes automated self-heal run as a full sync instead of a resource-scoped sync
+	SyncOptionSelfHealFullSync = "SelfHealFullSync=true"
 	// Sync option that controls resource deletion
 	SyncOptionDelete = "Delete"
 	// Sync option that controls resource pruning
