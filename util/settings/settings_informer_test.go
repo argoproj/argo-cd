@@ -253,6 +253,57 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		assert.Zero(t, count)
 	})
 
+	unlabeledServerTLSSecret := func(creation time.Time, resourceVersion string) *corev1.Secret {
+		return &corev1.Secret{
+			Name:              externalServerTLSSecretName,
+			Namespace:         "argocd",
+			CreationTimestamp: metav1.NewTime(creation),
+			ResourceVersion:   resourceVersion,
+		}
+	}
+
+	t.Run("add of an unlabeled argocd-server-tls secret created after the cutoff notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnAdd(unlabeledServerTLSSecret(now.Add(-time.Hour), "1"), false)
+		assert.Zero(t, count, "a secret created before the cutoff must not notify")
+
+		h.OnAdd(unlabeledServerTLSSecret(now.Add(time.Hour), "1"), false)
+		assert.Equal(t, 1, count)
+	})
+
+	t.Run("update of an unlabeled argocd-server-tls secret notifies when the resource version changes", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnUpdate(unlabeledServerTLSSecret(now, "1"), unlabeledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count)
+
+		h.OnUpdate(unlabeledServerTLSSecret(now, "2"), unlabeledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count, "unchanged resource version must not notify")
+	})
+
+	t.Run("an unlabeled configmap named argocd-server-tls does not notify", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		cm := func(resourceVersion string) *corev1.ConfigMap {
+			return &corev1.ConfigMap{
+				Name:              externalServerTLSSecretName,
+				Namespace:         "argocd",
+				CreationTimestamp: metav1.NewTime(now.Add(time.Hour)),
+				ResourceVersion:   resourceVersion,
+			}
+		}
+		h.OnAdd(cm("1"), false)
+		h.OnUpdate(cm("1"), cm("2"))
+		assert.Zero(t, count)
+	})
+
 	clusterCAConfigMap := func(labels map[string]string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
 			Name:      common.ArgoCDClusterCAConfigMapName,
