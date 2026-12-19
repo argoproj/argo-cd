@@ -8,11 +8,11 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
-	// AppProjects returns a AppProjectInformer.
+	// AppProjects returns a TypedAppProjectInformer.
 	AppProjects() TypedAppProjectInformer
-	// Applications returns a ApplicationInformer.
+	// Applications returns a TypedApplicationInformer.
 	Applications() TypedApplicationInformer
-	// ApplicationSets returns a ApplicationSetInformer.
+	// ApplicationSets returns a TypedApplicationSetInformer.
 	ApplicationSets() TypedApplicationSetInformer
 }
 

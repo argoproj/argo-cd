@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/openapi3"
 	"k8s.io/client-go/rest"
 	"k8s.io/kubectl/pkg/cmd/apply"
 	"k8s.io/kubectl/pkg/cmd/auth"
@@ -158,6 +159,10 @@ type kubectlResourceOperations struct {
 	// spares fetching and parsing the group's OpenAPI document again for every object.
 	validatorsLock sync.Mutex
 	validators     map[string]validation.Schema
+
+	// openAPIV3Root is shared by the applies of a sync; nil if the OpenAPI v3 client is unavailable.
+	openAPIV3RootOnce sync.Once
+	openAPIV3Root     openapi3.RootAndResources
 }
 
 // validator returns the validator for the given validation directive, creating it on first use.
@@ -579,7 +584,17 @@ func (k *kubectlResourceOperations) newApplyOptions(applyFact cmdutil.Factory, a
 	if err != nil {
 		return nil, fmt.Errorf("failed to create delete flags: %w", err)
 	}
-	o.OpenAPIGetter = k.fact
+	if openAPIPatch {
+		k.openAPIV3RootOnce.Do(func() {
+			c, err := k.fact.OpenAPIV3Client()
+			if err != nil {
+				k.log.V(4).Info("OpenAPI v3 patch is enabled but the OpenAPI v3 client is unavailable", "error", err)
+				return
+			}
+			k.openAPIV3Root = openapi3.NewRootAndResources(c)
+		})
+		o.OpenAPIV3Root = k.openAPIV3Root
+	}
 	o.DryRunStrategy = dryRunStrategy
 	o.FieldManager = manager
 	validateDirective := metav1.FieldValidationIgnore

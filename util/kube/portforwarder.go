@@ -14,7 +14,6 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
-	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 	"k8s.io/kubectl/pkg/util/podutils"
 	"k8s.io/streaming/pkg/httpstream"
 
@@ -78,17 +77,14 @@ func PortForward(targetPort int, namespace string, overrides *clientcmd.ConfigOv
 	}
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, "POST", url)
 
-	// Reuse environment variable for kubectl to disable the feature flag, default is enabled.
-	if !cmdutil.PortForwardWebsockets.IsDisabled() {
-		tunnelingDialer, err := portforward.NewSPDYOverWebsocketDialer(url, config)
-		if err != nil {
-			return -1, fmt.Errorf("could not create tunneling dialer: %w", err)
-		}
-		// First attempt tunneling (websocket) dialer, then fallback to spdy dialer.
-		dialer = portforward.NewFallbackDialer(tunnelingDialer, dialer, func(err error) bool {
-			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
-		})
+	tunnelingDialer, err := portforward.NewSPDYOverWebsocketDialer(url, config)
+	if err != nil {
+		return -1, fmt.Errorf("could not create tunneling dialer: %w", err)
 	}
+	// First attempt tunneling (websocket) dialer, then fallback to spdy dialer.
+	dialer = portforward.NewFallbackDialer(tunnelingDialer, dialer, func(err error) bool {
+		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+	})
 
 	readyChan := make(chan struct{}, 1)
 	failedChan := make(chan error, 1)

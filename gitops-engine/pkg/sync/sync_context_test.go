@@ -3145,7 +3145,7 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 					{
 						Manager:   "kubectl-client-side-apply",
 						Operation: metav1.ManagedFieldsOperationUpdate,
-						FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:annotations":{}}}`)},
+						FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{}}}`),
 					},
 				})
 				return obj
@@ -3160,7 +3160,7 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 					{
 						Manager:   "argocd-controller",
 						Operation: metav1.ManagedFieldsOperationApply,
-						FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{}}}`)},
+						FieldsV1:  metav1.NewFieldsV1(`{"f:spec":{"f:replicas":{}}}`),
 					},
 				})
 				return obj
@@ -3175,12 +3175,12 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 					{
 						Manager:   "kubectl-client-side-apply",
 						Operation: metav1.ManagedFieldsOperationUpdate,
-						FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:annotations":{}}}`)},
+						FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{}}}`),
 					},
 					{
 						Manager:   "argocd-controller",
 						Operation: metav1.ManagedFieldsOperationApply,
-						FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{}}}`)},
+						FieldsV1:  metav1.NewFieldsV1(`{"f:spec":{"f:replicas":{}}}`),
 					},
 				})
 				return obj
@@ -3195,7 +3195,7 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 					{
 						Manager:   "kubectl-client-side-apply",
 						Operation: metav1.ManagedFieldsOperationApply,
-						FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{}}}`)},
+						FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`),
 					},
 				})
 				return obj
@@ -3219,7 +3219,7 @@ func TestNeedsClientSideApplyMigration_ManagerList(t *testing.T) {
 		{
 			Manager:   "aptakube",
 			Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`),
 		},
 	})
 
@@ -3251,12 +3251,12 @@ func TestPerformCSAUpgradeMigration_MultipleManagers(t *testing.T) {
 		{
 			Manager:   "kubectl-edit",
 			Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:app":{}}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
 		},
 		{
 			Manager:   "aptakube",
 			Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
 		},
 	})
 
@@ -3296,7 +3296,7 @@ func TestPerformCSAUpgradeMigration_NoMigrationNeeded(t *testing.T) {
 		{
 			Manager:   "argocd-controller",
 			Operation: metav1.ManagedFieldsOperationApply,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:containers":{}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
 		},
 	})
 
@@ -3327,7 +3327,7 @@ func TestPerformCSAUpgradeMigration_WithCSAManager(t *testing.T) {
 		{
 			Manager:   "kubectl-client-side-apply",
 			Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:app":{}}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
 		},
 	})
 
@@ -3372,7 +3372,7 @@ func TestPerformCSAUpgradeMigration_ConflictRetry(t *testing.T) {
 		{
 			Manager:   "kubectl-client-side-apply",
 			Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:app":{}}}}`)},
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
 		},
 	})
 

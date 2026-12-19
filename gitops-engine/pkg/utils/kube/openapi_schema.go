@@ -22,8 +22,8 @@ import (
 	"k8s.io/kube-openapi/pkg/schemaconv"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 	kubectlopenapi "k8s.io/kubectl/pkg/util/openapi"
-	smdschema "sigs.k8s.io/structured-merge-diff/v6/schema"
-	"sigs.k8s.io/structured-merge-diff/v6/typed"
+	smdschema "sigs.k8s.io/structured-merge-diff/v7/schema"
+	"sigs.k8s.io/structured-merge-diff/v7/typed"
 )
 
 // OpenAPISchemaResolver resolves the OpenAPI schema of individual GVKs.
