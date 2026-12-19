@@ -2564,6 +2564,106 @@ func TestWaitOnApplicationStatus_ReturnsFromWatchLoopWhenEventSatisfiesCondition
 	assert.NotNil(t, app)
 }
 
+// A Deleted event carries the application's last known state, which must not
+// satisfy a non-delete wait even when that state meets the wait conditions.
+func TestWaitOnApplicationStatus_DeletedEventFailsNonDeleteWait(t *testing.T) {
+	acdClient := &deletedReadyEventAcdClient{readyEventAcdClient: &readyEventAcdClient{fakeAcdClient: &fakeAcdClient{}}}
+	watch := watchOpts{sync: true, health: true}
+
+	app, _, err := waitOnApplicationStatus(t.Context(), acdClient, "app-name", 0, watch, nil, "json")
+	require.EqualError(t, err, "application 'app-name' was deleted")
+	assert.Nil(t, app)
+}
+
+// deletedReadyEventAcdClient emits a Deleted event whose application is Synced and Healthy.
+type deletedReadyEventAcdClient struct {
+	*readyEventAcdClient
+}
+
+func (c *deletedReadyEventAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent, 1)
+	appEventsCh <- &v1alpha1.ApplicationWatchEvent{
+		Type: watch.Deleted,
+		Application: v1alpha1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "argocd"},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+			},
+		},
+	}
+	close(appEventsCh)
+	return appEventsCh
+}
+
+// A Deleted event for an earlier application with the same name, which can arrive after the wait
+// fetched the current one, must neither fail a status wait nor satisfy a delete wait.
+func TestWaitOnApplicationStatus_IgnoresDeletionOfEarlierApplication(t *testing.T) {
+	for name, watch := range map[string]watchOpts{
+		"status wait": {sync: true, health: true},
+		"delete wait": {delete: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			acdClient := &replacedAppAcdClient{fakeAcdClient: &fakeAcdClient{}}
+
+			_, _, err := waitOnApplicationStatus(t.Context(), acdClient, "app-name", 0, watch, nil, "json")
+			// The stream ends without an event for the fetched application, so the wait times out.
+			require.ErrorContains(t, err, "timed out")
+		})
+	}
+}
+
+// replacedAppAcdClient fetches an application with UID "current", then emits a Deleted event for a
+// Synced and Healthy application with the same name and UID "earlier".
+type replacedAppAcdClient struct {
+	*fakeAcdClient
+}
+
+type currentUIDAppServiceClient struct {
+	*fakeAppServiceClient
+}
+
+func (c *currentUIDAppServiceClient) Get(ctx context.Context, q *applicationpkg.ApplicationQuery, opts ...grpc.CallOption) (*v1alpha1.Application, error) {
+	app, err := c.fakeAppServiceClient.Get(ctx, q, opts...)
+	if err != nil {
+		return nil, err
+	}
+	app.UID = "current"
+	return app, nil
+}
+
+func (c *replacedAppAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent, 1)
+	appEventsCh <- &v1alpha1.ApplicationWatchEvent{
+		Type: watch.Deleted,
+		Application: v1alpha1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "argocd", UID: "earlier"},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+			},
+		},
+	}
+	close(appEventsCh)
+	return appEventsCh
+}
+
+func (c *replacedAppAcdClient) NewApplicationClientOrDie() (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return &fakeConnection{}, &currentUIDAppServiceClient{fakeAppServiceClient: &fakeAppServiceClient{}}
+}
+
+func (c *replacedAppAcdClient) NewSettingsClientOrDie() (io.Closer, settingspkg.SettingsServiceClient) {
+	return &fakeConnection{}, &fakeSettingsServiceClient{}
+}
+
+func (c *replacedAppAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *replacedAppAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
+}
+
 // readyEventAcdClient returns an OutOfSync app from Get so the early-return is
 // skipped, then emits a single event carrying a Synced+Healthy app with a
 // pending non-dry-run Operation (to exercise the refresh side-effect branch in
