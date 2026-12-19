@@ -46,6 +46,9 @@ func init() {
 	knownTypes["core/v1/CephFSVolumeSource"] = func() any {
 		return &corev1.CephFSVolumeSource{}
 	}
+	knownTypes["core/v1/CgroupOptions"] = func() any {
+		return &corev1.CgroupOptions{}
+	}
 	knownTypes["core/v1/CinderPersistentVolumeSource"] = func() any {
 		return &corev1.CinderPersistentVolumeSource{}
 	}
@@ -193,6 +196,9 @@ func init() {
 	knownTypes["core/v1/ExecAction"] = func() any {
 		return &corev1.ExecAction{}
 	}
+	knownTypes["core/v1/ExtraNodeAllocatableResource"] = func() any {
+		return &corev1.ExtraNodeAllocatableResource{}
+	}
 	knownTypes["core/v1/FCVolumeSource"] = func() any {
 		return &corev1.FCVolumeSource{}
 	}
@@ -318,15 +324,6 @@ func init() {
 	}
 	knownTypes["core/v1/NodeAffinity"] = func() any {
 		return &corev1.NodeAffinity{}
-	}
-	knownTypes["core/v1/NodeAllocatableMappedResources"] = func() any {
-		return &corev1.NodeAllocatableMappedResources{}
-	}
-	knownTypes["core/v1/NodeAllocatableOverheadResources"] = func() any {
-		return &corev1.NodeAllocatableOverheadResources{}
-	}
-	knownTypes["core/v1/NodeAllocatableResourceClaimStatus"] = func() any {
-		return &corev1.NodeAllocatableResourceClaimStatus{}
 	}
 	knownTypes["core/v1/NodeCondition"] = func() any {
 		return &corev1.NodeCondition{}
@@ -511,8 +508,8 @@ func init() {
 	knownTypes["core/v1/PodTemplateSpec"] = func() any {
 		return &corev1.PodTemplateSpec{}
 	}
-	knownTypes["core/v1/PodVolumeHealth"] = func() any {
-		return &corev1.PodVolumeHealth{}
+	knownTypes["core/v1/PodVolumeStatus"] = func() any {
+		return &corev1.PodVolumeStatus{}
 	}
 	knownTypes["core/v1/PortStatus"] = func() any {
 		return &corev1.PortStatus{}
@@ -636,6 +633,12 @@ func init() {
 	}
 	knownTypes["core/v1/SecurityContext"] = func() any {
 		return &corev1.SecurityContext{}
+	}
+	knownTypes["core/v1/SecurityProfileOCI"] = func() any {
+		return &corev1.SecurityProfileOCI{}
+	}
+	knownTypes["core/v1/SecurityProfileOCIBase"] = func() any {
+		return &corev1.SecurityProfileOCIBase{}
 	}
 	knownTypes["core/v1/SerializedReference"] = func() any {
 		return &corev1.SerializedReference{}

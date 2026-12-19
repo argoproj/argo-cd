@@ -6,7 +6,7 @@ syntax = "proto2";
 package github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1;
 
 import "k8s.io/api/core/v1/generated.proto";
-import "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/generated.proto";
+import "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1/generated.proto";
 import "k8s.io/apimachinery/pkg/apis/meta/v1/generated.proto";
 import "k8s.io/apimachinery/pkg/runtime/generated.proto";
 import "k8s.io/apimachinery/pkg/runtime/schema/generated.proto";
@@ -314,10 +314,10 @@ message ApplicationSetNestedGenerator {
   optional PullRequestGenerator pullRequest = 6;
 
   // Matrix should have the form of NestedMatrixGenerator
-  optional .k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON matrix = 7;
+  optional .k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSON matrix = 7;
 
   // Merge should have the form of NestedMergeGenerator
-  optional .k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON merge = 8;
+  optional .k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSON merge = 8;
 
   // Selector allows to post-filter all generator.
   optional .k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelector selector = 9;
@@ -1527,7 +1527,7 @@ message KustomizeVersion {
 // ListGenerator include items info
 message ListGenerator {
   // +kubebuilder:validation:Optional
-  repeated .k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON elements = 1;
+  repeated .k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSON elements = 1;
 
   optional ApplicationSetTemplate template = 2;
 
@@ -1754,7 +1754,7 @@ message PluginGenerator {
 message PluginInput {
   // Parameters contains the information to pass to the plugin. It is a map. The keys must be strings, and the
   // values can be any type.
-  map<string, .k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON> parameters = 1;
+  map<string, .k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSON> parameters = 1;
 }
 
 // ProjectRole represents a role that has access to a project

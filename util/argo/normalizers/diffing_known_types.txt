@@ -12,6 +12,7 @@ core/v1/CSIVolumeSource
 core/v1/Capabilities
 core/v1/CephFSPersistentVolumeSource
 core/v1/CephFSVolumeSource
+core/v1/CgroupOptions
 core/v1/CinderPersistentVolumeSource
 core/v1/CinderVolumeSource
 core/v1/ClientIPConfig
@@ -61,6 +62,7 @@ core/v1/EventSeries
 core/v1/EventSource
 core/v1/EvictionResponder
 core/v1/ExecAction
+core/v1/ExtraNodeAllocatableResource
 core/v1/FCVolumeSource
 core/v1/FileKeySelector
 core/v1/FlexPersistentVolumeSource
@@ -103,9 +105,6 @@ core/v1/NamespaceStatus
 core/v1/Node
 core/v1/NodeAddress
 core/v1/NodeAffinity
-core/v1/NodeAllocatableMappedResources
-core/v1/NodeAllocatableOverheadResources
-core/v1/NodeAllocatableResourceClaimStatus
 core/v1/NodeCondition
 core/v1/NodeConfigSource
 core/v1/NodeConfigStatus
@@ -167,7 +166,7 @@ core/v1/PodStatus
 core/v1/PodTemplate
 core/v1/PodTemplateList
 core/v1/PodTemplateSpec
-core/v1/PodVolumeHealth
+core/v1/PodVolumeStatus
 core/v1/PortStatus
 core/v1/PortworxVolumeSource
 core/v1/Preconditions
@@ -209,6 +208,8 @@ core/v1/SecretProjection
 core/v1/SecretReference
 core/v1/SecretVolumeSource
 core/v1/SecurityContext
+core/v1/SecurityProfileOCI
+core/v1/SecurityProfileOCIBase
 core/v1/SerializedReference
 core/v1/Service
 core/v1/ServiceAccount

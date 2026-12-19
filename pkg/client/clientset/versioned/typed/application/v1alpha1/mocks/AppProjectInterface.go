@@ -250,6 +250,80 @@ func (_c *AppProjectInterface_DeleteCollection_Call) RunAndReturn(run func(ctx c
 	return _c
 }
 
+// DeleteWithResult provides a mock function for the type AppProjectInterface
+func (_mock *AppProjectInterface) DeleteWithResult(ctx context.Context, name string, opts v1.DeleteOptions) (v1.APIResult, error) {
+	ret := _mock.Called(ctx, name, opts)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteWithResult")
+	}
+
+	var r0 v1.APIResult
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v1.DeleteOptions) (v1.APIResult, error)); ok {
+		return returnFunc(ctx, name, opts)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v1.DeleteOptions) v1.APIResult); ok {
+		r0 = returnFunc(ctx, name, opts)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(v1.APIResult)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, v1.DeleteOptions) error); ok {
+		r1 = returnFunc(ctx, name, opts)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// AppProjectInterface_DeleteWithResult_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteWithResult'
+type AppProjectInterface_DeleteWithResult_Call struct {
+	*mock.Call
+}
+
+// DeleteWithResult is a helper method to define mock.On call
+//   - ctx context.Context
+//   - name string
+//   - opts v1.DeleteOptions
+func (_e *AppProjectInterface_Expecter) DeleteWithResult(ctx any, name any, opts any) *AppProjectInterface_DeleteWithResult_Call {
+	return &AppProjectInterface_DeleteWithResult_Call{Call: _e.mock.On("DeleteWithResult", ctx, name, opts)}
+}
+
+func (_c *AppProjectInterface_DeleteWithResult_Call) Run(run func(ctx context.Context, name string, opts v1.DeleteOptions)) *AppProjectInterface_DeleteWithResult_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 v1.DeleteOptions
+		if args[2] != nil {
+			arg2 = args[2].(v1.DeleteOptions)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *AppProjectInterface_DeleteWithResult_Call) Return(aPIResult v1.APIResult, err error) *AppProjectInterface_DeleteWithResult_Call {
+	_c.Call.Return(aPIResult, err)
+	return _c
+}
+
+func (_c *AppProjectInterface_DeleteWithResult_Call) RunAndReturn(run func(ctx context.Context, name string, opts v1.DeleteOptions) (v1.APIResult, error)) *AppProjectInterface_DeleteWithResult_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Get provides a mock function for the type AppProjectInterface
 func (_mock *AppProjectInterface) Get(ctx context.Context, name string, opts v1.GetOptions) (*v1alpha1.AppProject, error) {
 	ret := _mock.Called(ctx, name, opts)
