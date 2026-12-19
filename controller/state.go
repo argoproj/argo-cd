@@ -225,6 +225,76 @@ func (m *appStateManager) EvaluateAppRevisionsChanges(ctx context.Context, app *
 	return hasChanges, resolvedRevisions, nil
 }
 
+// Status.Sync.Revision is the last compared revision, which can be a commit auto-sync never synced.
+func lastSyncedRevisions(app *v1alpha1.Application, sources []v1alpha1.ApplicationSource) []string {
+	lastSynced := make([]string, len(sources))
+	if app.Spec.SyncPolicy == nil || !app.Spec.SyncPolicy.IsAutomatedSyncEnabled() || app.Operation != nil || app.Status.Sync.Status == v1alpha1.SyncStatusCodeSynced {
+		return lastSynced
+	}
+	opState := app.Status.OperationState
+	if opState == nil || opState.SyncResult == nil || opState.Operation.Sync == nil || opState.Operation.Sync.DryRun {
+		return lastSynced
+	}
+	revisions, syncedSources := opState.SyncResult.Revisions, opState.SyncResult.Sources
+	if !app.Spec.HasMultipleSources() {
+		revisions, syncedSources = []string{opState.SyncResult.Revision}, v1alpha1.ApplicationSources{opState.SyncResult.Source}
+	}
+	if len(revisions) != len(sources) || len(syncedSources) != len(sources) {
+		return lastSynced
+	}
+	for i := range sources {
+		resolved := git.IsCommitSHA(revisions[i]) || revisions[i] != "" && (sources[i].IsHelm() || sources[i].IsOCI())
+		if resolved && sources[i].Equals(&syncedSources[i]) {
+			lastSynced[i] = revisions[i]
+		}
+	}
+	return lastSynced
+}
+
+// A manifest cache hit returns the revision as requested, so a short or uppercase SHA can name the commit
+// that the last sync recorded as a full lowercase SHA. Helm and OCI versions only match exactly: all-digit
+// chart versions also look like short SHAs.
+func sameRevision(source v1alpha1.ApplicationSource, a, b string) bool {
+	if a == b {
+		return true
+	}
+	if source.IsHelm() || source.IsOCI() || !git.IsTruncatedCommitSHA(a) || !git.IsTruncatedCommitSHA(b) {
+		return false
+	}
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+func (m *appStateManager) changedSinceLastSync(ctx context.Context, app *v1alpha1.Application, source v1alpha1.ApplicationSource, lastSynced, revision string, proj *v1alpha1.AppProject, repoClient apiclient.RepoServerServiceClient) bool {
+	if lastSynced == "" || sameRevision(source, lastSynced, revision) || source.IsRef() {
+		return false
+	}
+	// HasPathChanges diffs git commits only, so a Helm or OCI version change counts as a change.
+	if app.GetAnnotation(v1alpha1.AnnotationKeyManifestGeneratePaths) == "" || source.IsHelm() || source.IsOCI() {
+		return true
+	}
+	if !git.IsCommitSHA(revision) {
+		return false
+	}
+	logCtx := log.WithFields(applog.GetAppLogFields(app))
+	repo, err := m.db.GetRepository(ctx, source.RepoURL, proj.Name)
+	if err != nil {
+		logCtx.Warnf("Failed to get repo %q to compare with the last synced revision: %v", git.SanitizeRepoURL(source.RepoURL), err)
+		return false
+	}
+	res, err := repoClient.HasPathChanges(ctx, &apiclient.HasPathChangesRequest{
+		Repo:          repo,
+		SinceRevision: lastSynced,
+		Revision:      revision,
+		Paths:         path.GetSourceRefreshPaths(app, source),
+	})
+	if err != nil {
+		logCtx.Warnf("Failed to compare revision %s with the last synced revision %s: %v", revision, lastSynced, err)
+		return false
+	}
+	return res.GetChanged()
+}
+
 // GetRepoObjs will generate the manifests for the given application delegating the
 // task to the repo-server. It returns the list of generated manifests as unstructured
 // objects. It also returns the full response from all calls to the repo server as the
@@ -337,6 +407,7 @@ func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Applica
 		syncedRefSources = argo.GetSyncedRefSources(refSources, sources, app.Status.Sync.Revisions)
 	}
 
+	lastSynced := lastSyncedRevisions(app, sources)
 	revisionsMayHaveChanges := false
 	for i, source := range sources {
 		if len(revisions) < len(sources) || revisions[i] == "" {
@@ -427,6 +498,11 @@ func (m *appStateManager) GetRepoObjs(ctx context.Context, app *v1alpha1.Applica
 					genErr = fmt.Errorf("%w - waiting for an external process to update %s from %s", genErr, app.Spec.SourceHydrator.SyncSource.TargetBranch, app.Spec.SourceHydrator.HydrateTo.TargetBranch)
 				}
 				return genErr
+			}
+			// The requested revision can still be unresolved, for example the target revision stored after a
+			// failed comparison; the manifest response carries the resolved one.
+			if !hasChanges && m.changedSinceLastSync(srcCtx, app, source, lastSynced[i], manifestInfo.Revision, proj, repoClient) {
+				revisionsMayHaveChanges = true
 			}
 
 			targetObj, err := unmarshalManifests(manifestInfo.Manifests)
