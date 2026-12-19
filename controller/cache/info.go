@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -114,19 +115,72 @@ func getIngress(un *unstructured.Unstructured) []corev1.LoadBalancerIngress {
 	return res
 }
 
+const annotationKeyGCPNegStatus = "cloud.google.com/neg-status"
+
+type gcpNegStatusAnnotation struct {
+	NetworkEndpointGroups map[string]string `json:"network_endpoint_groups"`
+	Zones                 []string          `json:"zones"`
+}
+
+func getNEGStatus(un *unstructured.Unstructured) *v1alpha1.NEGStatus {
+	raw, ok := un.GetAnnotations()[annotationKeyGCPNegStatus]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var parsed gcpNegStatusAnnotation
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		log.Warnf("Failed to parse %s annotation for Service %s/%s: %v", annotationKeyGCPNegStatus, un.GetNamespace(), un.GetName(), err)
+		return nil
+	}
+	var neps map[string]string
+	for port, negName := range parsed.NetworkEndpointGroups {
+		port = strings.TrimSpace(port)
+		negName = strings.TrimSpace(negName)
+		if port == "" || negName == "" {
+			continue
+		}
+		if neps == nil {
+			neps = make(map[string]string)
+		}
+		neps[port] = negName
+	}
+	var zones []string
+	for _, z := range parsed.Zones {
+		z = strings.TrimSpace(z)
+		if z == "" || slices.Contains(zones, z) {
+			continue
+		}
+		zones = append(zones, z)
+	}
+	slices.Sort(zones)
+	if len(neps) == 0 && len(zones) == 0 {
+		return nil
+	}
+	return &v1alpha1.NEGStatus{
+		NetworkEndpointGroups: neps,
+		Zones:                 zones,
+	}
+}
+
 func populateServiceInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	targetLabels, _, _ := unstructured.NestedStringMap(un.Object, "spec", "selector")
 	ingress := make([]corev1.LoadBalancerIngress, 0)
 	if serviceType, ok, err := unstructured.NestedString(un.Object, "spec", "type"); ok && err == nil && serviceType == string(corev1.ServiceTypeLoadBalancer) {
 		ingress = getIngress(un)
 	}
+	negStatus := getNEGStatus(un)
 
 	var urls []string
 	if res.NetworkingInfo != nil {
 		urls = res.NetworkingInfo.ExternalURLs
 	}
 
-	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{TargetLabels: targetLabels, Ingress: ingress, ExternalURLs: urls}
+	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{
+		TargetLabels: targetLabels,
+		Ingress:      ingress,
+		ExternalURLs: urls,
+		NegStatus:    negStatus,
+	}
 }
 
 func getServiceName(backend map[string]any, gvk schema.GroupVersionKind) (string, error) {
