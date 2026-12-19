@@ -93,6 +93,7 @@ func NewCommand() *cobra.Command {
 		otlpMetricsInterval              time.Duration
 		otlpSampleRatio                  float64
 		applicationNamespaces            []string
+		applicationLabelSelector         string
 		persistResourceHealth            bool
 		shardingAlgorithm                string
 		enableDynamicClusterDistribution bool
@@ -239,6 +240,7 @@ func NewCommand() *cobra.Command {
 				persistResourceHealth,
 				clusterSharding,
 				applicationNamespaces,
+				applicationLabelSelector,
 				&workqueueRateLimit,
 				serverSideDiff,
 				enableDynamicClusterDistribution,
@@ -326,6 +328,7 @@ func NewCommand() *cobra.Command {
 	command.Flags().DurationVar(&otlpMetricsInterval, "otlp-metrics-interval", env.ParseDurationFromEnv("ARGOCD_APPLICATION_CONTROLLER_OTLP_METRICS_INTERVAL", 30*time.Second, time.Second, math.MaxInt64), "Interval at which Prometheus metrics are pushed to the OpenTelemetry collector")
 	cli.BoundedFloat64Var(command.Flags(), &otlpSampleRatio, "otlp-sample-ratio", env.ParseFloat64FromEnv("ARGOCD_APPLICATION_CONTROLLER_OTLP_SAMPLE_RATIO", 1.0, 0.0, 1.0), 0.0, 1.0, "Fraction of traces to sample, from 0.0 (none) to 1.0 (all). Parent-based, so downstream services honor the upstream sampling decision")
 	command.Flags().StringSliceVar(&applicationNamespaces, "application-namespaces", env.StringsFromEnv("ARGOCD_APPLICATION_NAMESPACES", []string{}, ","), "List of additional namespaces that applications are allowed to be reconciled from")
+	command.Flags().StringVar(&applicationLabelSelector, "application-label-selector", env.StringFromEnv("ARGOCD_APPLICATION_CONTROLLER_APPLICATION_LABEL_SELECTOR", ""), "Only reconcile applications matching this label selector (e.g. shard=a). Empty means all applications")
 	command.Flags().BoolVar(&persistResourceHealth, "persist-resource-health", env.ParseBoolFromEnv("ARGOCD_APPLICATION_CONTROLLER_PERSIST_RESOURCE_HEALTH", false), "Enables storing the managed resources health in the Application CRD")
 	command.Flags().StringVar(&shardingAlgorithm, "sharding-method", env.StringFromEnv(common.EnvControllerShardingAlgorithm, common.DefaultShardingAlgorithm), "Enables choice of sharding method. Supported sharding methods are : [legacy, round-robin, consistent-hashing] ")
 	// global queue rate limit config
