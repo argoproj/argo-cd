@@ -149,6 +149,29 @@ func clusterAnnotationParams(annotations map[string]string) map[string]string {
 	return params
 }
 
+// addClusterMetadataParams adds a cluster's labels and annotations to params
+func addClusterMetadataParams(goTemplate bool, params map[string]any, labels, annotations map[string]string) {
+	annotationParams := clusterAnnotationParams(annotations)
+	if goTemplate {
+		labelParams := labels
+		if labelParams == nil {
+			labelParams = map[string]string{}
+		}
+		params["metadata"] = map[string]any{
+			"annotations": annotationParams,
+			"labels":      labelParams,
+		}
+		return
+	}
+
+	for key, value := range annotationParams {
+		params["metadata.annotations."+key] = value
+	}
+	for key, value := range labels {
+		params["metadata.labels."+key] = value
+	}
+}
+
 func (g *ClusterGenerator) getClusterParameters(cluster corev1.Secret, appSet *argoappsetv1alpha1.ApplicationSet) map[string]any {
 	params := map[string]any{}
 
@@ -163,28 +186,7 @@ func (g *ClusterGenerator) getClusterParameters(cluster corev1.Secret, appSet *a
 		params["project"] = ""
 	}
 
-	annotations := clusterAnnotationParams(cluster.Annotations)
-	if appSet.Spec.GoTemplate {
-		meta := map[string]any{}
-
-		// Gate on the unfiltered map so the key exists whenever it did before filtering.
-		if len(cluster.Annotations) > 0 {
-			meta["annotations"] = annotations
-		}
-		if len(cluster.Labels) > 0 {
-			meta["labels"] = cluster.Labels
-		}
-
-		params["metadata"] = meta
-	} else {
-		for key, value := range annotations {
-			params["metadata.annotations."+key] = value
-		}
-
-		for key, value := range cluster.Labels {
-			params["metadata.labels."+key] = value
-		}
-	}
+	addClusterMetadataParams(appSet.Spec.GoTemplate, params, cluster.Labels, cluster.Annotations)
 	return params
 }
 
