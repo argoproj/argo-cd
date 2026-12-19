@@ -18,6 +18,20 @@ describe('dumpYaml', () => {
         expect(yaml).not.toContain('>-');
         expect(jsYaml.load(yaml)).toEqual(values);
     });
+
+    test('keeps multi-line Helm values as a literal block', () => {
+        // The values block from the issue: by default js-yaml folds it into a `>` block that
+        // puts each long value on its own line, below its key.
+        const helmValues = ['fullnameOverride: sonarqube', '', `jvmOpts: "${jvmOpts}"`, ''].join('\n');
+        const app = {spec: {source: {helm: {values: helmValues}}}};
+
+        const yaml = dumpYaml(app);
+
+        expect(yaml).toContain('values: |\n');
+        expect(yaml).toContain(`        jvmOpts: "${jvmOpts}"\n`);
+        expect(yaml).not.toMatch(/: >-?\n/);
+        expect(jsYaml.load(yaml)).toEqual(app);
+    });
 });
 
 describe('buildYamlMergePatch', () => {
