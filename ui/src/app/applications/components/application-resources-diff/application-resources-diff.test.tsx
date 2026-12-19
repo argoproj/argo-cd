@@ -50,6 +50,17 @@ describe('ApplicationResourcesDiff', () => {
         expect(services.viewPreferences.getCurrentPreferences().appDetails.compactDiff).toBe(true);
     });
 
+    it('shows long string values on a single line', () => {
+        // js-yaml folds at spaces, so the value needs one past the 80-character mark.
+        const javaOpts = '-javaagent:/opt/sonarqube/data/jmx_prometheus_javaagent.jar=8000:/opt/sonarqube/conf/prometheus.yaml -Xmx2g';
+        const withEnv = (replicas: number) => ({...deployment(replicas), spec: {replicas, env: {JAVA_OPTS: javaOpts}}});
+
+        const {container} = renderDiff([{...changed, normalizedLiveState: withEnv(1), predictedLiveState: withEnv(3)}]);
+
+        expect(container).toHaveTextContent(`JAVA_OPTS: ${javaOpts}`);
+        expect(container).not.toHaveTextContent('JAVA_OPTS: >');
+    });
+
     it('switches between split and unified views with Inline diff', () => {
         const {container} = renderDiff([changed]);
         expect(container.querySelector('.diff-split')).toBeInTheDocument();
