@@ -1402,7 +1402,8 @@ export const TrackingMethodLabel = 'label';
 // When the parent lives in a non-default namespace its instance name is encoded
 // as `<namespace>_<name>`, so the namespace is returned when present (and left
 // undefined otherwise, so the caller can fall back to a default).
-// Returns null when no parent can be determined or the parent refers to itself.
+// Returns null when no parent can be determined, the parent refers to itself, or the
+// tracking id belongs to a different resource (label tracking carries no identity to check).
 export function getAppOfAppsParentRef(application: appModels.AbstractApplication, appLabelKey?: string, trackingMethod?: string): {name: string; namespace?: string} | null {
     const metadata = application.metadata || ({} as appModels.AbstractApplication['metadata']);
 
@@ -1411,8 +1412,17 @@ export function getAppOfAppsParentRef(application: appModels.AbstractApplication
         const labelKey = appLabelKey || DefaultAppInstanceLabelKey;
         instanceName = metadata.labels?.[labelKey] || '';
     } else {
-        // The instance name is the segment before the first colon of the tracking id.
-        instanceName = metadata.annotations?.[AnnotationKeyAppInstance]?.split(':')[0] || '';
+        const [instance, groupKind, nsName] = (metadata.annotations?.[AnnotationKeyAppInstance] ?? '').split(':');
+        // Same check as the controller: a tracking id copied from another resource names a different object.
+        if (groupKind && nsName) {
+            const [group, kind] = groupKind.split('/');
+            const [ns, name] = nsName.split('/');
+            const ownKind = application.kind === 'ApplicationSet' ? 'ApplicationSet' : 'Application';
+            if (group !== 'argoproj.io' || kind !== ownKind || name !== metadata.name || (ns && ns !== metadata.namespace)) {
+                return null;
+            }
+        }
+        instanceName = instance;
     }
 
     // The instance name is either `<name>` or, for apps in a non-default namespace, `<namespace>_<name>`.
@@ -1449,6 +1459,25 @@ export function getApplicationParentRef(
         return {name: appOfAppsRef.name, namespace: appOfAppsRef.namespace, kind: 'Application'};
     }
     return null;
+}
+
+// getSiblingApplications returns the applications from `apps` that share the same parent (ApplicationSet or
+// app-of-apps parent Application) as `application`, including `application` itself when it is listed.
+export function getSiblingApplications(
+    application: appModels.Application,
+    apps: appModels.Application[],
+    appLabelKey?: string,
+    trackingMethod?: string
+): {parent: NonNullable<ReturnType<typeof getApplicationParentRef>>; siblings: appModels.Application[]} | null {
+    const parent = getApplicationParentRef(application, appLabelKey, trackingMethod);
+    if (!parent) {
+        return null;
+    }
+    const siblings = apps.filter(app => {
+        const ref = getApplicationParentRef(app, appLabelKey, trackingMethod);
+        return ref?.kind === parent.kind && ref.name === parent.name && (ref.namespace ?? '') === (parent.namespace ?? '');
+    });
+    return {parent, siblings};
 }
 
 export function getAppOverridesCount(app: appModels.AbstractApplication) {

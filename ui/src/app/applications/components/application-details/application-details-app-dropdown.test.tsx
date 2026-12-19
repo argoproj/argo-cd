@@ -1,6 +1,6 @@
 import {QueryClientProvider} from '@tanstack/react-query';
 import * as React from 'react';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, within} from '@testing-library/react';
 import {Context} from '../../../shared/context';
 import {newQueryClient} from '../../../shared/query-client';
 import {services} from '../../../shared/services';
@@ -15,24 +15,17 @@ jest.mock('../../../shared/services', () => ({
                     items: [
                         {kind: 'Application', metadata: {name: 'guestbook', namespace: 'argocd'}},
                         {kind: 'Application', metadata: {name: 'guestbook-2', namespace: 'argocd'}},
-						{kind: 'Application', metadata: {name: 'guestbook-set-a', namespace: 'argocd'}},
-                        {kind: 'Application', metadata: {name: 'guestbook-set-b', namespace: 'argocd'}}
+                        {kind: 'Application', metadata: {name: 'guestbook-set-a', namespace: 'argocd', ownerReferences: [{kind: 'ApplicationSet', name: 'guestbook-set'}]}},
+                        {kind: 'Application', metadata: {name: 'guestbook-set-b', namespace: 'argocd', ownerReferences: [{kind: 'ApplicationSet', name: 'guestbook-set'}]}}
                     ]
-                })
-            ),
-            getApplicationSet: jest.fn(() =>
-                Promise.resolve({
-                    status: {
-                        resources: [
-                            {kind: 'Application', name: 'guestbook-set-a', namespace: 'argocd'},
-                            {kind: 'Application', name: 'guestbook-set-b', namespace: 'argocd'}
-                        ]
-                    }
                 })
             )
         }
     }
 }));
+
+// DropDown repositions itself in a 0 ms timer after its content changes; let it fire before the test unmounts it.
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 10)));
 
 const ctx = {baseHref: '/', navigation: {goto: jest.fn()}} as any;
 
@@ -83,6 +76,45 @@ describe('ApplicationsDetailsAppDropdown', () => {
         await screen.findByText('IN SET: guestbook-set');
         const link = await screen.findByRole('link', {name: /guestbook-set-b/});
         expect(link).toHaveAttribute('href', '/applications/argocd/guestbook-set-b');
+    });
+
+    const setApp = {
+        metadata: {name: 'guestbook-set-a', namespace: 'argocd', ownerReferences: [{kind: 'ApplicationSet', name: 'guestbook-set'}]}
+    } as unknown as models.Application;
+
+    it('puts one divider between the siblings and the other applications, none above the siblings', async () => {
+        renderDropdown({appName: 'guestbook-set-a', objectListKind: 'application', application: setApp});
+        fireEvent.click(screen.getByText('guestbook-set-a'));
+        await screen.findByText('IN SET: guestbook-set');
+        expect(screen.getAllByRole('separator')).toHaveLength(1);
+        expect(screen.getByRole('separator').previousElementSibling).toHaveTextContent('guestbook-set-b');
+        await settle();
+    });
+
+    it('drops the divider below the siblings when no other application matches the filter', async () => {
+        renderDropdown({appName: 'guestbook-set-a', objectListKind: 'application', application: setApp});
+        fireEvent.click(screen.getByText('guestbook-set-a'));
+        await screen.findByText('IN SET: guestbook-set');
+        fireEvent.change(screen.getByRole('textbox'), {target: {value: 'set-'}});
+        expect(screen.queryByRole('separator')).toBeNull();
+        await settle();
+    });
+
+    it('keeps a divider below the filter when there are no siblings', async () => {
+        renderDropdown({appName: 'guestbook', objectListKind: 'application'});
+        fireEvent.click(screen.getByText('guestbook'));
+        const list = (await screen.findByRole('link', {name: /guestbook-2/})).closest('ul');
+        expect(within(list).getAllByRole('separator')).toHaveLength(1);
+        await settle();
+    });
+
+    it('draws no divider when the filter matches nothing', async () => {
+        renderDropdown({appName: 'guestbook-set-a', objectListKind: 'application', application: setApp});
+        fireEvent.click(screen.getByText('guestbook-set-a'));
+        await screen.findByText('IN SET: guestbook-set');
+        fireEvent.change(screen.getByRole('textbox'), {target: {value: 'no-such-app'}});
+        expect(screen.queryByRole('separator')).toBeNull();
+        await settle();
     });
 
     it('loads the list on first open and reuses it when reopened', async () => {
