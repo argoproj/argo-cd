@@ -8207,6 +8207,7 @@ func newCrossRefService(t *testing.T, operations int, repos ...crossRefRepo) *Se
 			client.EXPECT().ConfigureSparseCheckout(mock.Anything).Return(nil).Maybe()
 			client.EXPECT().FetchSparseBlobs(mock.Anything, mock.Anything).Return(nil).Maybe()
 			client.EXPECT().IsAnnotatedTag(mock.Anything, mock.Anything).Return(false).Maybe()
+			client.EXPECT().EnsureNotShallow(mock.Anything).Return(nil).Maybe()
 			client.EXPECT().VerifyCommitSignature(mock.Anything, mock.Anything).RunAndReturn(barrier).Maybe()
 			if repo.lsRemote != nil {
 				client.EXPECT().LsRemote(mock.Anything).RunAndReturn(repo.lsRemote).Maybe()
