@@ -252,12 +252,13 @@ func lastSyncedRevisions(app *v1alpha1.Application, sources []v1alpha1.Applicati
 }
 
 // A manifest cache hit returns the revision as requested, so a short or uppercase SHA can name the commit
-// that the last sync recorded as a full lowercase SHA.
-func sameRevision(a, b string) bool {
+// that the last sync recorded as a full lowercase SHA. Helm and OCI versions only match exactly: all-digit
+// chart versions also look like short SHAs.
+func sameRevision(source v1alpha1.ApplicationSource, a, b string) bool {
 	if a == b {
 		return true
 	}
-	if !git.IsTruncatedCommitSHA(a) || !git.IsTruncatedCommitSHA(b) {
+	if source.IsHelm() || source.IsOCI() || !git.IsTruncatedCommitSHA(a) || !git.IsTruncatedCommitSHA(b) {
 		return false
 	}
 	a, b = strings.ToLower(a), strings.ToLower(b)
@@ -265,13 +266,14 @@ func sameRevision(a, b string) bool {
 }
 
 func (m *appStateManager) changedSinceLastSync(ctx context.Context, app *v1alpha1.Application, source v1alpha1.ApplicationSource, lastSynced, revision string, proj *v1alpha1.AppProject, repoClient apiclient.RepoServerServiceClient) bool {
-	if lastSynced == "" || sameRevision(lastSynced, revision) || source.IsRef() {
+	if lastSynced == "" || sameRevision(source, lastSynced, revision) || source.IsRef() {
 		return false
 	}
-	if app.GetAnnotation(v1alpha1.AnnotationKeyManifestGeneratePaths) == "" {
+	// HasPathChanges diffs git commits only, so a Helm or OCI version change counts as a change.
+	if app.GetAnnotation(v1alpha1.AnnotationKeyManifestGeneratePaths) == "" || source.IsHelm() || source.IsOCI() {
 		return true
 	}
-	if source.IsHelm() || source.IsOCI() || !git.IsCommitSHA(revision) {
+	if !git.IsCommitSHA(revision) {
 		return false
 	}
 	logCtx := log.WithFields(applog.GetAppLogFields(app))

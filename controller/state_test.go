@@ -2935,6 +2935,40 @@ func TestGetRepoObjs_UnresolvedLastSyncIsNotCompared(t *testing.T) {
 	assert.False(t, revisionsMayHaveChanges)
 }
 
+func TestGetRepoObjs_HelmVersionSinceLastSync(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		annotated            bool
+		lastSynced, compared string
+		expectChanges        bool
+	}{
+		// All-digit chart versions also look like short SHAs; one being a prefix of the other must not make them equal.
+		{name: "prefixed all-digit version", lastSynced: "1234567", compared: "12345678", expectChanges: true},
+		{name: "prefixed all-digit version, manifest-generate-paths", annotated: true, lastSynced: "1234567", compared: "12345678", expectChanges: true},
+		{name: "new version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.4", expectChanges: true},
+		{name: "same version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.3", expectChanges: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"}
+			app := newFakeApp()
+			if tc.annotated {
+				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+			}
+			app.Spec.Source = &source
+			app.Status.OperationState.SyncResult.Source = source
+			app.Status.OperationState.SyncResult.Revision = tc.lastSynced
+			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: tc.compared}
+			ctrl := newFakeController(t.Context(), &fakeData{
+				manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: tc.compared},
+			}, nil)
+
+			_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{source}, "", []string{tc.compared}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectChanges, revisionsMayHaveChanges)
+		})
+	}
+}
+
 func TestCompareAppState_LastSyncFromAnotherSource(t *testing.T) {
 	revX := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	app := newFakeApp()
