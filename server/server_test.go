@@ -1580,43 +1580,78 @@ func TestOIDCConfigChangeDetection_NoChange(t *testing.T) {
 	assert.False(t, result, "no error since no config change")
 }
 
-func TestIsMainJsBundle(t *testing.T) {
+func TestIsHashedJsBundle(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name           string
-		url            string
-		isMainJsBundle bool
+		name             string
+		url              string
+		isHashedJsBundle bool
 	}{
 		{
-			name:           "localhost with valid main bundle",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: true,
+			name:             "localhost with valid main bundle",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: true,
 		},
 		{
-			name:           "localhost and deep path with valid main bundle",
-			url:            "https://localhost:8080/some/argo-cd-instance/main.e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: true,
+			name:             "localhost and deep path with valid main bundle",
+			url:              "https://localhost:8080/some/argo-cd-instance/main.e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: true,
 		},
 		{
-			name:           "font file",
-			url:            "https://localhost:8080/assets/fonts/google-fonts/Heebo-Bols.woff2",
-			isMainJsBundle: false,
+			name:             "font file",
+			url:              "https://localhost:8080/assets/fonts/google-fonts/Heebo-Bols.woff2",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "no dot after main",
-			url:            "https://localhost:8080/main/e4188e5adc97bbfc00c3.js",
-			isMainJsBundle: false,
+			name:             "no dot after main",
+			url:              "https://localhost:8080/main/e4188e5adc97bbfc00c3.js",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "wrong extension character",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3/js",
-			isMainJsBundle: false,
+			name:             "wrong extension character",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3/js",
+			isHashedJsBundle: false,
 		},
 		{
-			name:           "wrong hash length",
-			url:            "https://localhost:8080/main.e4188e5adc97bbfc00c3abcdefg.js",
-			isMainJsBundle: false,
+			name:             "vendors bundle",
+			url:              "https://localhost:8080/vendors.1a64bfbed4f625c48d2f.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "runtime bundle",
+			url:              "https://localhost:8080/runtime.533d73ada1af150aaa3a.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "numbered lazy chunk",
+			url:              "https://localhost:8080/1391.8d4d757f0ee82837c27f.chunk.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "named lazy chunk under a root path",
+			url:              "https://localhost:8080/some/argo-cd-instance/pod-logs.8d4d757f0ee82837c27f.chunk.js",
+			isHashedJsBundle: true,
+		},
+		{
+			name:             "unhashed worker",
+			url:              "https://localhost:8080/json.worker.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "unhashed extensions script",
+			url:              "https://localhost:8080/extensions.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "chunk with a short hash",
+			url:              "https://localhost:8080/1391.8d4d757f.chunk.js",
+			isHashedJsBundle: false,
+		},
+		{
+			name:             "wrong hash length",
+			url:              "https://localhost:8080/main.e4188e5adc97bbfc00c3abcdefg.js",
+			isHashedJsBundle: false,
 		},
 	}
 	for _, testCase := range testCases {
@@ -1624,8 +1659,8 @@ func TestIsMainJsBundle(t *testing.T) {
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 			testURL, _ := url.Parse(testCaseCopy.url)
-			isMainJsBundle := isMainJsBundle(testURL)
-			assert.Equal(t, testCaseCopy.isMainJsBundle, isMainJsBundle)
+			isHashedJsBundle := isHashedJsBundle(testURL)
+			assert.Equal(t, testCaseCopy.isHashedJsBundle, isHashedJsBundle)
 		})
 	}
 }

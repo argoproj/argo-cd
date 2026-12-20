@@ -30,68 +30,182 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
-// appFields is a map of fields that can be selected from an application.
+// appField is one field that can be selected from an application in the list and watch APIs.
+type appField struct {
+	// get returns the value the HTTP list response writes for this field.
+	get func(app *v1alpha1.Application) any
+	// copy sets this field on dst from src, sharing src's values instead of copying them. It
+	// copies the field's real value even where get writes a reduced one, because the watch
+	// API filters the whole object generically and writes that real value.
+	copy func(dst, src *v1alpha1.Application)
+}
+
+// appFields lists the fields that can be selected from an application. The HTTP gateway uses get
+// to write the selected fields, and Server.List and Server.Watch use copy to build applications
+// that hold only those fields, so the gateway never receives data it would drop.
 // The manually maintained list is required because application list response might include thousands of applications
 // and JSON based field handling is too slow.
-var appFields = map[string]func(app *v1alpha1.Application) any{
-	"metadata.name":              func(app *v1alpha1.Application) any { return app.Name },
-	"metadata.namespace":         func(app *v1alpha1.Application) any { return app.Namespace },
-	"metadata.annotations":       func(app *v1alpha1.Application) any { return app.Annotations },
-	"metadata.labels":            func(app *v1alpha1.Application) any { return app.Labels },
-	"metadata.creationTimestamp": func(app *v1alpha1.Application) any { return app.CreationTimestamp },
-	"metadata.deletionTimestamp": func(app *v1alpha1.Application) any { return app.DeletionTimestamp },
-	"spec":                       func(app *v1alpha1.Application) any { return app.Spec },
-	"spec.destination":           func(app *v1alpha1.Application) any { return app.Spec.Destination },
-	"spec.project":               func(app *v1alpha1.Application) any { return app.Spec.Project },
-	"spec.source":                func(app *v1alpha1.Application) any { return app.Spec.Source },
-	"spec.sources":               func(app *v1alpha1.Application) any { return app.Spec.Sources },
-	"spec.sourceHydrator":        func(app *v1alpha1.Application) any { return app.Spec.SourceHydrator },
-	"spec.syncPolicy":            func(app *v1alpha1.Application) any { return app.Spec.SyncPolicy },
-	"status.sourceHydrator":      func(app *v1alpha1.Application) any { return app.Status.SourceHydrator },
-	"status.summary":             func(app *v1alpha1.Application) any { return app.Status.Summary },
-	"status.sync.status":         func(app *v1alpha1.Application) any { return app.Status.Sync.Status },
-	"status.sync.revision":       func(app *v1alpha1.Application) any { return app.Status.Sync.Revision },
-	"status.health":              func(app *v1alpha1.Application) any { return app.Status.Health },
-	"status.operationState.startedAt": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.StartedAt
-		}
-		return nil
+var appFields = map[string]appField{
+	"metadata.name": {
+		get:  func(app *v1alpha1.Application) any { return app.Name },
+		copy: func(dst, src *v1alpha1.Application) { dst.Name = src.Name },
 	},
-	"status.operationState.finishedAt": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.FinishedAt
-		}
-		return nil
+	"metadata.namespace": {
+		get:  func(app *v1alpha1.Application) any { return app.Namespace },
+		copy: func(dst, src *v1alpha1.Application) { dst.Namespace = src.Namespace },
 	},
-	"status.resources": func(app *v1alpha1.Application) any {
-		if len(app.Status.Resources) > 0 {
-			return app.Status.Resources
-		}
-		return nil
+	"metadata.annotations": {
+		get:  func(app *v1alpha1.Application) any { return app.Annotations },
+		copy: func(dst, src *v1alpha1.Application) { dst.Annotations = src.Annotations },
 	},
-	"operation.sync": func(app *v1alpha1.Application) any {
-		if app.Operation != nil {
-			return app.Operation.Sync
-		}
-		return nil
+	"metadata.labels": {
+		get:  func(app *v1alpha1.Application) any { return app.Labels },
+		copy: func(dst, src *v1alpha1.Application) { dst.Labels = src.Labels },
 	},
-	"status.operationState.phase": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil {
-			return app.Status.OperationState.Phase
-		}
-		return nil
+	"metadata.creationTimestamp": {
+		get:  func(app *v1alpha1.Application) any { return app.CreationTimestamp },
+		copy: func(dst, src *v1alpha1.Application) { dst.CreationTimestamp = src.CreationTimestamp },
 	},
-	"status.operationState.operation.sync": func(app *v1alpha1.Application) any {
-		if app.Status.OperationState != nil && app.Status.OperationState.Operation.Sync != nil {
-			// The UI only needs the field's presence to classify the operation type,
-			// so project an empty object as a pure presence marker and drop the
-			// potentially large fields such as resources, manifests and sources to
-			// keep the list/watch payload small.
-			return &v1alpha1.SyncOperation{}
-		}
-		return nil
+	"metadata.deletionTimestamp": {
+		get:  func(app *v1alpha1.Application) any { return app.DeletionTimestamp },
+		copy: func(dst, src *v1alpha1.Application) { dst.DeletionTimestamp = src.DeletionTimestamp },
 	},
+	"spec": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec = src.Spec },
+	},
+	"spec.destination": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Destination },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Destination = src.Spec.Destination },
+	},
+	"spec.project": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Project },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Project = src.Spec.Project },
+	},
+	"spec.source": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Source },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Source = src.Spec.Source },
+	},
+	"spec.sources": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.Sources },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.Sources = src.Spec.Sources },
+	},
+	"spec.sourceHydrator": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.SourceHydrator },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.SourceHydrator = src.Spec.SourceHydrator },
+	},
+	"spec.syncPolicy": {
+		get:  func(app *v1alpha1.Application) any { return app.Spec.SyncPolicy },
+		copy: func(dst, src *v1alpha1.Application) { dst.Spec.SyncPolicy = src.Spec.SyncPolicy },
+	},
+	"status.sourceHydrator": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.SourceHydrator },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.SourceHydrator = src.Status.SourceHydrator },
+	},
+	"status.summary": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Summary },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Summary = src.Status.Summary },
+	},
+	"status.sync.status": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Sync.Status },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Sync.Status = src.Status.Sync.Status },
+	},
+	"status.sync.revision": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Sync.Revision },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Sync.Revision = src.Status.Sync.Revision },
+	},
+	"status.health": {
+		get:  func(app *v1alpha1.Application) any { return app.Status.Health },
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Health = src.Status.Health },
+	},
+	"status.operationState.startedAt": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.StartedAt
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).StartedAt = src.Status.OperationState.StartedAt
+			}
+		},
+	},
+	"status.operationState.finishedAt": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.FinishedAt
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).FinishedAt = src.Status.OperationState.FinishedAt
+			}
+		},
+	},
+	"status.resources": {
+		get: func(app *v1alpha1.Application) any {
+			if len(app.Status.Resources) > 0 {
+				return app.Status.Resources
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Resources = src.Status.Resources },
+	},
+	"operation.sync": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Operation != nil {
+				return app.Operation.Sync
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Operation != nil {
+				dst.Operation = &v1alpha1.Operation{Sync: src.Operation.Sync}
+			}
+		},
+	},
+	"status.operationState.phase": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil {
+				return app.Status.OperationState.Phase
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).Phase = src.Status.OperationState.Phase
+			}
+		},
+	},
+	"status.operationState.operation.sync": {
+		get: func(app *v1alpha1.Application) any {
+			if app.Status.OperationState != nil && app.Status.OperationState.Operation.Sync != nil {
+				// The UI only needs the field's presence to classify the operation type,
+				// so project an empty object as a pure presence marker and drop the
+				// potentially large fields such as resources, manifests and sources to
+				// keep the list/watch payload small.
+				return &v1alpha1.SyncOperation{}
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) {
+			// The watch API writes an empty operation for an operation state without a sync
+			// operation, so create the operation state even then.
+			if src.Status.OperationState != nil {
+				operationStateOf(dst).Operation.Sync = src.Status.OperationState.Operation.Sync
+			}
+		},
+	},
+}
+
+// operationStateOf returns dst's operation state, creating an empty one if it has none.
+func operationStateOf(dst *v1alpha1.Application) *v1alpha1.OperationState {
+	if dst.Status.OperationState == nil {
+		dst.Status.OperationState = &v1alpha1.OperationState{}
+	}
+	return dst.Status.OperationState
 }
 
 // appFieldSpec is a precomputed appFields entry: the dotted field name, its
@@ -100,6 +214,7 @@ type appFieldSpec struct {
 	field string
 	parts []string
 	fn    func(app *v1alpha1.Application) any
+	copy  func(dst, src *v1alpha1.Application)
 }
 
 // selectAppFields resolves the fields/exclude selection against appFields once
@@ -131,7 +246,7 @@ func selectAppFields(fields map[string]any, exclude bool) []appFieldSpec {
 		if coveredByAncestor {
 			continue
 		}
-		specs = append(specs, appFieldSpec{field: field, parts: parts, fn: appFields[field]})
+		specs = append(specs, appFieldSpec{field: field, parts: parts, fn: appFields[field].get, copy: appFields[field].copy})
 	}
 	slices.SortFunc(specs, func(a, b appFieldSpec) int { return slices.Compare(a.parts, b.parts) })
 	return specs
@@ -231,7 +346,12 @@ func commonPrefixLen(a, b []string) int {
 // (used via UnaryForwarderWithFieldProcessor on the Accept: text/event-stream branch),
 // so both branches of the List endpoint filter identically.
 func parseFieldSelection(req *gohttp.Request) (fields map[string]any, exclude bool) {
-	fieldsQuery := req.URL.Query().Get("fields")
+	return parseFields(req.URL.Query().Get("fields"))
+}
+
+// parseFields parses a "fields" value: a comma-separated list of field paths, or, with a leading
+// "-", the paths to leave out.
+func parseFields(fieldsQuery string) (fields map[string]any, exclude bool) {
 	if fieldsQuery == "" {
 		return nil, false
 	}

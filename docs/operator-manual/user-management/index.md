@@ -33,7 +33,7 @@ metadata:
 data:
   # add an additional local user with apiKey and login capabilities
   #   apiKey - allows generating API keys
-  #   login - allows to login using UI
+  #   login - allows logging in using UI
   accounts.alice: apiKey, login
   # disables user. User is enabled by default
   accounts.alice.enabled: "false"
@@ -42,7 +42,7 @@ data:
 Each user might have two capabilities:
 
 * apiKey - allows generating authentication tokens for API access
-* login - allows to login using UI
+* login - allows logging in using UI
 
 ### Delete user
 
@@ -144,6 +144,14 @@ serving, the timer is only a backstop against a dropped pub/sub message. Shorten
 in which a replica that dropped a message may still accept a revoked token, at a proportional increase in
 Redis CPU spent on `SCAN`; lengthening it does the reverse, and is worth doing on installations with a
 large Redis keyspace and few token revocations.
+
+### SSO password change token max age
+
+When changing a local account password while authenticated through SSO, Argo CD validates how old the SSO token is.
+
+Use the following environment variable on the `argocd-server` deployment:
+
+* `ARGOCD_SSO_TOKEN_MAX_AGE`: Maximum allowed age of the SSO token for password change requests. Expects a Go duration value (for example `5m`, `30s`). Default: `5m`. Maximum accepted value: `10m`.
 
 ## SSO
 
@@ -980,20 +988,22 @@ data:
 
 ### Skipping certificate verification on OIDC provider connections
 
-By default, all connections made by the API server to OIDC providers (either external providers or the bundled Dex
-instance) must pass certificate validation. These connections occur when getting the OIDC provider's well-known
-configuration, when getting the OIDC provider's keys, and  when exchanging an authorization code or verifying an ID 
-token as part of an OIDC login flow.
+By default, all connections made by the API server to an external OIDC provider must pass certificate validation.
+These connections occur when getting the OIDC provider's well-known configuration, when getting the OIDC provider's
+keys, and when exchanging an authorization code or verifying an ID token as part of an OIDC login flow.
 
-Disabling certificate verification might make sense if:
-* You are using the bundled Dex instance **and** your Argo CD instance has TLS configured with a self-signed certificate
-  **and** you understand and accept the risks of skipping OIDC provider cert verification.
-* You are using an external OIDC provider **and** that provider uses an invalid certificate **and** you cannot solve
-  the problem by setting `oidcConfig.rootCA` **and** you understand and accept the risks of skipping OIDC provider cert 
-  verification.
+Disabling certificate verification might make sense if you are using an external OIDC provider **and** that provider
+uses an invalid certificate **and** you cannot solve the problem by setting `oidcConfig.rootCA` **and** you understand
+and accept the risks of skipping OIDC provider cert verification.
 
-If either of those two applies, then you can disable OIDC provider certificate verification by setting
+If that applies, then you can disable OIDC provider certificate verification by setting
 `oidc.tls.insecure.skip.verify` to `"true"` in the `argocd-cm` ConfigMap.
+
+> [!NOTE]
+> `oidc.tls.insecure.skip.verify` does not apply to the bundled Dex instance. The API server connects to
+> `argocd-dex-server` directly and, unless strict TLS is turned on for that connection, does not verify its
+> certificate, so a self-signed certificate needs no extra setting. See
+> [Configuring TLS to argocd-dex-server](../tls.md#configuring-tls-to-argocd-dex-server).
 
 ## Dex Storage Backend
 

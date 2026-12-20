@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	k8swatch "k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
 
@@ -731,6 +732,51 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ar
 	fmt.Printf(printOpFmtStr, "Sync Status:", syncStatusStr)
 	healthStr := string(app.Status.Health.Status)
 	fmt.Printf(printOpFmtStr, "Health Status:", healthStr)
+	paused := slices.ContainsFunc(app.Status.Conditions, func(condition argoappv1.ApplicationCondition) bool {
+		return condition.Type == argoappv1.ApplicationConditionAutoSyncPausedWarning
+	})
+	if rolledBack := rolledBackRevisions(app); paused && rolledBack != "" {
+		fmt.Printf(printOpFmtStr, "Auto Sync:", "Paused after rollback from "+rolledBack)
+		if app.Status.AutoSyncResumeCode != "" {
+			fmt.Printf(printOpFmtStr, "Resume Trailer:", autoSyncResumeTrailer(app))
+		}
+	}
+}
+
+func rolledBackRevisions(app *argoappv1.Application) string {
+	revisions := app.Status.RolledBackRevisions
+	if len(revisions) == 0 && app.Status.RolledBackRevision != "" {
+		revisions = []string{app.Status.RolledBackRevision}
+	}
+	short := make([]string, 0, len(revisions))
+	for _, revision := range revisions {
+		if git.IsCommitSHA(revision) {
+			revision = revision[0:7]
+		}
+		short = append(short, revision)
+	}
+	return strings.Join(short, ", ")
+}
+
+func autoSyncResumeTrailer(app *argoappv1.Application) string {
+	return argoappv1.AutoSyncResumeTrailerKey + ": " + app.Status.AutoSyncResumeCode
+}
+
+func printRollbackPause(w io.Writer, app *argoappv1.Application) {
+	rolledBack := rolledBackRevisions(app)
+	if rolledBack == "" {
+		return
+	}
+	if app.Spec.SourceHydrator != nil {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision changes the files under path %q.\n", rolledBack, app.Spec.SourceHydrator.SyncSource.Path)
+		return
+	}
+	if app.Status.AutoSyncResumeCode == "" {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision is available.\n", rolledBack)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s.\n", rolledBack)
+	_, _ = fmt.Fprintf(w, "It resumes on a commit that carries this trailer in its message:\n\n  %s\n", autoSyncResumeTrailer(app))
 }
 
 func printAppSourceDetails(appSrc *argoappv1.ApplicationSource) {
@@ -1340,10 +1386,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 					confirm, confirmAll = promptUtil.ConfirmBaseOnCount(messageForSingle, messageForAll, numOfApps)
 				}
 				if confirm || confirmAll {
+					// Get the app before deleting it, so the wait knows its UID and project.
+					var deleted *argoappv1.Application
+					if wait {
+						app, err := appIf.Get(ctx, &application.ApplicationQuery{Name: &appName, AppNamespace: &appNs})
+						switch {
+						case err == nil:
+							deleted = app
+						case grpc.UnwrapGRPCStatus(err).Code() != codes.NotFound:
+							// Without the app the wait cannot tell when it is gone; fail before deleting anything.
+							// On NotFound there is nothing to wait for, and Delete reports it.
+							errors.CheckError(err)
+						}
+					}
 					_, err := appIf.Delete(ctx, &appDeleteReq)
 					errors.CheckError(err)
-					if wait {
-						checkForDeleteEvent(ctx, acdClient, appFullName)
+					if deleted != nil {
+						checkForDeleteEvent(ctx, appIf, deleted)
 					}
 					fmt.Printf("application '%s' deleted\n", appFullName)
 				} else {
@@ -1361,13 +1420,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 	return command
 }
 
-func checkForDeleteEvent(ctx context.Context, acdClient argocdclient.Client, appFullName string) {
-	appEventCh := acdClient.WatchApplicationWithRetry(ctx, appFullName, "")
-	for appEvent := range appEventCh {
-		if appEvent.Type == k8swatch.Deleted {
-			return
+// deletionPollInterval is how often a delete --wait checks whether the object still exists.
+var deletionPollInterval = 2 * time.Second
+
+// checkForDeleteEvent polls rather than watches: an app without finalizers is removed by the delete
+// call itself, so a watch started afterwards never sees its DELETED event (#31819).
+func checkForDeleteEvent(ctx context.Context, appIf application.ApplicationServiceClient, app *argoappv1.Application) {
+	// With the project given, the API returns NotFound for a missing app; without it, PermissionDenied
+	// (CVE-2022-41354), which it also returns for transient errors.
+	query := &application.ApplicationQuery{Name: &app.Name, AppNamespace: &app.Namespace, Project: []string{app.Spec.GetProject()}}
+	_ = wait.PollUntilContextCancel(ctx, deletionPollInterval, true, func(ctx context.Context) (bool, error) {
+		current, err := appIf.Get(ctx, query)
+		if err != nil {
+			return grpc.UnwrapGRPCStatus(err).Code() == codes.NotFound, nil
 		}
-	}
+		// A new UID means the app was deleted and recreated, e.g. by its ApplicationSet.
+		return current.UID != app.UID, nil
+	})
 }
 
 // Print simple list of application names
@@ -2840,10 +2909,13 @@ func NewApplicationRollbackCommand(clientOpts *argocdclient.ClientOptions) *cobr
 			})
 			errors.CheckError(err)
 
-			_, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
+			app, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
 				operation: true,
 			}, nil, output)
 			errors.CheckError(err)
+			if app != nil && output != "json" && output != "yaml" {
+				printRollbackPause(os.Stdout, app)
+			}
 		}),
 	}
 	command.Flags().BoolVar(&prune, "prune", false, "Allow deleting unexpected resources")

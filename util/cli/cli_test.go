@@ -11,10 +11,10 @@ import (
 
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/argoproj/argo-cd/v3/common"
-
-	"github.com/stretchr/testify/require"
 )
 
 const pwd = "test-password"
@@ -258,4 +258,99 @@ func TestInteractiveEdit_CleansUpTempFileOnCancel(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, afterMatches, len(beforeMatches), "InteractiveEdit should clean up temporary file on cancellation")
+}
+
+func TestPrintDiff_CleansUpTempDir(t *testing.T) {
+	live := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name": "my-cm",
+			},
+			"data": map[string]any{
+				"key": "val1",
+			},
+		},
+	}
+	target := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name": "my-cm",
+			},
+			"data": map[string]any{
+				"key": "val2",
+			},
+		},
+	}
+
+	tempRoot := t.TempDir()
+	t.Setenv("TMP", tempRoot)
+	t.Setenv("TEMP", tempRoot)
+	t.Setenv("TMPDIR", tempRoot)
+	t.Setenv("KUBECTL_EXTERNAL_DIFF", "")
+
+	// PrintDiff will run `diff` and return an error because files differ (exit status 1)
+	err := PrintDiff("my-cm", live, target)
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+
+	entries, err := os.ReadDir(tempRoot)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "PrintDiff should clean up its temporary directory")
+}
+
+func TestStripNonPrintableRunes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "plain text",
+			input:    "Add test commit",
+			expected: "Add test commit",
+		},
+		{
+			name:     "ansi color escapes",
+			input:    "\x1b[1;31mCRITICAL\x1b[0m",
+			expected: "[1;31mCRITICAL[0m",
+		},
+		{
+			name:     "carriage return overwrite",
+			input:    "safe\revil",
+			expected: "safeevil",
+		},
+		{
+			name:     "bidi override",
+			input:    "safe\u202eTPIRCSdesrever",
+			expected: "safeTPIRCSdesrever",
+		},
+		{
+			name:     "zero width space",
+			input:    "hid\u200bden",
+			expected: "hidden",
+		},
+		{
+			name:     "keeps unicode letters",
+			input:    "ŠŠŠČČČ <example@example.com>",
+			expected: "ŠŠŠČČČ <example@example.com>",
+		},
+		{
+			name:     "empty",
+			input:    "",
+			expected: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, StripNonPrintableRunes(tc.input))
+		})
+	}
 }
