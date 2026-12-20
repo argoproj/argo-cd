@@ -1531,6 +1531,17 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 // appNameFields selects the fields QualifiedName reads, for List calls that only need app names.
 const appNameFields = "items.metadata.name,items.metadata.namespace"
 
+// newAppNamesQuery builds the List query for commands that resolve a selector to app names
+// (app wait, sync and delete). The server treats an empty app namespace as unset.
+func newAppNamesQuery(selector, appNamespace string, projects []string) *application.ApplicationQuery {
+	return &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Fields:       new(appNameFields),
+	}
+}
+
 // newApplicationListQuery builds the List query for `argocd app list`. For table and name output
 // it selects only the fields printing and client-side filtering read, so the server leaves out
 // operationState, history and resources, which dominate the response on large instances.
@@ -1714,7 +1725,7 @@ Note that the --hydrated and --operation flags evaluate the global application s
 			closer, appIf := acdClient.NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(closer)
 			if selector != "" {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector), Fields: new(appNameFields)})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 				errors.CheckError(err)
 				for _, i := range list.Items {
 					appNames = append(appNames, i.QualifiedName())
@@ -1902,12 +1913,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			appNames := args
 			if selector != "" || len(projects) > 0 {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{
-					Selector:     new(selector),
-					AppNamespace: &appNamespace,
-					Projects:     projects,
-					Fields:       new(appNameFields),
-				})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, appNamespace, projects))
 				errors.CheckError(err)
 
 				// unlike list, we'd want to fail if nothing was found
@@ -2225,7 +2231,7 @@ func resolveSyncStrategyFromFlags(sp *argoappv1.SyncPolicy, strategy string, for
 func getAppNamesBySelector(ctx context.Context, appIf application.ApplicationServiceClient, selector string) ([]string, error) {
 	appNames := []string{}
 	if selector != "" {
-		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector), Fields: new(appNameFields)})
+		list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 		if err != nil {
 			return []string{}, err
 		}

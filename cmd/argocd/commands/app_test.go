@@ -3239,3 +3239,17 @@ func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
 	assert.Equal(t, []string{"team-ns/a", "b"}, names)
 	assert.Equal(t, appNameFields, client.query.GetFields())
 }
+
+func TestNewAppNamesQuery(t *testing.T) {
+	q := newAppNamesQuery("team=a", "argocd", []string{"p1"})
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, appNameFields, q.GetFields())
+
+	// The projection must keep what QualifiedName reads and drop the rest.
+	app := v1alpha1.Application{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}}
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, "team-ns/a", projected.QualifiedName())
+	assert.Empty(t, projected.Status.History)
+}
