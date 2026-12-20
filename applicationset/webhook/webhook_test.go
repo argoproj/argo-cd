@@ -487,6 +487,8 @@ func TestWebhookHandlerReloadsSecrets(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, send("old-secret"))
 	require.Equal(t, http.StatusBadRequest, send("new-secret"))
+	staleSettings, err := set.GetSettings()
+	require.NoError(t, err)
 
 	secret, err := kubeClient.CoreV1().Secrets(namespace).Get(t.Context(), common.ArgoCDSecretName, metav1.GetOptions{})
 	require.NoError(t, err)
@@ -497,6 +499,16 @@ func TestWebhookHandlerReloadsSecrets(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Eventually(t, func() bool { return send("new-secret") == http.StatusOK }, 5*time.Second, 50*time.Millisecond)
+	assert.Equal(t, http.StatusBadRequest, send("old-secret"))
+
+	// A notification carrying the settings from before the rotation can arrive
+	// late. The second send on the unbuffered channel only returns once the first
+	// one has been handled.
+	lateCh := make(chan *argosettings.ArgoCDSettings)
+	go h.watchSettings(t.Context(), set, lateCh)
+	lateCh <- staleSettings
+	lateCh <- staleSettings
+	assert.Equal(t, http.StatusOK, send("new-secret"))
 	assert.Equal(t, http.StatusBadRequest, send("old-secret"))
 
 	close(h.queue)

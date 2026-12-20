@@ -124,7 +124,14 @@ func (h *WebhookHandler) watchSettings(ctx context.Context, argocdSettingsMgr *a
 		select {
 		case <-ctx.Done():
 			return
-		case newSettings := <-updateCh:
+		case <-updateCh:
+			// Notifications are sent from separate goroutines and can arrive out of
+			// order, so read the current settings instead of trusting the snapshot.
+			newSettings, err := argocdSettingsMgr.GetSettings()
+			if err != nil {
+				log.Warnf("Failed to reload webhook secrets, keeping the previous ones: %v", err)
+				continue
+			}
 			parsers := webhook.NewParsers(newSettings, appSetParserOptions())
 			h.parsersMu.Lock()
 			h.parsers = parsers
