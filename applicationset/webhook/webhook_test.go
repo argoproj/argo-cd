@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -297,7 +298,7 @@ func TestWebhookHandler(t *testing.T) {
 				fakeAppWithMergeAndNestedGitGenerator("merge-nested-git-github", namespace, "https://github.com/org/repo"),
 			).Build()
 			set := argosettings.NewSettingsManager(t.Context(), fakeClient, namespace)
-			h, err := NewWebhookHandler(webhookParallelism, set, fc, mockGenerators())
+			h, err := NewWebhookHandler(t.Context(), webhookParallelism, set, fc, mockGenerators())
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", http.NoBody)
@@ -443,7 +444,7 @@ func TestWebhookHandlerRejectsRequests(t *testing.T) {
 			)
 			fc := fake.NewClientBuilder().WithScheme(scheme).Build()
 			set := argosettings.NewSettingsManager(t.Context(), kubeClient, namespace)
-			h, err := NewWebhookHandler(1, set, fc, mockGenerators())
+			h, err := NewWebhookHandler(t.Context(), 1, set, fc, mockGenerators())
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(test.body))
@@ -458,6 +459,48 @@ func TestWebhookHandlerRejectsRequests(t *testing.T) {
 			assert.Equal(t, test.expectedBody, strings.TrimSpace(w.Body.String()))
 		})
 	}
+}
+
+func TestWebhookHandlerReloadsSecrets(t *testing.T) {
+	t.Parallel()
+	namespace := "test"
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	event, err := os.ReadFile(filepath.Join("testdata", "gitlab-event.json"))
+	require.NoError(t, err)
+
+	kubeClient := newFakeClientWithSettings(namespace, nil, map[string][]byte{"webhook.gitlab.secret": []byte("old-secret")})
+	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
+	set := argosettings.NewSettingsManager(t.Context(), kubeClient, namespace)
+	h, err := NewWebhookHandler(t.Context(), 1, set, fc, mockGenerators())
+	require.NoError(t, err)
+
+	send := func(token string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(event))
+		req.Header.Set("X-Gitlab-Event", "Push Hook")
+		req.Header.Set("X-Gitlab-Token", token)
+		w := httptest.NewRecorder()
+		h.Handler(w, req)
+		return w.Code
+	}
+
+	require.Equal(t, http.StatusOK, send("old-secret"))
+	require.Equal(t, http.StatusBadRequest, send("new-secret"))
+
+	secret, err := kubeClient.CoreV1().Secrets(namespace).Get(t.Context(), common.ArgoCDSecretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	secret.Data["webhook.gitlab.secret"] = []byte("new-secret")
+	// The fake clientset does not bump it, and the settings manager ignores updates without a new one.
+	secret.ResourceVersion = "2"
+	_, err = kubeClient.CoreV1().Secrets(namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	assert.Eventually(t, func() bool { return send("new-secret") == http.StatusOK }, 5*time.Second, 50*time.Millisecond)
+	assert.Equal(t, http.StatusBadRequest, send("old-secret"))
+
+	close(h.queue)
+	h.Wait()
 }
 
 // TestParserOptionsParity makes sure every webhook event the Argo CD API server
