@@ -67,7 +67,6 @@ func TestLuaHealthScript(t *testing.T) {
 // Health scripts that still fail on a resource with no status. Fix the script and remove it from this list; don't add to it.
 var knownHealthScriptsFailingWithoutStatus = map[string]bool{
 	"apiextensions.k8s.io/CustomResourceDefinition": true,
-	"apps.kruise.io/AdvancedCronJob":                true,
 	"lifecycle.keptn.sh/KeptnAppVersion":            true,
 	"lifecycle.keptn.sh/KeptnEvaluation":            true,
 	"lifecycle.keptn.sh/KeptnTask":                  true,
