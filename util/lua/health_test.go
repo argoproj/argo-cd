@@ -68,7 +68,6 @@ func TestLuaHealthScript(t *testing.T) {
 var knownHealthScriptsFailingWithoutStatus = map[string]bool{
 	"apiextensions.k8s.io/CustomResourceDefinition": true,
 	"apps.kruise.io/AdvancedCronJob":                true,
-	"core.humio.com/HumioCluster":                   true,
 	"lifecycle.keptn.sh/KeptnAppVersion":            true,
 	"lifecycle.keptn.sh/KeptnEvaluation":            true,
 	"lifecycle.keptn.sh/KeptnTask":                  true,
