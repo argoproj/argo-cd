@@ -7,7 +7,7 @@ if obj.metadata.deletionTimestamp ~= nil then
     return hs
 end
 
-if obj.status.conditions == nil then
+if obj.status == nil or obj.status.conditions == nil then
     hs.status = "Progressing"
     hs.message = "Status conditions not found"
     return hs

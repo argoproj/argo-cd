@@ -66,16 +66,15 @@ func TestLuaHealthScript(t *testing.T) {
 
 // Health scripts that still fail on a resource with no status. Fix the script and remove it from this list; don't add to it.
 var knownHealthScriptsFailingWithoutStatus = map[string]bool{
-	"apiextensions.k8s.io/CustomResourceDefinition": true,
-	"lifecycle.keptn.sh/KeptnAppVersion":            true,
-	"lifecycle.keptn.sh/KeptnEvaluation":            true,
-	"lifecycle.keptn.sh/KeptnTask":                  true,
-	"lifecycle.keptn.sh/KeptnWorkloadInstance":      true,
-	"lifecycle.keptn.sh/KeptnWorkloadVersion":       true,
-	"metrics.keptn.sh/Analysis":                     true,
-	"metrics.keptn.sh/KeptnMetric":                  true,
-	"postgresql.cnpg.io/Cluster":                    true,
-	"rollouts.kruise.io/Rollout":                    true,
+	"lifecycle.keptn.sh/KeptnAppVersion":       true,
+	"lifecycle.keptn.sh/KeptnEvaluation":       true,
+	"lifecycle.keptn.sh/KeptnTask":             true,
+	"lifecycle.keptn.sh/KeptnWorkloadInstance": true,
+	"lifecycle.keptn.sh/KeptnWorkloadVersion":  true,
+	"metrics.keptn.sh/Analysis":                true,
+	"metrics.keptn.sh/KeptnMetric":             true,
+	"postgresql.cnpg.io/Cluster":               true,
+	"rollouts.kruise.io/Rollout":               true,
 }
 
 // A resource that was just created has no status yet. Every health script must handle that instead of failing.
