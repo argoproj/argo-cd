@@ -582,8 +582,7 @@ func runRBACCommandInSubprocess(t *testing.T, args ...string) (stdout string, ex
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return out.String(), exitErr.ExitCode()
 	}
 	require.NoError(t, err)

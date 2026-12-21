@@ -177,20 +177,21 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				subResource = args[3]
 			}
 
-			namespace, _, err := clientConfig.Namespace()
-			if err != nil && policyFile == "" {
-				log.Fatalf("could not create k8s client: %v", err)
-			}
-
 			// Exactly one of --namespace or --policy-file must be given.
-			namespaceGiven := c.Flag("namespace").Changed
+			namespaceGiven := c.Flag("namespace").Value.String() != ""
 			if (!namespaceGiven && policyFile == "") || (namespaceGiven && policyFile != "") {
 				c.HelpFunc()(c, args)
 				log.Fatal("please provide exactly one of --policy-file or --namespace")
 			}
 
+			var namespace string
 			var realClientset kubernetes.Interface
 			if policyFile == "" {
+				var err error
+				namespace, _, err = clientConfig.Namespace()
+				if err != nil {
+					log.Fatalf("could not create k8s client: %v", err)
+				}
 				restConfig, err := clientConfig.ClientConfig()
 				if err != nil {
 					log.Fatalf("could not create k8s client: %v", err)
@@ -299,11 +300,12 @@ argocd admin settings rbac validate --namespace argocd
 
 			userPolicy, _, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
 			if userPolicy != "" {
-				if rbac.ValidatePolicy(userPolicy) == nil {
+				err := rbac.ValidatePolicy(userPolicy)
+				if err == nil {
 					fmt.Print("Policy is valid.\n")
 					os.Exit(0)
 				}
-				fmt.Print("Policy is invalid.\n")
+				fmt.Printf("Policy is invalid: %v\n", err)
 				os.Exit(1)
 			}
 			log.Fatal("Policy is empty or could not be loaded.")
@@ -403,8 +405,8 @@ func checkPolicy(subject, action, resource, subResource, builtinPolicy, userPoli
 		}
 	}
 	if userPolicy != "" {
-		if rbac.ValidatePolicy(userPolicy) != nil {
-			log.Fatal("invalid user policy")
+		if err := rbac.ValidatePolicy(userPolicy); err != nil {
+			log.Fatalf("invalid user policy: %v", err)
 			return false
 		}
 		if err := enf.SetUserPolicy(userPolicy); err != nil {
