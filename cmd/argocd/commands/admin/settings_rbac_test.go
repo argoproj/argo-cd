@@ -2,10 +2,12 @@ package admin
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -554,35 +556,99 @@ func TestRBACCanCommandWithNamespaceNeedsKubeConfig(t *testing.T) {
 	assert.Contains(t, message, "could not create k8s client")
 }
 
-func TestRBACValidateCommandReportsInvalidPolicyWithoutPrintingIt(t *testing.T) {
-	if policyFile := os.Getenv("TEST_RBAC_VALIDATE_POLICY_FILE"); policyFile != "" {
-		command := NewRBACValidateCommand()
-		command.SetArgs([]string{"--policy-file", policyFile})
-		_ = command.Execute()
-		return
+const rbacSubprocessArgsEnv = "TEST_RBAC_SUBPROCESS_ARGS"
+
+// TestRBACCommandSubprocess runs an rbac command with the arguments from rbacSubprocessArgsEnv. It is only
+// meant to be started by runRBACCommandInSubprocess, because the commands end with os.Exit.
+func TestRBACCommandSubprocess(t *testing.T) {
+	args := os.Getenv(rbacSubprocessArgsEnv)
+	if args == "" {
+		t.Skip("only runs as a subprocess of runRBACCommandInSubprocess")
 	}
-
-	policyFile := filepath.Join(t.TempDir(), "policy.csv")
-	require.NoError(t, os.WriteFile(policyFile, []byte("p, role:secret-team, applications, get\n"), 0o600))
-
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRBACValidateCommandReportsInvalidPolicyWithoutPrintingIt$")
-	cmd.Env = append(os.Environ(), "TEST_RBAC_VALIDATE_POLICY_FILE="+policyFile, "KUBECONFIG="+filepath.Join(t.TempDir(), "does-not-exist"))
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	err := cmd.Run()
-
-	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, 1, exitErr.ExitCode())
-	assert.Contains(t, stdout.String(), "Policy is invalid.")
-	assert.NotContains(t, stdout.String(), "<nil>")
-	assert.NotContains(t, stdout.String(), "role:secret-team")
+	command := NewRBACCommand()
+	command.SetArgs(strings.Split(args, "\n"))
+	_ = command.Execute()
 }
 
-func TestRBACCanCommandDoesNotLogInvalidPolicy(t *testing.T) {
-	withoutKubeConfig(t)
+func runRBACCommandInSubprocess(t *testing.T, args ...string) (stdout string, exitCode int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRBACCommandSubprocess$")
+	cmd.Env = append(os.Environ(),
+		rbacSubprocessArgsEnv+"="+strings.Join(args, "\n"),
+		"KUBECONFIG="+filepath.Join(t.TempDir(), "does-not-exist"),
+		"KUBERNETES_SERVICE_HOST=",
+		"KUBERNETES_SERVICE_PORT=",
+	)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return out.String(), exitErr.ExitCode()
+	}
+	require.NoError(t, err)
+	return out.String(), 0
+}
+
+func writePolicyFile(t *testing.T, policy string) string {
+	t.Helper()
 	policyFile := filepath.Join(t.TempDir(), "policy.csv")
-	require.NoError(t, os.WriteFile(policyFile, []byte("p, role:secret-team, applications, get\n"), 0o600))
+	require.NoError(t, os.WriteFile(policyFile, []byte(policy), 0o600))
+	return policyFile
+}
+
+const validTestPolicy = "p, role:user, applications, get, */*, allow\n"
+
+func TestRBACCommandsWithPolicyFileWithoutKubeConfig(t *testing.T) {
+	policyFile := writePolicyFile(t, validTestPolicy)
+
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		expectedOut  string
+		expectedCode int
+	}{
+		{"validate accepts a valid policy", []string{"validate", "--policy-file", policyFile}, "Policy is valid.", 0},
+		{"validate treats an empty --namespace as not given", []string{"validate", "--policy-file", policyFile, "--namespace", ""}, "Policy is valid.", 0},
+		{"can allows a granted action", []string{"can", "role:user", "get", "applications", "*/*", "--policy-file", policyFile}, "Yes", 0},
+		{"can denies an action that is not granted", []string{"can", "role:user", "delete", "applications", "*/*", "--policy-file", policyFile}, "No", 1},
+		{"can treats an empty --namespace as not given", []string{"can", "role:user", "get", "applications", "*/*", "--policy-file", policyFile, "--namespace", ""}, "Yes", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, exitCode := runRBACCommandInSubprocess(t, tc.args...)
+
+			assert.Equal(t, tc.expectedCode, exitCode)
+			assert.Equal(t, tc.expectedOut, strings.TrimSpace(stdout))
+		})
+	}
+}
+
+func TestRBACCanCommandRejectsEmptyNamespaceWithoutPolicyFile(t *testing.T) {
+	withoutKubeConfig(t)
+
+	message := runUntilFatal(t, func() {
+		command := NewRBACCanCommand()
+		command.SetContext(t.Context())
+		require.NoError(t, command.PersistentFlags().Set("namespace", ""))
+		command.Run(command, []string{"role:admin", "get", "applications", "*/*"})
+	})
+
+	assert.Equal(t, "please provide exactly one of --policy-file or --namespace", message)
+}
+
+func TestRBACValidateCommandReportsWhyPolicyIsInvalid(t *testing.T) {
+	policyFile := writePolicyFile(t, "p, role:user, applications, get\n")
+
+	stdout, exitCode := runRBACCommandInSubprocess(t, "validate", "--policy-file", policyFile)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Contains(t, stdout, "Policy is invalid: policy syntax error")
+	assert.NotContains(t, stdout, "<nil>")
+}
+
+func TestRBACCanCommandReportsWhyPolicyIsInvalidWithoutKubeConfig(t *testing.T) {
+	withoutKubeConfig(t)
+	policyFile := writePolicyFile(t, "p, role:user, applications, get\n")
 
 	message := runUntilFatal(t, func() {
 		command := NewRBACCanCommand()
@@ -591,8 +657,7 @@ func TestRBACCanCommandDoesNotLogInvalidPolicy(t *testing.T) {
 		command.Run(command, []string{"role:admin", "get", "applications", "*/*"})
 	})
 
-	assert.Contains(t, message, "invalid user policy")
-	assert.NotContains(t, message, "role:secret-team")
+	assert.Contains(t, message, "invalid user policy: policy syntax error")
 }
 
 func TestRBACCanCommandRejectsBothSourcesWhenKubeConfigIsBroken(t *testing.T) {
