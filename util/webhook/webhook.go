@@ -701,7 +701,7 @@ func fetchDiffStatFromBitbucket(ctx context.Context, bbClient *bb.Client, reposi
 	// Getting the files changed from diff API:
 	// https://developer.atlassian.com/cloud/bitbucket/rest/api-group-commits/#api-repositories-workspace-repo-slug-diffstat-spec-get
 	if shaBefore == "" || shaAfter == "" {
-		return nil, fmt.Errorf("error getting the diffstat: both the before and after commit hashes are required")
+		return nil, errors.New("error getting the diffstat: both the before and after commit hashes are required")
 	}
 	// Bitbucket reads ranges the opposite way to git diff: in X..Y, X is the new side. Send after..before so the
 	// old/new labels match the push direction.
