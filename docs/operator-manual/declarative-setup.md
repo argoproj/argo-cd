@@ -1351,6 +1351,8 @@ Argo CD components (such as `argocd-application-controller` and `argocd-server`)
 
 These credentials are used by the AWS SDK to assume the IAM role specified in `awsAuthConfig`. Follow the [EKS](#eks) steps above to create the cluster Secret, configure the target cluster's IAM role and EKS Access Entry, and allow the IAM identity for these environment-variable credentials to assume each target cluster's role; this alternative replaces only the IRSA or Pod Identity setup on the Argo CD cluster.
 
+If the access keys belong to an IAM user, use that user's ARN instead of the Argo CD management role ARN as the principal in each target cluster role's trust policy, and grant the user `sts:AssumeRole` permission for those roles.
+
 ###### Example: Inject credentials via Kubernetes Secret
 
 ```yaml
@@ -1375,7 +1377,7 @@ kubectl apply -f argocd-aws-credentials.yaml
 ```
 
 > [!WARNING]
-> - Static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing `awsAuthConfig` cluster without a `profile` will switch to using these static credentials, so verify existing cluster secrets and target IAM role trust policies before applying these patches.
+> - Static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing cluster using `awsAuthConfig` without a `profile`, or `execProviderConfig` running `argocd-k8s-auth aws` without its own AWS credentials, will switch to using these static credentials. Verify existing cluster secrets and target IAM role trust policies before applying these patches.
 > - Injecting `AWS_REGION` also overrides the region configured in AWS profiles for `profile`-based clusters, because `argocd-k8s-auth` loads the profile without pinning a region. Set `AWS_REGION` to a region enabled in every target AWS account (or matching each configured profile).
 
 > [!NOTE]
