@@ -348,8 +348,9 @@ If you don't need to set any environment variables, you can set an empty plugin 
 > Setting both `helm` and `plugin` on the same Application source causes a
 > `multiple application sources defined: Helm,Plugin` error. For a source that uses a plugin, omit `helm` and pass
 > options such as values files through `plugin.parameters` or `plugin.env`, according to what the plugin supports.
-> The plugin's `generate` command must render the chart, for example with `helm template`, and write the resulting
-> manifests to standard output.
+> See [Using environment variables in your plugin](#using-environment-variables-in-your-plugin) for how the plugin
+> reads them. The plugin's `generate` command must render the chart, for example with `helm template`, and write the
+> resulting manifests to standard output.
 
 ## Debugging a CMP
 
