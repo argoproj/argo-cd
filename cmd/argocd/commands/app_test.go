@@ -51,6 +51,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 )
 
 func Test_getInfos(t *testing.T) {
@@ -3147,4 +3148,108 @@ func TestIsContextCanceledErr(t *testing.T) {
 		t.Parallel()
 		assert.False(t, isContextCanceledErr(errors.New("some other error")))
 	})
+}
+
+func TestNewApplicationListQuery(t *testing.T) {
+	q := newApplicationListQuery("team=a", "argocd", "https://repo", []string{"p1"}, "wide", false)
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, "https://repo", q.GetRepo())
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.NotContains(t, q.GetFields(), "annotations")
+
+	assert.Contains(t, newApplicationListQuery("", "", "", nil, "name", true).GetFields(), "items.metadata.annotations")
+	for _, output := range []string{"json", "yaml"} {
+		assert.Nil(t, newApplicationListQuery("", "", "", nil, output, false).Fields, output)
+	}
+}
+
+// The server's projection of the query's fields must print and filter exactly like the whole app.
+func TestNewApplicationListQueryKeepsPrintedFields(t *testing.T) {
+	app := v1alpha1.Application{
+		Name:        "app",
+		Namespace:   "team-ns",
+		Annotations: map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "/other"},
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "prj",
+			Destination: v1alpha1.ApplicationDestination{Name: "in-cluster", Namespace: "default"},
+			Sources: v1alpha1.ApplicationSources{
+				{RepoURL: "https://repo", Path: "guestbook", TargetRevision: "main"},
+			},
+			SyncPolicy: &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{Prune: new(true)}},
+		},
+		Status: v1alpha1.ApplicationStatus{
+			Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync},
+			Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusDegraded},
+			Conditions:     []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionComparisonError}},
+			History:        v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}},
+			OperationState: &v1alpha1.OperationState{Message: "done"},
+			Resources:      []v1alpha1.ResourceStatus{{Kind: "Deployment", Name: "guestbook"}},
+		},
+	}
+	render := func(apps []v1alpha1.Application) string {
+		out, err := captureOutput(func() error {
+			for _, output := range []string{"wide", ""} {
+				printApplicationTable(apps, &output)
+			}
+			printApplicationNames(apps)
+			fmt.Println("matches other/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"other/file.yaml"}))
+			fmt.Println("matches guestbook/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"guestbook/file.yaml"}))
+			return nil
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	q := newApplicationListQuery("", "", "", nil, "wide", true)
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, render([]v1alpha1.Application{app}), render([]v1alpha1.Application{projected}))
+	assert.Contains(t, render([]v1alpha1.Application{projected}), "ComparisonError")
+	assert.Empty(t, projected.Status.History)
+	assert.Nil(t, projected.Status.OperationState)
+	assert.Empty(t, projected.Status.Resources)
+}
+
+// projectingAppServiceClient answers List like a server that applies the query's field selection.
+type projectingAppServiceClient struct {
+	fakeAppServiceClient
+	apps  []v1alpha1.Application
+	query *applicationpkg.ApplicationQuery
+}
+
+func (c *projectingAppServiceClient) List(_ context.Context, q *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationList, error) {
+	c.query = q
+	projection := applicationpkg.NewListProjection(q.GetFields())
+	list := &v1alpha1.ApplicationList{}
+	for i := range c.apps {
+		list.Items = append(list.Items, projection.Apply(&c.apps[i]))
+	}
+	return list, nil
+}
+
+func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
+	client := &projectingAppServiceClient{apps: []v1alpha1.Application{
+		{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}},
+		{Name: "b"},
+	}}
+	names, err := getAppNamesBySelector(t.Context(), client, "team=a")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-ns/a", "b"}, names)
+	assert.Equal(t, appNameFields, client.query.GetFields())
+}
+
+func TestNewAppNamesQuery(t *testing.T) {
+	q := newAppNamesQuery("team=a", "argocd", []string{"p1"})
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, appNameFields, q.GetFields())
+
+	// The projection must keep what QualifiedName reads and drop the rest.
+	app := v1alpha1.Application{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}}
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, "team-ns/a", projected.QualifiedName())
+	assert.Empty(t, projected.Status.History)
 }
