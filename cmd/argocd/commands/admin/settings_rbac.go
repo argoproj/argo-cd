@@ -177,24 +177,29 @@ argocd admin settings rbac can someuser create application 'default/app' --defau
 				subResource = args[3]
 			}
 
-			namespace, nsOverride, err := clientConfig.Namespace()
-			if err != nil {
-				log.Fatalf("could not create k8s client: %v", err)
-			}
-
 			// Exactly one of --namespace or --policy-file must be given.
-			if (!nsOverride && policyFile == "") || (nsOverride && policyFile != "") {
+			namespaceGiven := c.Flag("namespace").Value.String() != ""
+			if (!namespaceGiven && policyFile == "") || (namespaceGiven && policyFile != "") {
 				c.HelpFunc()(c, args)
 				log.Fatal("please provide exactly one of --policy-file or --namespace")
 			}
 
-			restConfig, err := clientConfig.ClientConfig()
-			if err != nil {
-				log.Fatalf("could not create k8s client: %v", err)
-			}
-			realClientset, err := kubernetes.NewForConfig(restConfig)
-			if err != nil {
-				log.Fatalf("could not create k8s client: %v", err)
+			var namespace string
+			var realClientset kubernetes.Interface
+			if policyFile == "" {
+				var err error
+				namespace, _, err = clientConfig.Namespace()
+				if err != nil {
+					log.Fatalf("could not create k8s client: %v", err)
+				}
+				restConfig, err := clientConfig.ClientConfig()
+				if err != nil {
+					log.Fatalf("could not create k8s client: %v", err)
+				}
+				realClientset, err = kubernetes.NewForConfig(restConfig)
+				if err != nil {
+					log.Fatalf("could not create k8s client: %v", err)
+				}
 			}
 
 			userPolicy, newDefaultRole, matchMode, caseInsensitiveSubjects := getPolicy(ctx, policyFile, realClientset, namespace)
@@ -281,18 +286,22 @@ argocd admin settings rbac validate --namespace argocd
 				log.Fatal("please provide exactly one of --policy-file or --namespace")
 			}
 
-			restConfig, err := clientConfig.ClientConfig()
-			if err != nil {
-				log.Fatalf("could not get config to create k8s client: %v", err)
-			}
-			realClientset, err := kubernetes.NewForConfig(restConfig)
-			if err != nil {
-				log.Fatalf("could not create k8s client: %v", err)
+			var realClientset kubernetes.Interface
+			if policyFile == "" {
+				restConfig, err := clientConfig.ClientConfig()
+				if err != nil {
+					log.Fatalf("could not get config to create k8s client: %v", err)
+				}
+				realClientset, err = kubernetes.NewForConfig(restConfig)
+				if err != nil {
+					log.Fatalf("could not create k8s client: %v", err)
+				}
 			}
 
 			userPolicy, _, _, _ := getPolicy(ctx, policyFile, realClientset, namespace)
 			if userPolicy != "" {
-				if err := rbac.ValidatePolicy(userPolicy); err == nil {
+				err := rbac.ValidatePolicy(userPolicy)
+				if err == nil {
 					fmt.Print("Policy is valid.\n")
 					os.Exit(0)
 				}
