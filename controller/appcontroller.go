@@ -2365,6 +2365,12 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 		app.Status.Summary = tree.GetSummary(app)
 	}
 
+	// Set before autoSync, which compares it with the last sync's start to tell whether the target was resolved after it.
+	if app.Status.ReconciledAt == nil || comparisonLevel >= CompareWithLatest {
+		ctrl.noteReconciled(app.QualifiedName(), now.Time)
+		app.Status.ReconciledAt = &now
+	}
+
 	canSync, _ := project.Spec.SyncWindows.Matches(app).CanSync(false, nil)
 	if canSync {
 		autoSyncCond, opDuration := ctrl.autoSync(ctx, app, compareResult.syncStatus, compareResult.resources, compareResult.revisionsMayHaveChanges)
@@ -2383,10 +2389,6 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 	}
 	ts.AddCheckpoint("auto_sync_ms")
 
-	if app.Status.ReconciledAt == nil || comparisonLevel >= CompareWithLatest {
-		ctrl.noteReconciled(app.QualifiedName(), now.Time)
-		app.Status.ReconciledAt = &now
-	}
 	app.Status.Sync = *compareResult.syncStatus
 	app.Status.Health.Status = compareResult.healthStatus
 	app.Status.Health.Message = compareResult.healthMessage
