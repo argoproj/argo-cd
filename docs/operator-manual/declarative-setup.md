@@ -1353,6 +1353,9 @@ These credentials are used by the AWS SDK to assume the IAM role specified in `a
 
 If the access keys belong to an IAM user, use that user's ARN instead of the Argo CD management role ARN as the principal in each target cluster role's trust policy, and grant the user `sts:AssumeRole` permission for those roles.
 
+> [!WARNING]
+> Before injecting shared credentials, review every cluster using `execProviderConfig` on these components. Exec plugins inherit the component's environment, including these AWS credentials, even when they use another authentication method or define additional `execProviderConfig.env` entries. Use this setup only if every configured exec plugin and anyone allowed to configure one is trusted with the shared AWS identity.
+
 ###### Example: Inject credentials via Kubernetes Secret
 
 ```yaml
@@ -1375,6 +1378,8 @@ Save the Secret manifest (for example, as `argocd-aws-credentials.yaml`) and app
 ```bash
 kubectl apply -f argocd-aws-credentials.yaml
 ```
+
+The manifest contains plaintext AWS credentials. Keep it out of source control and restrict access to the file and its backups. Remove the plaintext copy after applying it; if you need a persistent manifest, use an encrypted Secret workflow. Rotate the credentials if the file was exposed.
 
 > [!WARNING]
 > - Static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables take precedence over IRSA and Pod Identity web identity credentials in the AWS SDK default credential chain. Any existing cluster using `awsAuthConfig` without a `profile`, or `execProviderConfig` running `argocd-k8s-auth aws` without its own AWS credentials, will switch to using these static credentials. Verify existing cluster secrets and target IAM role trust policies before applying these patches.
