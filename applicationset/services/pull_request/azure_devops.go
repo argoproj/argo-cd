@@ -117,11 +117,6 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 			if pr.CreationDate != nil {
 				createdAt = pr.CreationDate.Time.UTC()
 			}
-			// Azure DevOps has no last updated time, use the last push time if set.
-			updatedAt := createdAt
-			if push := pr.LastMergeSourceCommit.Push; push != nil && push.Date != nil {
-				updatedAt = push.Date.Time.UTC()
-			}
 			pullRequests = append(pullRequests, &PullRequest{
 				Number:       int64(*pr.PullRequestId),
 				Title:        *pr.Title,
@@ -131,7 +126,7 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 				Labels:       azureDevOpsLabels,
 				Author:       strings.Split(*pr.CreatedBy.UniqueName, "@")[0], // Get the part before the @ in the email-address
 				CreatedAt:    createdAt,
-				UpdatedAt:    updatedAt,
+				// UpdatedAt is not set because Azure DevOps doesn't return it when listing pull requests.
 			})
 		}
 	}

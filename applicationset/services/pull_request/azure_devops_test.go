@@ -34,7 +34,6 @@ func TestListPullRequest(t *testing.T) {
 	ctx := t.Context()
 	uniqueName := "testName"
 	createdAt := "2025-12-04T19:01:12Z"
-	updatedAt := "2025-12-04T19:03:25Z"
 
 	pullRequestMock := []git.GitPullRequest{
 		{
@@ -44,9 +43,6 @@ func TestListPullRequest(t *testing.T) {
 			TargetRefName: new("refs/heads/main"),
 			LastMergeSourceCommit: &git.GitCommitRef{
 				CommitId: new(prHeadSha),
-				Push: &git.GitPushRef{
-					Date: createDatePtr(updatedAt),
-				},
 			},
 			Labels: &[]core.WebApiTagDefinition{},
 			Repository: &git.GitRepository{
@@ -87,7 +83,7 @@ func TestListPullRequest(t *testing.T) {
 	assert.Equal(t, int64(prID), list[0].Number)
 	assert.Equal(t, uniqueName, list[0].Author)
 	assert.Equal(t, createdAt, list[0].CreatedAt.Format(time.RFC3339))
-	assert.Equal(t, updatedAt, list[0].UpdatedAt.Format(time.RFC3339))
+	assert.True(t, list[0].UpdatedAt.IsZero())
 }
 
 func TestListPullRequestExcludedLabels(t *testing.T) {

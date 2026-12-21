@@ -380,6 +380,44 @@ func TestPullRequestGithubGenerateParams(t *testing.T) {
 	}
 }
 
+// Azure DevOps returns no last updated time, so its pull requests have a zero UpdatedAt.
+func TestPullRequestGenerateParamsWithoutUpdatedAt(t *testing.T) {
+	createdAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	gen := PullRequestGenerator{
+		selectServiceProviderFunc: func(ctx context.Context, _ *argoprojiov1alpha1.PullRequestGenerator, _ *argoprojiov1alpha1.ApplicationSet) (pullrequest.PullRequestService, error) {
+			return pullrequest.NewFakeService(ctx, []*pullrequest.PullRequest{{
+				Number:       7,
+				Branch:       "feature",
+				TargetBranch: "main",
+				HeadSHA:      "cd4973d9d14a08ffe6b641a89a68891d6aac8056",
+				CreatedAt:    createdAt,
+			}}, nil)
+		},
+	}
+	generate := func(filter argoprojiov1alpha1.PullRequestGeneratorFilter) ([]map[string]any, error) {
+		return gen.GenerateParams(&argoprojiov1alpha1.ApplicationSetGenerator{
+			PullRequest: &argoprojiov1alpha1.PullRequestGenerator{
+				Filters: []argoprojiov1alpha1.PullRequestGeneratorFilter{filter},
+			},
+		}, &argoprojiov1alpha1.ApplicationSet{}, nil)
+	}
+
+	t.Run("createdWithin matches and updated_at is the zero time", func(t *testing.T) {
+		got, err := generate(argoprojiov1alpha1.PullRequestGeneratorFilter{CreatedWithin: new("24h")})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "7", got[0]["number"])
+		assert.Equal(t, createdAt.Format(time.RFC3339), got[0]["created_at"])
+		assert.Equal(t, "0001-01-01T00:00:00Z", got[0]["updated_at"])
+	})
+
+	t.Run("updatedWithin matches nothing", func(t *testing.T) {
+		got, err := generate(argoprojiov1alpha1.PullRequestGeneratorFilter{UpdatedWithin: new("24h")})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
 // branch_slug used to read gosimple/slug globals that the slugify template function also set.
 func TestPullRequestBranchSlugIgnoresSlugifyTemplateOptions(t *testing.T) {
 	utils.SlugifyName(10, false, "x")
