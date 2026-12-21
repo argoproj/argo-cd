@@ -24,6 +24,11 @@ dex.config: |
         scopes: [openid]
         userNameKey: sub
         insecureSkipEmailVerified: true
+        claimModifications:
+          newGroupFromClaims:
+            - claims: ["project_path", "environment"]
+              prefix: "gitlab"
+              delimiter: ":"
 ```
 
 ArgoCD automatically generates a static client named `argo-cd-cli` that you can use to get your token from a GitLab CI.
@@ -49,7 +54,7 @@ deploy:
         --user argo-cd-cli: \
         --data-urlencode "connector_id=gitlab-ci" \
         --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
-        --data-urlencode "scope=openid email profile federated:id" \
+        --data-urlencode "scope=openid email profile groups federated:id" \
         --data-urlencode "requested_token_type=urn:ietf:params:oauth:token-type:access_token" \
         --data-urlencode "subject_token=$GITLAB_OIDC_TOKEN" \
         --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:id_token")
@@ -78,6 +83,9 @@ configs:
       p, project_path:my-repo/my-project:*, applications, get, infra/*, allow
       # Only main branch can sync under production project
       p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, sync, production/*, allow
+      # Only specific GitLab CI/CD project+environment can sync under production project
+      g, gitlab:my-repo/my-project:my-environment, gitlab:my-repo/my-project:my-environment
+      p, gitlab:my-repo/my-project:my-environment, applications, sync, production/*, allow
 ```
 
 More info: [RBAC Configuration](../rbac.md)
