@@ -1137,20 +1137,84 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		return sent
 	}
 
-	t.Run("manifest-generate-paths, commit compared while a sync ran", func(t *testing.T) {
-		// #27875
+	// newComparedWhileSyncRan returns an app tracking HEAD whose last sync deployed revA, and whose comparison,
+	// resolved after that sync started, found revB OutOfSync.
+	newComparedWhileSyncRan := func(manifestGeneratePaths string) *v1alpha1.Application {
 		app := newFakeApp()
-		// Relative to the source path some/path, except the absolute entry.
-		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: ".;../shared;/charts/common"})
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: manifestGeneratePaths})
 		app.Spec.Source.TargetRevision = "HEAD"
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
+		return app
+	}
+
+	t.Run("manifest-generate-paths, commit compared while a sync ran", func(t *testing.T) {
+		// #27875
+		// Relative to the source path some/path, except the absolute entry.
+		app := newComparedWhileSyncRan(".;../shared;/charts/common")
 		data := changedPaths()
 		sent := pathsSent(data)
 
-		app = compareThenAutoSync(t, app, "HEAD", data)
+		app = autoSyncAfterCompare(t, app, data, "HEAD")
 		requireFullSyncTo(t, app, revB)
 		assert.Equal(t, [][]string{{"some/path", "some/shared", "charts/common"}}, *sent)
 	})
+
+	// The comparison with the last sync costs a repo server call, so it only runs when auto-sync could start a sync.
+	for _, tc := range []struct {
+		name   string
+		modify func(app *v1alpha1.Application)
+	}{
+		{name: "auto-sync disabled", modify: func(app *v1alpha1.Application) { app.Spec.SyncPolicy.Automated.Enabled = new(false) }},
+		{name: "already Synced", modify: func(app *v1alpha1.Application) { app.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced }},
+		{name: "operation in progress", modify: func(app *v1alpha1.Application) {
+			app.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: revC}}
+		}},
+	} {
+		t.Run("manifest-generate-paths, commit compared while a sync ran, "+tc.name, func(t *testing.T) {
+			app := newComparedWhileSyncRan(".")
+			tc.modify(app)
+			operation := app.Operation
+			data := changedPaths()
+			sent := pathsSent(data)
+
+			app = autoSyncAfterCompare(t, app, data, "HEAD")
+			assert.Equal(t, operation, app.Operation)
+			assert.Empty(t, *sent)
+		})
+	}
+
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifest-generate-paths, refresh of a commit compared while a sync ran, sync window denies=%v", denied), func(t *testing.T) {
+			app := newComparedWhileSyncRan(".")
+			app.Status.Sync.ComparedTo = v1alpha1.ComparedTo{Source: app.Spec.GetSource(), Destination: app.Spec.Destination}
+			proj := defaultProj.DeepCopy()
+			if denied {
+				proj.Spec.SyncWindows = v1alpha1.SyncWindows{{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}}}
+			}
+			data := changedPaths()
+			sent := pathsSent(data)
+			data.apps = []runtime.Object{app, proj}
+			data.manifestResponse = &apiclient.ManifestResponse{Manifests: []string{toJSON(t, test.NewDeployment())}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+			data.managedLiveObjs = map[kube.ResourceKey]*unstructured.Unstructured{}
+			ctrl := newFakeController(t.Context(), data, nil)
+
+			key, _ := cache.MetaNamespaceKeyFunc(app)
+			ctrl.requestAppRefresh(app.QualifiedName(), CompareWithRecent.Pointer(), nil)
+			ctrl.appRefreshQueue.AddRateLimited(key)
+			ctrl.processAppRefreshQueueItem()
+
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if denied {
+				assert.Nil(t, app.Operation)
+				assert.Empty(t, *sent)
+			} else {
+				requireFullSyncTo(t, app, revB)
+				assert.Equal(t, [][]string{{"some/path"}}, *sent)
+			}
+		})
+	}
 
 	// newMultiSourceApp returns an app with these sources whose last sync deployed lastSynced and whose last
 	// comparison, resolved after that sync started, found it OutOfSync at compared.
