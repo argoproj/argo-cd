@@ -64,6 +64,9 @@ When Helm hook annotations are mapped onto Argo CD hooks, delete-policy evaluati
 ### PreDelete Hooks
 
 PreDelete hooks execute before an Application and its resources are deleted. They run only during Application deletion (e.g., `kubectl delete application` or `argocd app delete`), not during normal sync operations, even when pruning is enabled.
+
+The order below assumes a cascading deletion. A non-cascading deletion still runs the hooks, but leaves the Application's resources in place: see [Delete hooks and Application finalizers](#delete-hooks-and-application-finalizers).
+
 **Behavior:**
 
 1. When an Application is deleted, Argo CD checks for PreDelete hooks defined in the Application's manifests
@@ -85,6 +88,8 @@ If a PreDelete hook fails (e.g., a Job fails or a Pod crashes), the Application 
 ### PostDelete Hooks
 
 PostDelete hooks execute after all Application resources have been deleted. They are useful for cleanup operations, notifications, or removing external resources.
+
+The order below assumes a cascading deletion. With a non-cascading deletion the hooks run while the Application's resources are still there: see [Delete hooks and Application finalizers](#delete-hooks-and-application-finalizers).
 
 **Behavior:**
 
@@ -114,7 +119,8 @@ Each of them also has a `/cleanup` variant (`pre-delete-finalizer.argocd.argopro
 
 The controller manages these finalizers. After comparing the Application against the rendered manifests, it sets
 the PreDelete finalizers when the manifests contain a `PreDelete` hook and the PostDelete finalizers when they
-contain a `PostDelete` hook, and removes them when the manifests contain neither. Helm `pre-delete` and
+contain a `PostDelete` hook, and removes each pair once the manifests no longer contain a hook of that type, so a
+`PreDelete` hook going away does not disturb the PostDelete finalizers. Helm `pre-delete` and
 `post-delete` hooks count as delete hooks. Because the finalizers are derived from the manifests, removing one by
 hand does not stop the hook from running: the next comparison that renders a delete hook sets it again.
 
