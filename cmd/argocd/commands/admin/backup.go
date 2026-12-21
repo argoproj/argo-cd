@@ -54,6 +54,15 @@ func NewExportCommand() *cobra.Command {
 			errors.CheckError(err)
 			acdClients := newArgoCDClientsets(config, namespace)
 
+			namespaces, err := resolveAdditionalNamespaces(ctx, acdClients.configMaps, resolveNamespacesOptions{
+				applicationNamespaces:    applicationNamespaces,
+				applicationsetNamespaces: applicationsetNamespaces,
+				allowMissingConfigMap:    true,
+			})
+			errors.CheckError(err)
+			applicationNamespaces = namespaces.applicationNamespaces
+			applicationsetNamespaces = namespaces.applicationsetNamespaces
+
 			var writer io.Writer
 			if out == "-" {
 				writer = os.Stdout
@@ -70,14 +79,6 @@ func NewExportCommand() *cobra.Command {
 				}()
 			}
 
-			namespaces, err := resolveAdditionalNamespaces(ctx, acdClients.configMaps, resolveNamespacesOptions{
-				applicationNamespaces:    applicationNamespaces,
-				applicationsetNamespaces: applicationsetNamespaces,
-				allowMissingConfigMap:    true,
-			})
-			errors.CheckError(err)
-			applicationNamespaces = namespaces.applicationNamespaces
-			applicationsetNamespaces = namespaces.applicationsetNamespaces
 			// To support applications and applicationsets in any namespace, we must list ALL namespaces and filter them afterwards
 			if len(applicationNamespaces) > 0 {
 				acdClients.applications = client.Resource(applicationsResource)
