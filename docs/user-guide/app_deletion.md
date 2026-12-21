@@ -31,10 +31,12 @@ kubectl patch app APPNAME  -p '{"metadata": {"finalizers": null}}' --type merge
 kubectl delete app APPNAME
 ```
 
-Removing all finalizers this way also removes the hook finalizers, but only until the next refresh puts them back:
-while the Application's manifests contain delete hooks, the controller re-adds them. To delete an Application
-without running its delete hooks, remove the finalizers and delete the Application before the controller
-reconciles it again.
+Removing all finalizers this way clears the hook finalizers and the cascade finalizer, but the controller writes the
+hook finalizers back on its next comparison while the manifests still contain delete hooks. A comparison that was
+already running when the patch landed can also write back the finalizer list it read before the patch, cascade
+finalizer included, so check the Application's finalizers again before deleting it if it must not be deleted with
+cascade. To delete an Application without running its delete hooks, remove the finalizers and delete the Application
+in one step, before the controller reconciles it again.
 
 To perform a cascade delete set the finalizer, e.g. using `kubectl patch`:
 

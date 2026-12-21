@@ -122,7 +122,9 @@ the PreDelete finalizers when the manifests contain a `PreDelete` hook and the P
 contain a `PostDelete` hook, and removes each pair once the manifests no longer contain a hook of that type, so a
 `PreDelete` hook going away does not disturb the PostDelete finalizers. Helm `pre-delete` and
 `post-delete` hooks count as delete hooks. Because the finalizers are derived from the manifests, removing one by
-hand does not stop the hook from running: the next comparison that renders a delete hook sets it again.
+hand does not stop the hook from running: the next comparison that renders a delete hook sets it again, as long as
+the Application has no deletion timestamp yet. Once the Application is being deleted the controller stops writing
+these finalizers, so one removed before the delete request is not restored.
 
 Delete hooks run whether or not the deletion is cascading. When an Application is deleted, the controller runs
 PreDelete hooks before it checks whether the Application is being deleted with cascade, and runs PostDelete hooks
