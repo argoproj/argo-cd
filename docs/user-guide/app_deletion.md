@@ -31,6 +31,11 @@ kubectl patch app APPNAME  -p '{"metadata": {"finalizers": null}}' --type merge
 kubectl delete app APPNAME
 ```
 
+Removing all finalizers this way also removes the hook finalizers, but only until the next refresh puts them back:
+while the Application's manifests contain delete hooks, the controller re-adds them. To delete an Application
+without running its delete hooks, remove the finalizers and delete the Application before the controller
+reconciles it again.
+
 To perform a cascade delete set the finalizer, e.g. using `kubectl patch`:
 
 ```bash
@@ -58,6 +63,12 @@ Argo CD performs [background cascading deletion](https://kubernetes.io/docs/conc
 
 When you invoke `argocd app delete` with `--cascade`, the finalizer is added automatically.
 You can set the propagation policy with `--propagation-policy <foreground|background>`.
+
+The `resources-finalizer.argocd.argoproj.io` finalizer only controls whether Argo CD deletes the Application's
+resources. An Application whose manifests contain `PreDelete` or `PostDelete` hooks also carries the hook
+finalizers described in
+[Delete hooks and Application finalizers](sync-waves.md#delete-hooks-and-application-finalizers). Those hooks run
+on a non-cascading deletion too, so the resources are preserved but the hooks still run.
 
 ## Deleting Applications in the UI
 

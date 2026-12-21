@@ -102,6 +102,27 @@ If a PostDelete hook fails:
 - After fixing the hook, Argo CD will automatically retry on the next reconciliation
 - Alternatively, the user can manually delete the failing hook resource to complete the Application deletion
 
+### Delete hooks and Application finalizers
+
+Argo CD tracks delete hooks with finalizers on the Application itself:
+
+- `pre-delete-finalizer.argocd.argoproj.io`
+- `post-delete-finalizer.argocd.argoproj.io`
+
+Each of them also has a `/cleanup` variant (`pre-delete-finalizer.argocd.argoproj.io/cleanup` and
+`post-delete-finalizer.argocd.argoproj.io/cleanup`), which covers cleaning up the hook resources after they run.
+
+The controller manages these finalizers. After comparing the Application against the rendered manifests, it sets
+the PreDelete finalizers when the manifests contain a `PreDelete` hook and the PostDelete finalizers when they
+contain a `PostDelete` hook, and removes them when the manifests contain neither. Helm `pre-delete` and
+`post-delete` hooks count as delete hooks. Because the finalizers are derived from the manifests, removing one by
+hand does not stop the hook from running: the next comparison that renders a delete hook sets it again.
+
+Delete hooks run whether or not the deletion is cascading. When an Application is deleted, the controller runs
+PreDelete hooks before it checks whether the Application is being deleted with cascade, and runs PostDelete hooks
+after that check. A non-cascading delete therefore leaves the Application's resources running, but still runs both
+hooks. See [App Deletion](app_deletion.md) for the finalizers that control cascading deletion.
+
 ## How sync waves work?
 
 Argo CD also offers an alternative method of changing the sync order of resources. These are sync waves. They are defined by the argocd.argoproj.io/sync-wave annotation. The value is an integer that defines the ordering (ArgoCD will start deploying from the lowest number and finish with the highest number).
