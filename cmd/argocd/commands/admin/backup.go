@@ -70,16 +70,14 @@ func NewExportCommand() *cobra.Command {
 				}()
 			}
 
-			if len(applicationNamespaces) == 0 || len(applicationsetNamespaces) == 0 {
-				defaultNs, err := getAdditionalNamespacesForExport(ctx, acdClients.configMaps)
-				errors.CheckError(err)
-				if len(applicationNamespaces) == 0 {
-					applicationNamespaces = defaultNs.applicationNamespaces
-				}
-				if len(applicationsetNamespaces) == 0 {
-					applicationsetNamespaces = defaultNs.applicationsetNamespaces
-				}
-			}
+			namespaces, err := resolveAdditionalNamespaces(ctx, acdClients.configMaps, resolveNamespacesOptions{
+				applicationNamespaces:    applicationNamespaces,
+				applicationsetNamespaces: applicationsetNamespaces,
+				allowMissingConfigMap:    true,
+			})
+			errors.CheckError(err)
+			applicationNamespaces = namespaces.applicationNamespaces
+			applicationsetNamespaces = namespaces.applicationsetNamespaces
 			// To support applications and applicationsets in any namespace, we must list ALL namespaces and filter them afterwards
 			if len(applicationNamespaces) > 0 {
 				acdClients.applications = client.Resource(applicationsResource)
@@ -212,16 +210,14 @@ func NewImportCommand() *cobra.Command {
 				dryRunMsg = " (dry run)"
 			}
 
-			if len(applicationNamespaces) == 0 || len(applicationsetNamespaces) == 0 {
-				defaultNs, err := getAdditionalNamespaces(ctx, acdClients.configMaps)
-				errors.CheckError(err)
-				if len(applicationNamespaces) == 0 {
-					applicationNamespaces = defaultNs.applicationNamespaces
-				}
-				if len(applicationsetNamespaces) == 0 {
-					applicationsetNamespaces = defaultNs.applicationsetNamespaces
-				}
-			}
+			namespaces, err := resolveAdditionalNamespaces(ctx, acdClients.configMaps, resolveNamespacesOptions{
+				applicationNamespaces:    applicationNamespaces,
+				applicationsetNamespaces: applicationsetNamespaces,
+				allowMissingConfigMap:    false,
+			})
+			errors.CheckError(err)
+			applicationNamespaces = namespaces.applicationNamespaces
+			applicationsetNamespaces = namespaces.applicationsetNamespaces
 			// To support applications and applicationsets in any namespace, we must list ALL namespaces and filter them afterwards
 			if len(applicationNamespaces) > 0 {
 				acdClients.applications = client.Resource(applicationsResource)
