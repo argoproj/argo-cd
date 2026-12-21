@@ -93,7 +93,7 @@
     "globals": "^17.13.0",
     "html-webpack-plugin": "^5.6.8",
     "jest": "^29.7.0",
-    "jest-environment-jsdom": "^30.5.0",
+    "jest-environment-jsdom": "^30.5.2",
     "jest-junit": "^17.0.0",
     "knip": "6.46.1",
     "monaco-editor-webpack-plugin": "^7.1.0",
