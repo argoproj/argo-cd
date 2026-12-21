@@ -68,16 +68,20 @@ deploy:
 
 ## Configuring RBAC
 
-When using ArgoCD global RBAC config map, you can define your `policy.csv` like so:
+Edit the `argocd-rbac-cm` ConfigMap and define your `policy.csv` like so:
 
 ```yaml
-configs:
-  rbac:
-    policy.csv: |
-      # Specific project(infra) for specific apps
-      p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, get, infra/*, allow
-      # Only main branch can sync under production project
-      p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, sync, production/*, allow
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.csv: |
+    # Specific project(infra) for specific apps
+    p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, get, infra/*, allow
+    # Only main branch can sync under production project
+    p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, sync, production/*, allow
 ```
 
 More info: [RBAC Configuration](../rbac.md)
