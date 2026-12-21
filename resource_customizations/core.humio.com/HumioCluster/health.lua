@@ -5,10 +5,8 @@ hs = {
 }
 
 if obj.status == nil then
-    hs.status= "Progressing"
-    if obj.status.message ~= nil then
-        hs.message = obj.status.message
-    end
+    hs.status = "Progressing"
+    return hs
 end
 
 if obj.status ~= nil then

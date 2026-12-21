@@ -2450,7 +2450,7 @@ type ResourceNode struct {
 // FullName returns a resource node's full name in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (n *ResourceNode) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", n.Group, n.Kind, n.Namespace, n.Name)
+	return n.Group + "/" + n.Kind + "/" + n.Namespace + "/" + n.Name
 }
 
 // GroupKindVersion returns the GVK schema type for given resource node
@@ -2530,7 +2530,7 @@ type ResourceDiff struct {
 // FullName returns full name of a node that was used for diffing in the format "group/kind/namespace/name"
 // For cluster-scoped resources, namespace will be the empty string.
 func (r *ResourceDiff) FullName() string {
-	return fmt.Sprintf("%s/%s/%s/%s", r.Group, r.Kind, r.Namespace, r.Name)
+	return r.Group + "/" + r.Kind + "/" + r.Namespace + "/" + r.Name
 }
 
 // ConnectionStatus represents the status indicator for a connection to a remote resource
@@ -4540,16 +4540,17 @@ func (c *Cluster) rawRestConfig() (*rest.Config, error) {
 
 	switch {
 	case c.Server == KubernetesInternalAPIServerAddr && env.ParseBoolFromEnv(EnvVarFakeInClusterConfig, false):
-		conf, exists := os.LookupEnv("KUBECONFIG")
-		if exists {
-			config, err = clientcmd.BuildConfigFromFlags("", conf)
-		} else {
-			var homeDir string
-			homeDir, err = os.UserHomeDir()
-			if err != nil {
-				homeDir = ""
+		// The default loading rules match kubectl: KUBECONFIG may list several files, which are merged,
+		// and ~/.kube/config is used when it is unset. Load directly rather than via the deferred loader,
+		// which silently falls back to the pod's service account when no file is found.
+		loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+		var kubeconfig *api.Config
+		kubeconfig, err = loadingRules.Load()
+		if err == nil {
+			config, err = clientcmd.NewDefaultClientConfig(*kubeconfig, &clientcmd.ConfigOverrides{}).ClientConfig()
+			if clientcmd.IsEmptyConfig(err) {
+				err = fmt.Errorf("no kubeconfig found in %v: %w", loadingRules.Precedence, err)
 			}
-			config, err = clientcmd.BuildConfigFromFlags("", filepath.Join(homeDir, ".kube", "config"))
 		}
 	case c.Server == KubernetesInternalAPIServerAddr && c.Config.Username == "" && c.Config.Password == "" && c.Config.BearerToken == "":
 		config, err = rest.InClusterConfig()

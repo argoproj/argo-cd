@@ -134,10 +134,10 @@ func NewHydrator(dependencies Dependencies, statusRefreshTimeout time.Duration, 
 // It's likely that multiple applications will trigger hydration at the same time. The hydration
 // queue key is meant to dedupe these requests.
 func (h *Hydrator) ProcessAppHydrateQueueItem(origApp *appv1.Application) {
-	app := origApp.DeepCopy()
-	if app.Spec.SourceHydrator == nil {
+	if origApp.Spec.SourceHydrator == nil {
 		return
 	}
+	app := origApp.DeepCopy()
 
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 	logCtx.Debug("Processing app hydrate queue item")

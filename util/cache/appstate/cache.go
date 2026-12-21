@@ -2,8 +2,8 @@ package appstate
 
 import (
 	"context"
-	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -74,7 +74,7 @@ func (c *Cache) SetAppManagedResources(appName string, managedResources []*appv1
 func appResourcesTreeKey(appName string, shard int64) string {
 	key := "app|resources-tree|" + appName
 	if shard > 0 {
-		key = fmt.Sprintf("%s|%d", key, shard)
+		key = key + "|" + strconv.FormatInt(shard, 10)
 	}
 	return key
 }
