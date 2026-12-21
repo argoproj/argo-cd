@@ -3294,7 +3294,7 @@ func (ctrl *ApplicationController) changedSinceLastSync(ctx context.Context, app
 			conn, client, err := ctrl.repoClientset.NewRepoServerClient()
 			if err != nil {
 				logCtx.WithError(err).Warn("Failed to connect to the repo server to compare with the last synced revision")
-				return false
+				continue
 			}
 			defer utilio.Close(conn)
 			repoClient = client
