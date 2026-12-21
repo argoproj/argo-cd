@@ -1122,15 +1122,34 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		}
 	}
 
+	// pathsSent records the paths of each HasPathChanges request data's repo server receives. Like the real one,
+	// it rejects a request without paths.
+	pathsSent := func(data *fakeData) *[][]string {
+		sent := &[][]string{}
+		hasPathChanges := data.hasPathChanges
+		data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			*sent = append(*sent, req.Paths)
+			if len(req.Paths) == 0 {
+				return nil, errors.New("must pass at least one path")
+			}
+			return hasPathChanges(req)
+		}
+		return sent
+	}
+
 	t.Run("manifest-generate-paths, commit compared while a sync ran", func(t *testing.T) {
 		// #27875
 		app := newFakeApp()
-		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		// Relative to the source path some/path, except the absolute entry.
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: ".;../shared;/charts/common"})
 		app.Spec.Source.TargetRevision = "HEAD"
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		data := changedPaths()
+		sent := pathsSent(data)
 
-		app = compareThenAutoSync(t, app, "HEAD", changedPaths())
+		app = compareThenAutoSync(t, app, "HEAD", data)
 		requireFullSyncTo(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path", "some/shared", "charts/common"}}, *sent)
 	})
 
 	// newMultiSourceApp returns an app with these sources whose last sync deployed lastSynced and whose last
@@ -1160,9 +1179,12 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		// One of the reports in #28908 lists a single source under spec.sources.
 		source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"}
 		app := newMultiSourceApp(v1alpha1.ApplicationSources{source}, []string{revA}, []string{revB})
+		data := changedPaths()
+		sent := pathsSent(data)
 
-		app = autoSyncAfterCompare(t, app, changedPaths(), "HEAD")
+		app = autoSyncAfterCompare(t, app, data, "HEAD")
 		requireFullSyncToRevisions(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
 	})
 
 	for _, changed := range []bool{false, true} {
@@ -1174,6 +1196,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			data := &fakeData{hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
 				return &apiclient.HasPathChangesResponse{Changed: changed && req.SinceRevision == revB && req.Revision == revC}, nil
 			}}
+			sent := pathsSent(data)
 
 			app = autoSyncAfterCompare(t, app, data, revA, revC)
 			if changed {
@@ -1181,6 +1204,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			} else {
 				assert.Nil(t, app.Operation)
 			}
+			assert.Equal(t, [][]string{{"some/other/path"}}, *sent)
 		})
 	}
 
@@ -1192,6 +1216,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
 		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown, Revision: "HEAD"})
 		data := changedPaths()
+		sent := pathsSent(data)
 		data.apps = []runtime.Object{app}
 		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
 		ctrl := newFakeController(t.Context(), data, nil)
@@ -1205,6 +1230,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
 		require.NoError(t, err)
 		requireFullSyncTo(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
 	})
 
 	t.Run("manifest-generate-paths, drift without relevant commits since the last sync", func(t *testing.T) {
@@ -1214,8 +1240,12 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
 		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
 
-		app = compareThenAutoSync(t, app, "HEAD", noChangedPaths())
+		data := noChangedPaths()
+		sent := pathsSent(data)
+
+		app = compareThenAutoSync(t, app, "HEAD", data)
 		assert.Nil(t, app.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
 	})
 
 	t.Run("manifest-generate-paths, drift after a dry run to an older revision", func(t *testing.T) {
@@ -1241,8 +1271,10 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
 			return nil, fmt.Errorf("unable to fetch synced revision %s", req.SinceRevision)
 		}
+		sent := pathsSent(data)
 		app = compareThenAutoSync(t, app, "HEAD", data)
 		assert.Nil(t, app.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
 	})
 
 	for _, pin := range []string{revA[:7], strings.ToUpper(revA)} {
@@ -1299,6 +1331,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		synced.Status.OperationState.SyncResult.Revision = revB
 		synced.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced
 		data := changedPaths()
+		sent := pathsSent(data)
 		data.apps = []runtime.Object{synced}
 		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
 		ctrl := newFakeController(t.Context(), data, nil)
@@ -1311,6 +1344,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		stored, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
 		require.NoError(t, err)
 		assert.Nil(t, stored.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
 	})
 
 	for _, annotated := range []bool{false, true} {
