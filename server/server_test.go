@@ -66,26 +66,40 @@ type FakeArgoCDServer struct {
 }
 
 func TestListenUsesMetricsHost(t *testing.T) {
-	mainPort, err := test.GetFreePort()
-	require.NoError(t, err)
-	metricsPort, err := test.GetFreePort()
-	require.NoError(t, err)
-
-	server := &ArgoCDServer{
-		ListenHost:  "0.0.0.0",
-		ListenPort:  mainPort,
-		MetricsHost: "127.0.0.1",
-		MetricsPort: metricsPort,
-		Insecure:    true,
+	tests := []struct {
+		name        string
+		metricsHost string
+		wantHost    string
+	}{
+		{name: "IPv4", metricsHost: "127.0.0.1", wantHost: "127.0.0.1"},
+		{name: "bare IPv6", metricsHost: "::1", wantHost: "::1"},
+		{name: "bracketed IPv6", metricsHost: "[::1]", wantHost: "::1"},
 	}
 
-	listeners, err := server.Listen()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, listeners.Close()) })
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mainPort, err := test.GetFreePort()
+			require.NoError(t, err)
+			metricsPort, err := test.GetFreePort()
+			require.NoError(t, err)
 
-	host, _, err := net.SplitHostPort(listeners.Metrics.Addr().String())
-	require.NoError(t, err)
-	assert.Equal(t, "127.0.0.1", host)
+			server := &ArgoCDServer{
+				ListenHost:  "0.0.0.0",
+				ListenPort:  mainPort,
+				MetricsHost: tc.metricsHost,
+				MetricsPort: metricsPort,
+				Insecure:    true,
+			}
+
+			listeners, err := server.Listen()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, listeners.Close()) })
+
+			host, _, err := net.SplitHostPort(listeners.Metrics.Addr().String())
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantHost, host)
+		})
+	}
 }
 
 func fakeServer(t *testing.T) (*FakeArgoCDServer, func()) {

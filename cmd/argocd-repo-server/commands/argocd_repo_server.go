@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
-	"strconv"
 	"sync"
 	"time"
 
@@ -35,6 +34,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/errors"
 	utilgrpc "github.com/argoproj/argo-cd/v3/util/grpc"
 	"github.com/argoproj/argo-cd/v3/util/healthz"
+	utilnet "github.com/argoproj/argo-cd/v3/util/net"
 	"github.com/argoproj/argo-cd/v3/util/profile"
 	"github.com/argoproj/argo-cd/v3/util/sourceintegrity"
 	"github.com/argoproj/argo-cd/v3/util/tls"
@@ -230,7 +230,7 @@ func NewCommand() *cobra.Command {
 			mux.Handle("/metrics", metricsServer.GetHandler())
 			profile.RegisterProfiler(mux)
 			go func() {
-				errors.CheckError(http.ListenAndServe(net.JoinHostPort(metricsHost, strconv.Itoa(metricsPort)), mux))
+				errors.CheckError(http.ListenAndServe(utilnet.JoinHostPort(metricsHost, metricsPort), mux))
 			}()
 			go func() { errors.CheckError(askPassServer.Run()) }()
 
