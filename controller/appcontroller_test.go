@@ -1320,6 +1320,21 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		})
 	}
 
+	t.Run("manifest-generate-paths, repo server unreachable for a git source before a Helm source with a new version", func(t *testing.T) {
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+			{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"},
+		}, []string{revA, "1.2.3"}, []string{revB, "1.2.4"})
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		ctrl.repoClientset = &mockrepoclient.FailingRepoClientset{Err: errors.New("connection refused")}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+		require.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		requireFullSyncToRevisions(t, app, revB, "1.2.4")
+	})
+
 	t.Run("manifest-generate-paths, CompareWithRecent after a failed comparison", func(t *testing.T) {
 		// A failed comparison stores the unresolved target revision.
 		app := newFakeApp()
