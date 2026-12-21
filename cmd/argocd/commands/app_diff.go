@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 
@@ -76,9 +77,7 @@ func (p *resourceInfoProvider) IsNamespaced(gk schema.GroupKind) (bool, error) {
 // stray namespace stripped.
 func (p *resourceInfoProvider) withTargetNamespaces(manifests []*unstructured.Unstructured) *resourceInfoProvider {
 	namespacedByGk := make(map[schema.GroupKind]bool, len(p.namespacedByGk))
-	for gk, namespaced := range p.namespacedByGk {
-		namespacedByGk[gk] = namespaced
-	}
+	maps.Copy(namespacedByGk, p.namespacedByGk)
 	for _, obj := range manifests {
 		if obj == nil || obj.GetNamespace() == "" {
 			continue
