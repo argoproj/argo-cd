@@ -1,6 +1,6 @@
-# GitLab CI
+# GitLab CI/CD
 
-GitLab is an OAuth identity provider which can be used in GitLab CI
+GitLab is an OAuth identity provider which can be used in GitLab CI/CD
 to generate tokens that identifies the repository and where it runs.
 
 See: <https://docs.gitlab.com/ci/secrets/id_token_authentication>
@@ -16,8 +16,8 @@ Edit the `argocd-cm` and configure the `dex.config` section:
 dex.config: |
   connectors:
     - type: oidc
-      id: github-ci
-      name: GitLab CI
+      id: gitlab-ci
+      name: GitLab CI/CD
       config:
         issuer: https://gitlab.com
         # If using GitLab self-hosted, then use your GitLab issuer
@@ -26,9 +26,9 @@ dex.config: |
         insecureSkipEmailVerified: true
 ```
 
-ArgoCD automatically generates a static client named `argo-cd-cli` that you can use to get your token from a GitLab CI.
+ArgoCD automatically generates a static client named `argo-cd-cli` that you can use to get your token from a GitLab CI/CD.
 
-Here is an example of GitLab CI that will retrieve a valid Argo CD authentication token from Dex and use it to perform operations with the CLI:
+Here is an example of GitLab CI/CD that will retrieve a valid Argo CD authentication token from Dex and use it to perform operations with the CLI:
 
 ```yaml
 deploy:
