@@ -1216,6 +1216,54 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name       string
+		level      CompareWith
+		expectSync bool
+	}{
+		// Resolves revB again, after the sync to revA started.
+		{name: "CompareWithLatest", level: CompareWithLatest, expectSync: true},
+		// Reuses revB as resolved before the sync to revA started, which may be older than revA.
+		{name: "CompareWithRecent", level: CompareWithRecent, expectSync: false},
+	} {
+		t.Run("manifest-generate-paths, "+tc.name+" of a commit compared before the last sync started", func(t *testing.T) {
+			app := newFakeApp()
+			app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+			app.Spec.Source.TargetRevision = "HEAD"
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+			app.Status.OperationState.StartedAt = metav1.NewTime(time.Now().Add(-10 * time.Second))
+			app.Status.OperationState.FinishedAt = new(metav1.NewTime(time.Now().Add(-5 * time.Second)))
+			app.Status.ReconciledAt = new(metav1.NewTime(time.Now().Add(-20 * time.Second)))
+			app.Status.Sync = v1alpha1.SyncStatus{
+				Status:     v1alpha1.SyncStatusCodeOutOfSync,
+				Revision:   revB,
+				ComparedTo: v1alpha1.ComparedTo{Source: app.Spec.GetSource(), Destination: app.Spec.Destination},
+			}
+			data := changedPaths()
+			sent := pathsSent(data)
+			data.apps = []runtime.Object{app, defaultProj.DeepCopy()}
+			data.manifestResponse = &apiclient.ManifestResponse{Manifests: []string{toJSON(t, test.NewDeployment())}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+			data.managedLiveObjs = map[kube.ResourceKey]*unstructured.Unstructured{}
+			ctrl := newFakeController(t.Context(), data, nil)
+
+			key, _ := cache.MetaNamespaceKeyFunc(app)
+			ctrl.requestAppRefresh(app.QualifiedName(), tc.level.Pointer(), nil)
+			ctrl.appRefreshQueue.AddRateLimited(key)
+			ctrl.processAppRefreshQueueItem()
+
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if tc.expectSync {
+				requireFullSyncTo(t, app, revB)
+				assert.Equal(t, [][]string{{"some/path"}}, *sent)
+			} else {
+				assert.Nil(t, app.Operation)
+				assert.Empty(t, *sent)
+			}
+		})
+	}
+
 	// newMultiSourceApp returns an app with these sources whose last sync deployed lastSynced and whose last
 	// comparison, resolved after that sync started, found it OutOfSync at compared.
 	newMultiSourceApp := func(sources v1alpha1.ApplicationSources, lastSynced, compared []string) *v1alpha1.Application {
