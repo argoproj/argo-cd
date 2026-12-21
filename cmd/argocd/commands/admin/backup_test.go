@@ -3,6 +3,12 @@ package admin
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
@@ -841,4 +847,61 @@ func TestPruneResource(t *testing.T) {
 		_, ok := pruneResource(kube.ResourceKey{Group: "apps", Kind: "Deployment", Name: "argocd-server"})
 		assert.False(t, ok)
 	})
+}
+
+const exportSubprocessArgsEnv = "TEST_ADMIN_EXPORT_ARGS"
+
+// TestExportCommandSubprocess runs admin export with the arguments from exportSubprocessArgsEnv. It is only
+// meant to be started by TestExportKeepsExistingOutputFileWhenNamespacesCannotBeResolved, because the
+// command exits the process on errors.
+func TestExportCommandSubprocess(t *testing.T) {
+	args := os.Getenv(exportSubprocessArgsEnv)
+	if args == "" {
+		t.Skip("only runs as a subprocess")
+	}
+	command := NewExportCommand()
+	command.SetArgs(strings.Split(args, "\n"))
+	_ = command.Execute()
+}
+
+func TestExportKeepsExistingOutputFileWhenNamespacesCannotBeResolved(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+	}))
+	t.Cleanup(apiServer.Close)
+
+	dir := t.TempDir()
+	kubeConfig := filepath.Join(dir, "kubeconfig")
+	require.NoError(t, os.WriteFile(kubeConfig, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: test
+  cluster:
+    server: `+apiServer.URL+`
+contexts:
+- name: test
+  context:
+    cluster: test
+    user: test
+    namespace: argocd
+current-context: test
+users:
+- name: test
+  user:
+    token: test
+`), 0o600))
+	out := filepath.Join(dir, "backup.yaml")
+	require.NoError(t, os.WriteFile(out, []byte("previous backup\n"), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExportCommandSubprocess$")
+	cmd.Env = append(os.Environ(), exportSubprocessArgsEnv+"="+strings.Join([]string{"--kubeconfig", kubeConfig, "--out", out}, "\n"))
+	err := cmd.Run()
+
+	_, isExitErr := errors.AsType[*exec.ExitError](err)
+	require.True(t, isExitErr, "expected export to fail, got %v", err)
+	content, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Equal(t, "previous backup\n", string(content))
 }
