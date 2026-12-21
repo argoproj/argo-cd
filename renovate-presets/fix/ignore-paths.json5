@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Replace :ignoreModulesAndTests. Top-level test/ holds CI/e2e Dockerfiles Renovate should manage. testdata/ holds test fixtures (e.g. Helm charts with Chart.lock) that must not be updated.",
+  "description": "Replace :ignoreModulesAndTests. Top-level test/ holds CI/e2e Dockerfiles Renovate should manage.",
   "ignorePresets": [
     ":ignoreModulesAndTests"
   ],
@@ -12,7 +12,6 @@
     "**/__tests__/**",
     "**/*/test/**",
     "**/*/tests/**",
-    "**/__fixtures__/**",
-    "**/testdata/**"
+    "**/__fixtures__/**"
   ]
 }
