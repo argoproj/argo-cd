@@ -1056,13 +1056,15 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(time.Second)))
 	}
 
-	autoSyncAfterCompare := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
+	autoSyncAfterCompare := func(t *testing.T, app *v1alpha1.Application, data *fakeData, revisions ...string) *v1alpha1.Application {
 		t.Helper()
 		data.apps = []runtime.Object{app}
-		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+		for range revisions {
+			data.manifestResponses = append(data.manifestResponses, &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB})
+		}
 		ctrl := newFakeController(t.Context(), data, nil)
 
-		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{revision}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, app.Spec.GetSources(), "", revisions, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
 		require.NoError(t, err)
 		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
 		require.Nil(t, cond)
@@ -1076,7 +1078,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		t.Helper()
 		require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
 		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
-		return autoSyncAfterCompare(t, app, revision, data)
+		return autoSyncAfterCompare(t, app, data, revision)
 	}
 
 	requireFullSyncTo := func(t *testing.T, app *v1alpha1.Application, revision string) {
@@ -1130,6 +1132,57 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app = compareThenAutoSync(t, app, "HEAD", changedPaths())
 		requireFullSyncTo(t, app, revB)
 	})
+
+	// newMultiSourceApp returns an app with these sources whose last sync deployed lastSynced and whose last
+	// comparison, resolved after that sync started, found it OutOfSync at compared.
+	newMultiSourceApp := func(sources v1alpha1.ApplicationSources, lastSynced, compared []string) *v1alpha1.Application {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		app.Spec.Source = nil
+		app.Spec.Sources = sources
+		app.Status.OperationState.SyncResult.Source = v1alpha1.ApplicationSource{}
+		app.Status.OperationState.SyncResult.Sources = sources
+		app.Status.OperationState.SyncResult.Revision = ""
+		app.Status.OperationState.SyncResult.Revisions = lastSynced
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: compared})
+		return app
+	}
+	requireFullSyncToRevisions := func(t *testing.T, app *v1alpha1.Application, revisions ...string) {
+		t.Helper()
+		require.NotNil(t, app.Operation)
+		require.NotNil(t, app.Operation.Sync)
+		assert.Equal(t, revisions, app.Operation.Sync.Revisions)
+		assert.Empty(t, app.Operation.Sync.Resources)
+	}
+
+	t.Run("manifest-generate-paths, a single source under sources, commit compared while a sync ran", func(t *testing.T) {
+		// One of the reports in #28908 lists a single source under spec.sources.
+		source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"}
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{source}, []string{revA}, []string{revB})
+
+		app = autoSyncAfterCompare(t, app, changedPaths(), "HEAD")
+		requireFullSyncToRevisions(t, app, revB)
+	})
+
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifest-generate-paths, two sources and only the second moved, paths changed=%v", changed), func(t *testing.T) {
+			app := newMultiSourceApp(v1alpha1.ApplicationSources{
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps-fake.git", Path: "some/other/path", TargetRevision: "HEAD"},
+			}, []string{revA, revB}, []string{revA, revC})
+			data := &fakeData{hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+				return &apiclient.HasPathChangesResponse{Changed: changed && req.SinceRevision == revB && req.Revision == revC}, nil
+			}}
+
+			app = autoSyncAfterCompare(t, app, data, revA, revC)
+			if changed {
+				requireFullSyncToRevisions(t, app, revA, revC)
+			} else {
+				assert.Nil(t, app.Operation)
+			}
+		})
+	}
 
 	t.Run("manifest-generate-paths, CompareWithRecent after a failed comparison", func(t *testing.T) {
 		// A failed comparison stores the unresolved target revision.
@@ -1281,7 +1334,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(-time.Minute)))
 			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
 
-			app = autoSyncAfterCompare(t, app, revB, data)
+			app = autoSyncAfterCompare(t, app, data, revB)
 			assert.Nil(t, app.Operation)
 			assert.Zero(t, hasPathChangesCalls)
 		})
