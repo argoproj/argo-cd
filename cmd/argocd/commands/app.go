@@ -1506,14 +1506,12 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, &application.ApplicationQuery{
-				Selector:     new(selector),
-				AppNamespace: &appNamespace,
-			})
+			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects, output, len(files) != 0))
 
 			errors.CheckError(err)
 			appList := apps.Items
 
+			// Servers filter on projects and repo too; filtering again keeps older servers correct.
 			if len(projects) != 0 {
 				appList = argo.FilterByProjects(appList, projects)
 			}
@@ -1552,6 +1550,42 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().StringVarP(&appPath, "path", "P", "", "List apps by source path")
 	command.Flags().StringArrayVarP(&files, "file", "f", []string{}, "List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)")
 	return command
+}
+
+// appNameFields selects the fields QualifiedName reads, for List calls that only need app names.
+const appNameFields = "items.metadata.name,items.metadata.namespace"
+
+// newAppNamesQuery builds the List query for commands that resolve a selector to app names
+// (app wait, sync and delete). The server treats an empty app namespace as unset.
+func newAppNamesQuery(selector, appNamespace string, projects []string) *application.ApplicationQuery {
+	return &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Fields:       new(appNameFields),
+	}
+}
+
+// newApplicationListQuery builds the List query for `argocd app list`. For table and name output
+// it selects only the fields printing and client-side filtering read, so the server leaves out
+// operationState, history and resources, which dominate the response on large instances.
+func newApplicationListQuery(selector, appNamespace, repo string, projects []string, output string, filterByFiles bool) *application.ApplicationQuery {
+	q := &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Repo:         &repo,
+	}
+	if output == "json" || output == "yaml" {
+		return q
+	}
+	fields := []string{"items.metadata.name", "items.metadata.namespace", "items.spec", "items.status.sync.status", "items.status.health", "items.status.conditions"}
+	if filterByFiles {
+		// FilterByFiles reads the manifest-generate-paths annotation.
+		fields = append(fields, "items.metadata.annotations")
+	}
+	q.Fields = new(strings.Join(fields, ","))
+	return q
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {
@@ -1715,7 +1749,7 @@ Note that the --hydrated and --operation flags evaluate the global application s
 			closer, appIf := acdClient.NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(closer)
 			if selector != "" {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 				errors.CheckError(err)
 				for _, i := range list.Items {
 					appNames = append(appNames, i.QualifiedName())
@@ -1903,11 +1937,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			appNames := args
 			if selector != "" || len(projects) > 0 {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{
-					Selector:     new(selector),
-					AppNamespace: &appNamespace,
-					Projects:     projects,
-				})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, appNamespace, projects))
 				errors.CheckError(err)
 
 				// unlike list, we'd want to fail if nothing was found
@@ -2225,7 +2255,7 @@ func resolveSyncStrategyFromFlags(sp *argoappv1.SyncPolicy, strategy string, for
 func getAppNamesBySelector(ctx context.Context, appIf application.ApplicationServiceClient, selector string) ([]string, error) {
 	appNames := []string{}
 	if selector != "" {
-		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+		list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 		if err != nil {
 			return []string{}, err
 		}
