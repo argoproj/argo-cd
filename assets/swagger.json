@@ -7490,6 +7490,9 @@
         "clusters": {
           "$ref": "#/definitions/v1alpha1ClusterGenerator"
         },
+        "configMap": {
+          "$ref": "#/definitions/v1alpha1ConfigMapGenerator"
+        },
         "git": {
           "$ref": "#/definitions/v1alpha1GitGenerator"
         },
@@ -7543,6 +7546,9 @@
         },
         "clusters": {
           "$ref": "#/definitions/v1alpha1ClusterGenerator"
+        },
+        "configMap": {
+          "$ref": "#/definitions/v1alpha1ConfigMapGenerator"
         },
         "git": {
           "$ref": "#/definitions/v1alpha1GitGenerator"
@@ -8693,6 +8699,26 @@
         },
         "name": {
           "type": "string"
+        }
+      }
+    },
+    "v1alpha1ConfigMapGenerator": {
+      "description": "ConfigMapGenerator generates a single set of parameters from the data of a referenced ConfigMap. Each key/value pair\nin the ConfigMap's data is exposed as a parameter to the template. The ConfigMap must exist in the same namespace as\nthe ApplicationSet controller. This is useful for driving Applications from operator-managed configuration (for\nexample values exported into a ConfigMap by Crossplane, Cluster API, or other provisioning tools).",
+      "type": "object",
+      "properties": {
+        "configMapRef": {
+          "description": "ConfigMapRef is the name of the ConfigMap to read parameters from.",
+          "type": "string"
+        },
+        "template": {
+          "$ref": "#/definitions/v1alpha1ApplicationSetTemplate"
+        },
+        "values": {
+          "description": "Values contains key/value pairs which are passed directly as parameters to the template, in addition to the\nConfigMap data.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
