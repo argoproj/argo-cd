@@ -18,6 +18,8 @@ dex.config: |
     - type: oidc
       id: github-ci
       name: GitLab CI
+      grantTypes:
+        - urn:ietf:params:oauth:grant-type:token-exchange
       config:
         issuer: https://gitlab.com
         # If using GitLab self-hosted, then use your GitLab issuer
