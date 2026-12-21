@@ -331,6 +331,34 @@ only treat a path as a wildcard if it contains a `_` character, but this may cha
 > Avoid writing massive scripts to handle multiple resources. They'll get hard to read and maintain. Instead, just
 > duplicate the relevant parts in resource-specific scripts.
 
+## Opt-in kstatus Health Check
+
+For resources whose status follows the [kstatus](https://github.com/kubernetes-sigs/cli-utils/blob/master/pkg/kstatus/README.md)
+conventions, you can let Argo CD compute the health instead of writing a Lua script. Add the following annotation
+to the resource:
+
+```yaml
+metadata:
+  annotations:
+    argocd.argoproj.io/kstatus-health: "true"
+```
+
+The kstatus health check is only used if no other health check applies. Health overrides in `argocd-cm`, Lua health
+checks and Go-based health checks take precedence. Resources without the annotation are not affected.
+
+The kstatus result is mapped to the Argo CD health status as follows:
+
+| kstatus      | Argo CD health |
+|--------------|----------------|
+| Current      | Healthy        |
+| InProgress   | Progressing    |
+| Terminating  | Progressing    |
+| Failed       | Degraded       |
+| NotFound     | Missing        |
+| Unknown      | Unknown        |
+
+If kstatus fails to evaluate the resource, the health is `Unknown` and the error is shown as the message.
+
 ## Overriding Go-Based Health Checks
 
 Health checks for some resources were [hardcoded as Go code](https://github.com/argoproj/argo-cd/tree/master/gitops-engine/pkg/health) 

@@ -326,6 +326,7 @@ require (
 	k8s.io/kube-aggregator v0.37.4 // indirect
 	k8s.io/kubernetes v1.37.4 // indirect
 	nhooyr.io/websocket v1.8.7 // indirect
+	sigs.k8s.io/cli-utils v0.37.2 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/kustomize/kyaml v0.21.2 // indirect
 )
