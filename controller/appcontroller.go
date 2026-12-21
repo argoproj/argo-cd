@@ -3109,8 +3109,10 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ts.AddCheckpoint("already_attempted_sync_ms")
 	// Change detection compares with Status.Sync.Revision, the last compared revision, which can be a commit
 	// auto-sync never synced (#27875, #21692). Before trusting its "no changes", compare with the last sync.
+	// Only a revision resolved after the last sync started can be newer than it; syncing an older one rolls back.
 	var checkedLastSync []string
-	if alreadyAttempted && !shouldCompareRevisions {
+	if alreadyAttempted && !shouldCompareRevisions && app.Status.ReconciledAt != nil && !app.Status.OperationState.StartedAt.IsZero() &&
+		app.Status.ReconciledAt.After(app.Status.OperationState.StartedAt.Time) {
 		checkedLastSync = lastSyncedRevisions(app)
 		if ctrl.changedSinceLastSync(ctx, app, checkedLastSync, desiredRevisions, logCtx) {
 			alreadyAttempted = false

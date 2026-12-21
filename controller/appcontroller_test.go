@@ -1050,6 +1050,12 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	revC := "cccccccccccccccccccccccccccccccccccccccc"
 
+	// storeComparison records a comparison resolved after the last sync started, as a refresh would.
+	storeComparison := func(app *v1alpha1.Application, sync v1alpha1.SyncStatus) {
+		app.Status.Sync = sync
+		app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(time.Second)))
+	}
+
 	autoSyncAfterCompare := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
 		t.Helper()
 		data.apps = []runtime.Object{app}
@@ -1069,7 +1075,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 	compareThenAutoSync := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
 		t.Helper()
 		require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
-		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
 		return autoSyncAfterCompare(t, app, revision, data)
 	}
 
@@ -1131,7 +1137,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
 		app.Spec.Source.TargetRevision = "HEAD"
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
-		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown, Revision: "HEAD"}
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown, Revision: "HEAD"})
 		data := changedPaths()
 		data.apps = []runtime.Object{app}
 		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
@@ -1193,7 +1199,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			app.Spec.Source.TargetRevision = pin
 			app.Status.OperationState.SyncResult.Source.TargetRevision = pin
 			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
-			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: pin}
+			storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: pin})
 			ctrl := newFakeController(t.Context(), &fakeData{
 				apps:             []runtime.Object{app},
 				manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: pin},
@@ -1217,7 +1223,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
 		// A sync that failed before resolving its revision records the target revision.
 		app.Status.OperationState.SyncResult.Revision = "HEAD"
-		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
 		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
 
 		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
@@ -1233,7 +1239,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app.Spec.Source.TargetRevision = "HEAD"
 		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
 		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
-		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
 
 		// The refresh works from this snapshot, while the stored app already records the finished sync to revB.
 		synced := app.DeepCopy()
@@ -1303,7 +1309,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
 			app.Status.OperationState.SyncResult.Source = source
 			app.Status.OperationState.SyncResult.Revision = tc.lastSynced
-			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: tc.compared}
+			storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: tc.compared})
 			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
 
 			cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
