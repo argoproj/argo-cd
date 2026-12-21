@@ -497,7 +497,7 @@ spec:
 * `labels`: The array of pull request labels. (Supported only for Go Template ApplicationSet manifests.)
 * `author`: The author/creator of the pull request.
 * `created_at`: The time when the Pull Request was originally created/opened.
-* `updated_at`: The time when the Pull Request was last modified
+* `updated_at`: The time when the Pull Request was last modified. Azure DevOps doesn't provide this value, so for Azure DevOps it is always `0001-01-01T00:00:00Z`.
 
 ## Webhook Configuration
 
