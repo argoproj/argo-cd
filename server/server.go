@@ -1612,7 +1612,7 @@ func (server *ArgoCDServer) newStaticAssetsHandler() func(http.ResponseWriter, *
 			}
 			http.ServeContent(w, r, "index.html", modTime, utilio.NewByteReadSeeker(data))
 		} else {
-			if isMainJsBundle(r.URL) {
+			if isHashedJsBundle(r.URL) {
 				cacheControl := "public, max-age=31536000, immutable"
 				if !fileRequest {
 					cacheControl = "no-cache"
@@ -1624,11 +1624,14 @@ func (server *ArgoCDServer) newStaticAssetsHandler() func(http.ResponseWriter, *
 	}
 }
 
-var mainJsBundleRegex = regexp.MustCompile(`^main\.[0-9a-f]{20}\.js$`)
+// hashedJsBundleRegex matches the UI's content-hashed JavaScript files: the entry bundles webpack writes as
+// [name].[contenthash].js (main, vendors, runtime) and the lazily loaded [name].[contenthash].chunk.js. Their
+// content can't change without the name changing, so they can be cached for good.
+var hashedJsBundleRegex = regexp.MustCompile(`^[\w-]+\.[0-9a-f]{20}(\.chunk)?\.js$`)
 
-func isMainJsBundle(url *url.URL) bool {
+func isHashedJsBundle(url *url.URL) bool {
 	filename := path.Base(url.Path)
-	return mainJsBundleRegex.MatchString(filename)
+	return hashedJsBundleRegex.MatchString(filename)
 }
 
 type registerFunc func(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error

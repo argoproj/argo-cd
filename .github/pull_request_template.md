@@ -18,6 +18,7 @@ Checklist:
 * [ ] My build is green ([troubleshooting builds](https://argo-cd.readthedocs.io/en/latest/developer-guide/ci/)).
 * [ ] My new feature complies with the [feature status](https://github.com/argoproj/argoproj/blob/master/community/feature-status.md) guidelines.
 * [ ] I have added a brief description of why this PR is necessary and/or what this PR solves.
+* [ ] I have read the [AI policy](https://github.com/argoproj/argo-cd/blob/master/AGENTS.md), and if an AI agent worked on this PR, it complied with it.
 * [ ] Optional. My organization is added to USERS.md.
 * [ ] Optional. For bug fixes, I've indicated what older releases this fix should be cherry-picked into (this may or may not happen depending on risk/complexity).
 

@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -993,6 +995,74 @@ func TestAppProject_IsDestinationPermitted_DenyNameOrServer(t *testing.T) {
 			permitted, _ := proj.IsDestinationPermitted(destCluster, data.appDest.Namespace, func(_ string) ([]*Cluster, error) {
 				return []*Cluster{}, nil
 			})
+			assert.Equal(t, data.isPermitted, permitted)
+		})
+	}
+}
+
+// A negated namespace must reject the namespace whether the destination entry
+// selects the cluster by server or by name.
+func TestAppProject_IsDestinationPermitted_NamespaceDenyOnNamedCluster(t *testing.T) {
+	inCluster := ApplicationDestination{Server: "https://kubernetes.default.svc", Name: "in-cluster"}
+	testData := []struct {
+		name        string
+		projDest    []ApplicationDestination
+		namespace   string
+		isPermitted bool
+	}{
+		{
+			name:        "server entries deny the namespace",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Server: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries deny the namespace",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "name entries allow other namespaces",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "*", Namespace: "!kube-system"}},
+			namespace:   "default",
+			isPermitted: true,
+		},
+		{
+			name:        "name deny entry next to a server allow entry",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "in-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: false,
+		},
+		{
+			name:        "glob name deny entry next to a name allow entry",
+			projDest:    []ApplicationDestination{{Name: "*", Namespace: "*"}, {Name: "in-*", Namespace: "!kube-*"}},
+			namespace:   "kube-public",
+			isPermitted: false,
+		},
+		{
+			name:        "name deny entry for another cluster does not block",
+			projDest:    []ApplicationDestination{{Server: "*", Namespace: "*"}, {Name: "other-cluster", Namespace: "!kube-system"}},
+			namespace:   "kube-system",
+			isPermitted: true,
+		},
+	}
+
+	for _, data := range testData {
+		t.Run(data.name, func(t *testing.T) {
+			proj := AppProject{
+				Spec: AppProjectSpec{
+					Destinations: data.projDest,
+				},
+			}
+			destCluster := &Cluster{
+				Server: inCluster.Server,
+				Name:   inCluster.Name,
+			}
+			permitted, err := proj.IsDestinationPermitted(destCluster, data.namespace, func(_ string) ([]*Cluster, error) {
+				return []*Cluster{}, nil
+			})
+			require.NoError(t, err)
 			assert.Equal(t, data.isPermitted, permitted)
 		})
 	}
@@ -6357,6 +6427,56 @@ func TestSourceHydrator_Equals(t *testing.T) {
 	}
 }
 
+// The hydrator copies spec.sourceHydrator into the Application status and later compares the two to decide whether
+// the config changed. The copy goes through JSON, which drops empty lists and maps (omitempty), while the API server
+// keeps them in the spec exactly as the user wrote them. The comparison must not treat that as a change.
+func TestSourceHydrator_DeepEquals_CopyStoredInStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		drySource string
+	}{
+		{"no tool config", `{}`},
+		{"helm with value files", `{"helm":{"valueFiles":["values.yaml"]}}`},
+		{"helm with values object", `{"helm":{"valuesObject":{"a":"b"}}}`},
+		{"empty helm", `{"helm":{}}`},
+		{"empty helm value files", `{"helm":{"valueFiles":[]}}`},
+		{"empty helm parameters", `{"helm":{"parameters":[]}}`},
+		{"empty helm file parameters", `{"helm":{"fileParameters":[]}}`},
+		{"empty helm values object", `{"helm":{"valuesObject":{}}}`},
+		{"empty kustomize", `{"kustomize":{}}`},
+		{"empty kustomize common labels", `{"kustomize":{"commonLabels":{}}}`},
+		{"empty kustomize common annotations", `{"kustomize":{"commonAnnotations":{}}}`},
+		{"empty kustomize images", `{"kustomize":{"images":[]}}`},
+		{"empty kustomize patches", `{"kustomize":{"patches":[]}}`},
+		{"empty directory", `{"directory":{}}`},
+		{"empty jsonnet ext vars", `{"directory":{"jsonnet":{"extVars":[]}}}`},
+		{"empty jsonnet libs", `{"directory":{"jsonnet":{"libs":[]}}}`},
+		{"empty plugin env", `{"plugin":{"name":"my-plugin","env":[]}}`},
+		{"empty plugin parameters", `{"plugin":{"name":"my-plugin","parameters":[]}}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// As read from the API server.
+			spec := SourceHydrator{SyncSource: SyncSource{TargetBranch: "env/test", Path: "app"}}
+			require.NoError(t, json.Unmarshal([]byte(tt.drySource), &spec.DrySource))
+
+			// As written to the status and read back.
+			data, err := json.Marshal(spec)
+			require.NoError(t, err)
+			var stored SourceHydrator
+			require.NoError(t, json.Unmarshal(data, &stored))
+
+			assert.True(t, spec.DeepEquals(stored), "spec %s was stored as %s", tt.drySource, data)
+			assert.True(t, stored.DeepEquals(spec))
+		})
+	}
+}
+
 func TestSourceHydrator_GetSyncSource(t *testing.T) {
 	hydrator := SourceHydrator{
 		DrySource: DrySource{
@@ -7618,6 +7738,46 @@ func TestCluster_RESTConfig_QPSAndBurst(t *testing.T) {
 	}
 }
 
+func TestSyncPolicy_IsRollbackAwareAutoSync(t *testing.T) {
+	tests := []struct {
+		name         string
+		policy       *SyncPolicy
+		defaultValue bool
+		expected     bool
+	}{
+		{name: "nil policy uses default false", policy: nil, defaultValue: false, expected: false},
+		{name: "nil policy uses default true", policy: nil, defaultValue: true, expected: true},
+		{name: "no automated policy uses default", policy: &SyncPolicy{}, defaultValue: true, expected: true},
+		{name: "automated without rollbackAware uses default", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{}}, defaultValue: true, expected: true},
+		{name: "explicit true overrides default false", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(true)}}, defaultValue: false, expected: true},
+		{name: "explicit false overrides default true", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(false)}}, defaultValue: true, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.policy.IsRollbackAwareAutoSync(tt.defaultValue))
+		})
+	}
+}
+
+func TestSyncPolicy_HasExplicitRollbackAware(t *testing.T) {
+	tests := []struct {
+		name     string
+		policy   *SyncPolicy
+		expected bool
+	}{
+		{name: "nil policy", policy: nil, expected: false},
+		{name: "no automated policy", policy: &SyncPolicy{}, expected: false},
+		{name: "automated without rollbackAware", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{}}, expected: false},
+		{name: "explicit true", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(true)}}, expected: true},
+		{name: "explicit false", policy: &SyncPolicy{Automated: &SyncPolicyAutomated{RollbackAware: new(false)}}, expected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.policy.HasExplicitRollbackAware())
+		})
+	}
+}
+
 func generateSelfSignedCertPEM(t *testing.T, cn string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -7814,6 +7974,15 @@ func TestCluster_HashIdentity_IncludesQPSAndBurst(t *testing.T) {
 	assert.NotEqual(t, base.HashIdentity(0), withDiffBurst.HashIdentity(0))
 }
 
+func TestSyncOperation_IsRollback(t *testing.T) {
+	var nilOp *SyncOperation
+	assert.False(t, nilOp.IsRollback())
+	assert.False(t, (&SyncOperation{}).IsRollback())
+	assert.False(t, (&SyncOperation{Revision: "abc"}).IsRollback())
+	assert.True(t, (&SyncOperation{RolledBackFromRevision: "abc"}).IsRollback())
+	assert.True(t, (&SyncOperation{RolledBackFromRevisions: []string{"abc", "def"}}).IsRollback())
+}
+
 func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	c := &Cluster{
 		Server:          "https://1.2.3.4",
@@ -7830,4 +7999,125 @@ func TestCluster_DefaultCABundle_NotSerializedButDeepCopied(t *testing.T) {
 	assert.Equal(t, c.DefaultCABundle, clone.DefaultCABundle)
 	clone.DefaultCABundle[0] = 'X'
 	assert.NotEqual(t, c.DefaultCABundle, clone.DefaultCABundle, "DeepCopy must not share the underlying bundle")
+}
+
+func TestApplicationSource_HasCommitMessages(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   ApplicationSource
+		expected bool
+	}{
+		{name: "Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}, expected: true},
+		{name: "Helm chart in a Git repository", source: ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "chart", Helm: &ApplicationSourceHelm{}}, expected: true},
+		{name: "Helm chart repository", source: ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}, expected: false},
+		{name: "OCI artifact", source: ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.source.HasCommitMessages())
+		})
+	}
+}
+
+func TestApplicationSpec_AutoSyncResumesWithTrailer(t *testing.T) {
+	gitSource := ApplicationSource{RepoURL: "https://github.com/org/repo.git", Path: "."}
+	helmSource := ApplicationSource{RepoURL: "https://charts.example.com", Chart: "guestbook"}
+	ociSource := ApplicationSource{RepoURL: "oci://registry.example.com/guestbook", Path: "."}
+	tests := []struct {
+		name     string
+		spec     ApplicationSpec
+		expected bool
+	}{
+		{name: "no source", spec: ApplicationSpec{}, expected: false},
+		{name: "Git source", spec: ApplicationSpec{Source: &gitSource}, expected: true},
+		{name: "Helm chart repository source", spec: ApplicationSpec{Source: &helmSource}, expected: false},
+		{name: "OCI source", spec: ApplicationSpec{Source: &ociSource}, expected: false},
+		{name: "multiple sources without a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, ociSource}}, expected: false},
+		{name: "multiple sources with a Git repository", spec: ApplicationSpec{Sources: ApplicationSources{helmSource, gitSource}}, expected: true},
+		{
+			name: "source hydrator",
+			spec: ApplicationSpec{SourceHydrator: &SourceHydrator{
+				DrySource:  DrySource{RepoURL: "https://github.com/org/repo.git", Path: ".", TargetRevision: "main"},
+				SyncSource: SyncSource{TargetBranch: "env/dev", Path: "."},
+			}},
+			expected: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.spec.AutoSyncResumesWithTrailer())
+		})
+	}
+}
+
+func TestClusterRawRestConfigFakeInClusterKubeconfig(t *testing.T) {
+	writeKubeconfig := func(t *testing.T, dir, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	// Only the second file sets current-context, so its server is used only if the files are merged.
+	otherCluster := `apiVersion: v1
+kind: Config
+clusters:
+- name: other
+  cluster:
+    server: https://other.example:6443
+contexts:
+- name: other
+  context:
+    cluster: other
+users: []
+`
+	localCluster := `apiVersion: v1
+kind: Config
+clusters:
+- name: local
+  cluster:
+    server: https://local.example:6443
+contexts:
+- name: local
+  context:
+    cluster: local
+current-context: local
+users: []
+`
+	tests := []struct {
+		name  string
+		files []string
+	}{
+		{name: "single file", files: []string{localCluster}},
+		{name: "multiple files", files: []string{otherCluster, localCluster}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := make([]string, 0, len(tt.files))
+			for i, content := range tt.files {
+				paths = append(paths, writeKubeconfig(t, dir, fmt.Sprintf("config-%d", i), content))
+			}
+			t.Setenv(EnvVarFakeInClusterConfig, "true")
+			t.Setenv("KUBECONFIG", strings.Join(paths, string(os.PathListSeparator)))
+
+			cluster := &Cluster{Server: KubernetesInternalAPIServerAddr}
+			config, err := cluster.RawRestConfig()
+			require.NoError(t, err)
+			assert.Equal(t, "https://local.example:6443", config.Host)
+		})
+	}
+}
+
+func TestClusterRawRestConfigFakeInClusterMissingKubeconfig(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	t.Setenv(EnvVarFakeInClusterConfig, "true")
+	t.Setenv("KUBECONFIG", missing)
+	// Inside a pod these are set; a missing kubeconfig must not fall back to the pod's service account.
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+
+	cluster := &Cluster{Server: KubernetesInternalAPIServerAddr}
+	_, err := cluster.RawRestConfig()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), missing)
 }
