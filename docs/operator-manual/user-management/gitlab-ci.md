@@ -85,7 +85,12 @@ configs:
       p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, sync, production/*, allow
       # Only specific GitLab CI/CD project+environment can sync under production project
       g, gitlab:my-repo/my-project:my-environment, gitlab:my-repo/my-project:my-environment
+      p, gitlab:my-repo/my-project:my-environment, applications, get, production/*, allow
       p, gitlab:my-repo/my-project:my-environment, applications, sync, production/*, allow
 ```
+
+> [!WARNING]
+> Any job can declare any environment name, from any branch. Before granting permissions based on the `environment` claim,
+> make sure that it is a [protected environment](https://docs.gitlab.com/ci/environments/protected_environments/).
 
 More info: [RBAC Configuration](../rbac.md)
