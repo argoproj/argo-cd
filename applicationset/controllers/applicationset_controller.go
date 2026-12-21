@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,10 +81,14 @@ var defaultPreservedFinalizers = []string{
 	argov1alpha1.PostDeleteFinalizerName,
 }
 
+// defaultPreservedAnnotations are written by other Argo CD components (the API server, the application controller and
+// the notifications controller). The ApplicationSet controller keeps their live values.
 var defaultPreservedAnnotations = []string{
 	NotifiedAnnotationKey,
 	argov1alpha1.AnnotationKeyRefresh,
+	argov1alpha1.AnnotationKeyRefreshTimestamp,
 	argov1alpha1.AnnotationKeyHydrate,
+	argov1alpha1.AnnotationKeyHydrateTimestamp,
 }
 
 // ApplicationSetReconciler reconciles a ApplicationSet object
@@ -1334,12 +1339,24 @@ func shouldRequeueForApplication(appOld *argov1alpha1.Application, appNew *argov
 		return false
 	}
 
-	// the applicationset controller owns the application spec, labels, annotations, and finalizers on the applications
+	// the applicationset controller owns the application spec, labels, annotations, and finalizers on the applications,
+	// except for the default preserved annotations, which other Argo CD components write and whose live values it keeps
+	// (see defaultPreservedAnnotations). Changes to those (e.g. the refresh/hydrate annotations added by the API server
+	// on every app refresh and removed by the application controller) do not change what it would apply, so they must not
+	// trigger a reconcile of the whole ApplicationSet.
+	annotationsEqual := ownedAnnotationsEqual(appOld.GetAnnotations(), appNew.GetAnnotations())
+	if enableProgressiveSyncs {
+		// progressive syncs add the refresh annotation themselves and wait for the application controller to remove it
+		// before moving on. For generators without a periodic requeue (e.g. List) and without a refresh grace period,
+		// that removal can be the only event that wakes the ApplicationSet up again, so every annotation change counts.
+		annotationsEqual = cmp.Equal(appOld.GetAnnotations(), appNew.GetAnnotations(), cmpopts.EquateEmpty())
+	}
+
 	// reflect.DeepEqual considers nil slices/maps not equal to empty slices/maps
 	// https://pkg.go.dev/reflect#DeepEqual
 	// ApplicationDestination has an unexported field so we can just use the == for comparison
 	if !cmp.Equal(appOld.Spec, appNew.Spec, cmpopts.EquateEmpty(), cmpopts.EquateComparable(argov1alpha1.ApplicationDestination{})) ||
-		!cmp.Equal(appOld.GetAnnotations(), appNew.GetAnnotations(), cmpopts.EquateEmpty()) ||
+		!annotationsEqual ||
 		!cmp.Equal(appOld.GetLabels(), appNew.GetLabels(), cmpopts.EquateEmpty()) ||
 		!cmp.Equal(appOld.GetFinalizers(), appNew.GetFinalizers(), cmpopts.EquateEmpty()) {
 		return true
@@ -1360,6 +1377,27 @@ func shouldRequeueForApplication(appOld *argov1alpha1.Application, appNew *argov
 	}
 
 	return false
+}
+
+// ownedAnnotationsEqual reports whether a and b hold the same annotations, ignoring the default preserved annotations.
+// A nil map and an empty map are considered equal.
+func ownedAnnotationsEqual(a, b map[string]string) bool {
+	owned := 0
+	for k, v := range a {
+		if slices.Contains(defaultPreservedAnnotations, k) {
+			continue
+		}
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+		owned++
+	}
+	for k := range b {
+		if !slices.Contains(defaultPreservedAnnotations, k) {
+			owned--
+		}
+	}
+	return owned == 0
 }
 
 func getApplicationSetOwnsHandler(enableProgressiveSyncs bool) predicate.Funcs {
