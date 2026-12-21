@@ -37,6 +37,7 @@ Here is an example of GitLab CI that will retrieve a valid Argo CD authenticatio
 
 ```yaml
 deploy:
+  environment: my-environment
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: https://argocd.example.com # Your ArgoCD URL
