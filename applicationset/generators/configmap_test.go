@@ -133,6 +133,7 @@ func TestConfigMapGetTemplate(t *testing.T) {
 }
 
 func TestConfigMapGetRequeueAfter(t *testing.T) {
+	t.Setenv("ARGOCD_APPLICATIONSET_CONTROLLER_REQUEUE_AFTER", "")
 	g := NewConfigMapGenerator(fake.NewClientBuilder().Build(), "argocd")
 	assert.Equal(t, DefaultRequeueAfter, g.GetRequeueAfter(&argoprojiov1alpha1.ApplicationSetGenerator{
 		ConfigMap: &argoprojiov1alpha1.ConfigMapGenerator{ConfigMapRef: "env-config"},
