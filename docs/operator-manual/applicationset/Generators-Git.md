@@ -579,6 +579,8 @@ stringData:
 ```
 
 The ApplicationSet controller uses the new secret as soon as it is saved, no restart is needed.
+This relies on `argocd-secret` keeping the `app.kubernetes.io/part-of: argocd` label, which the
+default install sets. Without it, changes are only picked up after a restart.
 
 ## Repository credentials for ApplicationSets
 If your [ApplicationSets](index.md) uses a repository where you need credentials to be able to access it _and_ if the
