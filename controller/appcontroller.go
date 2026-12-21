@@ -62,6 +62,7 @@ import (
 	applisters "github.com/argoproj/argo-cd/v3/pkg/client/listers/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	applog "github.com/argoproj/argo-cd/v3/util/app/log"
+	"github.com/argoproj/argo-cd/v3/util/app/path"
 	"github.com/argoproj/argo-cd/v3/util/argo"
 	argodiff "github.com/argoproj/argo-cd/v3/util/argo/diff"
 	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
@@ -3106,6 +3107,18 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	// and parameter overrides are different from our most recent sync operation.
 	alreadyAttempted, lastAttemptedRevisions, lastAttemptedPhase := alreadyAttemptedSync(app, desiredRevisions, shouldCompareRevisions)
 	ts.AddCheckpoint("already_attempted_sync_ms")
+	// Change detection compares with Status.Sync.Revision, the last compared revision, which can be a commit
+	// auto-sync never synced (#27875, #21692). Before trusting its "no changes", compare with the last sync.
+	var checkedLastSync []string
+	if alreadyAttempted && !shouldCompareRevisions {
+		checkedLastSync = lastSyncedRevisions(app)
+		if ctrl.changedSinceLastSync(ctx, app, checkedLastSync, desiredRevisions, logCtx) {
+			alreadyAttempted = false
+		} else {
+			checkedLastSync = nil
+		}
+		ts.AddCheckpoint("changed_since_last_sync_ms")
+	}
 	if alreadyAttempted {
 		if !lastAttemptedPhase.Successful() {
 			logCtx.Warnf("Skipping auto-sync: failed previous sync attempt to %s and will not retry for %s", lastAttemptedRevisions, desiredRevisions)
@@ -3161,6 +3174,10 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	start := time.Now()
 	var rolledBackSkip *appv1.ApplicationCondition
 	updatedApp, err := argo.SetAppOperationChecked(appIf, app.Name, &op, func(fresh *appv1.Application) error {
+		// A sync that finished during this refresh may already have deployed the desired revisions.
+		if checkedLastSync != nil && !slices.Equal(checkedLastSync, lastSyncedRevisions(fresh)) {
+			return errLastSyncMoved
+		}
 		if checkedRollback.equal(fresh) {
 			return nil
 		}
@@ -3173,6 +3190,10 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	ts.AddCheckpoint("set_app_operation_ms")
 	setOpTime := time.Since(start)
 	if err != nil {
+		if stderrors.Is(err, errLastSyncMoved) {
+			logCtx.Infof("Skipping auto-sync to %s: another sync finished while the application was being refreshed", desiredRevisions)
+			return nil, 0
+		}
 		if stderrors.Is(err, errSkipRolledBackRevision) {
 			logCtx.Infof("Skipping auto-sync to %s: the application was rolled back while it was being refreshed", desiredRevisions)
 			return rolledBackSkip, 0
@@ -3196,7 +3217,100 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 	return nil, setOpTime
 }
 
-var errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
+var (
+	errSkipRolledBackRevision = stderrors.New("skipping auto-sync of a rolled back revision")
+	errLastSyncMoved          = stderrors.New("skipping auto-sync: the last sync changed")
+)
+
+// lastSyncedRevisions returns the revisions of the last sync, aligned with the application's sources. An entry is
+// empty when it cannot be a base, such as an unresolved git revision. Callers rely on alreadyAttemptedSync to have
+// matched the last sync's sources.
+func lastSyncedRevisions(app *appv1.Application) []string {
+	sources := app.Spec.GetSources()
+	lastSynced := make([]string, len(sources))
+	opState := app.Status.OperationState
+	if opState == nil || opState.SyncResult == nil || opState.Operation.Sync == nil || opState.Operation.Sync.DryRun {
+		return lastSynced
+	}
+	revisions := opState.SyncResult.Revisions
+	if !app.Spec.HasMultipleSources() {
+		revisions = []string{opState.SyncResult.Revision}
+	}
+	if len(revisions) != len(sources) {
+		return lastSynced
+	}
+	for i, source := range sources {
+		if git.IsCommitSHA(revisions[i]) || revisions[i] != "" && (source.IsHelm() || source.IsOCI()) {
+			lastSynced[i] = revisions[i]
+		}
+	}
+	return lastSynced
+}
+
+// A manifest cache hit returns the revision as requested, so a short or uppercase SHA can name the commit
+// that the last sync recorded as a full lowercase SHA. Helm and OCI versions only match exactly: all-digit
+// chart versions also look like short SHAs.
+func sameRevision(source appv1.ApplicationSource, a, b string) bool {
+	if a == b {
+		return true
+	}
+	if source.IsHelm() || source.IsOCI() || !git.IsTruncatedCommitSHA(a) || !git.IsTruncatedCommitSHA(b) {
+		return false
+	}
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// changedSinceLastSync reports whether a source moved between its last sync and the desired revision. With
+// manifest-generate-paths, only a git change to the application's paths counts. Errors count as no change, which
+// keeps the decision change detection already made.
+func (ctrl *ApplicationController) changedSinceLastSync(ctx context.Context, app *appv1.Application, lastSynced, desired []string, logCtx *log.Entry) bool {
+	sources := app.Spec.GetSources()
+	if len(desired) != len(sources) {
+		return false
+	}
+	var repoClient apiclient.RepoServerServiceClient
+	for i, source := range sources {
+		if lastSynced[i] == "" || source.IsRef() || sameRevision(source, lastSynced[i], desired[i]) {
+			continue
+		}
+		// HasPathChanges diffs git commits only, so a Helm or OCI version change counts as a change.
+		if app.GetAnnotation(appv1.AnnotationKeyManifestGeneratePaths) == "" || source.IsHelm() || source.IsOCI() {
+			return true
+		}
+		if !git.IsCommitSHA(desired[i]) {
+			continue
+		}
+		repo, err := ctrl.db.GetRepository(ctx, source.RepoURL, app.Spec.Project)
+		if err != nil {
+			logCtx.WithError(err).Warnf("Failed to get repo %q to compare with the last synced revision", git.SanitizeRepoURL(source.RepoURL))
+			continue
+		}
+		if repoClient == nil {
+			conn, client, err := ctrl.repoClientset.NewRepoServerClient()
+			if err != nil {
+				logCtx.WithError(err).Warn("Failed to connect to the repo server to compare with the last synced revision")
+				return false
+			}
+			defer utilio.Close(conn)
+			repoClient = client
+		}
+		res, err := repoClient.HasPathChanges(ctx, &apiclient.HasPathChangesRequest{
+			Repo:          repo,
+			SinceRevision: lastSynced[i],
+			Revision:      desired[i],
+			Paths:         path.GetSourceRefreshPaths(app, source),
+		})
+		if err != nil {
+			logCtx.WithError(err).Warnf("Failed to compare revision %s with the last synced revision %s", desired[i], lastSynced[i])
+			continue
+		}
+		if res.GetChanged() {
+			return true
+		}
+	}
+	return false
+}
 
 type rolledBackRecord struct {
 	revision  string

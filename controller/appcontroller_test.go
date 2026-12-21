@@ -1203,6 +1203,87 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 			assert.Nil(t, app.Operation)
 		})
 	}
+
+	t.Run("last sync recorded an unresolved revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		// A sync that failed before resolving its revision records the target revision.
+		app.Status.OperationState.SyncResult.Revision = "HEAD"
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+		require.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("manifest-generate-paths, a sync to the compared commit finished during the refresh", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+
+		// The refresh works from this snapshot, while the stored app already records the finished sync to revB.
+		synced := app.DeepCopy()
+		synced.Status.OperationState.SyncResult.Revision = revB
+		synced.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced
+		data := changedPaths()
+		data.apps = []runtime.Object{synced}
+		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+		ctrl := newFakeController(t.Context(), data, nil)
+
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{"HEAD"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+		require.Nil(t, cond)
+
+		stored, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, stored.Operation)
+	})
+
+	for _, tc := range []struct {
+		name                 string
+		annotated            bool
+		lastSynced, compared string
+		expectSync           bool
+	}{
+		// All-digit chart versions also look like short SHAs; one being a prefix of the other must not make them equal.
+		{name: "prefixed all-digit version", lastSynced: "1234567", compared: "12345678", expectSync: true},
+		{name: "prefixed all-digit version, manifest-generate-paths", annotated: true, lastSynced: "1234567", compared: "12345678", expectSync: true},
+		{name: "new version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.4", expectSync: true},
+		{name: "same version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.3", expectSync: false},
+	} {
+		t.Run("Helm "+tc.name, func(t *testing.T) {
+			source := v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"}
+			app := newFakeApp()
+			if tc.annotated {
+				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+			}
+			app.Spec.Source = &source
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.SyncResult.Source = source
+			app.Status.OperationState.SyncResult.Revision = tc.lastSynced
+			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: tc.compared}
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+			cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+			require.Nil(t, cond)
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if tc.expectSync {
+				requireFullSyncTo(t, app, tc.compared)
+			} else {
+				assert.Nil(t, app.Operation)
+			}
+		})
+	}
 }
 
 func TestAutoSyncNotAllowEmpty(t *testing.T) {
