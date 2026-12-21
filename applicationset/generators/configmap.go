@@ -28,7 +28,8 @@ func NewConfigMapGenerator(c client.Client, namespace string) Generator {
 }
 
 func (g *ConfigMapGenerator) GetRequeueAfter(_ *argoprojiov1alpha1.ApplicationSetGenerator) time.Duration {
-	return NoRequeueAfter
+	// The controller does not watch ConfigMaps, so requeue periodically to pick up changes to the data.
+	return getDefaultRequeueAfter()
 }
 
 func (g *ConfigMapGenerator) GetTemplate(appSetGenerator *argoprojiov1alpha1.ApplicationSetGenerator) *argoprojiov1alpha1.ApplicationSetTemplate {

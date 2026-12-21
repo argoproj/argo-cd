@@ -25,7 +25,7 @@ spec:
       source:
         repoURL: https://github.com/argoproj/argo-cd.git
         targetRevision: HEAD
-        path: applicationset/examples/configmap-generator/guestbook/{{.cluster}}
+        path: applicationset/examples/list-generator/guestbook/{{.cluster}}
       destination:
         server: '{{.url}}'
         namespace: guestbook
@@ -68,3 +68,7 @@ spec:
 ```
 
 In `goTemplate: true` mode the values are available under `{{.values.<key>}}`. When `goTemplate` is not set, they are available as `{{values.<key>}}`, matching the behaviour of the other generators.
+
+## Refresh interval
+
+The ApplicationSet controller does not watch ConfigMaps, so a change to the ConfigMap data is picked up on the next periodic reconcile. The interval is 3 minutes by default and can be changed with the `ARGOCD_APPLICATIONSET_CONTROLLER_REQUEUE_AFTER` environment variable, the same setting used by the Git generator.

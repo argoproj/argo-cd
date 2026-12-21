@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -25,8 +24,8 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "exposes ConfigMap data as parameters",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
-				Data:       map[string]string{"cluster": "prod", "region": "us-east-1"},
+				Name: "env-config", Namespace: "argocd",
+				Data: map[string]string{"cluster": "prod", "region": "us-east-1"},
 			},
 			generator: &argoprojiov1alpha1.ConfigMapGenerator{ConfigMapRef: "env-config"},
 			expected: []map[string]any{
@@ -36,8 +35,8 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "appends values alongside ConfigMap data (fasttemplate)",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
-				Data:       map[string]string{"cluster": "prod"},
+				Name: "env-config", Namespace: "argocd",
+				Data: map[string]string{"cluster": "prod"},
 			},
 			generator: &argoprojiov1alpha1.ConfigMapGenerator{
 				ConfigMapRef: "env-config",
@@ -50,8 +49,8 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "appends values alongside ConfigMap data (goTemplate)",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
-				Data:       map[string]string{"cluster": "prod"},
+				Name: "env-config", Namespace: "argocd",
+				Data: map[string]string{"cluster": "prod"},
 			},
 			generator: &argoprojiov1alpha1.ConfigMapGenerator{
 				ConfigMapRef: "env-config",
@@ -65,7 +64,7 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "empty ConfigMap data yields a single empty parameter set",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
+				Name: "env-config", Namespace: "argocd",
 			},
 			generator: &argoprojiov1alpha1.ConfigMapGenerator{ConfigMapRef: "env-config"},
 			expected:  []map[string]any{{}},
@@ -73,7 +72,7 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "missing configMapRef is an error",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
+				Name: "env-config", Namespace: "argocd",
 			},
 			generator:     &argoprojiov1alpha1.ConfigMapGenerator{},
 			expectedError: "ConfigMap generator requires configMapRef to be set",
@@ -81,7 +80,7 @@ func TestConfigMapGenerateParams(t *testing.T) {
 		{
 			name: "referenced ConfigMap does not exist is an error",
 			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "env-config", Namespace: "argocd"},
+				Name: "env-config", Namespace: "argocd",
 			},
 			generator:     &argoprojiov1alpha1.ConfigMapGenerator{ConfigMapRef: "does-not-exist"},
 			expectedError: "error fetching ConfigMap argocd/does-not-exist",
@@ -95,8 +94,8 @@ func TestConfigMapGenerateParams(t *testing.T) {
 			g := NewConfigMapGenerator(fakeClient, "argocd")
 
 			appSet := &argoprojiov1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{Name: "set"},
-				Spec:       argoprojiov1alpha1.ApplicationSetSpec{GoTemplate: tc.gotemplate},
+				Name: "set",
+				Spec: argoprojiov1alpha1.ApplicationSetSpec{GoTemplate: tc.gotemplate},
 			}
 
 			got, err := g.GenerateParams(&argoprojiov1alpha1.ApplicationSetGenerator{ConfigMap: tc.generator}, appSet, nil)
@@ -125,10 +124,17 @@ func TestConfigMapGenerateParamsNilGuards(t *testing.T) {
 func TestConfigMapGetTemplate(t *testing.T) {
 	g := NewConfigMapGenerator(fake.NewClientBuilder().Build(), "argocd")
 	tmpl := argoprojiov1alpha1.ApplicationSetTemplate{
-		ApplicationSetTemplateMeta: argoprojiov1alpha1.ApplicationSetTemplateMeta{Name: "{{.cluster}}"},
+		Name: "{{.cluster}}",
 	}
 	got := g.GetTemplate(&argoprojiov1alpha1.ApplicationSetGenerator{
 		ConfigMap: &argoprojiov1alpha1.ConfigMapGenerator{Template: tmpl},
 	})
 	assert.Equal(t, "{{.cluster}}", got.Name)
+}
+
+func TestConfigMapGetRequeueAfter(t *testing.T) {
+	g := NewConfigMapGenerator(fake.NewClientBuilder().Build(), "argocd")
+	assert.Equal(t, DefaultRequeueAfter, g.GetRequeueAfter(&argoprojiov1alpha1.ApplicationSetGenerator{
+		ConfigMap: &argoprojiov1alpha1.ConfigMapGenerator{ConfigMapRef: "env-config"},
+	}))
 }
