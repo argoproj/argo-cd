@@ -804,6 +804,12 @@ func TestPartitionTargetObjsForSyncDeleteHooks(t *testing.T) {
 			wantPreDelete: true,
 		},
 		{
+			name:           "post-delete with a sync phase stays in the sync set",
+			annotations:    map[string]string{synccommon.AnnotationKeyHook: "PostDelete,Sync"},
+			wantSyncObjs:   1,
+			wantPostDelete: true,
+		},
+		{
 			name:         "plain resource",
 			wantSyncObjs: 1,
 		},
