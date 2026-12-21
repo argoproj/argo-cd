@@ -3056,6 +3056,7 @@ func TestHandleEvent_AzureDevOpsChangedFiles(t *testing.T) {
 		repoURL           string
 		apps              []runtime.Object
 		apiStatusCode     int
+		apiBody           string
 		expectedAPICalls  int32
 		expectedRefreshed []string
 	}{
@@ -3075,6 +3076,19 @@ func TestHandleEvent_AzureDevOpsChangedFiles(t *testing.T) {
 			apiStatusCode:     http.StatusOK,
 			expectedAPICalls:  1,
 			expectedRefreshed: []string{"app-with-changed-path"},
+		},
+		{
+			name: "file moved out of an application",
+			apps: []runtime.Object{
+				newADOTestApp("app-with-previous-path", "apps/my-app"),
+				newADOTestApp("app-with-unchanged-path", "apps/other-app"),
+			},
+			apiStatusCode: http.StatusOK,
+			apiBody: `{"allChangesIncluded":true,"changes":[
+				{"item":{"path":"/apps/my-app/values.yaml"},"changeType":"delete, sourceRename"},
+				{"item":{"path":"/values.yaml"},"sourceServerItem":"/apps/my-app/values.yaml","changeType":"rename"}]}`,
+			expectedAPICalls:  1,
+			expectedRefreshed: []string{"app-with-previous-path"},
 		},
 		{
 			name:    "repository configured with the clone URL",
@@ -3124,7 +3138,10 @@ func TestHandleEvent_AzureDevOpsChangedFiles(t *testing.T) {
 			}}, nil)
 			h := newMockHandler(&reactorDef{"patch", "applications", reaction}, []string{}, int64(50)*1024*1024, mockDB, newADOWebhookSettings(), tt.apps...)
 			var apiCalls atomic.Int32
-			body := adoDiffsJSON(t, adoDiffsTestResponse())
+			body := tt.apiBody
+			if body == "" {
+				body = adoDiffsJSON(t, adoDiffsTestResponse())
+			}
 			h.adoHTTPClientFactory = func(*v1alpha1.Repository) *http.Client {
 				return newADOTestClient(func(*http.Request) (int, string) {
 					apiCalls.Add(1)
@@ -3357,26 +3374,66 @@ func TestFetchChangedFilesFromADO(t *testing.T) {
 			expectedFiles: []string{"apps/my-app/values.yaml", "apps/my-app/deployment.yaml"},
 		},
 		{
-			name:       "renamed files",
+			// Response returned by Azure DevOps for a file moved from apps/my-app to the repository root.
+			name:       "renamed file",
+			statusCode: http.StatusOK,
+			body: `{"changeCounts":{"Edit":2,"Delete, SourceRename":1,"Rename":1},"allChangesIncluded":true,"changes":[
+				{"item":{"gitObjectType":"tree","path":"/apps","isFolder":true},"changeType":"edit"},
+				{"item":{"gitObjectType":"tree","path":"/apps/my-app","isFolder":true},"changeType":"edit"},
+				{"item":{"gitObjectType":"blob","path":"/apps/my-app/values.yaml"},"changeType":"delete, sourceRename"},
+				{"item":{"gitObjectType":"blob","path":"/values.yaml"},"sourceServerItem":"/apps/my-app/values.yaml","changeType":"rename"}]}`,
+			expectedFiles: []string{"apps/my-app/values.yaml", "values.yaml", "apps/my-app/values.yaml"},
+		},
+		{
+			name:       "renamed and edited files",
 			statusCode: http.StatusOK,
 			body: adoDiffsJSON(t, adoDiffsResponse{
 				AllChangesIncluded: true,
 				Changes: []adoDiffChange{
-					{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "rename", OriginalPath: "/apps/old-app/values.yaml"},
-					{Item: adoDiffItem{Path: "/apps/my-app/deployment.yaml"}, ChangeType: "edit, rename", OriginalPath: "/apps/my-app/deployment.yaml"},
-					{Item: adoDiffItem{Path: "/apps/new-app", IsFolder: true}, ChangeType: "rename", OriginalPath: "/apps/old-app"},
+					{Item: adoDiffItem{Path: "/apps/old-app/values.yaml"}, ChangeType: "Delete, SourceRename"},
+					{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "Edit, Rename", SourceServerItem: "/apps/old-app/values.yaml"},
+					{Item: adoDiffItem{Path: "/apps/my-app/deployment.yaml"}, ChangeType: "edit, rename", SourceServerItem: "/apps/my-app/deployment.yaml"},
+					{Item: adoDiffItem{Path: "/apps/new-app", IsFolder: true}, ChangeType: "rename", SourceServerItem: "/apps/old-app"},
 				},
 			}),
-			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml", "apps/my-app/deployment.yaml"},
+			expectedFiles: []string{"apps/old-app/values.yaml", "apps/new-app/values.yaml", "apps/old-app/values.yaml", "apps/my-app/deployment.yaml"},
 		},
 		{
-			name:       "renamed file without original path",
+			// Response returned by Azure DevOps for a folder moved from apps/old-app to apps/new-app.
+			name:       "renamed folder",
+			statusCode: http.StatusOK,
+			body: `{"changeCounts":{"Delete, SourceRename":4,"Rename":4},"allChangesIncluded":true,"changes":[
+				{"item":{"gitObjectType":"tree","path":"/apps/old-app","isFolder":true},"changeType":"delete, sourceRename"},
+				{"item":{"gitObjectType":"blob","path":"/apps/old-app/values.yaml"},"changeType":"delete, sourceRename"},
+				{"item":{"gitObjectType":"tree","path":"/apps/old-app/env","isFolder":true},"changeType":"delete, sourceRename"},
+				{"item":{"gitObjectType":"blob","path":"/apps/old-app/env/prod.yaml"},"changeType":"delete, sourceRename"},
+				{"item":{"gitObjectType":"tree","path":"/apps/new-app","isFolder":true},"sourceServerItem":"/apps/old-app","changeType":"rename"},
+				{"item":{"gitObjectType":"blob","path":"/apps/new-app/values.yaml"},"sourceServerItem":"/apps/old-app/values.yaml","changeType":"rename"},
+				{"item":{"gitObjectType":"tree","path":"/apps/new-app/env","isFolder":true},"sourceServerItem":"/apps/old-app/env","changeType":"rename"},
+				{"item":{"gitObjectType":"blob","path":"/apps/new-app/env/prod.yaml"},"sourceServerItem":"/apps/old-app/env/prod.yaml","changeType":"rename"}]}`,
+			expectedFiles: []string{
+				"apps/old-app/values.yaml", "apps/old-app/env/prod.yaml",
+				"apps/new-app/values.yaml", "apps/old-app/values.yaml",
+				"apps/new-app/env/prod.yaml", "apps/old-app/env/prod.yaml",
+			},
+		},
+		{
+			name:       "source path of a change that is not a rename",
+			statusCode: http.StatusOK,
+			body: adoDiffsJSON(t, adoDiffsResponse{
+				AllChangesIncluded: true,
+				Changes:            []adoDiffChange{{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "targetRename", SourceServerItem: "/apps/old-app/values.yaml"}},
+			}),
+			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml"},
+		},
+		{
+			name:       "renamed file without source path",
 			statusCode: http.StatusOK,
 			body: adoDiffsJSON(t, adoDiffsResponse{
 				AllChangesIncluded: true,
 				Changes:            []adoDiffChange{{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "Edit, Rename"}},
 			}),
-			expectedErr: "without original path",
+			expectedErr: "without source path",
 		},
 		{
 			name:       "change without path",
@@ -3451,7 +3508,7 @@ func TestFetchChangedFilesFromADO(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tt.expectedFiles, changedFiles)
+			require.ElementsMatch(t, tt.expectedFiles, changedFiles)
 		})
 	}
 }

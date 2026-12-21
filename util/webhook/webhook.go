@@ -976,9 +976,10 @@ type adoDiffsResponse struct {
 }
 
 type adoDiffChange struct {
-	Item         adoDiffItem `json:"item"`
-	ChangeType   string      `json:"changeType"`
-	OriginalPath string      `json:"originalPath"`
+	Item       adoDiffItem `json:"item"`
+	ChangeType string      `json:"changeType"`
+	// SourceServerItem is the previous path of a renamed item.
+	SourceServerItem string `json:"sourceServerItem"`
 }
 
 type adoDiffItem struct {
@@ -1197,15 +1198,27 @@ func fetchChangedFilesFromADO(ctx context.Context, newHTTPClient func(*v1alpha1.
 			return nil, errors.New("change without path in Azure DevOps diffs API response")
 		}
 		changedFiles = append(changedFiles, strings.TrimPrefix(c.Item.Path, "/"))
-		// A renamed file also affects applications that watched its previous location.
-		if c.OriginalPath != "" && c.OriginalPath != c.Item.Path {
-			changedFiles = append(changedFiles, strings.TrimPrefix(c.OriginalPath, "/"))
-		} else if c.OriginalPath == "" && strings.Contains(strings.ToLower(c.ChangeType), "rename") {
-			return nil, fmt.Errorf("rename of %s without original path in Azure DevOps diffs API response", c.Item.Path)
+		// A renamed file also affects applications that watched its previous location. Azure DevOps
+		// returns the previous location as a separate "delete, sourceRename" change as well.
+		if c.SourceServerItem != "" && c.SourceServerItem != c.Item.Path {
+			changedFiles = append(changedFiles, strings.TrimPrefix(c.SourceServerItem, "/"))
+		} else if c.SourceServerItem == "" && adoChangeTypeIncludes(c.ChangeType, "rename") {
+			return nil, fmt.Errorf("rename of %s without source path in Azure DevOps diffs API response", c.Item.Path)
 		}
 	}
 	log.Debugf("Azure DevOps diffs API returned %d changed files between %s..%s", len(changedFiles), shaBefore, shaAfter)
 	return changedFiles, nil
+}
+
+// adoChangeTypeIncludes reports whether an Azure DevOps change type such as "delete, sourceRename"
+// includes changeType.
+func adoChangeTypeIncludes(changeTypes, changeType string) bool {
+	for t := range strings.SplitSeq(changeTypes, ",") {
+		if strings.EqualFold(strings.TrimSpace(t), changeType) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *ArgoCDWebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
