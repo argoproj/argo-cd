@@ -1355,6 +1355,52 @@ func TestNewNormalizeTargetManifestsProvider(t *testing.T) {
 		assert.NotContains(t, trackingID, "kube-system", "tracking ID should not contain the stripped namespace")
 	})
 
+	t.Run("Keeps namespaces of kinds missing from live state", func(t *testing.T) {
+		// The Application does not manage any NetworkPolicy yet, so the
+		// live-state provider knows nothing about the kind. Same-named
+		// policies in different namespaces must not collapse into one
+		// namespace-less object.
+		networkPolicy := func(namespace string) *unstructured.Unstructured {
+			metadata := map[string]any{"name": "default-deny"}
+			if namespace != "" {
+				metadata["namespace"] = namespace
+			}
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "networking.k8s.io/v1",
+				"kind":       "NetworkPolicy",
+				"metadata":   metadata,
+			}}
+		}
+
+		baseProvider := mockManifestProvider([]*unstructured.Unstructured{
+			networkPolicy("team-a"),
+			networkPolicy("team-b"),
+			networkPolicy(""),
+		})
+
+		app := createTestApp("test-app", "argocd")
+		app.Spec.Destination.Namespace = "apps"
+
+		settings := &settingspkg.Settings{
+			AppLabelKey:         "app.kubernetes.io/instance",
+			TrackingMethod:      "label",
+			ControllerNamespace: "argocd",
+		}
+
+		infoProvider := getInfoProviderFromState(&applicationpkg.ManagedResourcesResponse{})
+
+		provider := newNormalizeTargetManifestsProvider(baseProvider, app, settings, infoProvider)
+		result, err := provider(ctx)
+
+		require.NoError(t, err)
+		require.Len(t, result, 3)
+		namespaces := make([]string, 0, len(result))
+		for _, obj := range result {
+			namespaces = append(namespaces, obj.GetNamespace())
+		}
+		assert.ElementsMatch(t, []string{"team-a", "team-b", "apps"}, namespaces)
+	})
+
 	t.Run("Deduplicates resources and keeps last", func(t *testing.T) {
 		// Create three ConfigMaps with the same name
 		configMap1 := createTestUnstructured(&corev1.ConfigMap{
