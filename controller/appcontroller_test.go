@@ -1048,11 +1048,10 @@ func TestAutoSyncMultiSourceWithoutSelfHeal(t *testing.T) {
 func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 	revA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	revC := "cccccccccccccccccccccccccccccccccccccccc"
 
-	compareThenAutoSync := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
+	autoSyncAfterCompare := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
 		t.Helper()
-		require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
-		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
 		data.apps = []runtime.Object{app}
 		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
 		ctrl := newFakeController(t.Context(), data, nil)
@@ -1065,6 +1064,13 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
 		require.NoError(t, err)
 		return app
+	}
+
+	compareThenAutoSync := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
+		t.Helper()
+		require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
+		app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+		return autoSyncAfterCompare(t, app, revision, data)
 	}
 
 	requireFullSyncTo := func(t *testing.T, app *v1alpha1.Application, revision string) {
@@ -1247,6 +1253,33 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, stored.Operation)
 	})
+
+	for _, annotated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("CompareWithRecent of a commit resolved before a newer manual sync, manifest-generate-paths=%v", annotated), func(t *testing.T) {
+			// The manual sync deployed revC, and the refresh after it failed, so the stored comparison is still revB.
+			app := newFakeApp()
+			data := &fakeData{}
+			hasPathChangesCalls := 0
+			if annotated {
+				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+				data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+					hasPathChangesCalls++
+					return &apiclient.HasPathChangesResponse{Changed: req.SinceRevision != req.Revision}, nil
+				}
+			}
+			app.Spec.Source.TargetRevision = "HEAD"
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.Operation.InitiatedBy = v1alpha1.OperationInitiator{Username: "admin"}
+			app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+			app.Status.OperationState.SyncResult.Revision = revC
+			app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(-time.Minute)))
+			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+
+			app = autoSyncAfterCompare(t, app, revB, data)
+			assert.Nil(t, app.Operation)
+			assert.Zero(t, hasPathChangesCalls)
+		})
+	}
 
 	for _, tc := range []struct {
 		name                 string
