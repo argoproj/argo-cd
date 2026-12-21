@@ -1531,7 +1531,7 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/abcdef..ghijkl",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
 		getDiffstatResponderFn())
 	httpmock.RegisterResponder("GET",
 		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo",
@@ -1798,7 +1798,7 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/abcdef..ghijkl",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
 		getDiffstatResponderFn())
 	client, err := bb.NewOAuthbearerToken("")
 	require.NoError(t, err)
@@ -1806,31 +1806,33 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 		name                string
 		owner               string
 		repo                string
-		spec                string
+		shaBefore           string
+		shaAfter            string
 		expectedLen         int
 		expectedFileChanged string
 		expectedErrString   string
 	}{
 		{
-			name:                "valid repo and spec",
+			name:                "valid repo and hashes",
 			owner:               "test-owner",
 			repo:                "test-repo",
-			spec:                "abcdef..ghijkl",
+			shaBefore:           "abcdef",
+			shaAfter:            "ghijkl",
 			expectedLen:         1,
 			expectedFileChanged: "guestbook/guestbook-ui-deployment.yaml",
 		},
 		{
-			name:              "invalid spec",
+			name:              "missing after hash",
 			owner:             "test-owner",
 			repo:              "test-repo",
-			spec:              "abcdef..",
+			shaBefore:         "abcdef",
 			expectedErrString: "error getting the diffstat",
 		},
 	}
 
 	for _, test := range tt {
 		t.Run(test.name, func(t *testing.T) {
-			changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, test.owner, test.repo, test.spec)
+			changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, nil, test.owner, test.repo, test.shaBefore, test.shaAfter)
 			if test.expectedErrString == "" {
 				require.NoError(t, err)
 				require.NotNil(t, changedFiles)
@@ -1844,25 +1846,52 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 	}
 }
 
-// Bitbucket Cloud removed the diffstat "merge" parameter (CHANGE-3407) and
-// returns 410 Gone when it is present, so the request must not carry it.
-func TestFetchDiffStatBitbucketClientOmitsMergeParameter(t *testing.T) {
+// Bitbucket Cloud removed the diffstat "merge" parameter (CHANGE-3407) and returns 410 Gone when it is present.
+// The two-dot comparison is now requested with topic=false and the range reversed (after..before), both old and
+// new paths are collected, and next pagination is followed.
+func TestFetchDiffStatBitbucketClientTopicFalseAndPagination(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
-	var requestQuery string
+	var queries []string
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/abcdef..ghijkl",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
 		func(req *http.Request) (*http.Response, error) {
-			requestQuery = req.URL.RawQuery
-			return getDiffstatResponderFn()(req)
+			queries = append(queries, req.URL.RawQuery)
+			if req.URL.Query().Has("merge") {
+				return httpmock.NewStringResponse(http.StatusGone, ""), nil
+			}
+			if req.URL.Query().Get("topic") != "false" {
+				// Without topic=false Bitbucket uses its three-dot comparison, which is empty for a
+				// fast-forward push.
+				return httpmock.NewJsonResponse(http.StatusOK, map[string]any{"values": []any{}})
+			}
+			if req.URL.Query().Get("page") == "2" {
+				return httpmock.NewJsonResponse(http.StatusOK, map[string]any{
+					"values": []map[string]any{
+						{"status": "added", "new": map[string]any{"path": "added.yaml"}},
+					},
+				})
+			}
+			return httpmock.NewJsonResponse(http.StatusOK, map[string]any{
+				"next": "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef?topic=false&renames=true&pagelen=100&page=2",
+				"values": []map[string]any{
+					{"status": "modified", "old": map[string]any{"path": "modified.yaml"}, "new": map[string]any{"path": "modified.yaml"}},
+					{"status": "renamed", "old": map[string]any{"path": "before-rename.yaml"}, "new": map[string]any{"path": "after-rename.yaml"}},
+					{"status": "removed", "old": map[string]any{"path": "removed.yaml"}},
+				},
+			})
 		})
 	client, err := bb.NewOAuthbearerToken("")
 	require.NoError(t, err)
 
-	changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, "test-owner", "test-repo", "abcdef..ghijkl")
+	changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, nil, "test-owner", "test-repo", "abcdef", "ghijkl")
 	require.NoError(t, err)
-	require.Equal(t, []string{"guestbook/guestbook-ui-deployment.yaml"}, changedFiles)
-	require.NotContains(t, requestQuery, "merge=")
+	require.Equal(t, []string{"modified.yaml", "before-rename.yaml", "after-rename.yaml", "removed.yaml", "added.yaml"}, changedFiles)
+	require.Len(t, queries, 2)
+	for _, query := range queries {
+		require.Contains(t, query, "topic=false")
+		require.NotContains(t, query, "merge=")
+	}
 }
 
 func TestIsHeadTouched(t *testing.T) {
@@ -1945,7 +1974,15 @@ func getRepositoryResponderFn() func(req *http.Request) (*http.Response, error) 
 
 // getDiffstatResponderFn return a httpmock responder function to mock a diffstat api call to bitbucket server
 func getDiffstatResponderFn() func(req *http.Request) (*http.Response, error) {
-	return func(_ *http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		// Behave like Bitbucket Cloud: the removed merge parameter is answered 410 Gone (CHANGE-3407), and
+		// without topic=false the default three-dot comparison returns an empty diffstat for a fast-forward push.
+		if req.URL.Query().Has("merge") {
+			return httpmock.NewStringResponse(http.StatusGone, ""), nil
+		}
+		if req.URL.Query().Get("topic") != "false" {
+			return httpmock.NewJsonResponse(http.StatusOK, map[string]any{"values": []any{}})
+		}
 		// sample response : https://api.bitbucket.org/2.0/repositories/anandjoseph/argocd-examples-pub/diffstat/3a53cee247fc820fbae0a9cf463a6f4a18369f90..3d0965f36fcc07e88130b2d5c917a37c2876c484
 		diffStatRes := &bb.DiffStatRes{
 			Page:    1,
