@@ -50,12 +50,15 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/git"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
+	"github.com/argoproj/argo-cd/v3/util/rand"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	"github.com/argoproj/argo-cd/v3/util/stats"
 	traceutil "github.com/argoproj/argo-cd/v3/util/trace"
 )
 
 var ErrCompareStateRepo = errors.New("failed to get repo objects")
+
+const autoSyncResumeCodeCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 var tracer = otel.Tracer("github.com/argoproj/argo-cd/v3/controller")
 
@@ -572,7 +575,7 @@ func unmarshalManifests(manifests []string) ([]*unstructured.Unstructured, error
 }
 
 func NormalizeTargetObjects(namespace string, objs []*unstructured.Unstructured, infoProvider kubeutil.ResourceInfoProvider, setAppInstance func(*unstructured.Unstructured) error) ([]*unstructured.Unstructured, []v1alpha1.ApplicationCondition, error) {
-	targetByKey := make(map[kubeutil.ResourceKey][]*unstructured.Unstructured)
+	targetByKey := make(map[kubeutil.ResourceKey][]*unstructured.Unstructured, len(objs))
 	for i := range objs {
 		obj := objs[i]
 		if obj == nil {
@@ -606,7 +609,7 @@ func NormalizeTargetObjects(namespace string, objs []*unstructured.Unstructured,
 	}
 
 	conditions := make([]v1alpha1.ApplicationCondition, 0)
-	result := make([]*unstructured.Unstructured, 0)
+	result := make([]*unstructured.Unstructured, 0, len(targetByKey))
 	for key, targets := range targetByKey {
 		if len(targets) > 1 {
 			// If an object is duplicated in the target, we add a condition to the application.
@@ -1381,9 +1384,8 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 // specEqualsCompareTo compares the application spec to the comparedTo status. It normalizes the destination to match
 // the comparedTo destination before comparing. It does not mutate the original spec or comparedTo.
 func specEqualsCompareTo(spec v1alpha1.ApplicationSpec, sources []v1alpha1.ApplicationSource, comparedTo v1alpha1.ComparedTo) bool {
-	// Make a copy to be sure we don't mutate the original.
-	specCopy := spec.DeepCopy()
-	compareToSpec := specCopy.BuildComparedToStatus(sources)
+	// spec is passed by value and BuildComparedToStatus only reads it, so the original is not mutated.
+	compareToSpec := spec.BuildComparedToStatus(sources)
 	return reflect.DeepEqual(comparedTo, compareToSpec)
 }
 
@@ -1417,9 +1419,10 @@ func (m *appStateManager) persistRevisionHistory(
 	revisions []string,
 	sources []v1alpha1.ApplicationSource,
 	hasMultipleSources bool,
-	startedAt metav1.Time,
-	initiatedBy v1alpha1.OperationInitiator,
+	state *v1alpha1.OperationState,
 ) error {
+	startedAt := state.StartedAt
+	initiatedBy := state.Operation.InitiatedBy
 	var nextID int64
 	if len(app.Status.History) > 0 {
 		nextID = app.Status.History.LastRevisionHistory().ID + 1
@@ -1447,16 +1450,53 @@ func (m *appStateManager) persistRevisionHistory(
 
 	app.Status.History = app.Status.History.Trunc(app.Spec.GetRevisionHistoryLimit())
 
-	patch, err := json.Marshal(map[string]map[string][]v1alpha1.RevisionHistory{
-		"status": {
-			"history": app.Status.History,
-		},
-	})
+	statusPatch := map[string]any{
+		"history": app.Status.History,
+	}
+	if state.Operation.Sync.IsRollback() {
+		app.Status.RolledBackRevision = state.Operation.Sync.RolledBackFromRevision
+		app.Status.RolledBackRevisions = state.Operation.Sync.RolledBackFromRevisions
+		code, err := autoSyncResumeCode(app)
+		if err != nil {
+			return err
+		}
+		app.Status.AutoSyncResumeCode = code
+	} else {
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = nil
+		app.Status.AutoSyncResumeCode = ""
+	}
+	statusPatch["rolledBackRevision"] = nilIfEmpty(app.Status.RolledBackRevision)
+	statusPatch["rolledBackRevisions"] = nilIfEmpty(app.Status.RolledBackRevisions)
+	statusPatch["autoSyncResumeCode"] = nilIfEmpty(app.Status.AutoSyncResumeCode)
+
+	patch, err := json.Marshal(map[string]any{"status": statusPatch})
 	if err != nil {
 		return fmt.Errorf("error marshaling revision history patch: %w", err)
 	}
 	_, err = m.appclientset.ArgoprojV1alpha1().Applications(app.Namespace).Patch(context.Background(), app.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	return err
+}
+
+func autoSyncResumeCode(app *v1alpha1.Application) (string, error) {
+	if !app.Spec.AutoSyncResumesWithTrailer() {
+		return "", nil
+	}
+	if app.Status.AutoSyncResumeCode != "" {
+		return app.Status.AutoSyncResumeCode, nil
+	}
+	code, err := rand.StringFromCharset(v1alpha1.AutoSyncResumeCodeLength, autoSyncResumeCodeCharset)
+	if err != nil {
+		return "", fmt.Errorf("error generating the auto-sync resume code: %w", err)
+	}
+	return code, nil
+}
+
+func nilIfEmpty[T string | []string](v T) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
 }
 
 // NewAppStateManager creates new instance of AppStateManager

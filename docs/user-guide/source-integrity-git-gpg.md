@@ -251,9 +251,25 @@ Verify target revision and all its ancestors.
 This makes sure there is no unsigned change in the history as well.
 If the revision is an annotated tag, the tag's signature is verified together with the commit history, including the commit it points to.
 
+> [!WARNING]
+> **Shallow clone**
+>
+> `strict` mode requires a full git history. Repositories configured with shallow clone (`depth` > 0) cannot be verified in `strict` mode and will fail source integrity checks.
+> Make sure to use a full clone (`depth: 0` or omit `depth`) or use `head` mode.
+
 There are situations where verifying the entire history is not practical - typically in case the history contains unsigned commits, or commits signed with keys that are no longer trusted.
 This happens when GnuPG verification is introduced later to the git repository, or when formerly accepted keys get removed, revoked, or rotated.
 While this can be addressed by re-signing with git rebase, there is a better way that does not require rewriting the Git history.
+
+> [!TIP]
+> To check whether an application would pass **strict** Git/GPG verification, or to prepare a seal commit, inspect it without syncing:
+> ```bash
+> argocd proj source-integrity git inspect-repo PROJECT APPNAME
+> ```
+> The command simulates strict verification (even when the project uses `head` or `none`), lists problematic commits for each Git source (Helm and OCI sources are skipped), and prints `git` hints for reviewing commits and creating a seal commit.
+> See the [command reference](./commands/argocd_proj_source-integrity_git_inspect-repo.md).
+>
+> On very large repositories the history walk can exceed the default timeouts. Raise `ARGOCD_EXEC_TIMEOUT` on the repo-server, and raise the calling component's repo-server RPC timeout: `server.repo.server.timeout.seconds` for this inspect command, or `controller.repo.server.timeout.seconds` for `strict` verification during reconciliation. See [High Availability](../operator-manual/high_availability.md) for details on configuring timeouts.
 
 ###### Commit seal-signing with `strict` mode
 

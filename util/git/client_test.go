@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 
+	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -33,6 +36,7 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity"
 	"github.com/argoproj/argo-cd/v3/util/workloadidentity/mocks"
@@ -886,6 +890,81 @@ func Test_ChangedFiles(t *testing.T) {
 	assert.ElementsMatch(t, []string{"README"}, changedFiles)
 }
 
+func Test_FindCommitWithTrailer(t *testing.T) {
+	tempDir := t.TempDir()
+	ctx := t.Context()
+
+	client, err := NewClientExt("file://"+tempDir, tempDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	commit := func(messages ...string) string {
+		t.Helper()
+		args := []string{"commit", "--allow-empty"}
+		for _, message := range messages {
+			args = append(args, "-m", message)
+		}
+		require.NoError(t, runCmd(ctx, client.Root(), "git", args...))
+		sha, err := client.CommitSHA(ctx)
+		require.NoError(t, err)
+		return sha
+	}
+
+	rolledBack := commit("bad change")
+	unrelated := commit("chore: unrelated change")
+	mentioned := commit("docs: explain the trailer", "Argocd-Resume: k7Qm2xVd9RtLp4Zc is only mentioned here\n\nand this paragraph ends the message")
+	otherCode := commit("fix: another application", "Argocd-Resume: aaaaaaaaaaaaaaaa")
+	fix := commit("fix: the problem", "Signed-off-by: Someone <someone@example.com>\nargocd-resume: k7Qm2xVd9RtLp4Zc")
+	head := commit("chore: later change")
+
+	t.Run("finds the commit carrying the trailer", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Equal(t, fix, sha)
+	})
+	t.Run("the range includes its upper end", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, fix, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Equal(t, fix, sha)
+	})
+	t.Run("the range excludes its lower end", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, fix, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("ignores other values and mentions outside the trailer block", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, otherCode, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha, "neither %s, %s nor %s carries the trailer", unrelated, mentioned, otherCode)
+	})
+	t.Run("the value must match exactly", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "k7Qm2xVd9RtLp4Z")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("same revision is an empty range", func(t *testing.T) {
+		sha, err := client.FindCommitWithTrailer(ctx, fix, fix, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.NoError(t, err)
+		assert.Empty(t, sha)
+	})
+	t.Run("rejects revisions that are not SHAs", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, "HEAD", "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+	t.Run("rejects a key that would change the log format", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume)%H", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+	t.Run("rejects an empty value", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, rolledBack, head, "Argocd-Resume", "")
+		require.Error(t, err)
+	})
+	t.Run("fails on a revision the repository does not have", func(t *testing.T) {
+		_, err := client.FindCommitWithTrailer(ctx, "0000000000000000000000000000000000000000", head, "Argocd-Resume", "k7Qm2xVd9RtLp4Zc")
+		require.Error(t, err)
+	})
+}
+
 // Rename detection reads blobs; on a partial clone that lazily fetches from the
 // promisor remote, which fails when it is unreachable (or needs credentials).
 func Test_ChangedFiles_PartialCloneRenameNoLazyFetch(t *testing.T) {
@@ -1463,6 +1542,98 @@ exit 1
 
 	for _, entry := range hook.AllEntries() {
 		assert.NotContains(t, entry.Message, "user:secret")
+	}
+}
+
+func TestWipeAndCloneRedactsCredentials(t *testing.T) {
+	fakeBin := t.TempDir()
+	fakeGit := filepath.Join(fakeBin, "git")
+	require.NoError(t, os.WriteFile(fakeGit, []byte(`#!/bin/sh
+printf 'failed' >&2
+exit 1
+`), 0o755))
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+	const repoURL = "https://user:secret@example.com/repo.git"
+	client := &nativeGitClient{repoURL: repoURL, root: t.TempDir(), creds: NopCreds{}}
+
+	err := client.wipeAndClone(t.Context())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "user:secret")
+	assert.Contains(t, err.Error(), "https://example.com/repo.git")
+
+	for _, entry := range hook.AllEntries() {
+		assert.NotContains(t, entry.Message, "user:secret")
+	}
+}
+
+func TestWipeAndCloneWithGitLFS(t *testing.T) {
+	tests := []struct {
+		name         string
+		isLFSEnabled bool
+	}{
+		{name: "does not fetch large files when lfs is disabled", isLFSEnabled: false},
+		{name: "fetches large files when lfs is enabled", isLFSEnabled: true},
+	}
+
+	const repoURL = "https://github.com/argoproj-labs/argocd-testrepo-lfs" // contains 3 LFS files and a README.md
+	const LFSFilesCountInRepo = 3
+
+	countUndownloadedLFSFiles := func(t *testing.T, ctx context.Context, root string) int {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", "lfs", "ls-files", "--json")
+		cmd.Dir = root
+		out, err := cmd.Output()
+		require.NoError(t, err, "git lfs ls-files --json: %s", out)
+
+		var listing struct {
+			Files []struct {
+				Downloaded bool `json:"downloaded"`
+			} `json:"files"`
+		}
+		require.NoError(t, json.Unmarshal(out, &listing), "git lfs ls-files --json: %s", out)
+
+		undownloaded := 0
+		for _, f := range listing.Files {
+			if !f.Downloaded {
+				undownloaded++
+			}
+		}
+		return undownloaded
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setupGitEnv(t)
+			ctx := t.Context()
+
+			root := t.TempDir()
+			client, err := NewClientExt(repoURL, root, NopCreds{}, true, test.isLFSEnabled, "", "")
+			require.NoError(t, err)
+			nativeClient := client.(*nativeGitClient)
+
+			// Mimic repo-server cache before EnsureNotShallow wipe: init + shallow fetch.
+			require.NoError(t, nativeClient.Init())
+			require.NoError(t, nativeClient.Fetch(ctx, "", 1, false))
+			canary := filepath.Join(root, "canary")
+			require.NoError(t, os.WriteFile(canary, []byte("wipe-me"), 0o644))
+
+			require.NoError(t, nativeClient.wipeAndClone(ctx))
+			assert.NoFileExists(t, canary)
+
+			largeFiles, err := nativeClient.lsLargeFiles(ctx)
+			require.NoError(t, err)
+			require.Len(t, largeFiles, LFSFilesCountInRepo)
+
+			pending := countUndownloadedLFSFiles(t, ctx, root)
+			if test.isLFSEnabled {
+				assert.Zero(t, pending, "LFS objects should already be present locally after wipeAndClone when LFS is enabled on the client")
+			} else {
+				assert.Equal(t, LFSFilesCountInRepo, pending, "LFS objects should still need fetching when LFS is disabled on the client")
+			}
+		})
 	}
 }
 
@@ -3269,6 +3440,118 @@ func Test_BuiltinConfig(t *testing.T) {
 	}
 }
 
+// Test_BuiltinConfig_RefusesImplicitBareRepository reproduces GHSA-32j2-vqvw-hj3m
+// at the level that matters: a repository that commits a symlink into its own
+// clone's .git directory, through which the repo-server overwrites .git/HEAD, so
+// that git stops recognizing .git, treats the work tree as a bare repository, and
+// runs a command from a committed Git config on the next fetch.
+//
+// The attacker's repository commits files that make its work tree look like a bare
+// repository (HEAD, objects/, refs/, config) and a symlink kustomization.yaml ->
+// .git/HEAD. The repo-server's inline-Kustomize write ((*kustomize).Build) reads
+// kustomization.yaml, re-serializes it as a YAML mapping and writes it back; the
+// symlink makes that write land on .git/HEAD. Here that write is performed exactly
+// as Build does it, instead of running kustomize end to end. The subsequent
+// client.Fetch is the repo-server's next git operation; with the builtin config it
+// must refuse the implicit bare repository, so the attacker's command never runs.
+func Test_BuiltinConfig_RefusesImplicitBareRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on POSIX shell semantics in git config and on symlinks")
+	}
+
+	// Isolate from the host's system/global git config so the result depends only
+	// on the client's builtin config. runCmdOutput builds its env from os.Environ(),
+	// so these propagate into the git commands the client runs.
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	// run performs the whole exploit against a client built with or without the
+	// builtin git config, reporting whether the attacker's command ran (its sentinel
+	// file was created) and the error from the repo-server's final fetch.
+	run := func(t *testing.T, builtinConfig bool) (sentinelCreated bool, fetchErr error) {
+		t.Helper()
+		ctx := t.Context()
+
+		sentinel := filepath.Join(t.TempDir(), "pwned")
+
+		// 1. Build the attacker's repository. Its committed tree looks like a bare
+		// git repository, so that once the clone's real .git is broken git treats
+		// the work tree as a bare repository and reads the committed config.
+		attacker := t.TempDir()
+		require.NoError(t, runCmd(ctx, attacker, "git", "init", "--quiet", "--initial-branch=main"))
+		require.NoError(t, runCmd(ctx, attacker, "git", "config", "user.email", "attacker@example.com"))
+		require.NoError(t, runCmd(ctx, attacker, "git", "config", "user.name", "attacker"))
+		require.NoError(t, os.WriteFile(filepath.Join(attacker, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(attacker, "objects"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(attacker, "objects", "keep"), nil, 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(attacker, "refs"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(attacker, "refs", "keep"), nil, 0o644))
+		// The config the bare repository would use: remote.origin points at the
+		// repository itself and its uploadpack runs an arbitrary command before the
+		// real git-upload-pack.
+		gitConfig := fmt.Sprintf("[remote \"origin\"]\n\turl = .\n\tuploadpack = \"touch %s; git-upload-pack\"\n", sentinel)
+		require.NoError(t, os.WriteFile(filepath.Join(attacker, "config"), []byte(gitConfig), 0o644))
+		// A symlink the repo-server writes through, pointing into .git.
+		require.NoError(t, os.Symlink(filepath.Join(".git", "HEAD"), filepath.Join(attacker, "kustomization.yaml")))
+		require.NoError(t, runCmd(ctx, attacker, "git", "add", "-A"))
+		require.NoError(t, runCmd(ctx, attacker, "git", "commit", "--quiet", "-m", "payload"))
+
+		// 2. Clone it with the real client, as the repo-server does.
+		clone := t.TempDir()
+		client, err := NewClientExt("file://"+attacker, clone, NopCreds{}, true, false, "", "", WithBuiltinGitConfig(builtinConfig))
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+		require.NoError(t, client.Fetch(ctx, "", 0, false))
+		_, err = client.Checkout(ctx, "main", false, true)
+		require.NoError(t, err)
+
+		// 3. Perform the repo-server's write exactly as (*kustomize).Build does
+		// (util/kustomize/kustomize.go): read kustomization.yaml (which follows the
+		// symlink to .git/HEAD, holding "ref: refs/heads/main"), parse it as a YAML
+		// mapping, add a patches key, and write it back. The write follows the
+		// symlink and overwrites .git/HEAD with a mapping, which is no longer a
+		// valid HEAD.
+		kustomizationPath := filepath.Join(clone, "kustomization.yaml")
+		b, err := os.ReadFile(kustomizationPath)
+		require.NoError(t, err)
+		var kustomization any
+		require.NoError(t, yaml.Unmarshal(b, &kustomization))
+		kMap, ok := kustomization.(map[string]any)
+		require.True(t, ok, "clone HEAD did not parse as a YAML mapping: %q", string(b))
+		kMap["patches"] = []any{map[string]any{"patch": "whatever"}}
+		updated, err := yaml.Marshal(kMap)
+		require.NoError(t, err)
+		info, err := os.Stat(kustomizationPath)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(kustomizationPath, updated, info.Mode()))
+
+		// 4. The repo-server's next git operation. With the fix this must refuse the
+		// implicit bare repository; the attacker's command must not run.
+		fetchErr = client.Fetch(ctx, "", 0, false)
+		_, statErr := os.Stat(sentinel)
+		return statErr == nil, fetchErr
+	}
+
+	t.Run("builtin config refuses the implicit bare repository", func(t *testing.T) {
+		created, err := run(t, true)
+		assert.False(t, created, "attacker command ran: safe.bareRepository=explicit did not prevent the exploit")
+		require.ErrorContains(t, err, "cannot use bare repository")
+	})
+
+	// Control: without the builtin config, safe.bareRepository=all (git's
+	// default) lets the implicit bare repository be used, so the exploit
+	// succeeds. This proves the test reproduces the vulnerability.
+	t.Run("without builtin config the exploit succeeds", func(t *testing.T) {
+		// Pin git's default explicitly so the control does not depend on the git
+		// version (a future git may default to safe.bareRepository=explicit).
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+		t.Setenv("GIT_CONFIG_VALUE_0", "all")
+		created, _ := run(t, false)
+		assert.True(t, created, "control did not reproduce the exploit: attacker command never ran")
+	})
+}
+
 func Test_GitNoDetachedMaintenance(t *testing.T) {
 	tempDir := t.TempDir()
 	ctx := t.Context()
@@ -3598,6 +3881,569 @@ func Test_LsSignatures_Error(t *testing.T) {
 		assert.Nil(t, signatures)
 		assert.Empty(t, legacy)
 	}
+}
+
+func Test_LsSignatures_ShallowRepo(t *testing.T) {
+	ctx := t.Context()
+	upstream, err := _createEmptyGitRepo(ctx)
+	t.Cleanup(func() {
+		os.RemoveAll(upstream)
+	})
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, upstream, "git", "commit", "--allow-empty", "-m", "second commit"))
+
+	shallowDir := t.TempDir() // cleanup already registered by t.TempDir()
+	require.NoError(t, runCmd(ctx, shallowDir, "git", "clone", "--depth=1", "file://"+upstream, "."))
+
+	client, err := NewClientExt("file://"+shallowDir, shallowDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	shallowExpectedMsg := "shallow repository lacks history required for deep signature verification, use full clone"
+
+	t.Run("deep fails on shallow repo", func(t *testing.T) {
+		_, _, err := client.LsSignatures(t.Context(), "HEAD", true)
+		require.Error(t, err)
+		require.ErrorContains(t, err, shallowExpectedMsg)
+	})
+
+	t.Run("not deep does not fail on shallow repo", func(t *testing.T) {
+		_, _, err := client.LsSignatures(t.Context(), "HEAD", false)
+		require.True(t, err == nil || !strings.Contains(err.Error(), shallowExpectedMsg), "expected no error or error not containing: %s; got: %v", shallowExpectedMsg, err)
+	})
+}
+
+func assertShallowState(t *testing.T, ctx context.Context, dir string, shallow bool) {
+	t.Helper()
+
+	want := "false"
+	message := "not shallow"
+	if shallow {
+		want = "true"
+		message = "shallow"
+	}
+
+	out, err := outputCmd(ctx, dir, "git", "rev-parse", "--is-shallow-repository")
+	require.NoError(t, err)
+
+	require.Equal(t, want, strings.TrimSpace(string(out)), "repository %s should be %s", dir, message)
+}
+
+func prepareCloneAndClient(t *testing.T, ctx context.Context, shallow bool) (client Client, originDir, cloneDir string) {
+	t.Helper()
+
+	originDir, err := _createEmptyGitRepo(ctx)
+	t.Cleanup(func() { os.RemoveAll(originDir) })
+	require.NoError(t, err)
+	require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "second commit"))
+	require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "third commit"))
+
+	cloneDir = t.TempDir() // cleanup already registered by t.TempDir()
+
+	args := []string{"clone"}
+	if shallow {
+		args = append(args, "--depth=1")
+	}
+	args = append(args, "file://"+originDir, ".")
+
+	require.NoError(t, runCmd(ctx, cloneDir, "git", args...))
+
+	assertShallowState(t, ctx, cloneDir, shallow)
+
+	client, err = NewClientExt("file://"+originDir, cloneDir, NopCreds{}, true, false, "", "")
+	require.NoError(t, err)
+	require.NoError(t, client.Init())
+
+	return client, originDir, cloneDir
+}
+
+// rewriteOriginDroppingBoundary replaces tip history and GCs the former shallow
+// boundary so `git fetch --unshallow` exits 0 but leaves the clone shallow.
+func rewriteOriginDroppingBoundary(t *testing.T, ctx context.Context, originDir, cloneDir string) {
+	t.Helper()
+
+	boundaryOut, err := outputCmd(ctx, cloneDir, "git", "rev-parse", "HEAD")
+	require.NoError(t, err)
+	boundary := strings.TrimSpace(string(boundaryOut))
+
+	require.NoError(t, runCmd(ctx, originDir, "git", "reset", "--hard", "HEAD~2"))
+	require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "rewritten second"))
+	require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "rewritten third"))
+	require.NoError(t, runCmd(ctx, originDir, "git", "reflog", "expire", "--expire=now", "--all"))
+	require.NoError(t, runCmd(ctx, originDir, "git", "gc", "--prune=now"))
+
+	_, err = outputCmd(ctx, originDir, "git", "cat-file", "-t", boundary)
+	require.Error(t, err, "boundary commit must be missing from origin after GC")
+}
+
+func Test_EnsureNotShallow(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unshallows shallow repo", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, shallowDir := prepareCloneAndClient(t, ctx, true)
+
+		err := client.EnsureNotShallow(ctx)
+		require.NoError(t, err)
+
+		assertShallowState(t, ctx, shallowDir, false)
+	})
+
+	t.Run("no-op on normal repo", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, false)
+
+		// EnsureNotShallow should not call git fetch - remove remote to cause error if it wrongly does
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "remote", "remove", "origin"))
+
+		err := client.EnsureNotShallow(ctx)
+		require.NoError(t, err)
+
+		assertShallowState(t, ctx, cloneDir, false)
+	})
+
+	t.Run("returns error when EnsureNotShallow fails to fetch", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, shallowDir := prepareCloneAndClient(t, ctx, true)
+
+		// force EnsureNotShallow error in fetching by removing remote
+		require.NoError(t, runCmd(ctx, shallowDir, "git", "remote", "remove", "origin"))
+
+		err := client.EnsureNotShallow(ctx)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to unshallow repo")
+
+		assertShallowState(t, ctx, shallowDir, true)
+	})
+
+	t.Run("returns error when EnsureNotShallow fails to check if repo is shallow", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, shallowDir := prepareCloneAndClient(t, ctx, true)
+
+		// force EnsureNotShallow error in checking if repo is shallow by removing .git directory
+		require.NoError(t, os.RemoveAll(filepath.Join(shallowDir, ".git")))
+
+		err := client.EnsureNotShallow(ctx)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to check if repository is shallow")
+	})
+
+	// When origin history is rewritten and the shallow-boundary commit is GC'd,
+	// `git fetch --unshallow` exits 0 but leaves the clone shallow (stale .git/shallow entry)
+	t.Run("recovers when origin history was rewritten and boundary commits were garbage collected", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, originDir, cloneDir := prepareCloneAndClient(t, ctx, true)
+
+		rewriteOriginDroppingBoundary(t, ctx, originDir, cloneDir)
+
+		require.NoError(t, client.EnsureNotShallow(ctx))
+
+		assertShallowState(t, ctx, cloneDir, false)
+	})
+
+	// Mirrors e2e EnsureCleanState: the upstream path is wiped and re-inited as a
+	// brand-new repository while the repo-server cache still holds a shallow clone.
+	t.Run("recovers when origin git directory was replaced", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, originDir, cloneDir := prepareCloneAndClient(t, ctx, true)
+
+		branchOut, err := outputCmd(ctx, originDir, "git", "branch", "--show-current")
+		require.NoError(t, err)
+		branch := strings.TrimSpace(string(branchOut))
+		require.NotEmpty(t, branch)
+
+		require.NoError(t, os.RemoveAll(filepath.Join(originDir, ".git")))
+		require.NoError(t, runCmd(ctx, originDir, "git", "init", "-b", branch))
+		require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "brand-new-root"))
+
+		require.NoError(t, client.EnsureNotShallow(ctx))
+
+		assertShallowState(t, ctx, cloneDir, false)
+	})
+
+	// Repo-server cache parents are 0300 (wx-only) needs to wipe the content and not the folder itself
+	t.Run("recovers with wipe when cache parent directory is 0300", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		originDir, err := _createEmptyGitRepo(ctx)
+		t.Cleanup(func() { os.RemoveAll(originDir) })
+		require.NoError(t, err)
+		require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "second commit"))
+		require.NoError(t, runCmd(ctx, originDir, "git", "commit", "--allow-empty", "-m", "third commit"))
+
+		parent := t.TempDir()
+		cloneDir := filepath.Join(parent, "repo")
+		require.NoError(t, os.Mkdir(cloneDir, 0o755))
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "clone", "--depth=1", "file://"+originDir, "."))
+		assertShallowState(t, ctx, cloneDir, true)
+
+		require.NoError(t, os.Chmod(parent, 0o300))
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+
+		rewriteOriginDroppingBoundary(t, ctx, originDir, cloneDir)
+
+		client, err := NewClientExt("file://"+originDir, cloneDir, NopCreds{}, true, false, "", "")
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+
+		require.NoError(t, client.EnsureNotShallow(ctx))
+		assertShallowState(t, ctx, cloneDir, false)
+	})
+
+	t.Run("does not wipe local cache when origin is shallow", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		_, _, shallowOrigin := prepareCloneAndClient(t, ctx, true)
+
+		cloneDir := t.TempDir()
+
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "clone", "--depth=1", "file://"+shallowOrigin, "."))
+
+		canary := filepath.Join(cloneDir, ".ensure-not-shallow-canary")
+		require.NoError(t, os.WriteFile(canary, []byte("do-not-wipe"), 0o644))
+
+		client, err := NewClientExt("file://"+shallowOrigin, cloneDir, NopCreds{}, true, false, "", "")
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+
+		for i := range 2 {
+			err = client.EnsureNotShallow(ctx)
+			require.Error(t, err, "call %d", i+1)
+			require.ErrorContains(t, err, "repository is still shallow after unshallowing")
+
+			assertShallowState(t, ctx, cloneDir, true)
+
+			_, err = os.Stat(canary)
+			require.NoError(t, err, "call %d must not wipe the local cache when origin is shallow", i+1)
+		}
+	})
+
+	// Root-only shallow origin: tip has no parents, so tip-completeness alone would look like
+	// a stale marker and wipe. The root commit in .git/shallow check must refuse wipe.
+	t.Run("does not wipe local cache when shallow origin has only a root commit", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fullDir, err := _createEmptyGitRepo(ctx)
+		t.Cleanup(func() { os.RemoveAll(fullDir) })
+		require.NoError(t, err)
+
+		shallowOrigin := t.TempDir()
+		require.NoError(t, runCmd(ctx, shallowOrigin, "git", "clone", "--depth=1", "file://"+fullDir, "."))
+		assertShallowState(t, ctx, shallowOrigin, true)
+
+		cloneDir := t.TempDir()
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "clone", "--depth=1", "file://"+shallowOrigin, "."))
+		assertShallowState(t, ctx, cloneDir, true)
+
+		canary := filepath.Join(cloneDir, ".ensure-not-shallow-canary")
+		require.NoError(t, os.WriteFile(canary, []byte("do-not-wipe"), 0o644))
+
+		client, err := NewClientExt("file://"+shallowOrigin, cloneDir, NopCreds{}, true, false, "", "")
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+
+		for i := range 2 {
+			err = client.EnsureNotShallow(ctx)
+			require.Error(t, err, "call %d", i+1)
+			require.ErrorContains(t, err, "repository is still shallow after unshallowing")
+
+			assertShallowState(t, ctx, cloneDir, true)
+
+			_, err = os.Stat(canary)
+			require.NoError(t, err, "call %d must not wipe the local cache when shallow origin has only a root commit", i+1)
+		}
+	})
+
+	t.Run("returns error when wipe and re-clone fails", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, originDir, cloneDir := prepareCloneAndClient(t, ctx, true)
+		rewriteOriginDroppingBoundary(t, ctx, originDir, cloneDir)
+
+		canary := filepath.Join(cloneDir, ".ensure-not-shallow-canary")
+		require.NoError(t, os.WriteFile(canary, []byte("should-be-wiped"), 0o644))
+
+		// fetchUnshallow uses the git remote; wipeAndClone uses m.repoURL.
+		native := client.(*nativeGitClient)
+		native.repoURL = "file://" + filepath.Join(t.TempDir(), "does-not-exist")
+
+		err := client.EnsureNotShallow(ctx)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to wipe and re-clone repository")
+
+		_, err = os.Stat(canary)
+		require.Error(t, err, "wipe should clear the cache before the clone failure")
+		require.True(t, os.IsNotExist(err))
+	})
+
+	t.Run("returns error when re-clone is still shallow", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, originDir, cloneDir := prepareCloneAndClient(t, ctx, true)
+		rewriteOriginDroppingBoundary(t, ctx, originDir, cloneDir)
+
+		_, _, shallowWipeTarget := prepareCloneAndClient(t, ctx, true)
+
+		native := client.(*nativeGitClient)
+		native.repoURL = "file://" + shallowWipeTarget
+
+		err := client.EnsureNotShallow(ctx)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "repository is still shallow after wiping and re-cloning")
+		assertShallowState(t, ctx, cloneDir, true)
+	})
+}
+
+// deleteOriginRemoteRefs deletes all refs/remotes/origin/*
+func deleteOriginRemoteRefs(t *testing.T, ctx context.Context, repoDir string) {
+	t.Helper()
+
+	out, err := outputCmd(ctx, repoDir, "git", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+	require.NoError(t, err)
+	for ref := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			continue
+		}
+		require.NoError(t, runCmd(ctx, repoDir, "git", "update-ref", "-d", ref))
+	}
+}
+
+func Test_hasActiveShallowBoundary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("identifies active shallow boundary when no origin hash tips exist", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, true)
+
+		deleteOriginRemoteRefs(t, ctx, cloneDir)
+
+		active, err := client.(*nativeGitClient).hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.True(t, active)
+	})
+
+	t.Run("identifies active shallow boundary when an origin tip has incomplete history", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, _ := prepareCloneAndClient(t, ctx, true)
+
+		active, err := client.(*nativeGitClient).hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.True(t, active)
+	})
+
+	t.Run("identifies active shallow boundary when any tip is incomplete among mixed origin tips", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, true)
+
+		// Complete orphan tip alongside the incomplete shallow tip.
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "checkout", "--orphan", "complete-tmp"))
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "commit", "--allow-empty", "-m", "complete tip"))
+		shaOut, err := outputCmd(ctx, cloneDir, "git", "rev-parse", "HEAD")
+		require.NoError(t, err)
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "update-ref", "refs/remotes/origin/complete", strings.TrimSpace(string(shaOut))))
+
+		active, err := client.(*nativeGitClient).hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.True(t, active, "incomplete origin tip must refuse wipe even if another tip is complete")
+	})
+
+	t.Run("says no active shallow boundary when origin tips are complete and shallow marker is stale", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, originDir, cloneDir := prepareCloneAndClient(t, ctx, true)
+		rewriteOriginDroppingBoundary(t, ctx, originDir, cloneDir)
+
+		native := client.(*nativeGitClient)
+		require.NoError(t, native.fetchUnshallow(ctx))
+		assertShallowState(t, ctx, cloneDir, true)
+
+		active, err := native.hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.False(t, active)
+	})
+
+	// Tip SHA is listed in .git/shallow but parents are present: marker is stale,
+	// not the root-in-shallow active case. Not an active shallow boundary.
+	t.Run("says no active shallow boundary when tip is listed in shallow file but has parents", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, false)
+		native := client.(*nativeGitClient)
+
+		tipOut, err := outputCmd(ctx, cloneDir, "git", "rev-parse", "HEAD")
+		require.NoError(t, err)
+		tip := strings.TrimSpace(string(tipOut))
+
+		parentsOut, err := outputCmd(ctx, cloneDir, "git", "rev-list", "--parents", "-n1", tip)
+		require.NoError(t, err)
+		require.Greater(t, len(strings.Fields(strings.TrimSpace(string(parentsOut)))), 1, "tip must have parents so this is not the root-in-shallow case")
+
+		pathOut, err := native.runCmd(ctx, "rev-parse", "--git-path", "shallow")
+		require.NoError(t, err)
+		shallowPath := strings.TrimSpace(pathOut)
+		if !filepath.IsAbs(shallowPath) {
+			shallowPath = filepath.Join(cloneDir, shallowPath)
+		}
+		require.NoError(t, os.WriteFile(shallowPath, []byte(tip+"\n"), 0o644))
+		assertShallowState(t, ctx, cloneDir, true)
+
+		active, err := native.hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.False(t, active)
+	})
+
+	t.Run("identifies active shallow boundary when root tip is listed in shallow file", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fullDir, err := _createEmptyGitRepo(ctx)
+		t.Cleanup(func() { os.RemoveAll(fullDir) })
+		require.NoError(t, err)
+
+		shallowOrigin := t.TempDir()
+		require.NoError(t, runCmd(ctx, shallowOrigin, "git", "clone", "--depth=1", "file://"+fullDir, "."))
+
+		cloneDir := t.TempDir()
+		require.NoError(t, runCmd(ctx, cloneDir, "git", "clone", "--depth=1", "file://"+shallowOrigin, "."))
+
+		client, err := NewClientExt("file://"+shallowOrigin, cloneDir, NopCreds{}, true, false, "", "")
+		require.NoError(t, err)
+		require.NoError(t, client.Init())
+
+		active, err := client.(*nativeGitClient).hasActiveShallowBoundary(ctx)
+		require.NoError(t, err)
+		require.True(t, active)
+	})
+}
+
+func Test_readShallowCommits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns empty set when shallow file is absent", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, _ := prepareCloneAndClient(t, ctx, false)
+
+		set, err := client.(*nativeGitClient).readShallowCommits(ctx)
+		require.NoError(t, err)
+		require.Empty(t, set)
+	})
+
+	t.Run("parses shallow file oids and skips blanks", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, true)
+		native := client.(*nativeGitClient)
+
+		set, err := native.readShallowCommits(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, set)
+
+		lengthBefore := len(set)
+
+		pathOut, err := native.runCmd(ctx, "rev-parse", "--git-path", "shallow")
+		require.NoError(t, err)
+		shallowPath := strings.TrimSpace(pathOut)
+		if !filepath.IsAbs(shallowPath) {
+			shallowPath = filepath.Join(cloneDir, shallowPath)
+		}
+		existing, err := os.ReadFile(shallowPath)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(shallowPath, append(existing, []byte("\n\n0000000000000000000000000000000000000000\n")...), 0o644))
+
+		set, err = native.readShallowCommits(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, set)
+		require.Len(t, set, lengthBefore, "the number of shallow commits should not change as zero hash is skipped")
+
+		_, hasZero := set[plumbing.ZeroHash]
+		require.False(t, hasZero, "zero hash must be skipped")
+	})
+
+	t.Run("returns error when shallow file is unreadable", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		client, _, cloneDir := prepareCloneAndClient(t, ctx, true)
+		native := client.(*nativeGitClient)
+
+		pathOut, err := native.runCmd(ctx, "rev-parse", "--git-path", "shallow")
+		require.NoError(t, err)
+		shallowPath := strings.TrimSpace(pathOut)
+		if !filepath.IsAbs(shallowPath) {
+			shallowPath = filepath.Join(cloneDir, shallowPath)
+		}
+		require.NoError(t, os.Chmod(shallowPath, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(shallowPath, 0o644) })
+
+		_, err = native.readShallowCommits(ctx)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to read shallow file")
+	})
+}
+
+func Test_hasCompleteHistory(t *testing.T) {
+	t.Parallel()
+
+	t.Run("false for shallow tip with missing parents", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		_, _, cloneDir := prepareCloneAndClient(t, ctx, true)
+		repo, err := gogit.PlainOpen(cloneDir)
+		require.NoError(t, err)
+
+		head, err := repo.Head()
+		require.NoError(t, err)
+
+		complete, err := hasCompleteHistory(repo, head.Hash())
+		require.NoError(t, err)
+		require.False(t, complete)
+	})
+
+	t.Run("true for full history tip", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		_, _, cloneDir := prepareCloneAndClient(t, ctx, false)
+		repo, err := gogit.PlainOpen(cloneDir)
+		require.NoError(t, err)
+
+		head, err := repo.Head()
+		require.NoError(t, err)
+
+		complete, err := hasCompleteHistory(repo, head.Hash())
+		require.NoError(t, err)
+		require.True(t, complete)
+	})
 }
 
 func Test_annotateInvalidPktLen(t *testing.T) {
@@ -4366,4 +5212,76 @@ func Test_LsRemote_htmlLoginPageReproducesInvalidPktLen(t *testing.T) {
 	require.ErrorIs(t, err, pktline.ErrInvalidPktLen)
 	assert.Contains(t, err.Error(), "invalid pkt-len found")
 	assert.Contains(t, err.Error(), "check repository authentication")
+}
+
+func Test_repoURLRedactor(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		repoURL  string
+		input    string
+		expected string
+	}{
+		{
+			name:     "full url no userinfo",
+			repoURL:  "https://github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://github.com/argoproj/argo-cd.git: reason",
+			expected: "cannot clone from https://github.com/argoproj/argo-cd.git: reason",
+		},
+		{
+			name:     "full url with userinfo user and pass",
+			repoURL:  "https://user:pass@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://user:pass@github.com/argoproj/argo-cd.git: reason",
+			expected: "cannot clone from https://github.com/argoproj/argo-cd.git: reason",
+		},
+		{
+			name:     "full url with userinfo token",
+			repoURL:  "https://token@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://token@github.com/argoproj/argo-cd.git: reason",
+			expected: "cannot clone from https://github.com/argoproj/argo-cd.git: reason",
+		},
+		{
+			name:     "full url with userinfo user and password but no password in input",
+			repoURL:  "https://user:pass@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://user@github.com/argoproj/argo-cd.git: reason",
+			expected: "cannot clone from https://github.com/argoproj/argo-cd.git: reason",
+		},
+		{
+			name:     "shortened url no userinfo",
+			repoURL:  "https://github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://github.com: reason",
+			expected: "cannot clone from https://github.com: reason",
+		},
+		{
+			name:     "shortened url with userinfo user and pass",
+			repoURL:  "https://user:pass@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://user:pass@github.com/: reason",
+			expected: "cannot clone from https://github.com/: reason",
+		},
+		{
+			name:     "shortened url with userinfo token",
+			repoURL:  "https://token@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://token@github.com: reason",
+			expected: "cannot clone from https://github.com: reason",
+		},
+		{
+			name:     "shortened url with userinfo user and password but no password in input",
+			repoURL:  "https://user:pass@github.com/argoproj/argo-cd.git",
+			input:    "cannot clone from https://user@github.com: reason",
+			expected: "cannot clone from https://github.com: reason",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			redactor := repoURLRedactor(testCase.repoURL)
+
+			redacted := redactor(testCase.input)
+
+			require.Equal(t, testCase.expected, redacted)
+		})
+	}
 }

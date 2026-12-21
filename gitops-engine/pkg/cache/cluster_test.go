@@ -994,8 +994,9 @@ func TestGetManagedLiveObjsFailedConversion(t *testing.T) {
 			err = cluster.EnsureSynced()
 			require.NoError(t, err)
 
+			// The target asks for another version than the cached one, so that a conversion is needed.
 			targetDeploy := strToUnstructured(`
-apiVersion: stable.example.com/v1
+apiVersion: stable.example.com/v2
 kind: CronTab
 metadata:
   name: test-crontab

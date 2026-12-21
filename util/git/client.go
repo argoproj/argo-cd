@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +32,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
@@ -76,6 +76,10 @@ const headRevision = "HEAD"
 var builtinGitConfig = map[string]string{
 	"maintenance.autoDetach": "false",
 	"gc.autoDetach":          "false",
+	// Never treat a directory as a bare repository unless it is named with
+	// --git-dir or GIT_DIR, so a work tree whose .git is broken cannot be used
+	// as a bare repository with its committed config.
+	"safe.bareRepository": "explicit",
 }
 
 // BuiltinGitConfigEnv contains builtin git configuration in the
@@ -175,6 +179,10 @@ type Client interface {
 	// If deep==false, examines the revision only. Checking the annotated tag signature if the revision is an annotated tag, commit signature otherwise.
 	LsSignatures(ctx context.Context, revision string, deep bool) ([]RevisionSignatureInfo, string, error)
 	ChangedFiles(ctx context.Context, revision string, targetRevision string) ([]string, error)
+	// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+	// sinceRevision and carries a trailer with the given key and value. It returns an empty string when no such
+	// commit exists. Both revisions must be commit SHAs. Trailer keys are matched case-insensitively.
+	FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error)
 	IsRevisionPresent(ctx context.Context, revision string) bool
 	// SetAuthor sets the author name and email in the git configuration.
 	SetAuthor(ctx context.Context, name, email string) (string, error)
@@ -203,6 +211,8 @@ type Client interface {
 	AddAndPushNote(ctx context.Context, sha string, namespace string, note string) error
 	// HasFileChanged returns the output of git diff considering whether it is tracked or un-tracked
 	HasFileChanged(ctx context.Context, filePath string) (bool, error)
+	// EnsureNotShallow ensures that the repository is not shallow. If it is, it converts it to a full repository.
+	EnsureNotShallow(ctx context.Context) error
 }
 
 type EventHandlers struct {
@@ -682,6 +692,10 @@ func (m *nativeGitClient) fetch(ctx context.Context, revision string, depth int6
 	}
 
 	return m.runCredentialedCmd(ctx, args...)
+}
+
+func (m *nativeGitClient) fetchUnshallow(ctx context.Context) error {
+	return m.runCredentialedCmd(ctx, "fetch", "origin", "--tags", "--force", "--prune", "--unshallow")
 }
 
 // IsRevisionPresent checks to see if the given revision already exists locally.
@@ -1507,8 +1521,34 @@ func parseLsRemoteOutput(out string) ([]*plumbing.Reference, error) {
 
 func repoURLRedactor(repoURL string) func(string) string {
 	sanitizedRepoURL := SanitizeRepoURL(repoURL)
+
+	replacements := []struct{ old, new string }{
+		{repoURL, sanitizedRepoURL},
+	}
+
+	// In some cases, the path from the repo URL may get removed, so we need to also redact only the shorter part
+	// e.g. GIT_TERMINAL_PROMPT=false git clone https://user@github.com/aprgoproj/argo-cd.git </dev/null
+	//      Cloning into 'argo-cd'...
+	//      fatal: could not read Password for 'https://user@github.com': terminal prompts disabled
+	if u, err := url.Parse(repoURL); err == nil && u.User != nil {
+		withUserinfo := u.Scheme + "://" + u.User.String() + "@" + u.Host
+		withoutUserinfo := u.Scheme + "://" + u.Host
+		replacements = append(replacements, struct{ old, new string }{withUserinfo, withoutUserinfo})
+
+		if _, hasPassword := u.User.Password(); hasPassword {
+			// also redact just the username if the password is not present in the output
+			userOnly := u.Scheme + "://" + u.User.Username() + "@" + u.Host
+			replacements = append(replacements, struct{ old, new string }{userOnly, withoutUserinfo})
+		}
+	}
+
 	return func(text string) string {
-		return strings.ReplaceAll(text, repoURL, sanitizedRepoURL)
+		for _, r := range replacements {
+			if r.old != "" && r.old != r.new {
+				text = strings.ReplaceAll(text, r.old, r.new)
+			}
+		}
+		return text
 	}
 }
 
@@ -1778,6 +1818,7 @@ type (
 		SignatureKeyID     string
 		Date               string
 		AuthorIdentity     string
+		Subject            string
 	}
 )
 
@@ -1868,6 +1909,9 @@ func (m *nativeGitClient) ensureLocalTagRef(ctx context.Context, tagRevision str
 }
 
 func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) (*RevisionSignatureInfo, error) {
+	const zeroByte = "\x00"
+	const gitFormatZeroByte = "%00"
+
 	// On partial clones, fetches skip --tags so refs/tags/<x> may be missing.
 	// Fault it in before reading from the local refdb. A fetch failure here
 	// is non-fatal: the subsequent for-each-ref will report "no tag found"
@@ -1877,7 +1921,7 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	}
 	// Unlike for commits, there is no elegant way to slurp all signature info for tag. So this extracts details needed
 	// for RevisionSignatureInfo from 2 different git invocations.
-	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate),%(taggername) "%(taggeremail)"`)
+	cmd := m.cmdWithGPG(ctx, "git", "for-each-ref", "refs/tags/"+tagRevision, `--format=%(taggerdate:rfc2822)`+gitFormatZeroByte+`%(taggername) %(taggeremail)`+gitFormatZeroByte+`%(subject)`)
 	tagOut, err := m.runCmdOutput(cmd, runOpts{})
 	if err != nil {
 		return nil, err
@@ -1885,8 +1929,8 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	if tagOut == "" {
 		return nil, fmt.Errorf("no tag found: %q", tagRevision)
 	}
-	tagInfo := strings.Split(tagOut, ",")
-	if len(tagInfo) != 2 {
+	tagInfo := strings.SplitN(tagOut, zeroByte, 3)
+	if len(tagInfo) != 3 {
 		return nil, fmt.Errorf("failed to parse tag %q for revisions %q", tagOut, tagRevision)
 	}
 
@@ -1899,7 +1943,14 @@ func (m *nativeGitClient) tagSignature(ctx context.Context, tagRevision string) 
 	if err != nil {
 		return nil, fmt.Errorf("gpg failed verifying git tag %q: %s", tagRevision, err.Error())
 	}
-	info, err := newRevisionSignatureInfo(tagRevision, status, keyId, tagInfo[0], tagInfo[1])
+	info, err := validateRevisionSignatureInfo(&RevisionSignatureInfo{
+		Revision:           tagRevision,
+		VerificationResult: status,
+		SignatureKeyID:     keyId,
+		Date:               tagInfo[0],
+		AuthorIdentity:     tagInfo[1],
+		Subject:            tagInfo[2],
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed building revision gpg signature info for tag %q: %s", tagRevision, err.Error())
 	}
@@ -1941,6 +1992,16 @@ func evaluateGpgSignStatus(cmdErr error, tagGpgOut string) (result GPGVerificati
 }
 
 func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision string, deep bool) ([]RevisionSignatureInfo, string, error) {
+	if deep {
+		shallow, err := m.isShallowRepo(ctx)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed listing signatures: %w", err)
+		}
+		if shallow {
+			return nil, "", errors.New("shallow repository lacks history required for deep signature verification, use full clone")
+		}
+	}
+
 	legacyVerification := ""
 
 	// Resolve eventual semantic tag constraint before annotated tag detection
@@ -2000,19 +2061,17 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		return nil, "", err
 	}
 
+	const zeroByte = "\x00"
+
 	// Final LF will be cut by executil
-	csvR := csv.NewReader(strings.NewReader(commitSignaturesRawOut))
-	for {
-		r, err := csvR.Read()
-		// EOF means parsing had ended
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, "", err
+	for line := range strings.SplitSeq(commitSignaturesRawOut, "\n") {
+		if line == "" {
+			continue
 		}
 
-		if len(r) < 5 {
+		r := strings.SplitN(line, zeroByte, 6)
+
+		if len(r) < 6 {
 			return nil, "", fmt.Errorf("invalid rev-list output for %q (fields=%d)", unresolvedRevision, len(r))
 		}
 
@@ -2021,7 +2080,14 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 		if err != nil {
 			return nil, "", err
 		}
-		signatureInfo, err := newRevisionSignatureInfo(revision, result, r[2], r[3], r[4])
+		signatureInfo, err := validateRevisionSignatureInfo(&RevisionSignatureInfo{
+			Revision:           revision,
+			VerificationResult: result,
+			SignatureKeyID:     r[2],
+			Date:               r[3],
+			AuthorIdentity:     r[4],
+			Subject:            r[5],
+		})
 		if err != nil {
 			return nil, "", fmt.Errorf("failed building revision gpg signature info for %q at %q: %s", unresolvedRevision, revision, err.Error())
 		}
@@ -2076,37 +2142,32 @@ func (m *nativeGitClient) resolveSemverRevisionForSignature(ctx context.Context,
 	return resolvedRevision, nil
 }
 
-// newRevisionSignatureInfo builds valid RevisionSignatureInfo
-func newRevisionSignatureInfo(revision string, verificationResult GPGVerificationResult, signatureKeyID string, date string, authorIdentity string) (*RevisionSignatureInfo, error) {
-	if revision == "" {
+// validateRevisionSignatureInfo makes sure the RevisionSignatureInfo is valid
+func validateRevisionSignatureInfo(info *RevisionSignatureInfo) (*RevisionSignatureInfo, error) {
+	if info.Revision == "" {
 		return nil, errors.New("no revision specified")
 	}
-	if date == "" {
+	if info.Date == "" {
 		return nil, errors.New("no date specified")
 	}
-	if authorIdentity == "" {
+	if info.AuthorIdentity == "" {
 		return nil, errors.New("no author specified")
 	}
 	// Unsigned have no key ID, other states must have key ID
-	if verificationResult == GPGVerificationResultUnsigned {
-		if signatureKeyID != "" {
-			return nil, fmt.Errorf("a gpg signing key id %q specified for unsigned commit", signatureKeyID)
+	if info.VerificationResult == GPGVerificationResultUnsigned {
+		if info.SignatureKeyID != "" {
+			return nil, fmt.Errorf("a gpg signing key id %q specified for unsigned commit", info.SignatureKeyID)
 		}
 	} else {
-		if !gpgKeyIdRegexp.MatchString(signatureKeyID) {
-			return nil, fmt.Errorf("invalid gpg signing key %q", signatureKeyID)
+		if !gpgKeyIdRegexp.MatchString(info.SignatureKeyID) {
+			return nil, fmt.Errorf("invalid gpg signing key %q", info.SignatureKeyID)
 		}
 	}
 
-	return &RevisionSignatureInfo{
-		Revision:           revision,
-		VerificationResult: verificationResult,
-		SignatureKeyID:     signatureKeyID,
-		Date:               date,
-		AuthorIdentity:     authorIdentity,
-	}, nil
+	return info, nil
 }
 
+// returns raw output of the git rev-list command with zero byte separated fields
 func (m *nativeGitClient) listRawSignatures(ctx context.Context, deep bool) (string, error) {
 	revisionSha, err := m.CommitSHA(ctx)
 	if err != nil {
@@ -2143,8 +2204,10 @@ func (m *nativeGitClient) listRawSignatures(ctx context.Context, deep bool) (str
 		commitFilterArgs = []string{revisionSha, "-1", "--"}
 	}
 
+	const gitPrettyFormatZeroByte = "%x00"
+
 	// Find all commits until the criteria, including
-	lsArgs := append([]string{"rev-list", `--pretty=format:%H,%G?,%GK,"%aD","%an <%ae>"`, "--no-commit-header"}, commitFilterArgs...)
+	lsArgs := append([]string{"rev-list", `--pretty=format:%H` + gitPrettyFormatZeroByte + `%G?` + gitPrettyFormatZeroByte + `%GK` + gitPrettyFormatZeroByte + `%aD` + gitPrettyFormatZeroByte + `%an <%ae>` + gitPrettyFormatZeroByte + `%s`, "--no-commit-header"}, commitFilterArgs...)
 	commitSignaturesRawOut, err := m.runCmdOutput(m.cmdWithGPG(ctx, "git", lsArgs...), runOpts{})
 	if err != nil {
 		return "", err
@@ -2240,6 +2303,36 @@ func (m *nativeGitClient) ChangedFiles(ctx context.Context, revision string, tar
 
 	files := strings.Split(out, "\n")
 	return files, nil
+}
+
+var trailerKeyRegex = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// FindCommitWithTrailer returns the SHA of the newest commit that is reachable from revision but not from
+// sinceRevision and carries a trailer with the given key and value
+func (m *nativeGitClient) FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error) {
+	if !IsCommitSHA(sinceRevision) || !IsCommitSHA(revision) {
+		return "", errors.New("invalid revision provided, must be SHA")
+	}
+	if !trailerKeyRegex.MatchString(key) {
+		return "", fmt.Errorf("invalid trailer key %q", key)
+	}
+	if value == "" {
+		return "", errors.New("trailer value must not be empty")
+	}
+
+	format := "--format=%H %(trailers:key=" + key + ",valueonly,unfold,separator=%x1F)"
+	out, err := m.runCmd(ctx, "log", format, fmt.Sprintf("%s..%s", sinceRevision, revision))
+	if err != nil {
+		return "", fmt.Errorf("failed to list commits in %s..%s: %w", sinceRevision, revision, err)
+	}
+
+	for line := range strings.SplitSeq(out, "\n") {
+		sha, values, _ := strings.Cut(line, " ")
+		if slices.Contains(strings.Split(values, "\x1f"), value) {
+			return sha, nil
+		}
+	}
+	return "", nil
 }
 
 // config runs a git config command.
@@ -2522,6 +2615,240 @@ func (m *nativeGitClient) HasFileChanged(ctx context.Context, filePath string) (
 	}
 	// always return the actual wrapped error
 	return false, fmt.Errorf("git diff failed: %w", err)
+}
+
+func (m *nativeGitClient) EnsureNotShallow(ctx context.Context) error {
+	isShallow, err := m.isShallowRepo(ctx)
+	if err != nil {
+		return err
+	}
+	if !isShallow {
+		return nil
+	}
+	err = m.fetchUnshallow(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to unshallow repo: %w", err)
+	}
+	// check again, if origin is also shallow --unshallow succeeds and local repo remains shallow
+	isShallow, err = m.isShallowRepo(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check if repository is shallow after unshallowing: %w", err)
+	}
+	if !isShallow {
+		return nil
+	}
+
+	// Still shallow after --unshallow is ambiguous; hasActiveShallowBoundary decides:
+	// - active (return error, do not wipe): origin tip has a missing parent, or a
+	//   root tip is listed in .git/shallow — origin cannot deepen / wipe cannot help
+	// - not active (wipe+clone): tip histories are complete and .git/shallow is
+	//   stale (e.g. rewritten history) — a fresh full clone should recover
+	active, err := m.hasActiveShallowBoundary(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check for active shallow boundary: %w", err)
+	}
+	if active {
+		return fmt.Errorf("repository is still shallow after unshallowing: %s", SanitizeRepoURL(m.repoURL))
+	}
+
+	err = m.wipeAndClone(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to wipe and re-clone repository: %w", err)
+	}
+
+	isShallow, err = m.isShallowRepo(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check if repository is shallow after wiping and cloning: %w", err)
+	}
+	if isShallow {
+		return fmt.Errorf("repository is still shallow after wiping and re-cloning: %s", SanitizeRepoURL(m.repoURL))
+	}
+
+	return nil
+}
+
+// hasActiveShallowBoundary reports if an origin tip is truncated.
+// When the active shallow boundary is present, wiping and re-cloning the repository
+// to fix the stale shallow state would not work.
+// When there is no shallow boundary, wiping and re-cloning the repository would work.
+//
+// Returns true when any refs/remotes/origin/* tip:
+//   - has a missing parent object (typical multi-commit shallow origin), or
+//   - is a root commit listed in .git/shallow (single-commit / orphan shallow
+//     origin: no parent to be missing, only the shallow marker remains).
+//
+// Returns false (wipe helps) when every origin tip has complete ancestry, even
+// if a tip SHA is still named in .git/shallow but its parents are present
+// (stale marker after for example history rewrite with GCing the unreacheable objects).
+//
+// No origin hash tips also returns true.
+func (m *nativeGitClient) hasActiveShallowBoundary(ctx context.Context) (bool, error) {
+	errActiveShallowBoundary := errors.New("active shallow boundary")
+
+	shallowSet, err := m.readShallowCommits(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	repo, err := git.PlainOpen(m.root)
+	if err != nil {
+		return false, fmt.Errorf("failed to open repository: %w", err)
+	}
+	iter, err := repo.References()
+	if err != nil {
+		return false, fmt.Errorf("failed to list refs: %w", err)
+	}
+	defer iter.Close()
+
+	checked := 0
+	err = iter.ForEach(func(ref *plumbing.Reference) error {
+		name := ref.Name()
+		if !name.IsRemote() || !strings.HasPrefix(name.String(), "refs/remotes/origin/") {
+			return nil
+		}
+		// skip symbolic refs (e.g. origin/HEAD that point to another refs)
+		// hash refs are enough
+		if ref.Type() != plumbing.HashReference {
+			return nil
+		}
+		tip := ref.Hash()
+		complete, err := hasCompleteHistory(repo, tip)
+		if err != nil {
+			return err
+		}
+		if !complete {
+			return errActiveShallowBoundary
+		}
+		if _, inShallow := shallowSet[tip]; inShallow {
+			commit, err := repo.CommitObject(tip)
+			if err != nil {
+				return fmt.Errorf("failed to load tip %s: %w", tip, err)
+			}
+			if len(commit.ParentHashes) == 0 {
+				// root tip in .git/shallow: no missing parent to detect.
+				return errActiveShallowBoundary
+			}
+		}
+		checked++
+		return nil
+	})
+	if errors.Is(err, errActiveShallowBoundary) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// No origin hash tips: refuse wipe.
+	if checked == 0 {
+		return true, nil
+	}
+	return false, nil
+}
+
+// readShallowCommits returns the set of OIDs listed in the repository's shallow file.
+func (m *nativeGitClient) readShallowCommits(ctx context.Context) (map[plumbing.Hash]struct{}, error) {
+	pathOut, err := m.runCmd(ctx, "rev-parse", "--git-path", "shallow")
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve shallow file path: %w", err)
+	}
+	shallowPath := strings.TrimSpace(pathOut)
+	if !filepath.IsAbs(shallowPath) {
+		shallowPath = filepath.Join(m.root, shallowPath)
+	}
+
+	data, err := os.ReadFile(shallowPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[plumbing.Hash]struct{}{}, nil
+		}
+		return nil, fmt.Errorf("failed to read shallow file: %w", err)
+	}
+
+	set := make(map[plumbing.Hash]struct{})
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		hash := plumbing.NewHash(line)
+		if hash.IsZero() {
+			continue
+		}
+		set[hash] = struct{}{}
+	}
+	return set, nil
+}
+
+// hasCompleteHistory reports whether tip's ancestry has all parent objects.
+// Shallow boundaries still advertise ParentHashes whose objects are missing.
+func hasCompleteHistory(repo *git.Repository, tip plumbing.Hash) (bool, error) {
+	errIncompleteHistory := errors.New("incomplete history")
+
+	iter, err := repo.Log(&git.LogOptions{From: tip})
+	if err != nil {
+		return false, fmt.Errorf("failed to walk history from %s: %w", tip, err)
+	}
+	defer iter.Close()
+
+	err = iter.ForEach(func(c *object.Commit) error {
+		for _, parent := range c.ParentHashes {
+			if _, err := repo.CommitObject(parent); err != nil {
+				return errIncompleteHistory
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errIncompleteHistory) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// wipeAndClone replaces the local cache with a fresh full clone from origin.
+// Prefer clone over init+fetch: fetching without --depth from a shallow origin can
+// leave an empty non-shallow repo, while clone preserves origin's shallow state.
+func (m *nativeGitClient) wipeAndClone(ctx context.Context) error {
+	log.Infof("Wiping and re-cloning %s at %s", SanitizeRepoURL(m.repoURL), m.root)
+
+	// clear contents in place so m.root remains - the reposerver
+	// cache parent is 0300 (wx-only), so the directory cannot be removed
+	entries, err := os.ReadDir(m.root)
+	if err != nil {
+		return fmt.Errorf("cannot wipe repo: failed to read directory %s: %w", m.root, err)
+	}
+	for _, entry := range entries {
+		err := os.RemoveAll(filepath.Join(m.root, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("cannot wipe repo: failed to remove entry %s: %w", entry.Name(), err)
+		}
+	}
+
+	// --no-checkout: checkoutRevision checks out the target revision as necessary
+	_, err = m.runCredentialedCmdOutput(ctx, runOpts{Redactor: repoURLRedactor(m.repoURL)}, "clone", "--no-checkout", m.repoURL, ".")
+	if err != nil {
+		return fmt.Errorf("failed to clone repository: %w", err)
+	}
+
+	if m.IsLFSEnabled() {
+		largeFiles, err := m.lsLargeFiles(ctx)
+		if err == nil && len(largeFiles) > 0 {
+			err = m.runCredentialedCmd(ctx, "lfs", "fetch", "--all")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isShallowRepo returns true if the repository is shallow
+func (m *nativeGitClient) isShallowRepo(ctx context.Context) (bool, error) {
+	out, err := m.runCmd(ctx, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return false, fmt.Errorf("failed to check if repository is shallow: %w", err)
+	}
+
+	return strings.TrimSpace(out) == "true", nil
 }
 
 // cmdWithGPG creates git Cmd with a GPG-enabled environment

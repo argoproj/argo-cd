@@ -78,7 +78,7 @@ describe('ReposList', () => {
         await waitFor(() => expect(connect).toBeDisabled());
         expect(saveTemplate).toBeDisabled();
         // The Connect spinner only tracks repository creation.
-        expect(connect.querySelector('svg.spin')).toBeNull();
+        expect(connect.querySelector('.spinning-icon')).toBeNull();
     });
 
     it('skips write repositories when the hydrator is disabled', async () => {

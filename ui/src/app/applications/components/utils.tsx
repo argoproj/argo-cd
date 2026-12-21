@@ -29,6 +29,7 @@ import {
 } from '../../shared/components/app-utils';
 import * as appModels from '../../shared/models';
 import {services} from '../../shared/services';
+import {accountQueries} from '../../shared/queries';
 
 require('./utils.scss');
 
@@ -284,8 +285,8 @@ export const HydrateOperationPhaseIcon = ({operationState, isButton}: {operation
     if (operationState === undefined) {
         return null;
     }
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     switch (operationState.phase) {
         case appModels.HydrateOperationPhases.Hydrated:
             className = `fa fa-check-circle${isButton ? ' status-button' : ''}`;
@@ -703,8 +704,8 @@ function getActionItems(
     }
 
     const logsAction = isApp(application)
-        ? services.accounts
-              .canI('logs', 'get', appRBACName(application))
+        ? apis.queryClient
+              .fetchQuery(accountQueries.canI('logs', 'get', appRBACName(application)))
               .then(async allowed => {
                   if (allowed && (isPod || findChildPod(resource, tree as appModels.ApplicationTree))) {
                       return [
@@ -731,7 +732,7 @@ function getActionItems(
         ? services.authService
               .settings()
               .then(async settings => {
-                  const execAllowed = settings.execEnabled && (await services.accounts.canI('exec', 'create', appRBACName(application)));
+                  const execAllowed = settings.execEnabled && (await apis.queryClient.fetchQuery(accountQueries.canI('exec', 'create', appRBACName(application))));
                   if (isPod && execAllowed) {
                       return [
                           {
@@ -911,6 +912,51 @@ export function getSyncRevisionLabelSuffix(repoUrl: string, targetRevision: stri
     return '';
 }
 
+/** Whether automated sync is configured and not turned off. */
+export function isAutomatedSyncEnabled(app: appModels.Application): boolean {
+    const automated = app.spec.syncPolicy?.automated;
+    return !!automated && automated.enabled !== false;
+}
+
+/**
+ * The automated sync policy to write back when one of its fields is edited. Fields the editor does not
+ * own, such as `rollbackAware`, are carried over from the current policy rather than dropped. An absent
+ * `enabled` means automated sync is on, here and on the server.
+ */
+export function updatedAutomatedSyncPolicy(current: appModels.Automated | undefined, changes: Partial<appModels.Automated>): appModels.Automated {
+    return {
+        ...current,
+        prune: current?.prune ?? false,
+        selfHeal: current?.selfHeal ?? false,
+        enabled: current?.enabled ?? true,
+        ...changes
+    };
+}
+
+/**
+ * Whether rollback-aware automated sync applies to this application. An explicit per-application
+ * `rollbackAware` wins over `rollbackAwareDefault`, the instance-wide default served by the settings API.
+ */
+export function isRollbackAwareAutoSync(app: appModels.Application, rollbackAwareDefault?: boolean): boolean {
+    return app.spec.syncPolicy?.automated?.rollbackAware ?? rollbackAwareDefault ?? false;
+}
+
+/** The key of the commit trailer that carries the resume code of a rollback. */
+export const AUTO_SYNC_RESUME_TRAILER_KEY = 'Argocd-Resume';
+
+/** The condition the controller sets while automated sync skips a rolled back revision. */
+export const AUTO_SYNC_PAUSED_WARNING_CONDITION = 'AutoSyncPausedWarning';
+
+/**
+ * Whether automated sync is currently paused because the application was rolled back. The controller decides
+ * this and reports it with the AutoSyncPausedWarning condition, which the CLI reads too. The record of the
+ * rolled back revision outlives the pause, so it is not on its own evidence that anything is being skipped.
+ */
+export function isAutoSyncPausedByRollback(app: appModels.Application): boolean {
+    const hasRecord = !!app.status.rolledBackRevisions?.length || !!app.status.rolledBackRevision;
+    return hasRecord && !!app.status.conditions?.some(condition => condition.type === AUTO_SYNC_PAUSED_WARNING_CONDITION);
+}
+
 export function syncStatusMessage(app: appModels.Application) {
     const source = getAppDefaultSource(app);
     const revision = getAppDefaultSyncRevision(app);
@@ -1036,7 +1082,7 @@ export const PodHealthIcon = ({state}: {state: appModels.HealthStatus}) => {
 };
 
 export const PodPhaseIcon = ({state}: {state: appModels.PodPhase}) => {
-    let className = '';
+    let className: string;
     switch (state) {
         case appModels.PodPhase.PodSucceeded:
             className = 'fa fa-check';
@@ -1360,7 +1406,7 @@ export const TrackingMethodLabel = 'label';
 export function getAppOfAppsParentRef(application: appModels.AbstractApplication, appLabelKey?: string, trackingMethod?: string): {name: string; namespace?: string} | null {
     const metadata = application.metadata || ({} as appModels.AbstractApplication['metadata']);
 
-    let instanceName = '';
+    let instanceName: string;
     if (trackingMethod === TrackingMethodLabel) {
         const labelKey = appLabelKey || DefaultAppInstanceLabelKey;
         instanceName = metadata.labels?.[labelKey] || '';
@@ -1564,8 +1610,8 @@ export function refreshLinkAttrs(app: appModels.Application) {
 }
 
 export const ApplicationSyncWindowStatusIcon = ({project, state}: {project: string; state?: appModels.ApplicationSyncWindowState}) => {
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     let deny = false;
     let allow = false;
     let inactiveAllow = false;
