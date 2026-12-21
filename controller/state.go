@@ -575,7 +575,7 @@ func unmarshalManifests(manifests []string) ([]*unstructured.Unstructured, error
 }
 
 func NormalizeTargetObjects(namespace string, objs []*unstructured.Unstructured, infoProvider kubeutil.ResourceInfoProvider, setAppInstance func(*unstructured.Unstructured) error) ([]*unstructured.Unstructured, []v1alpha1.ApplicationCondition, error) {
-	targetByKey := make(map[kubeutil.ResourceKey][]*unstructured.Unstructured)
+	targetByKey := make(map[kubeutil.ResourceKey][]*unstructured.Unstructured, len(objs))
 	for i := range objs {
 		obj := objs[i]
 		if obj == nil {
@@ -609,7 +609,7 @@ func NormalizeTargetObjects(namespace string, objs []*unstructured.Unstructured,
 	}
 
 	conditions := make([]v1alpha1.ApplicationCondition, 0)
-	result := make([]*unstructured.Unstructured, 0)
+	result := make([]*unstructured.Unstructured, 0, len(targetByKey))
 	for key, targets := range targetByKey {
 		if len(targets) > 1 {
 			// If an object is duplicated in the target, we add a condition to the application.
@@ -662,17 +662,15 @@ func isManagedNamespace(ns *unstructured.Unstructured, app *v1alpha1.Application
 // Uses isPreDeleteHook / isPostDeleteHook / hasGitOpsEngineSyncPhaseHook from hook.go.
 func partitionTargetObjsForSync(targetObjs []*unstructured.Unstructured) (syncObjs []*unstructured.Unstructured, hasPreDeleteHooks, hasPostDeleteHooks bool) {
 	for _, obj := range targetObjs {
-		if isPreDeleteHook(obj) {
-			hasPreDeleteHooks = true
-			if !hasGitOpsEngineSyncPhaseHook(obj) {
-				continue
-			}
-		}
-		if isPostDeleteHook(obj) {
-			hasPostDeleteHooks = true
-			if !hasGitOpsEngineSyncPhaseHook(obj) {
-				continue
-			}
+		// A manifest can declare both delete hooks (for example
+		// "PreDelete,PostDelete"), so check both before deciding whether
+		// the object belongs in the sync set.
+		preDelete := isPreDeleteHook(obj)
+		postDelete := isPostDeleteHook(obj)
+		hasPreDeleteHooks = hasPreDeleteHooks || preDelete
+		hasPostDeleteHooks = hasPostDeleteHooks || postDelete
+		if (preDelete || postDelete) && !hasGitOpsEngineSyncPhaseHook(obj) {
+			continue
 		}
 		syncObjs = append(syncObjs, obj)
 	}
@@ -1384,9 +1382,8 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 // specEqualsCompareTo compares the application spec to the comparedTo status. It normalizes the destination to match
 // the comparedTo destination before comparing. It does not mutate the original spec or comparedTo.
 func specEqualsCompareTo(spec v1alpha1.ApplicationSpec, sources []v1alpha1.ApplicationSource, comparedTo v1alpha1.ComparedTo) bool {
-	// Make a copy to be sure we don't mutate the original.
-	specCopy := spec.DeepCopy()
-	compareToSpec := specCopy.BuildComparedToStatus(sources)
+	// spec is passed by value and BuildComparedToStatus only reads it, so the original is not mutated.
+	compareToSpec := spec.BuildComparedToStatus(sources)
 	return reflect.DeepEqual(comparedTo, compareToSpec)
 }
 
