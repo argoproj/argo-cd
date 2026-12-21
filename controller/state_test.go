@@ -772,6 +772,59 @@ func TestCompareAppStateExtra(t *testing.T) {
 	assert.Empty(t, app.Status.Conditions)
 }
 
+func TestPartitionTargetObjsForSyncDeleteHooks(t *testing.T) {
+	tests := []struct {
+		name           string
+		annotations    map[string]string
+		wantSyncObjs   int
+		wantPreDelete  bool
+		wantPostDelete bool
+	}{
+		{
+			name:           "argocd pre-delete and post-delete without a sync phase",
+			annotations:    map[string]string{synccommon.AnnotationKeyHook: "PreDelete,PostDelete"},
+			wantPreDelete:  true,
+			wantPostDelete: true,
+		},
+		{
+			name:           "helm pre-delete and post-delete without a sync phase",
+			annotations:    map[string]string{"helm.sh/hook": "pre-delete,post-delete"},
+			wantPreDelete:  true,
+			wantPostDelete: true,
+		},
+		{
+			name:           "post-delete only",
+			annotations:    map[string]string{synccommon.AnnotationKeyHook: "PostDelete"},
+			wantPostDelete: true,
+		},
+		{
+			name:          "pre-delete with a sync phase stays in the sync set",
+			annotations:   map[string]string{synccommon.AnnotationKeyHook: "PreDelete,Sync"},
+			wantSyncObjs:  1,
+			wantPreDelete: true,
+		},
+		{
+			name:         "plain resource",
+			wantSyncObjs: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{}
+			obj.SetAPIVersion("v1")
+			obj.SetKind("ConfigMap")
+			obj.SetName("hook")
+			obj.SetAnnotations(tt.annotations)
+
+			syncObjs, hasPreDeleteHooks, hasPostDeleteHooks := partitionTargetObjsForSync([]*unstructured.Unstructured{obj})
+
+			assert.Len(t, syncObjs, tt.wantSyncObjs)
+			assert.Equal(t, tt.wantPreDelete, hasPreDeleteHooks)
+			assert.Equal(t, tt.wantPostDelete, hasPostDeleteHooks)
+		})
+	}
+}
+
 // TestCompareAppStateHook checks that hooks are detected during manifest generation, and not
 // considered as part of resources when assessing Synced status
 func TestCompareAppStateHook(t *testing.T) {
