@@ -75,7 +75,7 @@ configs:
   rbac:
     policy.csv: |
       # Specific project(infra) for specific apps
-      p, project_path:my-repo/my-project:*, applications, get, infra/*, allow
+      p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, get, infra/*, allow
       # Only main branch can sync under production project
       p, project_path:my-repo/my-project:ref_type:branch:ref:main, applications, sync, production/*, allow
 ```
