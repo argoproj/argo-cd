@@ -3,14 +3,14 @@ import {ActionButton} from 'argo-ui/v2';
 import classNames from 'classnames';
 import * as React from 'react';
 import {ReactForm, FormApi, Text} from 'argo-ui';
-import * as moment from 'moment';
+import moment from 'moment';
 import {BehaviorSubject, combineLatest, concat, from, fromEvent, Observable, Observer, Subscription} from 'rxjs';
 import {debounceTime, map} from 'rxjs/operators';
 import {AppContext, Context, ContextApis} from '../../shared/context';
 import {isValidManagedByURL} from '../../shared/utils';
 import {ResourceTreeNode} from './application-resource-tree/application-resource-tree';
 
-import {CheckboxField, COLORS, ErrorNotification, Revision} from '../../shared/components';
+import {CheckboxField, COLORS, ErrorNotification, formatTimestamp, Revision} from '../../shared/components';
 import {
     appInstanceName,
     appQualifiedName,
@@ -1195,11 +1195,11 @@ export function getPodStateReason(pod: appModels.State): {message: string; reaso
 
         if (container.state.terminated) {
             if (container.state.terminated.reason) {
-                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
-            } else {
                 reason = `Init:${container.state.terminated.reason}`;
-                message = container.state.terminated.message;
+            } else {
+                reason = `Init:ExitCode:${container.state.terminated.exitCode}`;
             }
+            message = container.state.terminated.message;
         } else if (container.state.waiting && container.state.waiting.reason && container.state.waiting.reason !== 'PodInitializing') {
             reason = `Init:${container.state.waiting.reason}`;
             message = `Init:${container.state.waiting.message}`;
@@ -1771,7 +1771,7 @@ export function toggleFavorite(favorites: string[], app: appModels.AbstractAppli
 }
 
 export function formatCreationTimestamp(creationTimestamp: string) {
-    const createdAt = moment.utc(creationTimestamp).local().format('MM/DD/YYYY HH:mm:ss');
+    const createdAt = formatTimestamp(creationTimestamp);
     const fromNow = moment.utc(creationTimestamp).local().fromNow();
     return (
         <span>

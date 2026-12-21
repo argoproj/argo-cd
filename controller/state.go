@@ -934,13 +934,10 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 
 	serverSideDiff := shouldUseServerSideDiff(app, m.serverSideDiff)
 
-	// With manifest-generate-paths, a new revision whose watched paths have no changes reuses the
-	// previous manifests, so the cached diff is still valid for it. Only server-side diff needs this:
-	// re-diffing there dry-runs every resource against the API server.
-	manifestPathsUnchanged := serverSideDiff && len(localManifests) == 0 && !failedToLoadObjs && !revisionsMayHaveChanges && gitPathsCheckedForAllSources(sources)
-	// The repo-server regenerates manifests when its cache entry is gone, and they can then differ
-	// (e.g. ARGOCD_APP_REVISION), so the targets must also match the cached diff. useDiffCache only
-	// calls this after its cheaper checks pass, and the loaded diff is handed to the diff config.
+	// With server-side diff, a new revision keeps the cached diff when every target is identical to
+	// the one it was computed from. This also covers the auto-sync that starts before the reconcile
+	// persisted the new revision. useDiffCache only calls this after its cheaper checks pass, and
+	// the loaded diff is handed to the diff config.
 	var cachedDiff []*v1alpha1.ResourceDiff
 	targetsMatchCache := func() bool {
 		if m.cache == nil || m.cache.GetAppManagedResources(app.InstanceName(m.namespace), &cachedDiff) != nil {
@@ -949,7 +946,7 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		}
 		return targetsMatchCachedDiff(cachedDiff, reconciliation.Target, reconciliation.Live)
 	}
-	useDiffCache := useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, manifestPathsUnchanged, targetsMatchCache, m.statusRefreshTimeout, serverSideDiff, logCtx)
+	useDiffCache := useDiffCache(noCache, manifestInfos, sources, app, manifestRevisions, targetsMatchCache, m.statusRefreshTimeout, serverSideDiff, logCtx)
 
 	diffConfigBuilder := argodiff.NewDiffConfigBuilder().
 		WithDiffSettings(app.Spec.IgnoreDifferences, resourceOverrides, compareOptions.IgnoreAggregatedRoles, m.ignoreNormalizerOpts).
@@ -1191,11 +1188,16 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 		}
 	}
 
+	if cond := syncWarningCondition(app.Status.OperationState, now); cond != nil {
+		conditions = append(conditions, *cond)
+	}
+
 	app.Status.SetConditions(conditions, map[v1alpha1.ApplicationConditionType]bool{
 		v1alpha1.ApplicationConditionComparisonError:         true,
 		v1alpha1.ApplicationConditionSharedResourceWarning:   true,
 		v1alpha1.ApplicationConditionRepeatedResourceWarning: true,
 		v1alpha1.ApplicationConditionExcludedResourceWarning: true,
+		v1alpha1.ApplicationConditionSyncWarning:             true,
 	})
 	ts.AddCheckpoint("health_ms")
 	compRes.timings = ts.Timings()
@@ -1214,18 +1216,6 @@ func shouldUseServerSideDiff(app *v1alpha1.Application, controllerLevelSSD bool)
 	return controllerLevelSSD ||
 		resourceutil.HasAnnotationOption(app, common.AnnotationCompareOptions, "ServerSideDiff=true") ||
 		(app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.SyncOptions.HasOption("ServerSideApply=true"))
-}
-
-// gitPathsCheckedForAllSources reports whether evaluateRevisionChanges checked the paths of every
-// source that generates manifests. It does not check ref sources, and the repo-server reports no
-// changes for Helm and OCI sources without checking whether the chart version moved.
-func gitPathsCheckedForAllSources(sources []v1alpha1.ApplicationSource) bool {
-	for _, source := range sources {
-		if source.IsHelm() || source.IsOCI() || (source.IsRef() && source.Path != "") {
-			return false
-		}
-	}
-	return true
 }
 
 // targetsMatchCachedDiff reports whether every target is identical to the target stored with its
@@ -1269,10 +1259,73 @@ func targetsMatchCachedDiff(cachedDiff []*v1alpha1.ResourceDiff, targets, lives 
 	return true
 }
 
+// syncWarningPrefix identifies warnings returned by the Kubernetes API server.
+const syncWarningPrefix = "Warning: "
+
+// maxSyncWarningResourcesShown bounds how many warnings are rendered in application conditions to keep them readable.
+const maxSyncWarningResourcesShown = 10
+
+// syncWarningCondition returns a SyncWarning condition when the last successful sync reported
+// warnings for one or more resources.
+func syncWarningCondition(state *v1alpha1.OperationState, now metav1.Time) *v1alpha1.ApplicationCondition {
+	// Report warnings only for successful syncs.
+	if state == nil || state.SyncResult == nil || !state.Phase.Successful() {
+		return nil
+	}
+
+	warned := make([]*v1alpha1.ResourceResult, 0, len(state.SyncResult.Resources))
+	for _, res := range state.SyncResult.Resources {
+		if res != nil && strings.Contains(res.Message, syncWarningPrefix) {
+			warned = append(warned, res)
+		}
+	}
+	if len(warned) == 0 {
+		return nil
+	}
+
+	return &v1alpha1.ApplicationCondition{
+		Type: v1alpha1.ApplicationConditionSyncWarning,
+		Message: fmt.Sprintf("The last sync completed successfully but reported warnings for %s. "+
+			"See each resource's message in the sync result for details.", formatSyncWarningResources(warned)),
+		LastTransitionTime: &now,
+	}
+}
+
+// formatSyncWarningResources summarizes the warned resources as a count followed by their
+// group/kind:namespace/name identifiers, listing at most maxSyncWarningResourcesShown of them.
+func formatSyncWarningResources(warned []*v1alpha1.ResourceResult) string {
+	resources := "resources"
+	if len(warned) == 1 {
+		resources = "resource"
+	}
+
+	listed := make([]string, 0, maxSyncWarningResourcesShown)
+	for i, res := range warned {
+		if i >= maxSyncWarningResourcesShown {
+			break
+		}
+		gk := res.Kind
+		if res.Group != "" {
+			gk = res.Group + "/" + res.Kind
+		}
+		name := res.Name
+		if res.Namespace != "" {
+			name = res.Namespace + "/" + res.Name
+		}
+		listed = append(listed, gk+":"+name)
+	}
+
+	summary := fmt.Sprintf("%d %s: %s", len(warned), resources, strings.Join(listed, ", "))
+	if remaining := len(warned) - len(listed); remaining > 0 {
+		summary += fmt.Sprintf(" and %d more", remaining)
+	}
+	return summary
+}
+
 // useDiffCache will determine if the diff should be calculated based
-// on the existing live state cache or not. When only the revision changed and the
-// manifest-generate-paths did not, it calls targetsMatchCache last, after the cheaper checks.
-func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sources []v1alpha1.ApplicationSource, app *v1alpha1.Application, manifestRevisions []string, manifestPathsUnchanged bool, targetsMatchCache func() bool, statusRefreshTimeout time.Duration, serverSideDiff bool, log *log.Entry) bool {
+// on the existing live state cache or not. When the revision changed with server-side diff,
+// it calls targetsMatchCache last, after the cheaper checks.
+func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sources []v1alpha1.ApplicationSource, app *v1alpha1.Application, manifestRevisions []string, targetsMatchCache func() bool, statusRefreshTimeout time.Duration, serverSideDiff bool, log *log.Entry) bool {
 	if noCache {
 		log.WithField("useDiffCache", "false").Debug("noCache is true")
 		return false
@@ -1303,7 +1356,7 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 	}
 
 	revisionChanged := !reflect.DeepEqual(app.Status.GetRevisions(), manifestRevisions)
-	if revisionChanged && (!manifestPathsUnchanged || !serverSideDiff) {
+	if revisionChanged && !serverSideDiff {
 		log.WithField("useDiffCache", "false").Debug("revisionChanged")
 		return false
 	}
@@ -1315,10 +1368,10 @@ func useDiffCache(noCache bool, manifestInfos []*apiclient.ManifestResponse, sou
 
 	if revisionChanged {
 		if !targetsMatchCache() {
-			log.WithField("useDiffCache", "false").Debug("revisionChanged: manifest-generate-paths unchanged but targets differ from the cached diff")
+			log.WithField("useDiffCache", "false").Debug("revisionChanged: targets differ from the cached diff")
 			return false
 		}
-		log.Debug("revision changed without changes in the manifest-generate-paths")
+		log.Debug("revision changed but the targets match the cached diff")
 	}
 
 	log.WithField("useDiffCache", "true").Debug("using diff cache")

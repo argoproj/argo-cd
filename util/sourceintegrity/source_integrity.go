@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	log "github.com/sirupsen/logrus"
 
@@ -16,19 +17,24 @@ import (
 
 type gitFunc func(ctx context.Context, gitClient git.Client, verifiedRevision string) (result *v1alpha1.SourceIntegrityCheckResult, legacyDescription string, err error)
 
-var _gpgDisabledLoggedAlready bool
+var gpgDisabledWarned atomic.Bool
 
 // HasCriteria determines if any of the sources have some criteria declared
 func HasCriteria(si *v1alpha1.SourceIntegrity, sources ...v1alpha1.ApplicationSource) bool {
-	if si == nil || si.Git == nil {
+	if si == nil {
 		return false
 	}
 
 	for _, source := range sources {
-		if !source.IsZero() && !source.IsOCI() && !source.IsHelm() {
-			if lookupGit(si, source.RepoURL) != nil {
+		switch {
+		case source.IsZero() || source.IsOCI():
+			continue
+		case source.IsHelm():
+			if hasHelmCriteria(si, source.RepoURL) {
 				return true
 			}
+		case si.Git != nil && lookupGit(si, source.RepoURL) != nil:
+			return true
 		}
 	}
 
@@ -69,18 +75,22 @@ func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
 
 	var verify gitFunc
 
+	// gpgDisabled records that this policy asked for GPG verification but ARGOCD_GPG_ENABLED
+	// turned it off, so the "no verification configured" warning below is not emitted on top
+	// of the more specific warning about GPG being disabled.
+	gpgDisabled := false
+
 	policy := policies[0]
 
-	if policy.GPG != nil {
-		if policy.GPG.Mode != v1alpha1.SourceIntegrityGitPolicyGPGModeNone {
-			if !_gpgDisabledLoggedAlready && !IsGPGEnabled() {
-				log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
-				_gpgDisabledLoggedAlready = true
+	if policy.GPG != nil && policy.GPG.Mode != v1alpha1.SourceIntegrityGitPolicyGPGModeNone {
+		if IsGPGEnabled() {
+			verify = func(ctx context.Context, gitClient git.Client, verifiedRevision string) (*v1alpha1.SourceIntegrityCheckResult, string, error) {
+				return verifyGPG(ctx, policy.GPG, gitClient, verifiedRevision)
 			}
-			if IsGPGEnabled() {
-				verify = func(ctx context.Context, gitClient git.Client, verifiedRevision string) (*v1alpha1.SourceIntegrityCheckResult, string, error) {
-					return verifyGPG(ctx, policy.GPG, gitClient, verifiedRevision)
-				}
+		} else {
+			gpgDisabled = true
+			if gpgDisabledWarned.CompareAndSwap(false, true) {
+				log.Warnf("SourceIntegrity criteria for git+gpg declared, but it is turned off by ARGOCD_GPG_ENABLED")
 			}
 		}
 	}
@@ -97,7 +107,7 @@ func lookupGit(si *v1alpha1.SourceIntegrity, repoURL string) gitFunc {
 	}
 
 	if verify == nil {
-		if !_gpgDisabledLoggedAlready {
+		if !gpgDisabled {
 			log.Warnf("No verification configured for SourceIntegrity policy for %+v", policy.Repos)
 		}
 		return nil
