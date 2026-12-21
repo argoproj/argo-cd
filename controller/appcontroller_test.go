@@ -4372,6 +4372,7 @@ func TestUpdateHealthStatus(t *testing.T) {
 		name                  string
 		app                   *v1alpha1.Application
 		persistResourceHealth bool
+		noManagedResources    bool
 		initialMessage        string
 		configMapData         map[string]string
 		expectedStatus        health.HealthStatusCode
@@ -4408,8 +4409,9 @@ apps/Deployment:
 			expectedMessage: deploymentCause,
 		},
 		{
-			name: "Progressing to Healthy",
-			app:  newFakeAppWithHealthAndTime(health.HealthStatusProgressing, testTimestamp),
+			name:           "Progressing to Healthy after CRD removal",
+			app:            newFakeAppWithHealthAndTime(health.HealthStatusProgressing, testTimestamp),
+			initialMessage: "Caused by apiextensions.k8s.io/CustomResourceDefinition:podlogs.monitoring.grafana.com",
 			configMapData: map[string]string{
 				"resource.customizations": `
 apps/Deployment:
@@ -4439,9 +4441,8 @@ apps/Deployment:
 			expectedMessage: deploymentCause,
 		},
 		{
-			// No health transition with non-inline resource health: the status stays Degraded,
-			// and both the last transition time and the previous health message are preserved.
-			name:           "Degraded stays Degraded (non-inline preserves message)",
+			// A new cause must replace the message from the previous health transition.
+			name:           "Degraded stays Degraded (non-inline updates message)",
 			app:            newFakeAppWithHealthAndTime(health.HealthStatusDegraded, testTimestamp),
 			initialMessage: "Caused by apps/Deployment:default/previous",
 			configMapData: map[string]string{
@@ -4454,7 +4455,31 @@ apps/Deployment:
     return hs`,
 			},
 			expectedStatus:  health.HealthStatusDegraded,
-			expectedMessage: "Caused by apps/Deployment:default/previous",
+			expectedMessage: deploymentCause,
+		},
+		{
+			name:           "Progressing stays Progressing after CRD removal",
+			app:            newFakeAppWithHealthAndTime(health.HealthStatusProgressing, testTimestamp),
+			initialMessage: "Caused by apiextensions.k8s.io/CustomResourceDefinition:podlogs.monitoring.grafana.com",
+			configMapData: map[string]string{
+				"resource.customizations": `
+apps/Deployment:
+  health.lua: |
+    hs = {}
+    hs.status = "Progressing"
+    hs.message = ""
+    return hs`,
+			},
+			expectedStatus:  health.HealthStatusProgressing,
+			expectedMessage: deploymentCause,
+		},
+		{
+			name:               "Progressing becomes Healthy after CRD removal with no remaining resources",
+			app:                newFakeAppWithHealthAndTime(health.HealthStatusProgressing, testTimestamp),
+			noManagedResources: true,
+			initialMessage:     "Caused by apiextensions.k8s.io/CustomResourceDefinition:podlogs.monitoring.grafana.com",
+			expectedStatus:     health.HealthStatusHealthy,
+			expectedMessage:    "",
 		},
 		{
 			// No health transition with inline resource health: the status stays Degraded, but
@@ -4482,6 +4507,10 @@ apps/Deployment:
 			// A health transition happens when the resulting status differs from the initial one.
 			expectTransition := tc.app.Status.Health.Status != tc.expectedStatus
 			tc.app.Status.Health.Message = tc.initialMessage
+			managedLiveObjs := map[kube.ResourceKey]*unstructured.Unstructured{}
+			if !tc.noManagedResources {
+				managedLiveObjs[kube.GetResourceKey(deployment)] = deployment
+			}
 			ctrl := newFakeController(t.Context(), &fakeData{
 				apps: []runtime.Object{tc.app, &defaultProj},
 				manifestResponse: &apiclient.ManifestResponse{
@@ -4490,9 +4519,7 @@ apps/Deployment:
 					Server:    test.FakeClusterURL,
 					Revision:  "abc123",
 				},
-				managedLiveObjs: map[kube.ResourceKey]*unstructured.Unstructured{
-					kube.GetResourceKey(deployment): deployment,
-				},
+				managedLiveObjs:       managedLiveObjs,
 				configMapData:         tc.configMapData,
 				persistResourceHealth: &tc.persistResourceHealth,
 			}, nil)
