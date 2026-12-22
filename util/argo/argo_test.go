@@ -416,7 +416,8 @@ func TestValidateRepo(t *testing.T) {
 	app := &argoappv1.Application{
 		Spec: argoappv1.ApplicationSpec{
 			Source: &argoappv1.ApplicationSource{
-				RepoURL: repo.Repo,
+				RepoURL:   repo.Repo,
+				Kustomize: &argoappv1.ApplicationSourceKustomize{},
 			},
 			Destination: argoappv1.ApplicationDestination{
 				Server:    cluster.Server,
@@ -501,7 +502,8 @@ func TestValidateRepo(t *testing.T) {
 	assert.ElementsMatch(t, []string{"apps/v1beta1", "apps/v1beta1/Deployment", "apps/v1beta2", "apps/v1beta2/Deployment"}, receivedRequest.ApiVersions)
 	assert.Equal(t, kubeVersion, receivedRequest.KubeVersion)
 	assert.Equal(t, app.Spec.Destination.Namespace, receivedRequest.Namespace)
-	assert.Equal(t, &source, receivedRequest.ApplicationSource)
+	assert.Equal(t, &argoappv1.ApplicationSource{RepoURL: repo.Repo}, receivedRequest.ApplicationSource)
+	assert.NotNil(t, app.Spec.Source.Kustomize, "the declared source must not be modified")
 	assert.Equal(t, kustomizeOptions, receivedRequest.KustomizeOptions)
 }
 

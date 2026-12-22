@@ -996,7 +996,7 @@ func verifyGenerateManifests(
 			Revision:                        source.TargetRevision,
 			AppName:                         app.Name,
 			Namespace:                       app.Spec.Destination.Namespace,
-			ApplicationSource:               &source,
+			ApplicationSource:               NormalizedSource(&source),
 			AppLabelKey:                     appLabelKey,
 			KustomizeOptions:                kustomizeSettings,
 			KubeVersion:                     kubeVersion,
@@ -1186,6 +1186,11 @@ func NormalizeSource(source *argoappv1.ApplicationSource) *argoappv1.Application
 		}
 	}
 	return source
+}
+
+// NormalizedSource returns a normalized copy of source, for use in repo-server manifest requests.
+func NormalizedSource(source *argoappv1.ApplicationSource) *argoappv1.ApplicationSource {
+	return NormalizeSource(source.DeepCopy())
 }
 
 func GetPermittedReposCredentials(proj *argoappv1.AppProject, repoCreds []*argoappv1.RepoCreds) ([]*argoappv1.RepoCreds, error) {

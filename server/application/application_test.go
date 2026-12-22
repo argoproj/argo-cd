@@ -3651,6 +3651,57 @@ func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
 	assert.Equal(t, installationID, sentRequest.InstallationID)
 }
 
+func TestGetManifests_EmptySourceTypeBlock(t *testing.T) {
+	newApp := func() *v1alpha1.Application {
+		testApp := newTestApp()
+		testApp.Spec.Source.Directory = &v1alpha1.ApplicationSourceDirectory{}
+		return testApp
+	}
+
+	t.Run("GetManifests", func(t *testing.T) {
+		testApp := newApp()
+		appServer := newTestAppServer(t, testApp)
+		var sentRequest *apiclient.ManifestRequest
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifest(mock.Anything, mock.Anything).Run(func(_ context.Context, req *apiclient.ManifestRequest, _ ...googlegrpc.CallOption) {
+			sentRequest = req
+		}).Return(&apiclient.ManifestResponse{}, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		_, err := appServer.GetManifests(t.Context(), &application.ApplicationManifestQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+		require.NotNil(t, sentRequest)
+		assert.Equal(t, testApp.Spec.Source.RepoURL, sentRequest.ApplicationSource.RepoURL)
+		assert.Nil(t, sentRequest.ApplicationSource.Directory)
+	})
+
+	t.Run("GetManifestsWithFiles", func(t *testing.T) {
+		testApp := newApp()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{}, testApp)
+		var sentRequest *apiclient.ManifestRequest
+		mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+		mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+			if req := part.GetRequest(); req != nil {
+				sentRequest = req
+			}
+		}).Return(nil)
+		mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+		require.NoError(t, err)
+		require.NotNil(t, sentRequest)
+		assert.Equal(t, testApp.Spec.Source.RepoURL, sentRequest.ApplicationSource.RepoURL)
+		assert.Nil(t, sentRequest.ApplicationSource.Directory)
+	})
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
