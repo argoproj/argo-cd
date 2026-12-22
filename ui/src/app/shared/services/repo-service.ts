@@ -1,6 +1,14 @@
 import * as models from '../models';
 import requests from './requests';
 
+const parseSparsePaths = (input?: string): string[] =>
+    input
+        ? input
+              .split(',')
+              .map(p => p.trim())
+              .filter(p => p.length > 0)
+        : [];
+
 export interface HTTPSQuery {
     type: string;
     name: string;
@@ -20,6 +28,7 @@ export interface HTTPSQuery {
     useAzureWorkloadIdentity: boolean;
     insecureOCIForceHttp: boolean;
     depth?: number;
+    sparsePaths?: string;
 }
 
 export interface SSHQuery {
@@ -33,6 +42,7 @@ export interface SSHQuery {
     noProxy: string;
     project?: string;
     depth?: number;
+    sparsePaths?: string;
 }
 
 export interface GitHubAppQuery {
@@ -51,6 +61,7 @@ export interface GitHubAppQuery {
     noProxy: string;
     project?: string;
     depth?: number;
+    sparsePaths?: string;
 }
 
 export interface GoogleCloudSourceQuery {
@@ -127,7 +138,8 @@ export class RepositoriesService {
                 enableOCI: q.enableOCI,
                 useAzureWorkloadIdentity: q.useAzureWorkloadIdentity,
                 insecureOCIForceHttp: q.insecureOCIForceHttp,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -152,8 +164,9 @@ export class RepositoriesService {
                 forceHttpBasicAuth: q.forceHttpBasicAuth,
                 enableOCI: q.enableOCI,
                 useAzureWorkloadIdentity: q.useAzureWorkloadIdentity,
+                depth: q.depth,
                 insecureOCIForceHttp: q.insecureOCIForceHttp,
-                depth: q.depth
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -179,7 +192,8 @@ export class RepositoriesService {
                 enableOCI: q.enableOCI,
                 useAzureWorkloadIdentity: q.useAzureWorkloadIdentity,
                 insecureOCIForceHttp: q.insecureOCIForceHttp,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -205,7 +219,8 @@ export class RepositoriesService {
                 enableOCI: q.enableOCI,
                 useAzureWorkloadIdentity: q.useAzureWorkloadIdentity,
                 insecureOCIForceHttp: q.insecureOCIForceHttp,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -223,7 +238,8 @@ export class RepositoriesService {
                 proxy: q.proxy,
                 noProxy: q.noProxy,
                 project: q.project,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -241,7 +257,8 @@ export class RepositoriesService {
                 proxy: q.proxy,
                 noProxy: q.noProxy,
                 project: q.project,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -264,7 +281,8 @@ export class RepositoriesService {
                 proxy: q.proxy,
                 noProxy: q.noProxy,
                 project: q.project,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -287,7 +305,8 @@ export class RepositoriesService {
                 proxy: q.proxy,
                 noProxy: q.noProxy,
                 project: q.project,
-                depth: q.depth
+                depth: q.depth,
+                sparsePaths: parseSparsePaths(q.sparsePaths)
             })
             .then(res => res.body as models.Repository);
     }
@@ -374,12 +393,20 @@ export class RepositoriesService {
             .then(res => res.body as models.Repository);
     }
 
-    public async revisions(repo: string): Promise<models.RefsInfo> {
-        return requests.get(`/repositories/${encodeURIComponent(repo)}/refs`).then(res => res.body as models.RefsInfo);
+    // appProject lets the server resolve a project-scoped repository and check the
+    // project-scoped `repositories, get` permission instead of the global one.
+    public async revisions(repo: string, appProject?: string): Promise<models.RefsInfo> {
+        return requests
+            .get(`/repositories/${encodeURIComponent(repo)}/refs`)
+            .query(appProject ? {appProject} : {})
+            .then(res => res.body as models.RefsInfo);
     }
 
-    public async ociTags(repo: string): Promise<models.RefsInfo> {
-        return requests.get(`/repositories/${encodeURIComponent(repo)}/oci-tags`).then(res => res.body as models.RefsInfo);
+    public async ociTags(repo: string, appProject?: string): Promise<models.RefsInfo> {
+        return requests
+            .get(`/repositories/${encodeURIComponent(repo)}/oci-tags`)
+            .query(appProject ? {appProject} : {})
+            .then(res => res.body as models.RefsInfo);
     }
 
     public apps(repo: string, revision: string, appName: string, appProject: string): Promise<models.AppInfo[]> {
@@ -391,8 +418,11 @@ export class RepositoriesService {
             .then(res => (res.body.items as models.AppInfo[]) || []);
     }
 
-    public charts(repo: string): Promise<models.HelmChart[]> {
-        return requests.get(`/repositories/${encodeURIComponent(repo)}/helmcharts`).then(res => (res.body.items as models.HelmChart[]) || []);
+    public charts(repo: string, appProject?: string): Promise<models.HelmChart[]> {
+        return requests
+            .get(`/repositories/${encodeURIComponent(repo)}/helmcharts`)
+            .query(appProject ? {appProject} : {})
+            .then(res => (res.body.items as models.HelmChart[]) || []);
     }
 
     public appDetails(source: models.ApplicationSource, appName: string, appProject: string, sourceIndex: number, versionId: number | null): Promise<models.RepoAppDetails> {

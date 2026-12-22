@@ -108,7 +108,7 @@ func NewRunDexCommand() *cobra.Command {
 				if len(dexCfgBytes) == 0 {
 					log.Infof("dex is not configured")
 				} else {
-					err = os.WriteFile("/tmp/dex.yaml", dexCfgBytes, 0o644)
+					err = os.WriteFile("/tmp/dex.yaml", dexCfgBytes, 0o600)
 					errors.CheckError(err)
 					log.Debug(redactor(string(dexCfgBytes)))
 					cmd = exec.CommandContext(ctx, "dex", "serve", "/tmp/dex.yaml")
@@ -197,9 +197,9 @@ func NewGenDexConfigCommand() *cobra.Command {
 				errors.CheckError(err)
 				maskedDexCfgBytes, err := yaml.Marshal(dexCfg)
 				errors.CheckError(err)
-				fmt.Print(string(maskedDexCfgBytes))
+				fmt.Print(string(maskedDexCfgBytes)) //nolint:forbidigo // gendexcfg prints the generated config to stdout
 			} else {
-				err = os.WriteFile(out, dexCfgBytes, 0o644)
+				err = os.WriteFile(out, dexCfgBytes, 0o600)
 				errors.CheckError(err)
 			}
 			return nil

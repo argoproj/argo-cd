@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"math"
@@ -28,6 +29,7 @@ const (
 	ManifestCompressionS2Encode       ManifestCompressionType = "s2-encode"
 	ManifestCompressionS2EncodeBetter ManifestCompressionType = "s2-encodebetter"
 	ManifestCompressionZLib           ManifestCompressionType = "zlib"
+	ManifestCompressionZstd           ManifestCompressionType = "zstd"
 	ManifestCompressionNone           ManifestCompressionType = "none"
 
 	ManifestStorageJSON     ManifestStorageType = "json"
@@ -41,9 +43,10 @@ type manifestSerializer interface {
 	unmarshal(data []byte) (map[string]any, error)
 }
 
-// manifestCompressor handles compression and decompression of manifest bytes.
+// manifestCompressor handles compression and decompression of manifest bytes. compress is given
+// the byte format of data, for compressors that tune themselves to it.
 type manifestCompressor interface {
-	compress(data []byte) ([]byte, error)
+	compress(data []byte, storageType ManifestStorageType) ([]byte, error)
 	decompress(data []byte) ([]byte, error)
 }
 
@@ -61,6 +64,7 @@ var compressors = map[ManifestCompressionType]manifestCompressor{
 	ManifestCompressionS2Encode:       s2Compressor{better: false},
 	ManifestCompressionS2EncodeBetter: s2Compressor{better: true},
 	ManifestCompressionZLib:           zlibCompressor{},
+	ManifestCompressionZstd:           &zstdCompressor{},
 	ManifestCompressionNone:           noneCompressor{},
 }
 
@@ -72,7 +76,7 @@ func normalizeManifestCompressionType(ct ManifestCompressionType) ManifestCompre
 		return ManifestCompressionGZipBestSpeed
 	case ManifestCompressionGZipDefault, ManifestCompressionGZipBestSpeed,
 		ManifestCompressionS2Encode, ManifestCompressionS2EncodeBetter,
-		ManifestCompressionZLib, ManifestCompressionNone:
+		ManifestCompressionZLib, ManifestCompressionZstd, ManifestCompressionNone:
 		return ct
 	default:
 		return ManifestCompressionGZipBestSpeed
@@ -108,13 +112,37 @@ func deserializeManifestObject(data []byte, storageType ManifestStorageType) (ma
 	return s.unmarshal(data)
 }
 
-// compressManifestData compresses manifest bytes using the registered compressor.
-func compressManifestData(data []byte, compressionType ManifestCompressionType) ([]byte, error) {
+// compressManifestData compresses manifest bytes of the given storage type using the registered
+// compressor.
+func compressManifestData(data []byte, storageType ManifestStorageType, compressionType ManifestCompressionType) ([]byte, error) {
 	c, ok := compressors[compressionType]
 	if !ok {
 		return nil, fmt.Errorf("unknown compression type: %s", compressionType)
 	}
-	return c.compress(data)
+	compressed, err := c.compress(data, storageType)
+	if err != nil {
+		return nil, err
+	}
+	return trimExcessCapacity(compressed), nil
+}
+
+// trimExcessCapacity copies b into a right-sized allocation when its spare capacity is large.
+// The result of compressManifestData is kept in the cluster cache for the lifetime of the
+// resource, so spare capacity left by the encoder (bytes.Buffer growth, s2.MaxEncodedLen
+// preallocation, serializer output buffers) would otherwise stay allocated alongside every
+// cached manifest.
+//
+// Small slack is left alone, because a fresh copy would be rounded up to the same allocation size
+// and the copy would buy nothing. Up to 32 KiB, Go rounds allocations to a size class (at most
+// ~12.5% waste, hence len/8). Above that it rounds to whole 8 KiB pages, so slack beyond one page
+// can always be reclaimed.
+func trimExcessCapacity(b []byte) []byte {
+	if cap(b)-len(b) <= min(len(b)/8, 8<<10) {
+		return b
+	}
+	trimmed := make([]byte, len(b))
+	copy(trimmed, b)
+	return trimmed
 }
 
 // decompressManifestData decompresses manifest bytes using the registered compressor.
@@ -138,7 +166,10 @@ func (jsonSerializer) marshal(obj map[string]any) ([]byte, error) {
 
 func (jsonSerializer) unmarshal(data []byte) (map[string]any, error) {
 	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
+	// v2 API is ~2x faster: v1's AllowDuplicateNames disables v2's non-reflective path for any.
+	// Its stricter defaults (no duplicate names, valid UTF-8) always hold because data is our
+	// own json.Marshal output.
+	if err := jsonv2.Unmarshal(data, &obj); err != nil {
 		return nil, fmt.Errorf("json unmarshal failed: %w", err)
 	}
 	return obj, nil
@@ -188,7 +219,7 @@ type gzipCompressor struct {
 	pool  sync.Pool
 }
 
-func (c *gzipCompressor) compress(data []byte) ([]byte, error) {
+func (c *gzipCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	var buf bytes.Buffer
 
 	var gz *gzip.Writer
@@ -209,6 +240,8 @@ func (c *gzipCompressor) compress(data []byte) ([]byte, error) {
 	if err := gz.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close gzip writer: %w", err)
 	}
+	// Detach the writer from buf before pooling it so the pool doesn't keep the untrimmed output buffer alive.
+	gz.Reset(io.Discard)
 	c.pool.Put(gz)
 	return buf.Bytes(), nil
 }
@@ -228,7 +261,7 @@ func (*gzipCompressor) decompress(data []byte) ([]byte, error) {
 
 type s2Compressor struct{ better bool }
 
-func (c s2Compressor) compress(data []byte) ([]byte, error) {
+func (c s2Compressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	if c.better {
 		return s2.EncodeBetter(nil, data), nil
 	}
@@ -245,7 +278,7 @@ func (s2Compressor) decompress(data []byte) ([]byte, error) {
 
 type zlibCompressor struct{}
 
-func (zlibCompressor) compress(data []byte) ([]byte, error) {
+func (zlibCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	var buf bytes.Buffer
 	w := zlib.NewWriter(&buf)
 	if _, err := w.Write(data); err != nil {
@@ -272,8 +305,13 @@ func (zlibCompressor) decompress(data []byte) ([]byte, error) {
 
 type noneCompressor struct{}
 
-func (noneCompressor) compress(data []byte) ([]byte, error)   { return data, nil }
-func (noneCompressor) decompress(data []byte) ([]byte, error) { return data, nil }
+func (noneCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
+	return data, nil
+}
+
+func (noneCompressor) decompress(data []byte) ([]byte, error) {
+	return data, nil
+}
 
 // normalizeManifestValue normalizes msgpack-decoded values to match
 // unstructured.Unstructured expectations: integers become int64 where possible,

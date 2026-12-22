@@ -1,0 +1,14 @@
+apiVersion: multicluster.x-k8s.io/v1beta1
+kind: ServiceExport
+metadata:
+  name: example
+status:
+  conditions:
+    - type: Valid
+      status: "False"
+      reason: NoService
+      message: Service doesn't exist
+    - type: Ready
+      status: "False"
+      reason: Pending
+      message: ServiceExport is not valid

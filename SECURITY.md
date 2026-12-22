@@ -1,6 +1,6 @@
 # Security Policy for Argo CD
 
-Version: **v1.7 (2026-10-22)**
+Version: **v1.8 (2026-12-09)**
 
 ## Preface
 
@@ -99,6 +99,64 @@ that we triage as low or medium severity will be fixed in the open: we will
 publish the GitHub security advisory right away, before a fix is available.
 High and critical severity vulnerabilities remain under embargo until a fix
 is released.
+
+## Coordinated Security Releases
+
+Argo CD coordinates security patch releases with vendors that distribute
+Argo CD, so that vendors can ship fixes to their users at the same time
+as the upstream release. The vendors that take part in this process are
+selected by the Argo CD core maintainers.
+
+> [!IMPORTANT]
+> Vendors must keep GHSA PRs and the vulnerabilities they fix confidential
+> until the GHSAs are published. Failing to keep the embargo may result in
+> the vendor being excluded from this process.
+
+### Release schedule
+
+Argo CD security patch releases are published on **Tuesdays**.
+
+For each GitHub Security Advisory (GHSA), a fix PR is created for **every
+supported version** of Argo CD (see [Supported Versions](#supported-versions)).
+
+The process a GHSA follows depends on its CVSS score:
+
+* **CVSS score of 8.0 or higher:** [extended process](#extended-process-cvss-80-or-higher),
+  with a one-week release branch freeze.
+* **CVSS score lower than 8.0:** [short process](#short-process-cvss-lower-than-80),
+  with no release branch freeze.
+
+If a security patch release includes at least one GHSA with a CVSS score of
+8.0 or higher, the whole release follows the extended process.
+
+### Extended process (CVSS 8.0 or higher)
+
+1. **Review deadline:** GHSA PRs must be reviewed and approved **one week
+   before** the release Tuesday to be included in that security patch
+   release. PRs approved after this deadline move to the next security
+   patch release.
+2. **Vendor communication:** At the review deadline, the GHSA PRs included in
+   the security patch release are communicated to vendors in the
+   `#argo-security` channel in the CNCF Slack.
+3. **Release branch freeze:** From the review deadline until the security
+   patch release is cut, the release branches of all supported versions are
+   frozen. No changes are merged into them during this period.
+4. **Vendor preparation:** During the freeze, vendors can cherry-pick the
+   approved GHSA PRs and prepare their internal releases.
+5. **Release and disclosure:** On the release Tuesday, the security patch
+   releases are cut and all related GHSAs are published.
+
+### Short process (CVSS lower than 8.0)
+
+1. **Finalization:** **The day before** the release Tuesday, GHSA PRs must
+   be reviewed and approved, and the GHSA PRs included in the security patch
+   release are communicated to vendors in the `#argo-security` channel in
+   the CNCF Slack. PRs approved after this point move to the next security
+   patch release.
+2. **Vendor preparation:** Vendors can cherry-pick the approved GHSA PRs
+   and prepare their internal releases. Release branches are not frozen.
+3. **Release and disclosure:** On the release Tuesday, the security patch
+   releases are cut and all related GHSAs are published.
 
 ## Securing your Argo CD Instance
 

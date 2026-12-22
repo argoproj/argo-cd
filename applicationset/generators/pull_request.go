@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/gosimple/slug"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/argoproj/argo-cd/v3/applicationset/services"
@@ -85,11 +85,8 @@ func (g *PullRequestGenerator) GenerateParams(appSetGenerator *argoprojiov1alpha
 	// we need to limit the 'branch' to 50 to give room to append/suffix-ing it
 	// with 13 more characters. Also, there is the need to clean it as recommended
 	// here https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#dns-label-names
-	slug.MaxLength = 50
-
-	// Converting underscores to dashes
-	slug.CustomSub = map[string]string{
-		"_": "-",
+	branchSlug := func(branch string) string {
+		return utils.Slugify(strings.ReplaceAll(branch, "_", "-"), 50, true)
 	}
 
 	var shortSHALength int
@@ -103,9 +100,9 @@ func (g *PullRequestGenerator) GenerateParams(appSetGenerator *argoprojiov1alpha
 			"number":             strconv.FormatInt(pull.Number, 10),
 			"title":              pull.Title,
 			"branch":             pull.Branch,
-			"branch_slug":        slug.Make(pull.Branch),
+			"branch_slug":        branchSlug(pull.Branch),
 			"target_branch":      pull.TargetBranch,
-			"target_branch_slug": slug.Make(pull.TargetBranch),
+			"target_branch_slug": branchSlug(pull.TargetBranch),
 			"head_sha":           pull.HeadSHA,
 			"head_short_sha":     pull.HeadSHA[:shortSHALength],
 			"head_short_sha_7":   pull.HeadSHA[:shortSHALength7],
