@@ -772,3 +772,55 @@ spec:
 		Expect(podWithoutFinalizer("complete-delete-on-create")).
 		Expect(podWithoutFinalizer("complete-delete-on-failed"))
 }
+
+// TestSyncHookPreservesWarnings verifies that an API server warning captured when
+// applying a hook is preserved after a subsequent health update sets a new message,
+// and that the SyncWarning condition is still emitted for the hook.
+func TestSyncHookPreservesWarnings(t *testing.T) {
+	ctx := Given(t)
+	ctx.
+		Path("hook").
+		When().
+		And(func() {
+			_, err := Run("", "kubectl", "label", "namespace", ctx.DeploymentNamespace(),
+				"pod-security.kubernetes.io/warn=restricted")
+			require.NoError(t, err)
+			require.NoError(t, SetResourceOverrides(map[string]ResourceOverride{
+				lua.GetConfigMapKey(schema.FromAPIVersionAndKind("v1", "Pod")): {
+					HealthLua: `return { status = "Healthy", message = "hook completed" }`,
+				},
+			}))
+		}).
+		PatchFile("hook.yaml", `[{"op": "replace", "path": "/metadata/annotations", "value": {"argocd.argoproj.io/hook": "PreSync"}}]`).
+		DeleteFile("pod.yaml").
+		AddFile("cm.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-cm
+`).
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		// The health update sets "hook completed", while preserving the API server warning from apply.
+		Expect(ResourceResultMatches(ResourceResult{
+			Version:   "v1",
+			Kind:      "Pod",
+			Namespace: ctx.DeploymentNamespace(),
+			Name:      "hook",
+			SyncPhase: SyncPhasePreSync,
+			Status:    ResultCodeSynced,
+			HookType:  HookTypePreSync,
+			HookPhase: OperationSucceeded,
+			Message:   `hook completed\. Warning: would violate PodSecurity "restricted:latest"`,
+		})).
+		Expect(Condition(ApplicationConditionSyncWarning, "The last sync completed successfully but reported warnings for 1 resource: "+
+			"Pod:"+ctx.DeploymentNamespace()+"/hook. "+
+			"See each resource's message in the sync result for details.")).
+		And(func(app *Application) {
+			assert.Len(t, app.Status.Conditions, 1)
+			assert.NotContains(t, app.Status.Conditions[0].Message, "Warning:")
+			assert.NotContains(t, app.Status.Conditions[0].Message, "PodSecurity")
+		})
+}

@@ -19,6 +19,39 @@ func TestGetGitCredsShouldReturnAzureWorkloadIdentityCredsIfSpecified(t *testing
 	require.Truef(t, ok, "expected AzureWorkloadIdentityCreds but got %T", creds)
 }
 
+func TestGetGitCredsCodeCommitIAM(t *testing.T) {
+	const codeCommitURL = "https://git-codecommit.us-east-2.amazonaws.com/v1/repos/config"
+
+	tests := []struct {
+		name           string
+		linkedRole     bool
+		repo           Repository
+		wantCodeCommit bool
+	}{
+		{name: "CodeCommit URL without credentials", linkedRole: true, repo: Repository{Repo: codeCommitURL}, wantCodeCommit: true},
+		{name: "no IRSA or EKS Pod Identity role", repo: Repository{Repo: codeCommitURL}},
+		{name: "static credentials take precedence", linkedRole: true, repo: Repository{Repo: codeCommitURL, Username: "user", Password: "pass"}},
+		{name: "SSH key takes precedence", linkedRole: true, repo: Repository{Repo: codeCommitURL, SSHPrivateKey: "ssh-key"}},
+		{name: "non-CodeCommit URL", linkedRole: true, repo: Repository{Repo: "https://github.com/argoproj/argo-cd"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			roleARN, tokenFile := "", ""
+			if tt.linkedRole {
+				roleARN, tokenFile = "arn:aws:iam::123456789012:role/argocd-repo-server", "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"
+			}
+			// IRSA environment variables, as injected by EKS. Pod Identity variables are cleared.
+			t.Setenv("AWS_ROLE_ARN", roleARN)
+			t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", tokenFile)
+			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "")
+			t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "")
+			creds := tt.repo.GetGitCreds(git.NoopCredsStore{})
+			_, isCodeCommit := creds.(git.CodeCommitCreds)
+			assert.Equalf(t, tt.wantCodeCommit, isCodeCommit, "got %T", creds)
+		})
+	}
+}
+
 func TestGetHelmCredsShouldReturnAzureWorkloadIdentityCredsIfSpecified(t *testing.T) {
 	repository := Repository{UseAzureWorkloadIdentity: true}
 

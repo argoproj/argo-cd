@@ -6,7 +6,11 @@
   // only its own test imports counts as used in the first pass but not in that one.
   "entry": [
     // Swapped in for argo-ui's LogsViewer by a NormalModuleReplacementPlugin in webpack.config.js.
-    "src/app/shims/logs-viewer.tsx"
+    "src/app/shims/logs-viewer.tsx",
+    // Test fixtures. Only tests import them, so without the `!` (production entry) the --production pass
+    // reports them as unused. They live outside *.test.tsx files so Jest compiles them with the React
+    // Compiler (see jest.config.js).
+    "src/app/**/__fixtures__/*.tsx!"
   ],
   "ignoreDependencies": [
     // Referenced by path rather than imported, which knip can't follow:
