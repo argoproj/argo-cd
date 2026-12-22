@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/klauspost/compress/s2"
 	gocache "github.com/patrickmn/go-cache"
 )
 
@@ -27,17 +28,34 @@ type InMemoryCache struct {
 	memCache *gocache.Cache
 }
 
-func (i *InMemoryCache) Set(item *Item) error {
+// encode returns the compressed gob encoding of obj. Large entries are mostly JSON manifests, which compress well.
+func encode(obj any) ([]byte, error) {
 	var buf bytes.Buffer
-	err := gob.NewEncoder(&buf).Encode(item.Object)
+	if err := gob.NewEncoder(&buf).Encode(obj); err != nil {
+		return nil, err
+	}
+	// s2 allocates for the worst case, so clone to keep only the bytes in use.
+	return bytes.Clone(s2.Encode(nil, buf.Bytes())), nil
+}
+
+func decode(data []byte, obj any) error {
+	raw, err := s2.Decode(nil, data)
+	if err != nil {
+		return fmt.Errorf("failed to decompress in-memory cache entry: %w", err)
+	}
+	return gob.NewDecoder(bytes.NewReader(raw)).Decode(obj)
+}
+
+func (i *InMemoryCache) Set(item *Item) error {
+	data, err := encode(item.Object)
 	if err != nil {
 		return err
 	}
 	if item.CacheActionOpts.DisableOverwrite {
 		// go-redis doesn't throw an error on Set with NX, so absorbing here to keep the interface consistent
-		_ = i.memCache.Add(item.Key, buf, item.CacheActionOpts.Expiration)
+		_ = i.memCache.Add(item.Key, data, item.CacheActionOpts.Expiration)
 	} else {
-		i.memCache.Set(item.Key, buf, item.CacheActionOpts.Expiration)
+		i.memCache.Set(item.Key, data, item.CacheActionOpts.Expiration)
 	}
 	return nil
 }
@@ -54,8 +72,7 @@ func (i *InMemoryCache) Rename(oldKey string, newKey string, expiration time.Dur
 
 // HasSame returns true if key with the same value already present in cache
 func (i *InMemoryCache) HasSame(key string, obj any) (bool, error) {
-	var buf bytes.Buffer
-	err := gob.NewEncoder(&buf).Encode(obj)
+	data, err := encode(obj)
 	if err != nil {
 		return false, err
 	}
@@ -64,11 +81,11 @@ func (i *InMemoryCache) HasSame(key string, obj any) (bool, error) {
 	if !found {
 		return false, nil
 	}
-	existingBuf, ok := bufIf.(bytes.Buffer)
+	existing, ok := bufIf.([]byte)
 	if !ok {
-		panic(fmt.Errorf("InMemoryCache has unexpected entry: %v", existingBuf))
+		panic(fmt.Errorf("InMemoryCache has unexpected entry: %v", bufIf))
 	}
-	return bytes.Equal(buf.Bytes(), existingBuf.Bytes()), nil
+	return bytes.Equal(data, existing), nil
 }
 
 func (i *InMemoryCache) Get(key string, obj any) error {
@@ -76,8 +93,7 @@ func (i *InMemoryCache) Get(key string, obj any) error {
 	if !found {
 		return ErrCacheMiss
 	}
-	buf := bufIf.(bytes.Buffer)
-	return gob.NewDecoder(&buf).Decode(obj)
+	return decode(bufIf.([]byte), obj)
 }
 
 // GetExpiration returns when the key expires, or the zero time if it never does.
@@ -112,9 +128,8 @@ func (i *InMemoryCache) Items(createNewObject func() any) (map[string]any, error
 	result := map[string]any{}
 
 	for key, value := range i.memCache.Items() {
-		buf := value.Object.(bytes.Buffer)
 		obj := createNewObject()
-		err := gob.NewDecoder(&buf).Decode(obj)
+		err := decode(value.Object.([]byte), obj)
 		if err != nil {
 			return nil, err
 		}
