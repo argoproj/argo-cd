@@ -76,10 +76,15 @@ argocd proj remove-source <PROJECT> <REPO>
 > The `clusterResourceWhitelist`, `clusterResourceBlacklist`, `namespaceResourceWhitelist`, and
 > `namespaceResourceBlacklist` fields remain accepted but are deprecated. A non-empty
 > `Allowlist` or `Denylist` field takes precedence over its legacy counterpart; an empty alias
-> does not override a legacy value. If the legacy namespaced allowlist is explicitly `[]` to
-> deny all namespaced resources, keep that key or use a namespaced denylist that matches all
-> resources. Removing the last entry of a namespaced allowlist in the UI or CLI removes the list,
-> which permits all namespaced resources that are not denied.
+> does not override a legacy value.
+
+> [!WARNING]
+> To deny all namespaced resources, use a namespaced denylist with `group: '*'` and `kind: '*'`.
+> Do not rely on an explicitly empty `namespaceResourceWhitelist: []`. It denies all namespaced
+> resources only until the project is saved through the Argo CD API, for example by the UI, the
+> CLI, or creating a project token. Saving drops the empty list, which permits all namespaced
+> resources that are not denied. Removing the last entry of a namespaced allowlist in the UI or
+> CLI has the same effect.
 
 We can also do negations of sources (i.e. do _not_ use this repo).
 
