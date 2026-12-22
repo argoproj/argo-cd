@@ -876,7 +876,7 @@ containers:
 In one test with Argo CD v3.4.4 (165 applications, about 3,900 cached resources, server-side diff enabled), `GOGC=50` reduced the average memory usage of the application controller by about 22%, from 365 MiB to 286 MiB. Results depend on your workload and Argo CD version.
 
 > [!NOTE]
-> Lower values make garbage collection run more often, which uses more CPU. Compare the `process_resident_memory_bytes` and `process_cpu_seconds_total` [metrics](./metrics.md) before and after the change, and avoid lowering `GOGC` further if CPU usage becomes a concern.
+> Lower values make garbage collection run more often, which uses more CPU. Compare `process_resident_memory_bytes` and `rate(process_cpu_seconds_total[5m])` (see [metrics](./metrics.md)) before and after the change, and avoid lowering `GOGC` further if CPU usage becomes a concern.
 
 `GOGC` and `GOMEMLIMIT` can be used together: `GOGC` lowers typical memory usage, and `GOMEMLIMIT` protects against spikes.
 
