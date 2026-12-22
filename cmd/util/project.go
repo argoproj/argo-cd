@@ -176,17 +176,20 @@ func readProjFromURI(fileURL string, proj *v1alpha1.AppProject) error {
 	return nil
 }
 
-// EditProjectResourceList preserves the spelling already in use, defaulting to the
-// legacy field so CLI writes also work with servers that predate the aliases.
+// EditProjectResourceList edits the effective list and stores it using the legacy field.
 func EditProjectResourceList[T any](replacement, legacy *[]T, edit func(*[]T)) {
-	if len(*replacement) == 0 {
-		edit(legacy)
-		return
+	replacementIsSet := len(*replacement) > 0
+	list := *legacy
+	if replacementIsSet {
+		list = *replacement
 	}
-	edit(replacement)
-	if len(*replacement) == 0 {
+	edit(&list)
+	if replacementIsSet && len(list) == 0 {
 		*legacy = nil
+	} else {
+		*legacy = list
 	}
+	*replacement = nil
 }
 
 func SetProjSpecOptions(flags *pflag.FlagSet, spec *v1alpha1.AppProjectSpec, projOpts *ProjectOpts) int {

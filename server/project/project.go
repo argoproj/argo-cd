@@ -375,6 +375,7 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceProjects, rbac.ActionUpdate, q.Project.Name); err != nil {
 		return nil, err
 	}
+	requestedResourceLists := q.Project.Spec
 	q.Project.NormalizePolicies()
 	q.Project.NormalizeJWTTokens()
 	// Match the Kubernetes client encoding before comparing the requested restrictions.
@@ -405,11 +406,15 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 		}
 	}
 
-	clusterResourceAllowlistsEqual := slices.Equal(q.Project.Spec.GetClusterResourceAllowlist(), oldProj.Spec.GetClusterResourceAllowlist())
-	clusterResourceDenylistsEqual := slices.Equal(q.Project.Spec.GetClusterResourceDenylist(), oldProj.Spec.GetClusterResourceDenylist())
-	namespaceResourceDenylistsEqual := slices.Equal(q.Project.Spec.GetNamespaceResourceDenylist(), oldProj.Spec.GetNamespaceResourceDenylist())
-	namespaceResourceAllowlistsEqual := reflect.DeepEqual(q.Project.Spec.GetNamespaceResourceAllowlist(), oldProj.Spec.GetNamespaceResourceAllowlist())
-	if !clusterResourceAllowlistsEqual || !clusterResourceDenylistsEqual || !namespaceResourceDenylistsEqual || !namespaceResourceAllowlistsEqual {
+	resourceListsEqual := slices.Equal(requestedResourceLists.ClusterResourceWhitelist, oldProj.Spec.ClusterResourceWhitelist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
+		slices.Equal(requestedResourceLists.ClusterResourceBlacklist, oldProj.Spec.ClusterResourceBlacklist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
+		reflect.DeepEqual(requestedResourceLists.NamespaceResourceWhitelist, oldProj.Spec.NamespaceResourceWhitelist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
+		slices.Equal(requestedResourceLists.NamespaceResourceBlacklist, oldProj.Spec.NamespaceResourceBlacklist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
+		slices.Equal(requestedResourceLists.ClusterResourceAllowlist, oldProj.Spec.ClusterResourceAllowlist) &&
+		slices.Equal(requestedResourceLists.ClusterResourceDenylist, oldProj.Spec.ClusterResourceDenylist) &&
+		slices.Equal(requestedResourceLists.NamespaceResourceAllowlist, oldProj.Spec.NamespaceResourceAllowlist) &&
+		slices.Equal(requestedResourceLists.NamespaceResourceDenylist, oldProj.Spec.NamespaceResourceDenylist)
+	if !resourceListsEqual {
 		for _, cluster := range q.Project.Spec.DestinationClusters() {
 			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceClusters, rbac.ActionUpdate, cluster); err != nil {
 				return nil, err

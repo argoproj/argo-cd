@@ -7,6 +7,16 @@ Projects provide a logical grouping of applications, which is useful when Argo C
 * restrict what kinds of objects may or may not be deployed (e.g. RBAC, CRDs, DaemonSets, NetworkPolicy etc...)
 * defining project roles to provide application RBAC (bound to OIDC groups and/or JWT tokens)
 
+> [!WARNING]
+> The `*Allowlist` and `*Denylist` fields are optional additions in Argo CD 3.x. Older Argo CD
+> versions ignore them, so downgrading a project that relies on an alias can change its
+> effective policy. An alias-only cluster allowlist can block cluster-scoped syncs; alias-only
+> namespaced allowlists default to allowing all namespaced resources, and alias-only deny
+> lists can leave resources permitted when an older version ignores them. If you need to roll
+> back, keep equivalent `*Whitelist` and `*Blacklist` fields in your GitOps manifests until
+> every version you may roll back to understands the aliases. Argo CD's UI and CLI resource
+> list editors continue to write the legacy field names in 3.x.
+
 ### The Default Project
 
 Every application belongs to a single project. If unspecified, an application belongs to the `default` project, which is created automatically and by default, permits deployments from any source repo, to any cluster, and all resource Kinds. When initially created, it's specification is configured to be the most permissive:
@@ -62,13 +72,11 @@ argocd proj remove-source <PROJECT> <REPO>
 
 > [!NOTE]
 > The `clusterResourceWhitelist`, `clusterResourceBlacklist`, `namespaceResourceWhitelist`, and
-> `namespaceResourceBlacklist` fields remain accepted for compatibility but are deprecated. Use
-> their `Allowlist` and `Denylist` equivalents instead. A non-empty replacement list takes
-> precedence over its deprecated counterpart. An empty replacement list does not override an
-> existing legacy list. If the legacy namespaced allowlist is explicitly `[]` to deny all
-> namespaced resources, keep that key or use a namespaced denylist that matches all resources.
-> Migrate non-empty lists by renaming the key after upgrading the CRD, server, controller, and
-> any clients that write AppProjects.
+> `namespaceResourceBlacklist` fields remain accepted but are deprecated. A non-empty
+> `Allowlist` or `Denylist` field takes precedence over its legacy counterpart; an empty alias
+> does not override a legacy value. If the legacy namespaced allowlist is explicitly `[]` to
+> deny all namespaced resources, keep that key or use a namespaced denylist that matches all
+> resources.
 
 We can also do negations of sources (i.e. do _not_ use this repo).
 

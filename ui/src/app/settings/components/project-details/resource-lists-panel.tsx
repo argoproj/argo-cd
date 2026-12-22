@@ -228,11 +228,12 @@ function editList(type: ResourceListField, formApi: FormApi, spec: ProjectSpec) 
     const info = infoByField[type];
     const isClusterResourceList = type === 'clusterResourceAllowlist' || type === 'clusterResourceDenylist';
     const legacyField = legacyFieldByField[type];
-    const key = !spec[type]?.length && spec[legacyField] !== undefined ? legacyField : type;
+    const aliasIsSet = !!spec[type]?.length;
+    const key = legacyField;
     const list: ClusterResourceRestrictionItem[] = formApi.values.spec[key] || [];
     const setList = (items: ClusterResourceRestrictionItem[]) => {
         formApi.setValue(`spec.${key}`, items);
-        if (key === type && items.length === 0 && spec[legacyField] !== undefined) {
+        if (aliasIsSet && items.length === 0) {
             formApi.setValue(`spec.${legacyField}`, undefined);
         }
     };
@@ -277,10 +278,27 @@ function editList(type: ResourceListField, formApi: FormApi, spec: ProjectSpec) 
     );
 }
 
+function projectWithLegacyResourceLists(proj: Project): Project {
+    return {
+        ...proj,
+        spec: {
+            ...proj.spec,
+            clusterResourceWhitelist: proj.spec.clusterResourceAllowlist?.length ? proj.spec.clusterResourceAllowlist : proj.spec.clusterResourceWhitelist,
+            clusterResourceBlacklist: proj.spec.clusterResourceDenylist?.length ? proj.spec.clusterResourceDenylist : proj.spec.clusterResourceBlacklist,
+            namespaceResourceWhitelist: proj.spec.namespaceResourceAllowlist?.length ? proj.spec.namespaceResourceAllowlist : proj.spec.namespaceResourceWhitelist,
+            namespaceResourceBlacklist: proj.spec.namespaceResourceDenylist?.length ? proj.spec.namespaceResourceDenylist : proj.spec.namespaceResourceBlacklist,
+            clusterResourceAllowlist: undefined,
+            clusterResourceDenylist: undefined,
+            namespaceResourceAllowlist: undefined,
+            namespaceResourceDenylist: undefined
+        }
+    };
+}
+
 export const ResourceListsPanel = ({proj, saveProject, title}: {proj: Project; title?: React.ReactNode; saveProject?: (proj: Project) => any}) => (
     <EditablePanel
-        save={saveProject}
-        values={proj}
+        save={saveProject && ((updatedProj: Project) => saveProject(projectWithLegacyResourceLists(updatedProj)))}
+        values={projectWithLegacyResourceLists(proj)}
         view={
             <React.Fragment>
                 {title}

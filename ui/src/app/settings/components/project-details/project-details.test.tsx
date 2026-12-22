@@ -95,6 +95,40 @@ describe('ProjectDetails', () => {
         expect(saved.spec.namespaceResourceDenylist).toBeUndefined();
     });
 
+    it('edits an alias-backed resource list and saves it using the legacy field', async () => {
+        const project: Project = {
+            ...detailed.project,
+            spec: {
+                ...detailed.project.spec,
+                namespaceResourceBlacklist: [{group: '', kind: 'Service'}],
+                namespaceResourceDenylist: [
+                    {group: '', kind: 'ConfigMap'},
+                    {group: 'apps', kind: 'Deployment'}
+                ]
+            }
+        };
+        const saveProject = jest.fn().mockResolvedValue(undefined);
+        render(
+            <Provider value={{notifications: {show: jest.fn()}, navigation: {goto: jest.fn()}, popup: {}} as any}>
+                <ResourceListsPanel proj={project} saveProject={saveProject} />
+            </Provider>
+        );
+
+        fireEvent.click(screen.getByText('Edit'));
+        expect(screen.getByDisplayValue('ConfigMap')).toBeInTheDocument();
+        expect(screen.queryByDisplayValue('Service')).not.toBeInTheDocument();
+        fireEvent.change(screen.getByDisplayValue('ConfigMap'), {target: {value: 'Secret'}});
+        fireEvent.click(screen.getByText('Save'));
+        await waitFor(() => expect(saveProject).toHaveBeenCalledTimes(1));
+
+        const saved: Project = saveProject.mock.calls[0][0];
+        expect(saved.spec.namespaceResourceBlacklist).toEqual([
+            {group: '', kind: 'Secret'},
+            {group: 'apps', kind: 'Deployment'}
+        ]);
+        expect(saved.spec.namespaceResourceDenylist).toBeUndefined();
+    });
+
     it('offers a retry when the project fails to load', async () => {
         jest.mocked(services.projects.getDetailed).mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(detailed);
         renderDetails();

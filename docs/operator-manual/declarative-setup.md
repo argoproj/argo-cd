@@ -117,6 +117,12 @@ It is defined by the following key pieces of information:
 > to admin-level Projects should be carefully restricted, and push access to allowed `sourceRepos` should be limited
 > to only admins.
 
+> [!NOTE]
+> This example includes both the 3.x allowlist/denylist aliases and equivalent legacy fields.
+> Keeping both spellings in Git is recommended while rollback to a version that does not
+> recognize the aliases is required. See [Projects](../user-guide/projects.md) for downgrade
+> behavior.
+
 An example spec is as follows:
 
 ```yaml
@@ -141,6 +147,9 @@ spec:
   clusterResourceAllowlist:
   - group: ''
     kind: Namespace
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
   # Allow all namespaced-scoped resources to be created, except for ResourceQuota, LimitRange, NetworkPolicy
   namespaceResourceDenylist:
   - group: ''
@@ -149,8 +158,20 @@ spec:
     kind: LimitRange
   - group: ''
     kind: NetworkPolicy
+  namespaceResourceBlacklist:
+  - group: ''
+    kind: ResourceQuota
+  - group: ''
+    kind: LimitRange
+  - group: ''
+    kind: NetworkPolicy
   # Deny all namespaced-scoped resources from being created, except for Deployment and StatefulSet
   namespaceResourceAllowlist:
+  - group: 'apps'
+    kind: Deployment
+  - group: 'apps'
+    kind: StatefulSet
+  namespaceResourceWhitelist:
   - group: 'apps'
     kind: Deployment
   - group: 'apps'

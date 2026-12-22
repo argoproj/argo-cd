@@ -17,5 +17,6 @@ func TestProjectAllowListGen(t *testing.T) {
 
 	globalProj, err := generateProjectAllowList(resourceList, "testdata/test_clusterrole.yaml", "testproj")
 	require.NoError(t, err)
-	assert.NotEmpty(t, globalProj.Spec.GetNamespaceResourceAllowlist())
+	assert.NotEmpty(t, globalProj.Spec.NamespaceResourceWhitelist) //nolint:staticcheck
+	assert.Nil(t, globalProj.Spec.NamespaceResourceAllowlist)
 }

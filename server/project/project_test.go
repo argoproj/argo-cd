@@ -190,6 +190,23 @@ func TestProjectServer(t *testing.T) {
 		})
 	}
 
+	t.Run("shadowed legacy resource list update denied", func(t *testing.T) {
+		enforcer.SetDefaultRole("role:projects")
+		_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
+		argoDB := db.NewDB("default", settingsMgr, kubeclientset)
+		stored := existingProj.DeepCopy()
+		stored.Spec.NamespaceResourceDenylist = []metav1.GroupKind{{Kind: "ConfigMap"}}
+		stored.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "ConfigMap"}} //nolint:staticcheck
+		projectServer := NewServer("default", fake.NewSimpleClientset(), apps.NewSimpleClientset(stored), enforcer, sync.NewKeyLock(), nil, nil, projInformer, settingsMgr, argoDB, testEnableEventList)
+
+		updatedProj := stored.DeepCopy()
+		updatedProj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Kind: "Service"}} //nolint:staticcheck
+
+		_, err := projectServer.Update(t.Context(), &project.ProjectUpdateRequest{Project: updatedProj})
+
+		assert.Equal(t, status.Error(codes.PermissionDenied, "permission denied: clusters, update, https://server1"), err)
+	})
+
 	t.Run("empty replacement preserves persisted legacy policy", func(t *testing.T) {
 		enforcer.SetDefaultRole("role:projects")
 		_ = enforcer.SetBuiltinPolicy("p, role:projects, projects, update, *, allow")
