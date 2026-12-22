@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 
 	"github.com/google/uuid"
@@ -2170,7 +2171,14 @@ func TestPullRequestGeneratorAzureDevOpsUpdatedWithin(t *testing.T) {
 				},
 			},
 		},
-	}).Then().Expect(ApplicationsDoNotExist([]v1alpha1.Application{expectedApp})).
+	}).Then().
+		Expect(ApplicationSetHasCondition(
+			v1alpha1.ApplicationSetConditionErrorOccurred,
+			v1alpha1.ApplicationSetConditionStatusTrue,
+			regexp.MustCompile("the updatedWithin filter is not supported for Azure DevOps"),
+			v1alpha1.ApplicationSetReasonApplicationParamsGenerationError,
+		)).
+		Expect(ApplicationsDoNotExist([]v1alpha1.Application{expectedApp})).
 		And(func() {
 			output, err := fixture.RunCli("appset", "get", ctx.GetName())
 			require.NoError(t, err)
