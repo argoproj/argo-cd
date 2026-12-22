@@ -392,7 +392,7 @@ spec:
 
 [GitHub](#github), [GitLab](#gitlab), [Gitea](#gitea) and [Azure DevOps](#azure-devops) also support `labels` and `excludedLabels` filters.
 
-[Azure DevOps](#azure-devops) does not return the last updated time of pull requests, so the `updatedWithin` filter is **not** supported.
+[Azure DevOps](#azure-devops) does **not** support the `updatedWithin` filter. If you set it, the generator returns an error.
 
 ## Repository not found
 

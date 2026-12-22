@@ -418,6 +418,75 @@ func TestPullRequestGenerateParamsWithoutUpdatedAt(t *testing.T) {
 	})
 }
 
+func TestPullRequestGenerateParamsAzureDevOpsUpdatedWithin(t *testing.T) {
+	cases := []struct {
+		name         string
+		generator    argoprojiov1alpha1.PullRequestGenerator
+		expectedErr  error
+		expectedPRs  int
+		providerUsed bool
+	}{
+		{
+			name: "Azure DevOps with updatedWithin returns an error",
+			generator: argoprojiov1alpha1.PullRequestGenerator{
+				AzureDevOps: &argoprojiov1alpha1.PullRequestGeneratorAzureDevOps{Organization: "org", Project: "project", Repo: "repo"},
+				Filters: []argoprojiov1alpha1.PullRequestGeneratorFilter{
+					{BranchMatch: new("feature-.*")},
+					{UpdatedWithin: new("24h")},
+				},
+			},
+			expectedErr: ErrAzureDevOpsUpdatedWithin,
+		},
+		{
+			name: "Azure DevOps with createdWithin works",
+			generator: argoprojiov1alpha1.PullRequestGenerator{
+				AzureDevOps: &argoprojiov1alpha1.PullRequestGeneratorAzureDevOps{Organization: "org", Project: "project", Repo: "repo"},
+				Filters:     []argoprojiov1alpha1.PullRequestGeneratorFilter{{CreatedWithin: new("24h")}},
+			},
+			expectedPRs:  1,
+			providerUsed: true,
+		},
+		{
+			name: "other providers with updatedWithin work",
+			generator: argoprojiov1alpha1.PullRequestGenerator{
+				Github:  &argoprojiov1alpha1.PullRequestGeneratorGithub{Owner: "owner", Repo: "repo"},
+				Filters: []argoprojiov1alpha1.PullRequestGeneratorFilter{{UpdatedWithin: new("24h")}},
+			},
+			expectedPRs:  1,
+			providerUsed: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			recent := time.Now().Add(-time.Hour).UTC()
+			providerUsed := false
+			gen := PullRequestGenerator{
+				selectServiceProviderFunc: func(ctx context.Context, _ *argoprojiov1alpha1.PullRequestGenerator, _ *argoprojiov1alpha1.ApplicationSet) (pullrequest.PullRequestService, error) {
+					providerUsed = true
+					return pullrequest.NewFakeService(ctx, []*pullrequest.PullRequest{{
+						Number:       3,
+						Branch:       "feature-x",
+						TargetBranch: "main",
+						HeadSHA:      "cd4973d9d14a08ffe6b641a89a68891d6aac8056",
+						CreatedAt:    recent,
+						UpdatedAt:    recent,
+					}}, nil)
+				},
+			}
+
+			got, err := gen.GenerateParams(&argoprojiov1alpha1.ApplicationSetGenerator{PullRequest: &c.generator}, &argoprojiov1alpha1.ApplicationSet{}, nil)
+			if c.expectedErr != nil {
+				require.ErrorIs(t, err, c.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Len(t, got, c.expectedPRs)
+			assert.Equal(t, c.providerUsed, providerUsed)
+		})
+	}
+}
+
 // branch_slug used to read gosimple/slug globals that the slugify template function also set.
 func TestPullRequestBranchSlugIgnoresSlugifyTemplateOptions(t *testing.T) {
 	utils.SlugifyName(10, false, "x")
