@@ -1505,6 +1505,52 @@ func TestGetNegAnnotatedServiceInfoEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			name: "conflicting normalized ports are ignored",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: conflicting-negs
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"80":"neg-a"," 80 ":"neg-b","80 ":"neg-a","443":"neg-other"}}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: &v1alpha1.NEGStatus{
+				NetworkEndpointGroups: map[string]string{"443": "neg-other"},
+			},
+		},
+		{
+			name: "only conflicting normalized ports produce nil",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: only-conflicting-negs
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"80":"neg-a"," 80 ":"neg-b"}}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: nil,
+		},
+		{
+			name: "matching normalized ports are deduplicated",
+			manifest: `
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: matching-negs
+    namespace: default
+    annotations:
+      cloud.google.com/neg-status: '{"network_endpoint_groups":{"80":"neg-a"," 80 ":" neg-a "}}'
+  spec:
+    type: ClusterIP`,
+			expectedNeg: &v1alpha1.NEGStatus{
+				NetworkEndpointGroups: map[string]string{"80": "neg-a"},
+			},
+		},
+		{
 			name: "load balancer ingress and neg status both preserved",
 			manifest: `
   apiVersion: v1

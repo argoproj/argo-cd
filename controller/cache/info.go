@@ -133,10 +133,23 @@ func getNEGStatus(un *unstructured.Unstructured) *v1alpha1.NEGStatus {
 		return nil
 	}
 	var neps map[string]string
+	var conflictingPorts map[string]struct{}
 	for port, negName := range parsed.NetworkEndpointGroups {
 		port = strings.TrimSpace(port)
 		negName = strings.TrimSpace(negName)
 		if port == "" || negName == "" {
+			continue
+		}
+		if _, conflict := conflictingPorts[port]; conflict {
+			continue
+		}
+		if existing, ok := neps[port]; ok && existing != negName {
+			delete(neps, port)
+			if conflictingPorts == nil {
+				conflictingPorts = make(map[string]struct{})
+			}
+			conflictingPorts[port] = struct{}{}
+			log.Warnf("Conflicting %s annotation for Service %s/%s: multiple NEGs for port %q", annotationKeyGCPNegStatus, un.GetNamespace(), un.GetName(), port)
 			continue
 		}
 		if neps == nil {
