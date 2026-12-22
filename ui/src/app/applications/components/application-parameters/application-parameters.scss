@@ -2,6 +2,14 @@
 @import 'node_modules/argo-ui/src/styles/theme';
 
 .application-parameters {
+    // Values are rendered without line folding, and Expandable clips overflow, so wrap long lines
+    // instead of cutting them off. Nested to win over the `white-space: pre` set on `pre` by the
+    // enclosing panels.
+    pre.application-parameters__helm-values {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+
     &__labels {
         line-height: 28px;
         display: flex;

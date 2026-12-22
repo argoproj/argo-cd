@@ -836,7 +836,7 @@ function gatherDetails(
             title: 'VALUES',
             view: source.helm && (
                 <Expandable>
-                    <pre>{helmValues}</pre>
+                    <pre className='application-parameters__helm-values'>{helmValues}</pre>
                 </Expandable>
             ),
             edit: (formApi: FormApi) => {
