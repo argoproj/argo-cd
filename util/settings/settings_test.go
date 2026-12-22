@@ -352,6 +352,13 @@ func TestGetResourceFilterAdditionalExclusions(t *testing.T) {
 		assert.Equal(t, []FilteredResource{additionallyExcluded}, filter.ResourceExclusions)
 	})
 
+	t.Run("no exclusions when neither key is set", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{})
+		filter, err := settingsManager.GetResourcesFilter()
+		require.NoError(t, err)
+		assert.Empty(t, filter.ResourceExclusions)
+	})
+
 	t.Run("null leaves resource.exclusions unchanged", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), map[string]string{
 			"resource.exclusions":           exclusions,

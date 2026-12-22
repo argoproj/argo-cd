@@ -253,9 +253,10 @@ data:
   # extended without copying them.
   resource.additionalExclusions: |
     - apiGroups:
-      - ""
+      - acme.cert-manager.io
       kinds:
-      - Pod
+      - Order
+      - Challenge
       clusters:
       - "*"
 

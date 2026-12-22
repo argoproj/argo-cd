@@ -1652,13 +1652,17 @@ apiVersion: v1
 data:
   resource.additionalExclusions: |
     - apiGroups:
-      - ""
+      - acme.cert-manager.io
       kinds:
-      - Pod
+      - Order
+      - Challenge
       clusters:
       - "*"
 kind: ConfigMap
 ```
+
+The resources that are always excluded, listed at the start of this section, still apply, and listing a group/kind in both
+keys has the same effect as listing it once.
 
 In addition to exclusions, you might configure the list of included resources using the `resource.inclusions` setting.
 By default, all resource group/kinds are included. The `resource.inclusions` setting allows customizing the list of included group/kinds:
