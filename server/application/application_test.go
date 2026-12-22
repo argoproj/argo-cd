@@ -2393,6 +2393,147 @@ func TestCreateAppUpsertTrackingMetadata(t *testing.T) {
 	})
 }
 
+// newTestAppServerWithPolicy returns a server on which every user has exactly the given permissions.
+func newTestAppServerWithPolicy(t *testing.T, policy string, objects ...runtime.Object) *Server {
+	t.Helper()
+	return newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+		require.NoError(t, enf.SetBuiltinPolicy(policy))
+		enf.SetDefaultRole("role:test")
+	}, map[string]string{}, objects...)
+}
+
+func TestCreateAppExistingRBAC(t *testing.T) {
+	t.Parallel()
+
+	const createOnly = "p, role:test, applications, create, default/*, allow\n"
+	newStoredApp := func() *v1alpha1.Application {
+		storedApp := newTestApp()
+		storedApp.Spec = *argo.NormalizeApplicationSpec(&storedApp.Spec)
+		storedApp.Labels = map[string]string{"user": "stored"}
+		storedApp.Annotations = map[string]string{common.AnnotationKeyAppInstance: "parent:argoproj.io/Application:default/test-app"}
+		storedApp.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "Secret", Name: "hidden"}}
+		return storedApp
+	}
+	newRequestedApp := func(label string) *v1alpha1.Application {
+		requestedApp := newTestApp()
+		requestedApp.Labels = map[string]string{"user": label}
+		return requestedApp
+	}
+
+	for _, upsert := range []bool{false, true} {
+		t.Run(fmt.Sprintf("equal app is not disclosed without get permission, upsert=%t", upsert), func(t *testing.T) {
+			t.Parallel()
+			appServer := newTestAppServerWithPolicy(t, createOnly, newStoredApp())
+
+			app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: newRequestedApp("stored"), Upsert: &upsert})
+			require.NoError(t, err)
+			assert.Equal(t, "test-app", app.Name)
+			assert.Equal(t, map[string]string{"user": "stored"}, app.Labels)
+			assert.Empty(t, app.Annotations)
+			assert.Empty(t, app.Status.Resources)
+		})
+	}
+
+	t.Run("equal app is returned with get permission", func(t *testing.T) {
+		t.Parallel()
+		storedApp := newStoredApp()
+		appServer := newTestAppServerWithPolicy(t, createOnly+"p, role:test, applications, get, default/*, allow\n", storedApp)
+
+		app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: newRequestedApp("stored")})
+		require.NoError(t, err)
+		assert.Equal(t, storedApp.Annotations, app.Annotations)
+		assert.Equal(t, storedApp.Status.Resources, app.Status.Resources)
+	})
+
+	t.Run("metadata upsert is denied without update permission", func(t *testing.T) {
+		t.Parallel()
+		storedApp := newStoredApp()
+		appServer := newTestAppServerWithPolicy(t, createOnly, storedApp)
+
+		requestedApp := newRequestedApp("changed")
+		requestedApp.Annotations = map[string]string{"added": "new"}
+		_, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: requestedApp, Upsert: new(true)})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		current, err := appServer.appclientset.ArgoprojV1alpha1().Applications(storedApp.Namespace).Get(t.Context(), storedApp.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, storedApp.Labels, current.Labels)
+		assert.Equal(t, storedApp.Annotations, current.Annotations)
+	})
+}
+
+func TestCreateAppUpsertProjectChangedConcurrently(t *testing.T) {
+	t.Parallel()
+
+	const defaultProjOnly = "p, role:test, applications, *, default/*, allow\n"
+	tests := []struct {
+		name    string
+		policy  string
+		allowed bool
+	}{
+		{"denied without update permission in the new project", defaultProjOnly, false},
+		{"allowed with update permission in the new project", defaultProjOnly + "p, role:test, applications, update, my-proj/*, allow\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			storedApp := newTestApp()
+			appServer := newTestAppServerWithPolicy(t, tt.policy, storedApp)
+			fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+
+			movedApp := storedApp.DeepCopy()
+			movedApp.Spec.Project = "my-proj"
+			movedApp.ResourceVersion = "2"
+			moved := false
+			var written []*v1alpha1.Application
+			fakeAppCs.PrependReactor("get", "applications", func(kubetesting.Action) (bool, runtime.Object, error) {
+				if !moved {
+					return false, nil, nil
+				}
+				return true, movedApp.DeepCopy(), nil
+			})
+			fakeAppCs.PrependReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				if !moved {
+					moved = true
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, storedApp.Name, errors.New("the object has been modified"))
+				}
+				obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
+				written = append(written, obj)
+				res := obj.DeepCopy()
+				// An unparsable resourceVersion makes waitSync return quickly instead of waiting for the informer.
+				res.ResourceVersion = ""
+				return true, res, nil
+			})
+
+			requestedApp := newTestApp()
+			requestedApp.Labels = map[string]string{"added": "new"}
+			_, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: requestedApp, Upsert: new(true)})
+			require.True(t, moved, "the first update must have hit the conflict")
+			if tt.allowed {
+				require.NoError(t, err)
+				assert.Len(t, written, 1)
+				return
+			}
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.NotContains(t, err.Error(), "my-proj", "the new project must not be disclosed")
+			assert.Empty(t, written)
+		})
+	}
+}
+
+func TestControllerManagedLabels_HidesSettingsError(t *testing.T) {
+	t.Parallel()
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+	appServer.settingsMgr = settings.NewSettingsManager(t.Context(), fake.NewClientset(), testNamespace)
+
+	_, err := appServer.controllerManagedLabels()
+	require.EqualError(t, err, "rpc error: code = Internal desc = unable to load resource tracking settings")
+
+	_, err = appServer.updateApp(t.Context(), testApp.DeepCopy(), testApp.DeepCopy(), true)
+	require.EqualError(t, err, "rpc error: code = Internal desc = unable to load resource tracking settings")
+}
+
 func TestUpdateApp(t *testing.T) {
 	t.Parallel()
 	t.Run("Same spec", func(t *testing.T) {

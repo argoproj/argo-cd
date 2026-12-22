@@ -437,6 +437,11 @@ func (s *Server) Create(ctx context.Context, q *application.ApplicationCreateReq
 		reflect.DeepEqual(existing.Finalizers, a.Finalizers)
 
 	if equalSpecs {
+		if !s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, existing.RBACName(s.ns)) {
+			// The create is still idempotent for callers without get permission, but they only get back what they
+			// submitted, not the status and controller-managed metadata of the stored application.
+			return a, nil
+		}
 		return existing, nil
 	}
 	if q.Upsert == nil || !*q.Upsert {
@@ -1077,13 +1082,15 @@ const notifiedAnnotationKey = "notified.notifications.argoproj.io"
 func (s *Server) controllerManagedLabels() ([]string, error) {
 	trackingMethod, err := s.settingsMgr.GetTrackingMethod()
 	if err != nil {
-		return nil, fmt.Errorf("error getting tracking method from settings: %w", err)
+		log.WithError(err).Error("Failed to get tracking method from settings")
+		return nil, status.Error(codes.Internal, "unable to load resource tracking settings")
 	}
 	switch v1alpha1.TrackingMethod(trackingMethod) {
 	case v1alpha1.TrackingMethodLabel, v1alpha1.TrackingMethodAnnotationAndLabel:
 		labelKey, err := s.settingsMgr.GetAppInstanceLabelKey()
 		if err != nil {
-			return nil, fmt.Errorf("error getting app instance label key from settings: %w", err)
+			log.WithError(err).Error("Failed to get app instance label key from settings")
+			return nil, status.Error(codes.Internal, "unable to load resource tracking settings")
 		}
 		return []string{labelKey}, nil
 	default:
@@ -1133,6 +1140,15 @@ func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newAp
 			app = latest
 		}
 		firstAttempt = false
+
+		// The application may have been moved to another project after the caller's permissions were checked.
+		if app.Spec.GetProject() != newApp.Spec.GetProject() {
+			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionUpdate, app.RBACName(s.ns)); err != nil {
+				log.WithFields(applog.GetAppLogFields(app)).WithField(argocommon.SecurityField, argocommon.SecurityMedium).
+					Warnf("user tried to update application in a project which they do not have access to: %s", err)
+				return argocommon.PermissionDeniedAPIError
+			}
+		}
 
 		app.Spec = newApp.Spec
 		if upsert {
