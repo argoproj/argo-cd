@@ -158,11 +158,16 @@ func getNEGStatus(un *unstructured.Unstructured) *v1alpha1.NEGStatus {
 		neps[port] = negName
 	}
 	var zones []string
+	seenZones := make(map[string]struct{})
 	for _, z := range parsed.Zones {
 		z = strings.TrimSpace(z)
-		if z == "" || slices.Contains(zones, z) {
+		if z == "" {
 			continue
 		}
+		if _, seen := seenZones[z]; seen {
+			continue
+		}
+		seenZones[z] = struct{}{}
 		zones = append(zones, z)
 	}
 	slices.Sort(zones)
