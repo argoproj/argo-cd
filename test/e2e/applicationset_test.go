@@ -2114,6 +2114,70 @@ func TestPullRequestGeneratorTimeFilters(t *testing.T) {
 		}).Then().Expect(ApplicationsExist([]v1alpha1.Application{expectedApp}))
 }
 
+func TestPullRequestGeneratorAzureDevOpsUpdatedWithin(t *testing.T) {
+	expectedApp := v1alpha1.Application{
+		Kind:       application.ApplicationKind,
+		APIVersion: "argoproj.io/v1alpha1",
+		Name:       "guestbook-1",
+		Namespace:  fixture.TestNamespace(),
+		Finalizers: []string{v1alpha1.ResourcesFinalizerName},
+		Spec: v1alpha1.ApplicationSpec{
+			Project: "default",
+			Source: &v1alpha1.ApplicationSource{
+				RepoURL:        "git@github.com:applicationset-test-org/argocd-example-apps.git",
+				TargetRevision: "824a5c987fdfb2b0629e9dbf5f31636c69ba4772",
+				Path:           "kustomize-guestbook",
+			},
+			Destination: v1alpha1.ApplicationDestination{
+				Server:    "https://kubernetes.default.svc",
+				Namespace: "guestbook-pull-request",
+			},
+		},
+	}
+
+	ctx := Given(t)
+	// The filter is rejected before Azure DevOps is called, so this API URL is never used
+	ctx.When().Create(v1alpha1.ApplicationSet{
+		Spec: v1alpha1.ApplicationSetSpec{
+			Template: v1alpha1.ApplicationSetTemplate{
+				ApplicationSetTemplateMeta: v1alpha1.ApplicationSetTemplateMeta{Name: "guestbook-{{ number }}"},
+				Spec: v1alpha1.ApplicationSpec{
+					Project: "default",
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "git@github.com:applicationset-test-org/argocd-example-apps.git",
+						TargetRevision: "{{ head_sha }}",
+						Path:           "kustomize-guestbook",
+					},
+					Destination: v1alpha1.ApplicationDestination{
+						Server:    "https://kubernetes.default.svc",
+						Namespace: "guestbook-{{ branch }}",
+					},
+				},
+			},
+			Generators: []v1alpha1.ApplicationSetGenerator{
+				{
+					PullRequest: &v1alpha1.PullRequestGenerator{
+						AzureDevOps: &v1alpha1.PullRequestGeneratorAzureDevOps{
+							API:          "http://myservice.mynamespace.svc.cluster.local",
+							Organization: "applicationset-test-org",
+							Project:      "argocd-example-apps",
+							Repo:         "argocd-example-apps",
+						},
+						Filters: []v1alpha1.PullRequestGeneratorFilter{
+							{UpdatedWithin: new("24h")},
+						},
+					},
+				},
+			},
+		},
+	}).Then().Expect(ApplicationsDoNotExist([]v1alpha1.Application{expectedApp})).
+		And(func() {
+			output, err := fixture.RunCli("appset", "get", ctx.GetName())
+			require.NoError(t, err)
+			assert.Contains(t, output, "the updatedWithin filter is not supported for Azure DevOps")
+		})
+}
+
 func TestPullRequestGeneratorIncludeAndExcludeSameLabel(t *testing.T) {
 	ts := testServerWithPort(t, 8343, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		githubPullMockHandler(t)(w, r)

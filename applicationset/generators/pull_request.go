@@ -22,6 +22,8 @@ const (
 	DefaultPullRequestRequeueAfter = 30 * time.Minute
 )
 
+var ErrAzureDevOpsUpdatedWithin = errors.New("the updatedWithin filter is not supported for Azure DevOps, which does not return the last updated time of pull requests")
+
 type PullRequestGenerator struct {
 	client                    client.Client
 	selectServiceProviderFunc func(context.Context, *argoprojiov1alpha1.PullRequestGenerator, *argoprojiov1alpha1.ApplicationSet) (pullrequest.PullRequestService, error)
@@ -62,6 +64,15 @@ func (g *PullRequestGenerator) GenerateParams(appSetGenerator *argoprojiov1alpha
 
 	if appSetGenerator.PullRequest == nil {
 		return nil, ErrEmptyAppSetGenerator
+	}
+
+	// Azure DevOps has no update time, so this filter would match nothing and drop every Application.
+	if appSetGenerator.PullRequest.AzureDevOps != nil {
+		for _, filter := range appSetGenerator.PullRequest.Filters {
+			if filter.UpdatedWithin != nil {
+				return nil, ErrAzureDevOpsUpdatedWithin
+			}
+		}
 	}
 
 	ctx := context.Background()
