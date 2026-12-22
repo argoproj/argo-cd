@@ -2280,6 +2280,119 @@ func TestCreateAppUpsert(t *testing.T) {
 	})
 }
 
+func TestCreateAppUpsertTrackingMetadata(t *testing.T) {
+	t.Parallel()
+
+	const (
+		customLabelKey = "example.com/instance"
+		trackingID     = "parent:argoproj.io/Application:default/test-app"
+	)
+	trackingAnnotations := map[string]string{
+		common.AnnotationKeyAppInstance: trackingID,
+		common.AnnotationInstallationID: "my-installation",
+	}
+	existingLabels := map[string]string{
+		"removed":                  "value",
+		common.LabelKeyAppInstance: "parent",
+		customLabelKey:             "custom-parent",
+	}
+
+	tests := []struct {
+		name           string
+		config         map[string]string
+		requestLabels  map[string]string
+		expectedLabels map[string]string
+	}{
+		{
+			name:           "default tracking method replaces the instance label",
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new"},
+		},
+		{
+			name:           "annotation tracking replaces the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "annotation"},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new"},
+		},
+		{
+			name:           "label tracking preserves the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "label"},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new", common.LabelKeyAppInstance: "parent"},
+		},
+		{
+			name:           "annotation+label tracking preserves the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "annotation+label"},
+			expectedLabels: map[string]string{common.LabelKeyAppInstance: "parent"},
+		},
+		{
+			name: "custom instance label key is preserved instead of the default one",
+			config: map[string]string{
+				"application.resourceTrackingMethod": "label",
+				"application.instanceLabelKey":       customLabelKey,
+			},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new", customLabelKey: "custom-parent"},
+		},
+		{
+			name:           "instance label in the request wins",
+			config:         map[string]string{"application.resourceTrackingMethod": "label"},
+			requestLabels:  map[string]string{common.LabelKeyAppInstance: "other"},
+			expectedLabels: map[string]string{common.LabelKeyAppInstance: "other"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testApp := newTestApp()
+			testApp.Labels = maps.Clone(existingLabels)
+			testApp.Annotations = maps.Clone(trackingAnnotations)
+			testApp.Annotations["removed"] = "value"
+			appServer := newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+				_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+				enf.SetDefaultRole("role:admin")
+			}, tt.config, testApp)
+
+			newApp := newTestAppWithDestName()
+			newApp.Labels = tt.requestLabels
+			app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{
+				Application: newApp,
+				Upsert:      new(true),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedLabels, app.Labels)
+			assert.Equal(t, trackingAnnotations, app.Annotations)
+		})
+	}
+
+	t.Run("tracking metadata does not make specs differ", func(t *testing.T) {
+		t.Parallel()
+		appServer := newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}, map[string]string{"application.resourceTrackingMethod": "annotation+label"})
+		testApp := newTestApp()
+		created, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+
+		// Simulate the parent Application's sync writing its tracking metadata.
+		created.Labels = map[string]string{common.LabelKeyAppInstance: "parent"}
+		created.Annotations = maps.Clone(trackingAnnotations)
+		_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(created.Namespace).Update(t.Context(), created, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			existing, err := appServer.appLister.Applications(created.Namespace).Get(created.Name)
+			require.NoError(c, err)
+			assert.Contains(c, existing.Labels, common.LabelKeyAppInstance)
+		}, 5*time.Second, 10*time.Millisecond)
+
+		app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+		assert.Equal(t, "parent", app.Labels[common.LabelKeyAppInstance])
+		assert.Equal(t, trackingAnnotations, app.Annotations)
+	})
+}
+
 func TestUpdateApp(t *testing.T) {
 	t.Parallel()
 	t.Run("Same spec", func(t *testing.T) {

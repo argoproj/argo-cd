@@ -425,10 +425,15 @@ func (s *Server) Create(ctx context.Context, q *application.ApplicationCreateReq
 		return nil, status.Errorf(codes.Internal, "unable to check existing application details (%s): %v", appNs, err)
 	}
 
+	managedLabels, err := s.controllerManagedLabels()
+	if err != nil {
+		return nil, err
+	}
+
 	equalSpecs := reflect.DeepEqual(existing.Spec.Destination, a.Spec.Destination) &&
 		reflect.DeepEqual(existing.Spec, a.Spec) &&
-		reflect.DeepEqual(existing.Labels, a.Labels) &&
-		reflect.DeepEqual(existing.Annotations, withControllerManagedAnnotations(existing.Annotations, a.Annotations)) &&
+		reflect.DeepEqual(existing.Labels, withPreservedKeys(existing.Labels, a.Labels, managedLabels)) &&
+		reflect.DeepEqual(existing.Annotations, withPreservedKeys(existing.Annotations, a.Annotations, controllerManagedAnnotations)) &&
 		reflect.DeepEqual(existing.Finalizers, a.Finalizers)
 
 	if equalSpecs {
@@ -1061,16 +1066,35 @@ var controllerManagedAnnotations = []string{
 	v1alpha1.AnnotationKeyRefreshTimestamp,
 	v1alpha1.AnnotationKeyHydrate,
 	v1alpha1.AnnotationKeyHydrateTimestamp,
+	// Resource tracking metadata, set when the Application is itself managed by another Application (app-of-apps).
+	argocommon.AnnotationKeyAppInstance,
+	argocommon.AnnotationInstallationID,
 }
 
 const notifiedAnnotationKey = "notified.notifications.argoproj.io"
 
-func withControllerManagedAnnotations(existing, desired map[string]string) map[string]string {
-	var res map[string]string
-	if desired != nil {
-		res = maps.Clone(desired)
+// controllerManagedLabels returns the keys of the labels that are written by Argo CD controllers rather than by users.
+func (s *Server) controllerManagedLabels() ([]string, error) {
+	trackingMethod, err := s.settingsMgr.GetTrackingMethod()
+	if err != nil {
+		return nil, fmt.Errorf("error getting tracking method from settings: %w", err)
 	}
-	for _, key := range controllerManagedAnnotations {
+	switch v1alpha1.TrackingMethod(trackingMethod) {
+	case v1alpha1.TrackingMethodLabel, v1alpha1.TrackingMethodAnnotationAndLabel:
+		labelKey, err := s.settingsMgr.GetAppInstanceLabelKey()
+		if err != nil {
+			return nil, fmt.Errorf("error getting app instance label key from settings: %w", err)
+		}
+		return []string{labelKey}, nil
+	default:
+		return nil, nil
+	}
+}
+
+// withPreservedKeys returns a copy of desired, plus the entries of existing for those of the given keys.
+func withPreservedKeys(existing, desired map[string]string, keys []string) map[string]string {
+	res := maps.Clone(desired)
+	for _, key := range keys {
 		val, ok := existing[key]
 		if !ok {
 			continue
@@ -1087,6 +1111,15 @@ func withControllerManagedAnnotations(existing, desired map[string]string) map[s
 }
 
 func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newApp *v1alpha1.Application, upsert bool) (*v1alpha1.Application, error) {
+	var managedLabels []string
+	if upsert {
+		var err error
+		managedLabels, err = s.controllerManagedLabels()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var res *v1alpha1.Application
 	firstAttempt := true
 	err := retry.RetryOnConflict(appUpdateBackoff, func() error {
@@ -1102,10 +1135,11 @@ func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newAp
 		firstAttempt = false
 
 		app.Spec = newApp.Spec
-		app.Labels = newApp.Labels
 		if upsert {
-			app.Annotations = withControllerManagedAnnotations(app.Annotations, newApp.Annotations)
+			app.Labels = withPreservedKeys(app.Labels, newApp.Labels, managedLabels)
+			app.Annotations = withPreservedKeys(app.Annotations, newApp.Annotations, controllerManagedAnnotations)
 		} else {
+			app.Labels = newApp.Labels
 			app.Annotations = newApp.Annotations
 		}
 
