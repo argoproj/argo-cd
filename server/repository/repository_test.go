@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +206,24 @@ var (
 		},
 	}
 )
+
+type failingAppLister struct {
+	applisters.ApplicationLister
+	getErr error
+}
+
+func (l failingAppLister) Applications(_ string) applisters.ApplicationNamespaceLister {
+	return failingAppNamespaceLister{getErr: l.getErr}
+}
+
+type failingAppNamespaceLister struct {
+	applisters.ApplicationNamespaceLister
+	getErr error
+}
+
+func (l failingAppNamespaceLister) Get(_ string) (*appsv1.Application, error) {
+	return nil, l.getErr
+}
 
 func newAppAndProjLister(objects ...runtime.Object) (applisters.ApplicationLister, k8scache.SharedIndexInformer) {
 	fakeAppsClientset := fakeapps.NewSimpleClientset(objects...)
@@ -445,6 +464,73 @@ func TestRepositoryServer(t *testing.T) {
 		assert.Equal(t, "repo", repo.Repo)
 	})
 
+	t.Run("Test_CreateRepositoryNormalizesSparsePaths", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.MatchedBy(func(r *appsv1.Repository) bool {
+			return assert.ObjectsAreEqual([]string{"apps", "charts"}, r.SparsePaths)
+		})).Return(&appsv1.Repository{Repo: "test"}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Username: "test", SparsePaths: []string{"/charts/", "apps"}},
+		})
+		require.NoError(t, err)
+	})
+
+	// The UI sends sparsePaths: []; re-creating an identical repo must stay idempotent.
+	t.Run("Test_CreateRepositoryEmptySparsePathsIsIdempotent", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Error(codes.AlreadyExists, "repository already exists"))
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{Repo: "test", Type: "git"}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{}},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("Test_CreateRepositoryNonCanonicalStoredSparsePathsIsIdempotent", func(t *testing.T) {
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepositoryCredentials(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Error(codes.AlreadyExists, "repository already exists"))
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}}, nil)
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+
+		s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo: &appsv1.Repository{Repo: "test", Type: "git", SparsePaths: []string{"charts/"}},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("Test_CreateRepositoryChecksRBACBeforeSparsePaths", func(t *testing.T) {
+		readonly := newEnforcer(kubeclientset)
+		readonly.SetDefaultRole("role:readonly")
+		s := NewServer(&mocks.Clientset{}, &dbmocks.ArgoDB{}, readonly, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{Repo: &appsv1.Repository{Repo: "test", SparsePaths: []string{"../x"}}})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	})
+
+	t.Run("Test_CreateRepositoryRejectsInvalidSparsePaths", func(t *testing.T) {
+		s := NewServer(&mocks.Clientset{}, &dbmocks.ArgoDB{}, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		for _, repo := range []*appsv1.Repository{
+			{Repo: "test", SparsePaths: []string{"../x"}},
+			{Repo: "test", SparsePaths: []string{"charts/*.yaml"}},
+			{Repo: "test", SparsePaths: []string{"charts"}, EnableLFS: true},
+		} {
+			_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{Repo: repo})
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v", repo)
+		}
+	})
+
 	t.Run("Test_CreateRepositoryWithUpsert", func(t *testing.T) {
 		repoServerClient := &mocks.RepoServerServiceClient{}
 		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
@@ -472,6 +558,58 @@ func TestRepositoryServer(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, repo)
 		assert.Equal(t, "test", repo.Repo)
+	})
+
+	// https://github.com/argoproj/argo-cd/security/advisories/GHSA-mfgm-4p7x-3ccr
+	t.Run("Test_CreateRepositoryWithUpsertRequiresUpdatePermission", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		createOnlyEnforcer := newEnforcer(kubeclientset)
+		require.NoError(t, createOnlyEnforcer.SetUserPolicy("p, role:createrepos, repositories, create, *, allow"))
+		createOnlyEnforcer.SetDefaultRole("role:createrepos")
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, "test", "").Return(&appsv1.Repository{
+			Repo:     "test",
+			Username: "original",
+		}, nil)
+		db.EXPECT().CreateRepository(mock.Anything, mock.Anything).Return(nil, status.Errorf(codes.AlreadyExists, "repository already exists"))
+
+		s := NewServer(&repoServerClientset, db, createOnlyEnforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		_, err := s.CreateRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo:   &appsv1.Repository{Repo: "test", Username: "attacker"},
+			Upsert: true,
+		})
+
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		db.AssertNotCalled(t, "UpdateRepository", mock.Anything, mock.Anything)
+	})
+
+	// https://github.com/argoproj/argo-cd/security/advisories/GHSA-mfgm-4p7x-3ccr
+	t.Run("Test_CreateWriteRepositoryWithUpsertRequiresUpdatePermission", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		createOnlyEnforcer := newEnforcer(kubeclientset)
+		require.NoError(t, createOnlyEnforcer.SetUserPolicy("p, role:createrepos, write-repositories, create, *, allow"))
+		createOnlyEnforcer.SetDefaultRole("role:createrepos")
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetWriteRepository(mock.Anything, "test", "").Return(&appsv1.Repository{
+			Repo:     "test",
+			Username: "original",
+		}, nil)
+		db.EXPECT().CreateWriteRepository(mock.Anything, mock.Anything).Return(nil, status.Errorf(codes.AlreadyExists, "repository already exists"))
+
+		s := NewServer(&repoServerClientset, db, createOnlyEnforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, true)
+		_, err := s.CreateWriteRepository(t.Context(), &repository.RepoCreateRequest{
+			Repo:   &appsv1.Repository{Repo: "test", Username: "attacker", Password: "secret"},
+			Upsert: true,
+		})
+
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		db.AssertNotCalled(t, "UpdateWriteRepository", mock.Anything, mock.Anything)
 	})
 
 	t.Run("Test_ListRepositories", func(t *testing.T) {
@@ -726,6 +864,202 @@ func TestRepositoryServerGetAppDetails(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, expectedResp, *resp)
 	})
+	t.Run("Test_ExistingAppInOtherNamespaceWithReadOnlyPrivileges", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+		enforcer.SetDefaultRole("role:readonly")
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+		db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+		expectedResp := apiclient.RepoAppDetailsResponse{Type: "Helm"}
+		repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.MatchedBy(func(req *apiclient.RepoServerAppDetailsQuery) bool {
+			return req.AppName == "apps_guestbook"
+		})).Return(&expectedResp, nil)
+		app := guestbookApp.DeepCopy()
+		app.Namespace = "apps"
+		appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     app.Spec.GetSourcePtrByIndex(0),
+			AppName:    "apps/guestbook",
+			AppProject: "default",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, expectedResp, *resp)
+	})
+	t.Run("Test_ExistingAppInOtherNamespaceUnqualifiedNameRequiresCreate", func(t *testing.T) {
+		// Without the namespace, the app cannot be found and it is treated as an app being created.
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+		enforcer.SetDefaultRole("role:readonly")
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		app := guestbookApp.DeepCopy()
+		app.Namespace = "apps"
+		appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     app.Spec.GetSourcePtrByIndex(0),
+			AppName:    "guestbook",
+			AppProject: "default",
+		})
+		assert.Nil(t, resp)
+		require.ErrorContains(t, err, "permission denied: applications, create, default/guestbook")
+	})
+	t.Run("Test_ExistingAppWithEmptyProjectUsesDefaultProject", func(t *testing.T) {
+		// An app without spec.project belongs to the "default" project, so the RBAC object and project check must use it.
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+		require.NoError(t, enforcer.SetUserPolicy("p, role:guestbook, repositories, get, *, allow\np, role:guestbook, applications, get, default/guestbook, allow"))
+		enforcer.SetDefaultRole("role:guestbook")
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+		db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+		expectedResp := apiclient.RepoAppDetailsResponse{Type: "Helm"}
+		repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&expectedResp, nil)
+		app := guestbookApp.DeepCopy()
+		app.Spec.Project = ""
+		appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     app.Spec.GetSourcePtrByIndex(0),
+			AppName:    "guestbook",
+			AppProject: "default",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, expectedResp, *resp)
+	})
+	t.Run("Test_ExistingAppInOtherProjectIsNotRevealed", func(t *testing.T) {
+		url := "https://test"
+		app := guestbookApp.DeepCopy()
+		app.Spec.Project = "secret-project"
+		getAppDetails := func(t *testing.T, policy string, appName string) error {
+			t.Helper()
+			repoServerClientset := mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}}
+			enforcer := newEnforcer(kubeclientset)
+			require.NoError(t, enforcer.SetUserPolicy(policy))
+			enforcer.SetDefaultRole("role:test")
+			db := &dbmocks.ArgoDB{}
+			db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+			appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+			s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+			resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+				Source:     app.Spec.GetSourcePtrByIndex(0),
+				AppName:    appName,
+				AppProject: "default",
+			})
+			assert.Nil(t, resp)
+			require.Error(t, err)
+			return err
+		}
+
+		t.Run("without get privileges", func(t *testing.T) {
+			policy := "p, role:test, repositories, get, *, allow"
+			existingErr := getAppDetails(t, policy, "guestbook")
+			missingErr := getAppDetails(t, policy, "missing")
+			assert.Contains(t, existingErr.Error(), "permission denied: applications, get, default/guestbook")
+			assert.NotContains(t, existingErr.Error(), "secret-project")
+			// The response for an existing app must be the same as for an app that does not exist.
+			assert.Equal(t, strings.ReplaceAll(missingErr.Error(), "missing", "guestbook"), existingErr.Error())
+		})
+		t.Run("with get privileges in the requested project only", func(t *testing.T) {
+			err := getAppDetails(t, "p, role:test, repositories, get, *, allow\np, role:test, applications, get, default/guestbook, allow", "guestbook")
+			assert.Equal(t, common.PermissionDeniedAPIError, err)
+			assert.NotContains(t, err.Error(), "secret-project")
+		})
+	})
+	t.Run("Test_AppLookupFailsWithOtherThanNotFound", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		_, projLister := newAppAndProjLister(defaultProj)
+		listerErr := errors.New("informer cache unavailable")
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, failingAppLister{getErr: listerErr}, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     guestbookApp.Spec.GetSourcePtrByIndex(0),
+			AppName:    "guestbook",
+			AppProject: "default",
+		})
+		assert.Nil(t, resp)
+		require.ErrorIs(t, err, listerErr)
+		require.ErrorContains(t, err, "error getting application")
+		repoServerClient.AssertNotCalled(t, "GetAppDetails", mock.Anything, mock.Anything)
+	})
+	t.Run("Test_QualifiedAppNameUsesNormalizedRBACObject", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			namespace    string
+			policy       string
+			instanceName string
+		}{
+			{
+				name:         "app in control plane namespace",
+				namespace:    testNamespace,
+				policy:       "p, role:guestbook, applications, get, default/guestbook, allow",
+				instanceName: "guestbook",
+			},
+			{
+				name:         "app in other namespace",
+				namespace:    "apps",
+				policy:       "p, role:guestbook, applications, get, default/apps/guestbook, allow",
+				instanceName: "apps_guestbook",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				repoServerClient := &mocks.RepoServerServiceClient{}
+				repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+				enforcer := newEnforcer(kubeclientset)
+				require.NoError(t, enforcer.SetUserPolicy("p, role:guestbook, repositories, get, *, allow\n"+tt.policy))
+				enforcer.SetDefaultRole("role:guestbook")
+
+				url := "https://test"
+				db := &dbmocks.ArgoDB{}
+				db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+				db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+				db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+				db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+				expectedResp := apiclient.RepoAppDetailsResponse{Type: "Helm"}
+				repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.MatchedBy(func(req *apiclient.RepoServerAppDetailsQuery) bool {
+					return req.AppName == tt.instanceName
+				})).Return(&expectedResp, nil)
+				app := guestbookApp.DeepCopy()
+				app.Namespace = tt.namespace
+				appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+				s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+				resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+					Source:     app.Spec.GetSourcePtrByIndex(0),
+					AppName:    tt.namespace + "/guestbook",
+					AppProject: "default",
+				})
+				require.NoError(t, err)
+				assert.Equal(t, expectedResp, *resp)
+			})
+		}
+	})
 	t.Run("Test_ExistingMultiSourceApp001", func(t *testing.T) {
 		repoServerClient := &mocks.RepoServerServiceClient{}
 		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
@@ -930,6 +1264,86 @@ func TestRepositoryServerGetAppDetails(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, expectedResp, *resp)
 	})
+}
+
+func Test_isSourceInHistory(t *testing.T) {
+	newApp := func() *appsv1.Application {
+		return &appsv1.Application{
+			Spec: appsv1.ApplicationSpec{
+				Sources: []appsv1.ApplicationSource{
+					{RepoURL: "https://git.example.com/repo.git", Path: "app", TargetRevision: "main"},
+				},
+			},
+			Status: appsv1.ApplicationStatus{
+				History: appsv1.RevisionHistories{
+					{
+						ID:        1,
+						Revisions: []string{"abc123"},
+						Sources: []appsv1.ApplicationSource{
+							{RepoURL: "https://git.example.com/repo.git", Path: "app", TargetRevision: "HEAD"},
+						},
+					},
+				},
+			},
+		}
+	}
+	historicalSource := appsv1.ApplicationSource{RepoURL: "https://git.example.com/repo.git", Path: "app", TargetRevision: "abc123"}
+
+	t.Run("matches a historical source without modifying the app", func(t *testing.T) {
+		app := newApp()
+		assert.True(t, isSourceInHistory(app, historicalSource, 0, 1))
+		assert.Equal(t, "HEAD", app.Status.History[0].Sources[0].TargetRevision)
+	})
+	t.Run("returns false for an out of range source index", func(t *testing.T) {
+		assert.False(t, isSourceInHistory(newApp(), historicalSource, 1, 1))
+		assert.False(t, isSourceInHistory(newApp(), historicalSource, -1, 1))
+	})
+	t.Run("returns false when revisions are missing", func(t *testing.T) {
+		app := newApp()
+		app.Status.History[0].Revisions = nil
+		assert.False(t, isSourceInHistory(app, historicalSource, 0, 1))
+	})
+}
+
+// GetAppDetails compares the requested source with the application's history, and to do that it
+// rewrites the revision of the history entry. That must happen on a copy: the informer's object is
+// shared with every other reader, including the application list, which serializes it without copying.
+func TestGetAppDetailsDoesNotModifyInformerCache(t *testing.T) {
+	kubeclientset := fake.NewSimpleClientset(&argocdCM, &argocdSecret)
+	settingsMgr := settings.NewSettingsManager(t.Context(), kubeclientset, testNamespace)
+	enforcer := newEnforcer(kubeclientset)
+
+	url := "https://helm.elastic.co"
+	db := &dbmocks.ArgoDB{}
+	db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+	db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+	db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+	db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+	repoServerClient := &mocks.RepoServerServiceClient{}
+	repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Return(&apiclient.RepoAppDetailsResponse{Type: "Directory"}, nil)
+
+	app := multiSourceApp001.DeepCopy()
+	appLister, projLister := newAppAndProjLister(defaultProj, app)
+	cached, err := appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	snapshot := cached.DeepCopy()
+
+	previousSource := app.Status.History[0].Sources[0].DeepCopy()
+	previousSource.TargetRevision = app.Status.History[0].Revisions[0]
+
+	s := NewServer(&mocks.Clientset{RepoServerServiceClient: repoServerClient}, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+	_, err = s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+		Source:      previousSource,
+		AppName:     multiSourceApp001AppName,
+		AppProject:  "default",
+		SourceIndex: 0,
+		VersionId:   1,
+	})
+	require.NoError(t, err)
+
+	cached, err = appLister.Applications(testNamespace).Get(multiSourceApp001AppName)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot, cached, "GetAppDetails modified the informer's copy of the application")
 }
 
 type fixtures struct {

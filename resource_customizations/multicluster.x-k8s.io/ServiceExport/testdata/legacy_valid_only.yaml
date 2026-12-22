@@ -1,0 +1,14 @@
+apiVersion: multicluster.x-k8s.io/v1alpha1
+kind: ServiceExport
+metadata:
+  name: example
+status:
+  conditions:
+    - type: Valid
+      status: "True"
+      reason: ""
+      message: ""
+    - type: Synced
+      status: "True"
+      reason: ""
+      message: Service was successfully synced to the broker

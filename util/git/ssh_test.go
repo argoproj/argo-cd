@@ -1,12 +1,36 @@
 package git
 
 import (
+	"crypto/ed25519"
+	"crypto/fips140"
+	"crypto/rand"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
+
+func TestGetDefaultSSHCiphers(t *testing.T) {
+	// FIPS 140-only mode: AES-CTR only, since x/crypto/ssh's AES-GCM is refused there.
+	require.Equal(t, SupportedFIPSOnlySSHCiphers, getDefaultSSHCiphers(true))
+	// Otherwise leave the choice to x/crypto/ssh's defaults.
+	require.Nil(t, getDefaultSSHCiphers(false))
+}
+
+func TestPublicKeysWithOptionsClientConfigCiphers(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+
+	auth := &PublicKeysWithOptions{User: "git", Signer: signer}
+	auth.HostKeyCallback = ssh.InsecureIgnoreHostKey()
+	config, err := auth.ClientConfig()
+	require.NoError(t, err)
+	require.Equal(t, getDefaultSSHCiphers(fips140.Enforced()), config.Ciphers)
+}
 
 func TestSSHProxyGitSSHCommandInjection(t *testing.T) {
 	proxyURL := "socks5://evil'$(id>argocd-ssh-proxy-poc-id)'host:1080"

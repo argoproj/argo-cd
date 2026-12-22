@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	k8swatch "k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
 
@@ -96,6 +97,7 @@ func NewApplicationCommand(clientOpts *argocdclient.ClientOptions) *cobra.Comman
 	command.AddCommand(NewApplicationResourceActionsCommand(clientOpts))
 	command.AddCommand(NewApplicationListResourcesCommand(clientOpts))
 	command.AddCommand(NewApplicationLogsCommand(clientOpts))
+	command.AddCommand(NewApplicationEventsCommand(clientOpts))
 	command.AddCommand(NewApplicationAddSourceCommand(clientOpts))
 	command.AddCommand(NewApplicationRemoveSourceCommand(clientOpts))
 	command.AddCommand(NewApplicationConfirmDeletionCommand(clientOpts))
@@ -730,6 +732,51 @@ func printAppSummaryTable(app *argoappv1.Application, appURL string, windows *ar
 	fmt.Printf(printOpFmtStr, "Sync Status:", syncStatusStr)
 	healthStr := string(app.Status.Health.Status)
 	fmt.Printf(printOpFmtStr, "Health Status:", healthStr)
+	paused := slices.ContainsFunc(app.Status.Conditions, func(condition argoappv1.ApplicationCondition) bool {
+		return condition.Type == argoappv1.ApplicationConditionAutoSyncPausedWarning
+	})
+	if rolledBack := rolledBackRevisions(app); paused && rolledBack != "" {
+		fmt.Printf(printOpFmtStr, "Auto Sync:", "Paused after rollback from "+rolledBack)
+		if app.Status.AutoSyncResumeCode != "" {
+			fmt.Printf(printOpFmtStr, "Resume Trailer:", autoSyncResumeTrailer(app))
+		}
+	}
+}
+
+func rolledBackRevisions(app *argoappv1.Application) string {
+	revisions := app.Status.RolledBackRevisions
+	if len(revisions) == 0 && app.Status.RolledBackRevision != "" {
+		revisions = []string{app.Status.RolledBackRevision}
+	}
+	short := make([]string, 0, len(revisions))
+	for _, revision := range revisions {
+		if git.IsCommitSHA(revision) {
+			revision = revision[0:7]
+		}
+		short = append(short, revision)
+	}
+	return strings.Join(short, ", ")
+}
+
+func autoSyncResumeTrailer(app *argoappv1.Application) string {
+	return argoappv1.AutoSyncResumeTrailerKey + ": " + app.Status.AutoSyncResumeCode
+}
+
+func printRollbackPause(w io.Writer, app *argoappv1.Application) {
+	rolledBack := rolledBackRevisions(app)
+	if rolledBack == "" {
+		return
+	}
+	if app.Spec.SourceHydrator != nil {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision changes the files under path %q.\n", rolledBack, app.Spec.SourceHydrator.SyncSource.Path)
+		return
+	}
+	if app.Status.AutoSyncResumeCode == "" {
+		_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s until a new revision is available.\n", rolledBack)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nAutomated sync is paused for revision %s.\n", rolledBack)
+	_, _ = fmt.Fprintf(w, "It resumes on a commit that carries this trailer in its message:\n\n  %s\n", autoSyncResumeTrailer(app))
 }
 
 func printAppSourceDetails(appSrc *argoappv1.ApplicationSource) {
@@ -1230,7 +1277,7 @@ func findAndPrintDiff(
 		baseTargetProvider = newSingleRevisionProvider(appIf, appName, appNs, revision, false)
 	default:
 		// Normal sync: provider uses target state from ManagedResources
-		baseTargetProvider = newDefaultTargetProvider(resources)
+		baseTargetProvider = newTargetManifestProvider(resources, excludeSecret)
 	}
 
 	getTargetManifests := newNormalizeTargetManifestsProvider(baseTargetProvider, app, argoSettings, getInfoProviderFromState(resources))
@@ -1339,10 +1386,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 					confirm, confirmAll = promptUtil.ConfirmBaseOnCount(messageForSingle, messageForAll, numOfApps)
 				}
 				if confirm || confirmAll {
+					// Get the app before deleting it, so the wait knows its UID and project.
+					var deleted *argoappv1.Application
+					if wait {
+						app, err := appIf.Get(ctx, &application.ApplicationQuery{Name: &appName, AppNamespace: &appNs})
+						switch {
+						case err == nil:
+							deleted = app
+						case grpc.UnwrapGRPCStatus(err).Code() != codes.NotFound:
+							// Without the app the wait cannot tell when it is gone; fail before deleting anything.
+							// On NotFound there is nothing to wait for, and Delete reports it.
+							errors.CheckError(err)
+						}
+					}
 					_, err := appIf.Delete(ctx, &appDeleteReq)
 					errors.CheckError(err)
-					if wait {
-						checkForDeleteEvent(ctx, acdClient, appFullName)
+					if deleted != nil {
+						checkForDeleteEvent(ctx, appIf, deleted)
 					}
 					fmt.Printf("application '%s' deleted\n", appFullName)
 				} else {
@@ -1360,13 +1420,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 	return command
 }
 
-func checkForDeleteEvent(ctx context.Context, acdClient argocdclient.Client, appFullName string) {
-	appEventCh := acdClient.WatchApplicationWithRetry(ctx, appFullName, "")
-	for appEvent := range appEventCh {
-		if appEvent.Type == k8swatch.Deleted {
-			return
+// deletionPollInterval is how often a delete --wait checks whether the object still exists.
+var deletionPollInterval = 2 * time.Second
+
+// checkForDeleteEvent polls rather than watches: an app without finalizers is removed by the delete
+// call itself, so a watch started afterwards never sees its DELETED event (#31819).
+func checkForDeleteEvent(ctx context.Context, appIf application.ApplicationServiceClient, app *argoappv1.Application) {
+	// With the project given, the API returns NotFound for a missing app; without it, PermissionDenied
+	// (CVE-2022-41354), which it also returns for transient errors.
+	query := &application.ApplicationQuery{Name: &app.Name, AppNamespace: &app.Namespace, Project: []string{app.Spec.GetProject()}}
+	_ = wait.PollUntilContextCancel(ctx, deletionPollInterval, true, func(ctx context.Context) (bool, error) {
+		current, err := appIf.Get(ctx, query)
+		if err != nil {
+			return grpc.UnwrapGRPCStatus(err).Code() == codes.NotFound, nil
 		}
-	}
+		// A new UID means the app was deleted and recreated, e.g. by its ApplicationSet.
+		return current.UID != app.UID, nil
+	})
 }
 
 // Print simple list of application names
@@ -1436,14 +1506,12 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, &application.ApplicationQuery{
-				Selector:     new(selector),
-				AppNamespace: &appNamespace,
-			})
+			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects, output, len(files) != 0))
 
 			errors.CheckError(err)
 			appList := apps.Items
 
+			// Servers filter on projects and repo too; filtering again keeps older servers correct.
 			if len(projects) != 0 {
 				appList = argo.FilterByProjects(appList, projects)
 			}
@@ -1482,6 +1550,42 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().StringVarP(&appPath, "path", "P", "", "List apps by source path")
 	command.Flags().StringArrayVarP(&files, "file", "f", []string{}, "List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)")
 	return command
+}
+
+// appNameFields selects the fields QualifiedName reads, for List calls that only need app names.
+const appNameFields = "items.metadata.name,items.metadata.namespace"
+
+// newAppNamesQuery builds the List query for commands that resolve a selector to app names
+// (app wait, sync and delete). The server treats an empty app namespace as unset.
+func newAppNamesQuery(selector, appNamespace string, projects []string) *application.ApplicationQuery {
+	return &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Fields:       new(appNameFields),
+	}
+}
+
+// newApplicationListQuery builds the List query for `argocd app list`. For table and name output
+// it selects only the fields printing and client-side filtering read, so the server leaves out
+// operationState, history and resources, which dominate the response on large instances.
+func newApplicationListQuery(selector, appNamespace, repo string, projects []string, output string, filterByFiles bool) *application.ApplicationQuery {
+	q := &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Repo:         &repo,
+	}
+	if output == "json" || output == "yaml" {
+		return q
+	}
+	fields := []string{"items.metadata.name", "items.metadata.namespace", "items.spec", "items.status.sync.status", "items.status.health", "items.status.conditions"}
+	if filterByFiles {
+		// FilterByFiles reads the manifest-generate-paths annotation.
+		fields = append(fields, "items.metadata.annotations")
+	}
+	q.Fields = new(strings.Join(fields, ","))
+	return q
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {
@@ -1645,7 +1749,7 @@ Note that the --hydrated and --operation flags evaluate the global application s
 			closer, appIf := acdClient.NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(closer)
 			if selector != "" {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 				errors.CheckError(err)
 				for _, i := range list.Items {
 					appNames = append(appNames, i.QualifiedName())
@@ -1833,11 +1937,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			appNames := args
 			if selector != "" || len(projects) > 0 {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{
-					Selector:     new(selector),
-					AppNamespace: &appNamespace,
-					Projects:     projects,
-				})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, appNamespace, projects))
 				errors.CheckError(err)
 
 				// unlike list, we'd want to fail if nothing was found
@@ -1949,9 +2049,12 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 					log.Fatalf("No matching app resources found for resource filter: %v", strings.Join(resources, ", "))
 				}
 
+				// Effective dry-run matches what the server will do: flag if set, else manualDefaults.
+				effectiveDryRun := resolveEffectiveDryRun(app.Spec.SyncPolicy, dryRun, c.Flags().Changed("dry-run"))
+
 				var localObjsStrings []string
 				if local != "" {
-					if app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !dryRun {
+					if app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.IsAutomatedSyncEnabled() && !effectiveDryRun {
 						log.Fatal("Cannot use local sync when Automatic Sync Policy is enabled except with --dry-run")
 					}
 
@@ -1988,27 +2091,32 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 				syncReq := application.ApplicationSyncRequest{
 					Name:            &appName,
 					AppNamespace:    &appNs,
-					DryRun:          &dryRun,
 					Revision:        &revision,
 					Resources:       filteredResources,
-					Prune:           &prune,
 					Manifests:       localObjsStrings,
 					Infos:           getInfos(infos),
 					SyncOptions:     syncOptionsFactory(),
 					Revisions:       revisions,
 					SourcePositions: sourcePositions,
 				}
-
-				switch strategy {
-				case "apply":
-					syncReq.Strategy = &argoappv1.SyncStrategy{Apply: &argoappv1.SyncStrategyApply{}}
-					syncReq.Strategy.Apply.Force = force
-				case "", "hook":
-					syncReq.Strategy = &argoappv1.SyncStrategy{Hook: &argoappv1.SyncStrategyHook{}}
-					syncReq.Strategy.Hook.Force = force
-				default:
-					log.Fatalf("Unknown sync strategy: '%s'", strategy)
+				// Only set request overrides when flags are explicitly provided. Leaving them nil
+				// lets the API server apply syncPolicy.manualDefaults defaults for manual syncs.
+				if c.Flags().Changed("prune") {
+					syncReq.Prune = &prune
 				}
+				if c.Flags().Changed("dry-run") {
+					syncReq.DryRun = &dryRun
+				}
+
+				syncStrategy, err := resolveSyncStrategyFromFlags(
+					app.Spec.SyncPolicy,
+					strategy,
+					force,
+					c.Flags().Changed("strategy"),
+					c.Flags().Changed("force"),
+				)
+				errors.CheckError(err)
+				syncReq.Strategy = syncStrategy
 				if retryLimit != 0 {
 					syncReq.RetryStrategy = &argoappv1.RetryStrategy{
 						Limit:   retryLimit,
@@ -2053,7 +2161,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 					app, opState, err := waitOnApplicationStatus(ctx, acdClient, appQualifiedName, timeout, watchOpts{operation: true}, selectedResources, output)
 					errors.CheckError(err)
 
-					if !dryRun {
+					if !effectiveDryRun {
 						if !opState.Phase.Successful() {
 							log.Fatalf("Operation has completed with phase: %s", opState.Phase)
 						} else if len(selectedResources) == 0 && app.Status.Sync.Status != argoappv1.SyncStatusCodeSynced {
@@ -2068,8 +2176,8 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 			}
 		}),
 	}
-	command.Flags().BoolVar(&dryRun, "dry-run", false, "Preview apply without affecting cluster")
-	command.Flags().BoolVar(&prune, "prune", false, "Allow deleting unexpected resources")
+	command.Flags().BoolVar(&dryRun, "dry-run", false, "Preview apply without affecting cluster. If omitted, syncPolicy.manualDefaults.dryRun is used when manualDefaults is set; otherwise false")
+	command.Flags().BoolVar(&prune, "prune", false, "Allow deleting unexpected resources. If omitted, syncPolicy.manualDefaults.prune is used when manualDefaults is set; otherwise false")
 	command.Flags().StringVar(&revision, "revision", "", "Sync to a specific revision. Preserves parameter overrides")
 	command.Flags().StringArrayVar(&resources, "resource", []string{}, fmt.Sprintf("Sync only specific resources as GROUP%[1]sKIND%[1]sNAME or %[2]sGROUP%[1]sKIND%[1]sNAME. Fields may be blank and '*' can be used. This option may be specified repeatedly", resourceFieldDelimiter, resourceExcludeIndicator))
 	command.Flags().StringVarP(&selector, "selector", "l", "", "Sync apps that match this label. Supports '=', '==', '!=', in, notin, exists & not exists. Matching apps must satisfy all of the specified label constraints.")
@@ -2080,8 +2188,8 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().DurationVar(&retryBackoffDuration, "retry-backoff-duration", argoappv1.DefaultSyncRetryDuration, "Retry backoff base duration. Input needs to be a duration (e.g. 2m, 1h)")
 	command.Flags().DurationVar(&retryBackoffMaxDuration, "retry-backoff-max-duration", argoappv1.DefaultSyncRetryMaxDuration, "Max retry backoff duration. Input needs to be a duration (e.g. 2m, 1h)")
 	command.Flags().Int64Var(&retryBackoffFactor, "retry-backoff-factor", argoappv1.DefaultSyncRetryFactor, "Factor multiplies the base duration after each failed retry")
-	command.Flags().StringVar(&strategy, "strategy", "", "Sync strategy (one of: apply|hook)")
-	command.Flags().BoolVar(&force, "force", false, "Use a force apply")
+	command.Flags().StringVar(&strategy, "strategy", "", "Sync strategy (one of: apply|hook). If omitted while --force is set, syncPolicy.manualDefaults.applyOnly is used; if both are omitted, the server applies manualDefaults")
+	command.Flags().BoolVar(&force, "force", false, "Use a force apply. If omitted while --strategy is set, syncPolicy.manualDefaults.force is used; if both are omitted, the server applies manualDefaults")
 	command.Flags().BoolVar(&replace, "replace", false, "Use a kubectl create/replace instead apply")
 	command.Flags().BoolVar(&serverSideApply, "server-side", false, "Use server-side apply while syncing the application")
 	command.Flags().BoolVar(&applyOutOfSyncOnly, "apply-out-of-sync-only", false, "Sync only out-of-sync resources")
@@ -2102,10 +2210,52 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	return command
 }
 
+// resolveEffectiveDryRun returns the dry-run value the server will use for this sync:
+// the --dry-run flag when set, otherwise syncPolicy.manualDefaults.dryRun.
+func resolveEffectiveDryRun(sp *argoappv1.SyncPolicy, dryRun bool, dryRunChanged bool) bool {
+	if dryRunChanged {
+		return dryRun
+	}
+	return sp.GetDryRun()
+}
+
+// resolveSyncStrategyFromFlags builds a sync strategy when --strategy and/or --force are set.
+// Unspecified values are initialized from syncPolicy.manualDefaults, then only flags that
+// changed override those defaults. Returns nil when neither flag changed so the server can
+// apply manualDefaults itself.
+func resolveSyncStrategyFromFlags(sp *argoappv1.SyncPolicy, strategy string, force bool, strategyChanged, forceChanged bool) (*argoappv1.SyncStrategy, error) {
+	if !strategyChanged && !forceChanged {
+		return nil, nil
+	}
+	applyOnly := false
+	forceVal := false
+	if sp != nil && sp.ManualDefaults != nil {
+		applyOnly = sp.GetApplyOnly()
+		forceVal = sp.GetForce()
+	}
+	if strategyChanged {
+		switch strategy {
+		case "apply":
+			applyOnly = true
+		case "", "hook":
+			applyOnly = false
+		default:
+			return nil, fmt.Errorf("unknown sync strategy: %q", strategy)
+		}
+	}
+	if forceChanged {
+		forceVal = force
+	}
+	if applyOnly {
+		return &argoappv1.SyncStrategy{Apply: &argoappv1.SyncStrategyApply{Force: forceVal}}, nil
+	}
+	return &argoappv1.SyncStrategy{Hook: &argoappv1.SyncStrategyHook{Force: forceVal}}, nil
+}
+
 func getAppNamesBySelector(ctx context.Context, appIf application.ApplicationServiceClient, selector string) ([]string, error) {
 	appNames := []string{}
 	if selector != "" {
-		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+		list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 		if err != nil {
 			return []string{}, err
 		}
@@ -2538,7 +2688,9 @@ func waitOnApplicationStatus(ctx context.Context, acdClient argocdclient.Client,
 		finalOperationState = app.Status.OperationState
 
 		if watch.delete && appEvent.Type == k8swatch.Deleted {
-			fmt.Printf("Application '%s' deleted\n", app.QualifiedName())
+			if printSummary {
+				fmt.Printf("Application '%s' deleted\n", app.QualifiedName())
+			}
 			return nil, nil, nil
 		}
 
@@ -2787,10 +2939,13 @@ func NewApplicationRollbackCommand(clientOpts *argocdclient.ClientOptions) *cobr
 			})
 			errors.CheckError(err)
 
-			_, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
+			app, _, err = waitOnApplicationStatus(ctx, acdClient, app.QualifiedName(), timeout, watchOpts{
 				operation: true,
 			}, nil, output)
 			errors.CheckError(err)
+			if app != nil && output != "json" && output != "yaml" {
+				printRollbackPause(os.Stdout, app)
+			}
 		}),
 	}
 	command.Flags().BoolVar(&prune, "prune", false, "Allow deleting unexpected resources")

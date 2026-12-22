@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -1485,6 +1486,39 @@ func TestSetAppOperations(t *testing.T) {
 	})
 }
 
+func TestSetAppOperationChecked(t *testing.T) {
+	t.Parallel()
+	op := func() *argoappv1.Operation {
+		return &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}}
+	}
+	t.Run("check error leaves the application untouched", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default"}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		errStop := errors.New("stop")
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(*argoappv1.Application) error { return errStop })
+		require.ErrorIs(t, err, errStop)
+		assert.Nil(t, app)
+		got, err := appIf.Get(t.Context(), "someapp", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, got.Operation)
+	})
+
+	t.Run("check sees the stored application", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default", Status: argoappv1.ApplicationStatus{RolledBackRevision: "bad"}}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		var seen string
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(fresh *argoappv1.Application) error {
+			seen = fresh.Status.RolledBackRevision
+			return nil
+		})
+		require.NoError(t, err)
+		assert.NotNil(t, app)
+		assert.Equal(t, "bad", seen)
+	})
+}
+
 func TestGetDestinationCluster(t *testing.T) {
 	t.Parallel()
 	t.Run("Validate destination with server url", func(t *testing.T) {
@@ -2524,7 +2558,7 @@ func TestGetAppEventLabels(t *testing.T) {
 			var app argoappv1.Application
 			app.Name = "test-app"
 			app.Namespace = test.FakeArgoCDNamespace
-			app.Labels = tt.appLabels
+			app.Labels = maps.Clone(tt.appLabels)
 			appClientset := appclientset.NewSimpleClientset(proj)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -2538,6 +2572,8 @@ func TestGetAppEventLabels(t *testing.T) {
 			argoDB := db.NewDB("default", settingsMgr, kubeClient)
 
 			eventLabels := GetAppEventLabels(ctx, &app, applisters.NewAppProjectLister(informer.GetIndexer()), test.FakeArgoCDNamespace, settingsMgr, argoDB)
+			// The Application's own labels must not be modified (it may be shared with an informer cache).
+			assert.Equal(t, tt.appLabels, app.Labels)
 			assert.Len(t, eventLabels, len(tt.expectedEventLabels))
 			for ek, ev := range tt.expectedEventLabels {
 				v, found := eventLabels[ek]
@@ -2832,4 +2868,169 @@ func Test_GetRefSourcesAndSyncedRefSources_SingleSourceWithRef(t *testing.T) {
 		},
 	}
 	assert.Equal(t, expected, synced)
+}
+
+// TestValidateRepo_GenerateManifestInterrupted verifies that an interrupted manifest generation
+// (canceled context or exceeded deadline) is reported as a transport error carrying its gRPC code
+// instead of an InvalidSpecError condition, because it says nothing about the spec being invalid.
+func TestValidateRepo_GenerateManifestInterrupted(t *testing.T) {
+	t.Parallel()
+
+	type fixtures struct {
+		app        *argoappv1.Application
+		proj       *argoappv1.AppProject
+		repoClient *mocks.RepoServerServiceClient
+		db         *dbmocks.ArgoDB
+		settings   *settings.SettingsManager
+	}
+	newFixtures := func(t *testing.T) fixtures {
+		t.Helper()
+		repoPath, err := filepath.Abs("./../..")
+		require.NoError(t, err)
+		repo := &argoappv1.Repository{Repo: "file://" + repoPath, Type: "git"}
+		cluster := &argoappv1.Cluster{Server: "sample server"}
+		app := &argoappv1.Application{
+			Spec: argoappv1.ApplicationSpec{
+				Source: &argoappv1.ApplicationSource{RepoURL: repo.Repo, Path: "guestbook"},
+				Destination: argoappv1.ApplicationDestination{
+					Server:    cluster.Server,
+					Namespace: "default",
+				},
+			},
+		}
+		proj := &argoappv1.AppProject{Spec: argoappv1.AppProjectSpec{SourceRepos: []string{"*"}}}
+
+		repoClient := &mocks.RepoServerServiceClient{}
+		repoClient.EXPECT().TestRepository(mock.Anything, mock.Anything).
+			Return(&apiclient.TestRepositoryResponse{VerifiedRepository: true}, nil).Maybe()
+		repoClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).
+			Return(&apiclient.RepoAppDetailsResponse{}, nil).Maybe()
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, app.Spec.Source.RepoURL, "").Return(repo, nil).Maybe()
+		db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().ListOCIRepositories(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().GetCluster(mock.Anything, cluster.Server).Return(cluster, nil).Maybe()
+		db.EXPECT().GetAllHelmRepositoryCredentials(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().GetAllOCIRepositoryCredentials(mock.Anything).Return(nil, nil).Maybe()
+
+		cm := corev1.ConfigMap{
+			Name:      "argocd-cm",
+			Namespace: test.FakeArgoCDNamespace,
+			Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+		}
+		kubeClient := fake.NewClientset(&cm)
+		return fixtures{
+			app:        app,
+			proj:       proj,
+			repoClient: repoClient,
+			db:         db,
+			settings:   settings.NewSettingsManager(t.Context(), kubeClient, test.FakeArgoCDNamespace),
+		}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		generateErr error
+		wantCode    codes.Code
+		wantErr     bool
+	}{
+		{name: "context canceled", generateErr: status.Error(codes.Canceled, "context canceled"), wantCode: codes.Canceled, wantErr: true},
+		{name: "deadline exceeded", generateErr: status.Error(codes.DeadlineExceeded, "context deadline exceeded"), wantCode: codes.DeadlineExceeded, wantErr: true},
+		{name: "other error stays an invalid spec condition", generateErr: status.Error(codes.NotFound, "path does not exist")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixtures(t)
+			f.repoClient.EXPECT().GenerateManifest(mock.Anything, mock.Anything).Return(nil, tc.generateErr).Once()
+
+			conditions, err := ValidateRepo(t.Context(), f.app, &mocks.Clientset{RepoServerServiceClient: f.repoClient}, f.db, &kubetest.MockKubectlCmd{Version: "v1.16"}, f.proj, f.settings)
+
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Equal(t, tc.wantCode, status.Code(err))
+				assert.Contains(t, err.Error(), "unable to generate manifests in guestbook")
+				assert.Empty(t, conditions, "an interrupted generation must not be reported as an invalid spec")
+			} else {
+				require.NoError(t, err)
+				require.Len(t, conditions, 1)
+				assert.Equal(t, argoappv1.ApplicationConditionInvalidSpecError, conditions[0].Type)
+			}
+		})
+	}
+}
+
+// TestValidateRepo_TestRepositoryInterrupted verifies that an interrupted repository
+// accessibility check (canceled context or exceeded deadline) is reported as a transport
+// error carrying its gRPC code, the same way TestValidateRepo_GenerateManifestInterrupted
+// already handles an interrupted GenerateManifest call. Raised by ppapapetrou76 on #30272:
+// a cancellation during TestRepository took a different path and still came back as an
+// InvalidSpecError condition.
+func TestValidateRepo_TestRepositoryInterrupted(t *testing.T) {
+	t.Parallel()
+
+	newFixtures := func(t *testing.T, testRepoErr error) (*argoappv1.Application, *argoappv1.AppProject, *mocks.Clientset, *dbmocks.ArgoDB, *settings.SettingsManager) {
+		t.Helper()
+		repo := &argoappv1.Repository{Repo: "https://example.com/repo.git", Type: "git"}
+		cluster := &argoappv1.Cluster{Server: "sample server"}
+		app := &argoappv1.Application{
+			Spec: argoappv1.ApplicationSpec{
+				Source: &argoappv1.ApplicationSource{RepoURL: repo.Repo, Path: "guestbook"},
+				Destination: argoappv1.ApplicationDestination{
+					Server:    cluster.Server,
+					Namespace: "default",
+				},
+			},
+		}
+		proj := &argoappv1.AppProject{Spec: argoappv1.AppProjectSpec{SourceRepos: []string{"*"}}}
+
+		repoClient := &mocks.RepoServerServiceClient{}
+		repoClient.EXPECT().TestRepository(mock.Anything, mock.Anything).
+			Return(nil, testRepoErr).Once()
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().GetRepository(mock.Anything, app.Spec.Source.RepoURL, "").Return(repo, nil).Maybe()
+		db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().ListOCIRepositories(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().GetCluster(mock.Anything, cluster.Server).Return(cluster, nil).Maybe()
+		db.EXPECT().GetAllHelmRepositoryCredentials(mock.Anything).Return(nil, nil).Maybe()
+		db.EXPECT().GetAllOCIRepositoryCredentials(mock.Anything).Return(nil, nil).Maybe()
+
+		cm := corev1.ConfigMap{
+			Name:      "argocd-cm",
+			Namespace: test.FakeArgoCDNamespace,
+			Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+		}
+		kubeClient := fake.NewClientset(&cm)
+		settingsMgr := settings.NewSettingsManager(t.Context(), kubeClient, test.FakeArgoCDNamespace)
+		return app, proj, &mocks.Clientset{RepoServerServiceClient: repoClient}, db, settingsMgr
+	}
+
+	for _, tc := range []struct {
+		name        string
+		testRepoErr error
+		wantCode    codes.Code
+		wantErr     bool
+	}{
+		{name: "context canceled", testRepoErr: status.Error(codes.Canceled, "context canceled"), wantCode: codes.Canceled, wantErr: true},
+		{name: "deadline exceeded", testRepoErr: status.Error(codes.DeadlineExceeded, "context deadline exceeded"), wantCode: codes.DeadlineExceeded, wantErr: true},
+		{name: "other error stays an invalid spec condition", testRepoErr: status.Error(codes.Unavailable, "repo server unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, proj, repoClientset, db, settingsMgr := newFixtures(t, tc.testRepoErr)
+
+			conditions, err := ValidateRepo(t.Context(), app, repoClientset, db, &kubetest.MockKubectlCmd{Version: "v1.16"}, proj, settingsMgr)
+
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Equal(t, tc.wantCode, status.Code(err))
+				assert.Empty(t, conditions, "an interrupted repository check must not be reported as an invalid spec")
+			} else {
+				require.NoError(t, err)
+				require.Len(t, conditions, 1)
+				assert.Equal(t, argoappv1.ApplicationConditionInvalidSpecError, conditions[0].Type)
+			}
+		})
+	}
 }

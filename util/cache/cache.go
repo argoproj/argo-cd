@@ -347,14 +347,14 @@ func (c *Cache) SetClient(client CacheClient) {
 }
 
 func (c *Cache) RenameItem(oldKey string, newKey string, expiration time.Duration) error {
-	return c.client.Rename(fmt.Sprintf("%s|%s", oldKey, common.CacheVersion), fmt.Sprintf("%s|%s", newKey, common.CacheVersion), expiration)
+	return c.client.Rename(oldKey+"|"+common.CacheVersion, newKey+"|"+common.CacheVersion, expiration)
 }
 
 func (c *Cache) generateFullKey(key string) string {
 	if key == "" {
 		log.Debug("Cache key is empty, this will result in key collisions if there is more than one empty key")
 	}
-	return fmt.Sprintf("%s|%s", key, common.CacheVersion)
+	return key + "|" + common.CacheVersion
 }
 
 // Sets or deletes an item in cache
@@ -380,6 +380,29 @@ func (c *Cache) GetItem(key string, item any) error {
 	}
 	client := c.GetClient()
 	return client.Get(key, item)
+}
+
+// localCacheClient is implemented by clients that keep a local copy of external cache entries.
+type localCacheClient interface {
+	GetLocal(key string, obj any) error
+	InvalidateLocal(key string)
+}
+
+// GetLocalItem reads the item from the client's local copy only. It returns ErrCacheMiss if the
+// client keeps no local copy or the key is not in it.
+func (c *Cache) GetLocalItem(key string, item any) error {
+	if client, ok := c.GetClient().(localCacheClient); ok {
+		return client.GetLocal(c.generateFullKey(key), item)
+	}
+	return ErrCacheMiss
+}
+
+// InvalidateLocalItem drops the local copy of the item, if the client keeps one,
+// so the next SetItem for that key is always written to the external cache.
+func (c *Cache) InvalidateLocalItem(key string) {
+	if client, ok := c.GetClient().(localCacheClient); ok {
+		client.InvalidateLocal(c.generateFullKey(key))
+	}
 }
 
 func (c *Cache) OnUpdated(ctx context.Context, key string, callback func() error) error {

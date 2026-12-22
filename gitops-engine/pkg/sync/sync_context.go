@@ -566,6 +566,9 @@ func (sc *syncContext) Sync(ctx context.Context) {
 			if err != nil {
 				sc.setResourceResult(task, task.syncStatus, common.OperationError, fmt.Sprintf("failed to get resource health: %v", err))
 			} else {
+				if operationState != common.OperationFailed {
+					message = preserveSyncWarnings(task.message, message)
+				}
 				sc.setResourceResult(task, task.syncStatus, operationState, message)
 			}
 		} else if task.skipHealthCheck() {
@@ -582,7 +585,7 @@ func (sc *syncContext) Sync(ctx context.Context) {
 				} else {
 					switch healthStatus.Status {
 					case health.HealthStatusHealthy:
-						sc.setResourceResult(task, task.syncStatus, common.OperationSucceeded, healthStatus.Message)
+						sc.setResourceResult(task, task.syncStatus, common.OperationSucceeded, preserveSyncWarnings(task.message, healthStatus.Message))
 					case health.HealthStatusDegraded:
 						sc.setResourceResult(task, task.syncStatus, common.OperationFailed, healthStatus.Message)
 					}
@@ -871,7 +874,19 @@ func (sc *syncContext) terminateHooksPreemptively(ctx context.Context, tasks syn
 
 func (sc *syncContext) removeHookFinalizer(ctx context.Context, task *syncTask) error {
 	if task.liveObj == nil {
-		return nil
+		// The live object may be temporarily missing from the reconciliation cache even though the hook
+		// still exists in the cluster. Look it up directly, so that a completed hook is not silently left
+		// behind with its finalizer, which would block its deletion and, in turn, block cascading deletion
+		// of the Application.
+		liveObj, err := sc.getResource(ctx, task)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				// no live object, so no finalizer to remove
+				return nil
+			}
+			return fmt.Errorf("failed to get resource: %w", err)
+		}
+		task.liveObj = liveObj
 	}
 	removeFinalizerMutation := func(obj *unstructured.Unstructured) bool {
 		finalizers := obj.GetFinalizers()
@@ -1325,12 +1340,24 @@ func (sc *syncContext) shouldUseServerSideApply(targetObj *unstructured.Unstruct
 	return sc.serverSideApply || resourceutil.HasAnnotationOption(targetObj, common.AnnotationSyncOptions, common.SyncOptionServerSideApply)
 }
 
-// needsClientSideApplyMigration checks if a resource has fields managed by the specified manager
-// with operation "Update" (client-side apply) that need to be migrated to server-side apply.
+// parseFieldManagers splits a comma-separated list of field manager names, ignoring blanks.
+func parseFieldManagers(value string) sets.Set[string] {
+	managers := sets.New[string]()
+	for _, manager := range strings.Split(value, ",") {
+		if manager = strings.TrimSpace(manager); manager != "" {
+			managers.Insert(manager)
+		}
+	}
+	return managers
+}
+
+// needsClientSideApplyMigration checks if a resource has fields managed by any of the specified managers
+// (a comma-separated list) with operation "Update" (client-side apply) that need to be migrated to server-side apply.
 // Client-side apply uses operation "Update", while server-side apply uses operation "Apply".
 // We only migrate managers with "Update" operation to avoid re-migrating already-migrated managers.
-func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstructured, fieldManager string) bool {
-	if liveObj == nil || fieldManager == "" {
+func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstructured, fieldManagers string) bool {
+	managers := parseFieldManagers(fieldManagers)
+	if liveObj == nil || managers.Len() == 0 {
 		return false
 	}
 
@@ -1342,7 +1369,7 @@ func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstr
 	for _, field := range managedFields {
 		// Only consider managers with operation "Update" (client-side apply).
 		// Managers with operation "Apply" are already using server-side apply.
-		if field.Manager == fieldManager && field.Operation == metav1.ManagedFieldsOperationUpdate {
+		if managers.Has(field.Manager) && field.Operation == metav1.ManagedFieldsOperationUpdate {
 			return true
 		}
 	}
@@ -1351,7 +1378,8 @@ func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstr
 }
 
 // performCSAUpgradeMigration uses the csaupgrade package to migrate managed fields
-// from a client-side apply manager (operation: Update) to the server-side apply manager.
+// from client-side apply managers (operation: Update; csaFieldManager may be a comma-separated list)
+// to the server-side apply manager.
 // This directly patches the managedFields to transfer field ownership, avoiding the need
 // to write the last-applied-configuration annotation (which has a 262KB size limit).
 // This is the primary method for CSA to SSA migration in ArgoCD.
@@ -1388,7 +1416,7 @@ func (sc *syncContext) performCSAUpgradeMigration(ctx context.Context, liveObj *
 		// This unions the CSA manager's fields into the SSA manager and removes the CSA manager entry
 		patchData, patchErr := csaupgrade.UpgradeManagedFieldsPatch(
 			freshObj,
-			sets.New(csaFieldManager),
+			parseFieldManagers(csaFieldManager),
 			sc.serverSideApplyManager,
 		)
 		if patchErr != nil {
@@ -1785,6 +1813,26 @@ func (sc *syncContext) processCreateTasks(ctx context.Context, state runState, t
 	return ss.Wait()
 }
 
+// syncWarningPrefix identifies API server warnings formatted by client-go's WarningWriter.
+const syncWarningPrefix = "Warning: "
+
+// preserveSyncWarnings retains any API server warnings already recorded in existing when a
+// subsequent health update provides a new message.
+func preserveSyncWarnings(existing, next string) string {
+	if next == "" {
+		return ""
+	}
+	idx := strings.Index(existing, syncWarningPrefix)
+	if idx < 0 {
+		return next
+	}
+	warnings := existing[idx:]
+	if strings.Contains(next, warnings) {
+		return next
+	}
+	return next + ". " + warnings
+}
+
 // setResourceResult sets a resource details in the SyncResult.Resources list
 func (sc *syncContext) setResourceResult(task *syncTask, syncStatus common.ResultCode, operationState common.OperationPhase, message string) {
 	task.syncStatus = syncStatus
@@ -1831,7 +1879,7 @@ func (sc *syncContext) setResourceResult(task *syncTask, syncStatus common.Resul
 }
 
 func resourceResultKey(key kubeutil.ResourceKey, phase common.SyncPhase) string {
-	return fmt.Sprintf("%s:%s", key.String(), phase)
+	return key.String() + ":" + string(phase)
 }
 
 type stateSync struct {

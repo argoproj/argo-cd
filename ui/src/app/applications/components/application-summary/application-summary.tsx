@@ -20,6 +20,7 @@ import {BadgePanel} from '../../../shared/components';
 import {AuthSettingsCtx, Consumer, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {accountQueries} from '../../../shared/queries';
 import {isValidURL} from '../../../shared/utils';
 
 import {ApplicationSyncOptionsField} from '../application-sync-options/application-sync-options';
@@ -34,7 +35,9 @@ import {
     getAppSpecDefaultSource,
     getClusterOptions,
     getHydratorSyncSourceRepoURL,
-    appRBACName
+    appRBACName,
+    isRollbackAwareAutoSync,
+    updatedAutomatedSyncPolicy
 } from '../utils';
 import {ApplicationRetryOptions} from '../application-retry-options/application-retry-options';
 import {ApplicationRetryView} from '../application-retry-view/application-retry-view';
@@ -49,6 +52,72 @@ function swap(array: any[], a: number, b: number) {
     array = array.slice();
     [array[a], array[b]] = [array[b], array[a]];
     return array;
+}
+
+type ManualDefaultKey = keyof models.ManualDefaults;
+
+const MANUAL_SYNC_DEFAULT_FIELDS: Array<{
+    key: ManualDefaultKey;
+    id: string;
+    label: string;
+    help: string;
+    enableTitle: string;
+    disableTitle: string;
+    enableText: string;
+    disableText: string;
+}> = [
+    {
+        key: 'prune',
+        id: 'prune-on-manual-sync',
+        label: 'PRUNE ON MANUAL SYNC',
+        help: 'Default prune for manual syncs when manualDefaults is set (default: true). Independent of automated prune. Unset keeps legacy manual-sync behavior.',
+        enableTitle: 'Enable Prune on Manual Sync?',
+        disableTitle: 'Disable Prune on Manual Sync?',
+        enableText: 'Are you sure you want manual syncs to prune resources by default?',
+        disableText: 'Are you sure you want to disable pruning by default on manual syncs?'
+    },
+    {
+        key: 'dryRun',
+        id: 'dry-run-on-manual-sync',
+        label: 'DRY RUN ON MANUAL SYNC',
+        help: 'Default dry-run for manual syncs (default: false)',
+        enableTitle: 'Enable Dry Run on Manual Sync?',
+        disableTitle: 'Disable Dry Run on Manual Sync?',
+        enableText: 'Are you sure you want manual syncs to dry-run by default?',
+        disableText: 'Are you sure you want to disable dry-run by default on manual syncs?'
+    },
+    {
+        key: 'applyOnly',
+        id: 'apply-only-on-manual-sync',
+        label: 'APPLY ONLY ON MANUAL SYNC',
+        help: 'Default apply-only strategy for manual syncs (default: false)',
+        enableTitle: 'Enable Apply Only on Manual Sync?',
+        disableTitle: 'Disable Apply Only on Manual Sync?',
+        enableText: 'Are you sure you want manual syncs to use apply-only by default?',
+        disableText: 'Are you sure you want to disable apply-only by default on manual syncs?'
+    },
+    {
+        key: 'force',
+        id: 'force-on-manual-sync',
+        label: 'FORCE ON MANUAL SYNC',
+        help: 'Default force for manual syncs (default: false)',
+        enableTitle: 'Enable Force on Manual Sync?',
+        disableTitle: 'Disable Force on Manual Sync?',
+        enableText: 'Are you sure you want manual syncs to force by default?',
+        disableText: 'Are you sure you want to disable force by default on manual syncs?'
+    }
+];
+
+function isManualDefaultChecked(app: models.Application, key: ManualDefaultKey): boolean {
+    const defaults = app.spec.syncPolicy?.manualDefaults;
+    if (!defaults) {
+        return false;
+    }
+    // prune defaults to true when manualDefaults is set and the field is omitted
+    if (key === 'prune') {
+        return defaults.prune ?? true;
+    }
+    return !!defaults[key];
 }
 
 function processPath(path: string) {
@@ -373,8 +442,8 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                       view: <span>{source && `${source.chart}:${source.targetRevision}`}</span>,
                       edit: (formApi: FormApi) => (
                           <DataLoader
-                              input={{repoURL: getAppSpecDefaultSource(formApi.getFormState().values.spec).repoURL}}
-                              load={src => services.repos.charts(src.repoURL).catch(() => new Array<models.HelmChart>())}>
+                              input={{repoURL: getAppSpecDefaultSource(formApi.getFormState().values.spec).repoURL, appProject: formApi.getFormState().values.spec.project}}
+                              load={src => services.repos.charts(src.repoURL, src.appProject).catch(() => new Array<models.HelmChart>())}>
                               {(charts: models.HelmChart[]) => (
                                   <div className='row'>
                                       <div className='columns small-8'>
@@ -568,18 +637,16 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
         if (confirmed) {
             try {
                 setChangeSync(true);
-                const canUpdate = await services.accounts.canI('applications', 'update', appRBACName(app)).catch(() => false);
+                const canUpdate = await ctx.queryClient
+                    // Picks the write path, so don't trust a cached answer.
+                    .fetchQuery({...accountQueries.canI('applications', 'update', appRBACName(app)), staleTime: 0})
+                    .catch(() => false);
                 if (canUpdate) {
                     const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
                     if (!updatedApp.spec.syncPolicy) {
                         updatedApp.spec.syncPolicy = {};
                     }
-                    const existingAutomated = updatedApp.spec.syncPolicy.automated;
-                    updatedApp.spec.syncPolicy.automated = {
-                        prune: existingAutomated?.prune ?? false,
-                        selfHeal: existingAutomated?.selfHeal ?? false,
-                        enabled: !isEnabled
-                    };
+                    updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {enabled: !isEnabled});
                     await updateApp(updatedApp, {validate: false});
                 } else {
                     await services.applications.runResourceAction(
@@ -618,11 +685,67 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                     updatedApp.spec.syncPolicy = {};
                 }
 
-                updatedApp.spec.syncPolicy.automated = {prune, selfHeal, enabled: enable};
+                updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {prune, selfHeal, enabled: enable});
                 await updateApp(updatedApp, {validate: false});
             } catch (e) {
                 ctx.notifications.show({
                     content: <ErrorNotification title={`Unable to "${confirmationTitle.replace(/\?/g, '')}"`} e={e} />,
+                    type: NotificationType.Error
+                });
+            } finally {
+                setChangeSync(false);
+            }
+        }
+    }
+
+    async function setRollbackAware(ctx: ContextApis, rollbackAware: boolean) {
+        const title = rollbackAware ? 'Enable Pause After Rollback?' : 'Disable Pause After Rollback?';
+        const text = rollbackAware
+            ? 'Are you sure you want auto-sync to pause after a rollback? Rollbacks are then allowed while auto-sync is enabled, and auto-sync skips the rolled back revision until it can resume.'
+            : 'Are you sure you want to stop pausing auto-sync after a rollback? Rollbacks are then rejected while auto-sync is enabled.';
+        const confirmed = await ctx.popup.confirm(title, text);
+        if (confirmed) {
+            try {
+                setChangeSync(true);
+                const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
+                if (!updatedApp.spec.syncPolicy) {
+                    updatedApp.spec.syncPolicy = {};
+                }
+                const autoSyncEnabled = !!(updatedApp.spec.syncPolicy.automated && updatedApp.spec.syncPolicy.automated.enabled !== false);
+                updatedApp.spec.syncPolicy.automated = updatedAutomatedSyncPolicy(updatedApp.spec.syncPolicy.automated, {rollbackAware, enabled: autoSyncEnabled});
+                await updateApp(updatedApp, {validate: false});
+            } catch (e) {
+                ctx.notifications.show({
+                    content: <ErrorNotification title={`Unable to "${title.replace(/\?/g, '')}"`} e={e} />,
+                    type: NotificationType.Error
+                });
+            } finally {
+                setChangeSync(false);
+            }
+        }
+    }
+
+    async function setManualSyncDefaults(ctx: ContextApis, patch: Partial<models.ManualDefaults>, title: string, text: string) {
+        const confirmed = await ctx.popup.confirm(title, text);
+        if (confirmed) {
+            try {
+                setChangeSync(true);
+                const updatedApp = JSON.parse(JSON.stringify(props.app)) as models.Application;
+                if (!updatedApp.spec.syncPolicy) {
+                    updatedApp.spec.syncPolicy = {};
+                }
+                const existing = updatedApp.spec.syncPolicy.manualDefaults;
+                // Creating manualDefaults for a non-prune field must not opt into
+                // the API's true-when-nil prune default; keep legacy prune=false.
+                updatedApp.spec.syncPolicy.manualDefaults = {
+                    ...(!existing && patch.prune === undefined ? {prune: false} : {}),
+                    ...(existing || {}),
+                    ...patch
+                };
+                await updateApp(updatedApp, {validate: false});
+            } catch (e) {
+                ctx.notifications.show({
+                    content: <ErrorNotification title='Unable to update manual sync defaults' e={e} />,
                     type: NotificationType.Error
                 });
             } finally {
@@ -738,7 +861,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                             <p>SYNC POLICY</p>
                             <div className='row white-box__details-row'>
                                 <div className='columns small-3'>
-                                    {app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false ? <span>AUTOMATED</span> : <span>NONE</span>}
+                                    <span>AUTOMATED</span>
                                 </div>
                             </div>
                             <div className='row white-box__details-row'>
@@ -748,7 +871,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                                             onChange={async () => {
                                                 await toggleAutoSync(ctx);
                                             }}
-                                            checked={app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false}
+                                            checked={!!(app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false)}
                                             id='enable-auto-sync'
                                         />
                                         <label htmlFor='enable-auto-sync'>ENABLE AUTO-SYNC</label>
@@ -756,58 +879,99 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                                     </div>
                                 </div>
                             </div>
-                            {app.spec.syncPolicy && app.spec.syncPolicy.automated && (
-                                <React.Fragment>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-12'>
-                                            <div className='checkbox-container'>
-                                                <Checkbox
-                                                    onChange={async (prune: boolean) => {
-                                                        const automated = app.spec.syncPolicy?.automated || {selfHeal: false, enabled: false};
-                                                        setAutoSync(
-                                                            ctx,
-                                                            prune ? 'Enable Prune Resources?' : 'Disable Prune Resources?',
-                                                            prune
-                                                                ? 'Are you sure you want to enable resource pruning during automated application synchronization?'
-                                                                : 'Are you sure you want to disable resource pruning during automated application synchronization?',
-                                                            prune,
-                                                            automated.selfHeal,
-                                                            automated.enabled
-                                                        );
-                                                    }}
-                                                    checked={!!app.spec.syncPolicy?.automated?.prune}
-                                                    id='prune-resources'
-                                                />
-                                                <label htmlFor='prune-resources'>PRUNE RESOURCES</label>
-                                            </div>
+                            <div className='row white-box__details-row'>
+                                <div className='columns small-12'>
+                                    <div className='checkbox-container'>
+                                        <Checkbox
+                                            onChange={async (prune: boolean) => {
+                                                const automated = app.spec.syncPolicy?.automated || {selfHeal: false, enabled: false};
+                                                const autoSyncEnabled = !!(app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false);
+                                                setAutoSync(
+                                                    ctx,
+                                                    prune ? 'Enable Prune Resources?' : 'Disable Prune Resources?',
+                                                    prune
+                                                        ? 'Are you sure you want to enable resource pruning during automated application synchronization?'
+                                                        : 'Are you sure you want to disable resource pruning during automated application synchronization?',
+                                                    prune,
+                                                    !!automated.selfHeal,
+                                                    // Preserve current auto-sync enabled state (including enabled:false in Git).
+                                                    autoSyncEnabled
+                                                );
+                                            }}
+                                            checked={!!app.spec.syncPolicy?.automated?.prune}
+                                            id='prune-resources'
+                                        />
+                                        <label htmlFor='prune-resources'>PRUNE RESOURCES</label>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className='row white-box__details-row'>
+                                <div className='columns small-12'>
+                                    <div className='checkbox-container'>
+                                        <Checkbox
+                                            onChange={async (selfHeal: boolean) => {
+                                                const automated = app.spec.syncPolicy?.automated || {prune: false, enabled: false};
+                                                const autoSyncEnabled = !!(app.spec.syncPolicy?.automated && app.spec.syncPolicy.automated.enabled !== false);
+                                                setAutoSync(
+                                                    ctx,
+                                                    selfHeal ? 'Enable Self Heal?' : 'Disable Self Heal?',
+                                                    selfHeal
+                                                        ? 'If checked, application will automatically sync when changes are detected'
+                                                        : 'If unchecked, application will not automatically sync when changes are detected',
+                                                    !!automated.prune,
+                                                    selfHeal,
+                                                    autoSyncEnabled
+                                                );
+                                            }}
+                                            checked={!!app.spec.syncPolicy?.automated?.selfHeal}
+                                            id='self-heal'
+                                        />
+                                        <label htmlFor='self-heal'>SELF HEAL</label>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className='row white-box__details-row'>
+                                <div className='columns small-12'>
+                                    <div className='checkbox-container'>
+                                        <Checkbox
+                                            onChange={async (rollbackAware: boolean) => {
+                                                await setRollbackAware(ctx, rollbackAware);
+                                            }}
+                                            checked={isRollbackAwareAutoSync(app, useAuthSettingsCtx?.rollbackAwareAutoSyncEnabled)}
+                                            id='rollback-aware'
+                                        />
+                                        <label htmlFor='rollback-aware'>PAUSE AFTER ROLLBACK</label>
+                                        <HelpIcon title='If checked, the application can be rolled back while auto-sync is enabled, and auto-sync then skips the rolled back revision. Git sources resume when a commit carries the resume trailer, Helm and OCI sources on any new revision, and hydrated applications when a new revision changes their sync path.' />
+                                    </div>
+                                </div>
+                            </div>
+                            <div className='row white-box__details-row'>
+                                <div className='columns small-3'>
+                                    <span>MANUAL</span>
+                                </div>
+                            </div>
+                            {MANUAL_SYNC_DEFAULT_FIELDS.map(field => (
+                                <div className='row white-box__details-row' key={field.key}>
+                                    <div className='columns small-12'>
+                                        <div className='checkbox-container'>
+                                            <Checkbox
+                                                onChange={async (value: boolean) => {
+                                                    await setManualSyncDefaults(
+                                                        ctx,
+                                                        {[field.key]: value},
+                                                        value ? field.enableTitle : field.disableTitle,
+                                                        value ? field.enableText : field.disableText
+                                                    );
+                                                }}
+                                                checked={isManualDefaultChecked(app, field.key)}
+                                                id={field.id}
+                                            />
+                                            <label htmlFor={field.id}>{field.label}</label>
+                                            <HelpIcon title={field.help} />
                                         </div>
                                     </div>
-                                    <div className='row white-box__details-row'>
-                                        <div className='columns small-12'>
-                                            <div className='checkbox-container'>
-                                                <Checkbox
-                                                    onChange={async (selfHeal: boolean) => {
-                                                        const automated = app.spec.syncPolicy?.automated || {prune: false, enabled: false};
-                                                        setAutoSync(
-                                                            ctx,
-                                                            selfHeal ? 'Enable Self Heal?' : 'Disable Self Heal?',
-                                                            selfHeal
-                                                                ? 'If checked, application will automatically sync when changes are detected'
-                                                                : 'If unchecked, application will not automatically sync when changes are detected',
-                                                            automated.prune,
-                                                            selfHeal,
-                                                            automated.enabled
-                                                        );
-                                                    }}
-                                                    checked={!!app.spec.syncPolicy?.automated?.selfHeal}
-                                                    id='self-heal'
-                                                />
-                                                <label htmlFor='self-heal'>SELF HEAL</label>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </React.Fragment>
-                            )}
+                                </div>
+                            ))}
                         </div>
                     </div>
                 )}

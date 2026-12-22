@@ -1,4 +1,4 @@
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import {BehaviorSubject, Observable} from 'rxjs';
 
 import {PodGroupType} from '../../applications/components/application-pod-view/pod-view';
@@ -269,6 +269,10 @@ export class ViewPreferencesService {
 
     public getPreferences(): Observable<ViewPreferences> {
         return this.preferencesSubj;
+    }
+
+    public getCurrentPreferences(): ViewPreferences {
+        return this.preferencesSubj.getValue();
     }
 
     public updatePreferences(change: Partial<ViewPreferences>) {

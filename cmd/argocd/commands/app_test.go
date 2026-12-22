@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
@@ -28,6 +30,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
@@ -50,6 +53,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 )
 
 func Test_getInfos(t *testing.T) {
@@ -398,6 +402,105 @@ func TestFormatSyncPolicy(t *testing.T) {
 	})
 }
 
+func TestResolveEffectiveDryRun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("flag wins when set", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)}}
+		assert.False(t, resolveEffectiveDryRun(sp, false, true))
+		assert.True(t, resolveEffectiveDryRun(sp, true, true))
+	})
+
+	t.Run("falls back to manualDefaults when flag omitted", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)}}
+		assert.True(t, resolveEffectiveDryRun(sp, false, false))
+	})
+
+	t.Run("legacy false when no manualDefaults and flag omitted", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, resolveEffectiveDryRun(nil, false, false))
+		assert.False(t, resolveEffectiveDryRun(&v1alpha1.SyncPolicy{}, false, false))
+	})
+}
+
+func TestResolveSyncStrategyFromFlags(t *testing.T) {
+	t.Parallel()
+
+	applyOnlyForce := &v1alpha1.SyncPolicy{
+		ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+			ApplyOnly: new(true),
+			Force:     new(true),
+		},
+	}
+
+	t.Run("neither flag changed leaves strategy nil for server defaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "", false, false, false)
+		require.NoError(t, err)
+		assert.Nil(t, syncStrategy)
+	})
+
+	t.Run("force alone keeps applyOnly from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "", true, false, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Apply)
+		assert.Nil(t, syncStrategy.Hook)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("strategy apply alone keeps force from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{
+			ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+				Force: new(true),
+			},
+		}
+		syncStrategy, err := resolveSyncStrategyFromFlags(sp, "apply", false, true, false)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Apply)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("strategy hook alone keeps force from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "hook", false, true, false)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.Nil(t, syncStrategy.Apply)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("both flags override manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "hook", false, true, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.False(t, syncStrategy.Force())
+	})
+
+	t.Run("force alone without manualDefaults uses hook", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(nil, "", true, false, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("unknown strategy returns error", func(t *testing.T) {
+		t.Parallel()
+		_, err := resolveSyncStrategyFromFlags(nil, "banana", false, true, false)
+		require.Error(t, err)
+	})
+}
+
 func TestFormatConditionSummary(t *testing.T) {
 	t.Run("No conditions are defined", func(t *testing.T) {
 		app := v1alpha1.Application{
@@ -695,6 +798,98 @@ Health Status:      Progressing
 	assert.Equalf(t, expectation, output, "Incorrect print app summary output %q, should be %q", output, expectation)
 }
 
+func TestPrintAppSummaryTable_AutoSyncPausedByRollback(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+	const code = "k3v9x2m7q4t8w1zp"
+	newApp := func() *v1alpha1.Application {
+		return &v1alpha1.Application{
+			Name: "test", Namespace: "argocd",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy:  &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{RollbackAware: new(true)}},
+				Project:     "default",
+				Destination: v1alpha1.ApplicationDestination{Server: "local", Namespace: "argocd"},
+				Source:      &v1alpha1.ApplicationSource{RepoURL: "test", TargetRevision: "master", Path: "/test"},
+			},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:               v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: rolledBack},
+				Health:             v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				RolledBackRevision: rolledBack,
+				AutoSyncResumeCode: code,
+				Conditions:         []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionAutoSyncPausedWarning}},
+			},
+		}
+	}
+	summary := func(app *v1alpha1.Application) string {
+		output, _ := captureOutput(func() error {
+			printAppSummaryTable(app, "url", nil)
+			return nil
+		})
+		return output
+	}
+
+	t.Run("shows the pause and the trailer", func(t *testing.T) {
+		output := summary(newApp())
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.Contains(t, output, "Resume Trailer:     Argocd-Resume: "+code+"\n")
+	})
+
+	t.Run("shows every rolled back revision of a multi-source application", func(t *testing.T) {
+		app := newApp()
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = []string{rolledBack, "1.0.1"}
+		assert.Contains(t, summary(app), "Auto Sync:          Paused after rollback from 9f3c1ab, 1.0.1\n")
+	})
+
+	t.Run("shows no trailer without a resume code", func(t *testing.T) {
+		app := newApp()
+		app.Status.AutoSyncResumeCode = ""
+		output := summary(app)
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+
+	t.Run("shows nothing once automated sync is no longer paused", func(t *testing.T) {
+		app := newApp()
+		app.Status.Conditions = nil
+		output := summary(app)
+		assert.NotContains(t, output, "Auto Sync:")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+}
+
+func TestPrintRollbackPause(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+
+	t.Run("prints the trailer to put in the fixing commit", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack, AutoSyncResumeCode: "k3v9x2m7q4t8w1zp"}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab.\nIt resumes on a commit that carries this trailer in its message:\n\n  Argocd-Resume: k3v9x2m7q4t8w1zp\n", out.String())
+	})
+
+	t.Run("prints no trailer without a resume code", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevisions: []string{"1.0.1", "1.2.0"}}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 1.0.1, 1.2.0 until a new revision is available.\n", out.String())
+	})
+
+	t.Run("names the sync path a hydrated application waits on", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{
+			Spec: v1alpha1.ApplicationSpec{SourceHydrator: &v1alpha1.SourceHydrator{
+				SyncSource: v1alpha1.SyncSource{TargetBranch: "env/prod", Path: "envs/prod"},
+			}},
+			Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack},
+		})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab until a new revision changes the files under path \"envs/prod\".\n", out.String())
+	})
+
+	t.Run("prints nothing when the rollback recorded no revision", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{})
+		assert.Empty(t, out.String())
+	})
+}
+
 func TestPrintAppSummaryTable_MultipleSources(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		app := &v1alpha1.Application{
@@ -969,10 +1164,97 @@ func TestTargetObjects_invalid(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestCheckForDeleteEvent(t *testing.T) {
-	fakeClient := new(fakeAcdClient)
+// deletingAppServiceClient answers each Get with the next entry of errs, repeating the last one. A nil
+// entry returns the app with UID 1, or with a new UID per call if recreated.
+type deletingAppServiceClient struct {
+	*fakeAppServiceClient
+	errs      []error
+	recreated bool
+	gets      int
+	query     *applicationpkg.ApplicationQuery
+}
 
-	checkForDeleteEvent(t.Context(), fakeClient, "testApp")
+func (c *deletingAppServiceClient) Get(ctx context.Context, q *applicationpkg.ApplicationQuery, opts ...grpc.CallOption) (*v1alpha1.Application, error) {
+	c.gets++
+	c.query = q
+	if err := c.errs[min(c.gets, len(c.errs))-1]; err != nil {
+		return nil, err
+	}
+	app, err := c.fakeAppServiceClient.Get(ctx, q, opts...)
+	app.UID = "1"
+	if c.recreated {
+		app.UID = types.UID(strconv.Itoa(c.gets))
+	}
+	return app, err
+}
+
+type deletingAppSetServiceClient struct {
+	applicationsetpkg.ApplicationSetServiceClient
+	getErr error
+	gets   int
+}
+
+// Without getErr, Get returns UID 1 first and a new UID after, as if the ApplicationSet is recreated.
+func (c *deletingAppSetServiceClient) Get(_ context.Context, _ *applicationsetpkg.ApplicationSetGetQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationSet, error) {
+	c.gets++
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	return &v1alpha1.ApplicationSet{UID: types.UID(strconv.Itoa(c.gets))}, nil
+}
+
+func TestCheckForDeleteEvent(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	notFound := grpcstatus.Error(grpccodes.NotFound, "application not found")
+	for name, tc := range map[string]struct {
+		errs      []error
+		recreated bool
+		gets      int
+	}{
+		"gone before wait":      {errs: []error{notFound}, gets: 1},
+		"deleted while waiting": {errs: []error{nil, nil, notFound}, gets: 3},
+		// The API also returns PermissionDenied for transient errors, so it does not end the wait.
+		"permission denied while waiting": {errs: []error{nil, grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), notFound}, gets: 3},
+		"recreated while waiting":         {errs: []error{nil}, recreated: true, gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A wait that never returns polls until the timeout and fails the gets count below.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppServiceClient{fakeAppServiceClient: &fakeAppServiceClient{}, errs: tc.errs, recreated: tc.recreated}
+			// No spec.project: the query must still name one, or the API hides a missing app behind PermissionDenied.
+			app := &v1alpha1.Application{Name: "demo", Namespace: "argocd", UID: "1"}
+			checkForDeleteEvent(ctx, appIf, app)
+			assert.Equal(t, tc.gets, appIf.gets)
+			assert.Equal(t, []string{"default"}, appIf.query.Project)
+		})
+	}
+}
+
+func TestWaitForApplicationSetDeletion(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	for name, tc := range map[string]struct {
+		getErr error
+		gets   int
+	}{
+		"gone":                    {getErr: grpcstatus.Error(grpccodes.NotFound, "applicationset not found"), gets: 1},
+		"access lost":             {getErr: grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), gets: 1},
+		"recreated while waiting": {gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppSetServiceClient{getErr: tc.getErr}
+			waitForApplicationSetDeletion(ctx, appIf, "demo", "argocd", "1")
+			assert.Equal(t, tc.gets, appIf.gets)
+		})
+	}
 }
 
 func TestPrintApplicationNames(t *testing.T) {
@@ -1941,24 +2223,25 @@ apps   Deployment  default    test           Synced  Healthy
 }
 
 func TestWaitOnApplicationStatus_JSON_YAML_WideOutput_With_Timeout(t *testing.T) {
-	acdClient := &customAcdClient{&fakeAcdClient{simulateTimeout: 15}}
-	ctx := t.Context()
-	var selectResource []*v1alpha1.SyncOperationResource
-	watch := watchOpts{
-		sync:      false,
-		health:    false,
-		operation: true,
-		suspended: false,
-	}
-	watch = getWatchOpts(watch)
+	synctest.Test(t, func(t *testing.T) {
+		acdClient := &customAcdClient{&fakeAcdClient{simulateTimeout: 15}}
+		ctx := t.Context()
+		var selectResource []*v1alpha1.SyncOperationResource
+		watch := watchOpts{
+			sync:      false,
+			health:    false,
+			operation: true,
+			suspended: false,
+		}
+		watch = getWatchOpts(watch)
 
-	output, _ := captureOutput(func() error {
-		_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 5, watch, selectResource, "")
-		return nil
-	})
-	output = maskResourceTimestamps(output)
+		output, _ := captureOutput(func() error {
+			_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 5, watch, selectResource, "")
+			return nil
+		})
+		output = maskResourceTimestamps(output)
 
-	expectation := `TIMESTAMP                  GROUP        KIND   NAMESPACE                  NAME    STATUS   HEALTH        HOOK  MESSAGE
+		expectation := `TIMESTAMP                  GROUP        KIND   NAMESPACE                  NAME    STATUS   HEALTH        HOOK  MESSAGE
 YYYY-MM-DDTHH:MM:SS+HH:MM            Service     default         service-name1    Synced  Healthy
 YYYY-MM-DDTHH:MM:SS+HH:MM   apps  Deployment     default                  test    Synced  Healthy
 
@@ -1994,22 +2277,23 @@ GROUP  KIND        NAMESPACE  NAME           STATUS  HEALTH   HOOK  MESSAGE
        Service     default    service-name1  Synced  Healthy
 apps   Deployment  default    test           Synced  Healthy
 `
-	expectationParts := strings.Split(expectation, "\n")
-	// Trim trailing whitespace from each line
-	for i := range expectationParts {
-		expectationParts[i] = strings.TrimRight(expectationParts[i], " \t")
-	}
-	slices.Sort(expectationParts)
-	expectationSorted := strings.Join(expectationParts, "\n")
-	outputParts := strings.Split(output, "\n")
-	// Trim trailing whitespace from each line
-	for i := range outputParts {
-		outputParts[i] = strings.TrimRight(outputParts[i], " \t")
-	}
-	slices.Sort(outputParts)
-	outputSorted := strings.Join(outputParts, "\n")
-	// Need to compare sorted since map entries may not keep a specific order during serialization, leading to flakiness.
-	assert.Equalf(t, expectationSorted, outputSorted, "Incorrect output %q, should be %q (items order doesn't matter)", output, expectation)
+		expectationParts := strings.Split(expectation, "\n")
+		// Trim trailing whitespace from each line
+		for i := range expectationParts {
+			expectationParts[i] = strings.TrimRight(expectationParts[i], " \t")
+		}
+		slices.Sort(expectationParts)
+		expectationSorted := strings.Join(expectationParts, "\n")
+		outputParts := strings.Split(output, "\n")
+		// Trim trailing whitespace from each line
+		for i := range outputParts {
+			outputParts[i] = strings.TrimRight(outputParts[i], " \t")
+		}
+		slices.Sort(outputParts)
+		outputSorted := strings.Join(outputParts, "\n")
+		// Need to compare sorted since map entries may not keep a specific order during serialization, leading to flakiness.
+		assert.Equalf(t, expectationSorted, outputSorted, "Incorrect output %q, should be %q (items order doesn't matter)", output, expectation)
+	})
 }
 
 // TestCheckAppWaitConditions covers the branches of the pure readiness helper
@@ -2231,6 +2515,36 @@ func TestWaitOnApplicationStatus_DeleteWatchSkipsEarlyReturn(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, app)
 	assert.Nil(t, opState)
+}
+
+// TestWaitOnApplicationStatus_DeleteOutput verifies that `argocd app wait --delete`
+// only prints the human-readable deletion message for text output formats, so that
+// json/yaml output stays machine-parseable.
+func TestWaitOnApplicationStatus_DeleteOutput(t *testing.T) {
+	ctx := t.Context()
+	watch := watchOpts{delete: true}
+
+	for _, format := range []string{"json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			acdClient := &deleteAcdClient{fakeAcdClient: &fakeAcdClient{}}
+			output, err := captureOutput(func() error {
+				_, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, format)
+				return err
+			})
+			require.NoError(t, err)
+			assert.Empty(t, output)
+		})
+	}
+
+	t.Run("wide", func(t *testing.T) {
+		acdClient := &deleteAcdClient{fakeAcdClient: &fakeAcdClient{}}
+		output, err := captureOutput(func() error {
+			_, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, "wide")
+			return err
+		})
+		require.NoError(t, err)
+		assert.Contains(t, output, "Application 'argocd/test' deleted")
+	})
 }
 
 // TestWaitOnApplicationStatus_ReturnsFromWatchLoopWhenEventSatisfiesConditions
@@ -2632,6 +2946,10 @@ func (c *fakeAppServiceClient) ServerSideDiff(_ context.Context, _ *applicationp
 	return nil, nil
 }
 
+func (c *fakeAppServiceClient) InspectGitSourceIntegrity(_ context.Context, _ *applicationpkg.InspectGitSourceIntegrityQuery, _ ...grpc.CallOption) (*applicationpkg.InspectGitSourceIntegrityListResponse, error) {
+	return nil, nil
+}
+
 type fakeAcdClient struct {
 	simulateTimeout uint
 }
@@ -2919,4 +3237,108 @@ func TestIsContextCanceledErr(t *testing.T) {
 		t.Parallel()
 		assert.False(t, isContextCanceledErr(errors.New("some other error")))
 	})
+}
+
+func TestNewApplicationListQuery(t *testing.T) {
+	q := newApplicationListQuery("team=a", "argocd", "https://repo", []string{"p1"}, "wide", false)
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, "https://repo", q.GetRepo())
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.NotContains(t, q.GetFields(), "annotations")
+
+	assert.Contains(t, newApplicationListQuery("", "", "", nil, "name", true).GetFields(), "items.metadata.annotations")
+	for _, output := range []string{"json", "yaml"} {
+		assert.Nil(t, newApplicationListQuery("", "", "", nil, output, false).Fields, output)
+	}
+}
+
+// The server's projection of the query's fields must print and filter exactly like the whole app.
+func TestNewApplicationListQueryKeepsPrintedFields(t *testing.T) {
+	app := v1alpha1.Application{
+		Name:        "app",
+		Namespace:   "team-ns",
+		Annotations: map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "/other"},
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "prj",
+			Destination: v1alpha1.ApplicationDestination{Name: "in-cluster", Namespace: "default"},
+			Sources: v1alpha1.ApplicationSources{
+				{RepoURL: "https://repo", Path: "guestbook", TargetRevision: "main"},
+			},
+			SyncPolicy: &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{Prune: new(true)}},
+		},
+		Status: v1alpha1.ApplicationStatus{
+			Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync},
+			Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusDegraded},
+			Conditions:     []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionComparisonError}},
+			History:        v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}},
+			OperationState: &v1alpha1.OperationState{Message: "done"},
+			Resources:      []v1alpha1.ResourceStatus{{Kind: "Deployment", Name: "guestbook"}},
+		},
+	}
+	render := func(apps []v1alpha1.Application) string {
+		out, err := captureOutput(func() error {
+			for _, output := range []string{"wide", ""} {
+				printApplicationTable(apps, &output)
+			}
+			printApplicationNames(apps)
+			fmt.Println("matches other/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"other/file.yaml"}))
+			fmt.Println("matches guestbook/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"guestbook/file.yaml"}))
+			return nil
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	q := newApplicationListQuery("", "", "", nil, "wide", true)
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, render([]v1alpha1.Application{app}), render([]v1alpha1.Application{projected}))
+	assert.Contains(t, render([]v1alpha1.Application{projected}), "ComparisonError")
+	assert.Empty(t, projected.Status.History)
+	assert.Nil(t, projected.Status.OperationState)
+	assert.Empty(t, projected.Status.Resources)
+}
+
+// projectingAppServiceClient answers List like a server that applies the query's field selection.
+type projectingAppServiceClient struct {
+	fakeAppServiceClient
+	apps  []v1alpha1.Application
+	query *applicationpkg.ApplicationQuery
+}
+
+func (c *projectingAppServiceClient) List(_ context.Context, q *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationList, error) {
+	c.query = q
+	projection := applicationpkg.NewListProjection(q.GetFields())
+	list := &v1alpha1.ApplicationList{}
+	for i := range c.apps {
+		list.Items = append(list.Items, projection.Apply(&c.apps[i]))
+	}
+	return list, nil
+}
+
+func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
+	client := &projectingAppServiceClient{apps: []v1alpha1.Application{
+		{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}},
+		{Name: "b"},
+	}}
+	names, err := getAppNamesBySelector(t.Context(), client, "team=a")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-ns/a", "b"}, names)
+	assert.Equal(t, appNameFields, client.query.GetFields())
+}
+
+func TestNewAppNamesQuery(t *testing.T) {
+	q := newAppNamesQuery("team=a", "argocd", []string{"p1"})
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, appNameFields, q.GetFields())
+
+	// The projection must keep what QualifiedName reads and drop the rest.
+	app := v1alpha1.Application{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}}
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, "team-ns/a", projected.QualifiedName())
+	assert.Empty(t, projected.Status.History)
 }

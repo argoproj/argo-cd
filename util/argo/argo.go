@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,8 +65,8 @@ func AugmentSyncMsg(res common.ResourceSyncResult, apiResourceInfoGetter func() 
 // getAPIResourceInfo gets Kubernetes API resource info for the given group and kind. If there's a matching resource
 // group _and_ kind, it will return the resource info. If there's a matching kind but no matching group, it will
 // return the first resource info that matches the kind. If there's no matching kind, it will return nil.
-func getAPIResourceInfo(group, kind string, getAPIResourceInfo func() ([]kube.APIResourceInfo, error)) (*kube.APIResourceInfo, error) {
-	apiResources, err := getAPIResourceInfo()
+func getAPIResourceInfo(group, kind string, apiResourceInfoGetter func() ([]kube.APIResourceInfo, error)) (*kube.APIResourceInfo, error) {
+	apiResources, err := apiResourceInfoGetter()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get API resource info: %w", err)
 	}
@@ -543,6 +544,12 @@ func validateRepo(ctx context.Context,
 			return nil, err
 		}
 		if err := TestRepoWithKnownType(ctx, repoClient, repo, source.IsHelm(), source.IsHelmOci(), source.IsOCI()); err != nil {
+			// As in verifyGenerateManifests below, a canceled or timed out repository check
+			// says nothing about the spec, so it is reported with its gRPC code instead of
+			// an InvalidSpecError condition.
+			if code := status.Code(err); code == codes.Canceled || code == codes.DeadlineExceeded {
+				return nil, status.Error(code, fmt.Sprintf("unable to test repository %s: %s", repo.StringForLogging(), err))
+			}
 			errMessage = fmt.Sprintf("repositories not accessible: %v: %v", repo.StringForLogging(), err)
 		}
 		repoAccessible := false
@@ -584,7 +591,7 @@ func validateRepo(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("error getting ref sources: %w", err)
 	}
-	conditions = append(conditions, verifyGenerateManifests(
+	verifyConditions, err := verifyGenerateManifests(
 		ctx,
 		db,
 		permittedHelmRepos,
@@ -600,7 +607,11 @@ func validateRepo(ctx context.Context,
 		permittedOCICredentials,
 		enabledSourceTypes,
 		settingsMgr,
-		refSources)...)
+		refSources)
+	if err != nil {
+		return nil, err
+	}
+	conditions = append(conditions, verifyConditions...)
 
 	return conditions, nil
 }
@@ -629,6 +640,8 @@ func GetSyncedRefSources(refSources argoappv1.RefTargetRevisionMapping, sources 
 	return syncedRefSources
 }
 
+var validRefKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 // GetRefSources creates a map of ref keys (from the sources' 'ref' fields) to information about the referenced source.
 // This function also validates the references use allowed characters and does not define the same ref key more than
 // once (which would lead to ambiguous references).
@@ -642,8 +655,7 @@ func GetRefSources(ctx context.Context, sources argoappv1.ApplicationSources, pr
 			if source.Ref == "" {
 				continue
 			}
-			isValidRefKey := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString
-			if !isValidRefKey(source.Ref) {
+			if !validRefKeyPattern.MatchString(source.Ref) {
 				return nil, fmt.Errorf("sources.ref %s cannot contain any special characters except '_' and '-'", source.Ref)
 			}
 			refKey := "$" + source.Ref
@@ -812,7 +824,7 @@ func ValidatePermissions(ctx context.Context, spec *argoappv1.ApplicationSpec, p
 
 // APIResourcesToStrings converts list of API Resources list into string list
 func APIResourcesToStrings(resources []kube.APIResourceInfo, includeKinds bool) []string {
-	resMap := map[string]bool{}
+	resMap := make(map[string]bool, len(resources))
 	for _, r := range resources {
 		groupVersion := r.GroupVersionResource.GroupVersion().String()
 		resMap[groupVersion] = true
@@ -912,7 +924,7 @@ func verifyGenerateManifests(
 	enableGenerateManifests map[string]bool,
 	settingsMgr *settings.SettingsManager,
 	refSources argoappv1.RefTargetRevisionMapping,
-) []argoappv1.ApplicationCondition {
+) ([]argoappv1.ApplicationCondition, error) {
 	var conditions []argoappv1.ApplicationCondition
 	// If source is Kustomize add build options
 	kustomizeSettings, err := settingsMgr.GetKustomizeSettings()
@@ -921,7 +933,7 @@ func verifyGenerateManifests(
 			Type:    argoappv1.ApplicationConditionInvalidSpecError,
 			Message: fmt.Sprintf("Error getting Kustomize settings: %v", err),
 		})
-		return conditions // Can't perform the next check without settings.
+		return conditions, nil // Can't perform the next check without settings.
 	}
 
 	for _, source := range sources {
@@ -1016,6 +1028,13 @@ func verifyGenerateManifests(
 			if status.Code(err) == codes.NotFound && strings.Contains(err.Error(), "matched no files") {
 				continue
 			}
+			// A canceled or timed out manifest generation says nothing about the spec: the
+			// repository may simply be slow or the caller gave up. Report it as a transport
+			// error (keeping its gRPC code) instead of an InvalidSpecError condition, which
+			// makes the API server tell the user their spec is invalid.
+			if code := status.Code(err); code == codes.Canceled || code == codes.DeadlineExceeded {
+				return nil, status.Error(code, fmt.Sprintf("unable to generate manifests in %s: %s", source.Path, err))
+			}
 			errMessage := fmt.Sprintf("Unable to generate manifests in %s: %s", source.Path, err)
 			conditions = append(conditions, argoappv1.ApplicationCondition{
 				Type:    argoappv1.ApplicationConditionInvalidSpecError,
@@ -1024,11 +1043,18 @@ func verifyGenerateManifests(
 		}
 	}
 
-	return conditions
+	return conditions, nil
 }
 
 // SetAppOperation updates an application with the specified operation, retrying conflict errors
 func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation) (*argoappv1.Application, error) {
+	return SetAppOperationChecked(appIf, appName, op, nil)
+}
+
+// SetAppOperationChecked behaves like SetAppOperation but first calls check with a copy of the freshly fetched
+// application, on every attempt. A non-nil error from check is returned as is and nothing is written, which lets
+// callers decide against the current state of the application rather than a copy they read earlier.
+func SetAppOperationChecked(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation, check func(*argoappv1.Application) error) (*argoappv1.Application, error) {
 	for {
 		a, err := appIf.Get(context.Background(), appName, metav1.GetOptions{})
 		if err != nil {
@@ -1036,6 +1062,11 @@ func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *ar
 		}
 		if a.Operation != nil {
 			return nil, ErrAnotherOperationInProgress
+		}
+		if check != nil {
+			if err := check(a.DeepCopy()); err != nil {
+				return nil, err
+			}
 		}
 		// A merge patch is used so that fields the user set to their zero value
 		// (e.g. spec.source.helm.ignoreMissingValueFiles: false) are not dropped when the
@@ -1416,8 +1447,9 @@ func IsValidContainerName(name string) bool {
 func GetAppEventLabels(ctx context.Context, app *argoappv1.Application, projLister applicationsv1.AppProjectLister, ns string, settingsManager *settings.SettingsManager, db db.ArgoDB) map[string]string {
 	eventLabels := make(map[string]string)
 
-	// Get all app & app-project labels
-	labels := app.Labels
+	// Get all app & app-project labels. Copy the app labels so that adding the project labels
+	// below does not modify the Application, which may be shared with an informer cache.
+	labels := maps.Clone(app.Labels)
 	if labels == nil {
 		labels = make(map[string]string)
 	}
