@@ -248,6 +248,17 @@ data:
       clusters:
       - "*.local"
 
+  # Resource group/kinds to exclude in addition to resource.exclusions (optional). Same format as resource.exclusions.
+  # The list is appended to resource.exclusions, so the default exclusions shipped in the Argo CD manifests can be
+  # extended without copying them.
+  resource.additionalExclusions: |
+    - apiGroups:
+      - ""
+      kinds:
+      - Pod
+      clusters:
+      - "*"
+
   # By default all resource group/kinds are included. The resource.inclusions setting allows customizing
   # list of included group/kinds.
   resource.inclusions: |
