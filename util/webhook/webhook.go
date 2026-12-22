@@ -478,6 +478,11 @@ func azureDevOpsSSHPattern(u *url.URL) string {
 		if !ok || org == "" || strings.Contains(org, ".") {
 			return ""
 		}
+
+		// DefaultCollection can also be the project name.
+		if path, ok := strings.CutPrefix(repoPath, "DefaultCollection/"); ok && strings.Count(path, "/") == 2 {
+			repoPath = path
+		}
 		repoPath = org + "/" + repoPath
 	}
 
@@ -486,8 +491,10 @@ func azureDevOpsSSHPattern(u *url.URL) string {
 		return ""
 	}
 
+	// Legacy SSH URLs can use the organization as the SSH username.
+	sshTarget := `(git@ssh\.dev\.azure\.com|(git|` + regexp.QuoteMeta(parts[0]) + `)@vs-ssh\.visualstudio\.com)`
 	sshPath := regexp.QuoteMeta(parts[0] + "/" + parts[1] + "/" + parts[3])
-	return `^(git@ssh\.dev\.azure\.com:|ssh://git@ssh\.dev\.azure\.com(:\d+)?/)v3/` + sshPath + `(\.git)?$`
+	return `^(` + sshTarget + `:|ssh://` + sshTarget + `(:\d+)?/)v3/` + sshPath + `(\.git)?$`
 }
 
 func getURLRegex(originalURL, regexpFormat string, alternate func(*url.URL) string) (*regexp.Regexp, error) {
