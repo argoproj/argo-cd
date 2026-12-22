@@ -1,0 +1,17 @@
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: vllm-agg
+  namespace: dynamo
+  generation: 1
+spec:
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+  - name: VllmDecodeWorker
+    type: worker
+    replicas: 1
+status:
+  state: initializing
+  observedGeneration: 1
