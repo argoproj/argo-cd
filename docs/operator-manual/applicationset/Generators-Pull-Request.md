@@ -388,7 +388,7 @@ spec:
 
 > [!NOTE]
 > `createdWithin` and `updatedWithin` use the [Go duration format](https://pkg.go.dev/time#ParseDuration), for example `72h`. Days are not supported, so use `168h` for 7 days. The duration must be greater than zero.
-> A PR created or updated exactly at the threshold is included. A PR whose time the SCM provider does not return is excluded.
+> A PR created or updated exactly at the threshold is included. A PR whose time the SCM provider does not return fails the `createdWithin` or `updatedWithin` filters condition.
 
 [GitHub](#github), [GitLab](#gitlab), [Gitea](#gitea) and [Azure DevOps](#azure-devops) also support `labels` and `excludedLabels` filters.
 
