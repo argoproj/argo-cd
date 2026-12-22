@@ -1531,7 +1531,7 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		getDiffstatResponderFn())
 	httpmock.RegisterResponder("GET",
 		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo",
@@ -1569,8 +1569,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			"owner":   owner,
 			"repo":    repo,
 			"name":    name,
-			"oldHash": "abcdef",
-			"newHash": "ghijkl",
+			"oldHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"newHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		})
 		require.NoError(t, err)
 		err = json.Unmarshal(doc.Bytes(), &pl)
@@ -1595,8 +1595,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			false,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1607,8 +1607,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1619,8 +1619,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1631,8 +1631,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1643,8 +1643,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1655,8 +1655,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 		{
@@ -1674,8 +1674,8 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
-				shaBefore: "abcdef",
-				shaAfter:  "ghijkl",
+				shaBefore: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				shaAfter:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
 	}
@@ -1798,7 +1798,7 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		getDiffstatResponderFn())
 	client, err := bb.NewOAuthbearerToken("")
 	require.NoError(t, err)
@@ -1816,8 +1816,8 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 			name:                "valid repo and hashes",
 			owner:               "test-owner",
 			repo:                "test-repo",
-			shaBefore:           "abcdef",
-			shaAfter:            "ghijkl",
+			shaBefore:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			shaAfter:            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			expectedLen:         1,
 			expectedFileChanged: "guestbook/guestbook-ui-deployment.yaml",
 		},
@@ -1825,7 +1825,7 @@ func TestFetchDiffStatBitbucketClient(t *testing.T) {
 			name:              "missing after hash",
 			owner:             "test-owner",
 			repo:              "test-repo",
-			shaBefore:         "abcdef",
+			shaBefore:         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			expectedErrString: "error getting the diffstat",
 		},
 	}
@@ -1854,7 +1854,7 @@ func TestFetchDiffStatBitbucketClientTopicFalseAndPagination(t *testing.T) {
 	defer httpmock.DeactivateAndReset()
 	var queries []string
 	httpmock.RegisterResponder("GET",
-		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		func(req *http.Request) (*http.Response, error) {
 			queries = append(queries, req.URL.RawQuery)
 			if req.URL.Query().Has("merge") {
@@ -1873,7 +1873,7 @@ func TestFetchDiffStatBitbucketClientTopicFalseAndPagination(t *testing.T) {
 				})
 			}
 			return httpmock.NewJsonResponse(http.StatusOK, map[string]any{
-				"next": "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/ghijkl..abcdef?topic=false&renames=true&pagelen=100&page=2",
+				"next": "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?topic=false&renames=true&pagelen=100&page=2",
 				"values": []map[string]any{
 					{"status": "modified", "old": map[string]any{"path": "modified.yaml"}, "new": map[string]any{"path": "modified.yaml"}},
 					{"status": "renamed", "old": map[string]any{"path": "before-rename.yaml"}, "new": map[string]any{"path": "after-rename.yaml"}},
@@ -1884,7 +1884,7 @@ func TestFetchDiffStatBitbucketClientTopicFalseAndPagination(t *testing.T) {
 	client, err := bb.NewOAuthbearerToken("")
 	require.NoError(t, err)
 
-	changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, nil, "test-owner", "test-repo", "abcdef", "ghijkl")
+	changedFiles, err := fetchDiffStatFromBitbucket(t.Context(), client, nil, "test-owner", "test-repo", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	require.NoError(t, err)
 	require.Equal(t, []string{"modified.yaml", "before-rename.yaml", "after-rename.yaml", "removed.yaml", "added.yaml"}, changedFiles)
 	require.Len(t, queries, 2)
@@ -1892,6 +1892,67 @@ func TestFetchDiffStatBitbucketClientTopicFalseAndPagination(t *testing.T) {
 		require.Contains(t, query, "topic=false")
 		require.NotContains(t, query, "merge=")
 	}
+}
+
+func TestSetBitbucketCloudAuth(t *testing.T) {
+	tt := []struct {
+		name       string
+		repository *v1alpha1.Repository
+		expected   string
+	}{
+		{
+			name:       "basic auth",
+			repository: &v1alpha1.Repository{Username: "user", Password: "pass"},
+			expected:   "Basic dXNlcjpwYXNz",
+		},
+		{
+			name:       "x-token-auth",
+			repository: &v1alpha1.Repository{Username: "x-token-auth", Password: "token"},
+			expected:   "Bearer token",
+		},
+		{
+			name:       "bearer token",
+			repository: &v1alpha1.Repository{BearerToken: "token"},
+			expected:   "Bearer token",
+		},
+		{
+			name:       "no credentials",
+			repository: &v1alpha1.Repository{},
+			expected:   "",
+		},
+		{
+			name:       "nil repository",
+			repository: nil,
+			expected:   "",
+		},
+	}
+	for _, test := range tt {
+		t.Run(test.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat", http.NoBody)
+			require.NoError(t, err)
+			setBitbucketCloudAuth(req, test.repository)
+			require.Equal(t, test.expected, req.Header.Get("Authorization"))
+		})
+	}
+}
+
+func TestFetchDiffStatBitbucketClientEntryWithoutPath(t *testing.T) {
+	httpmock.Activate()
+	defer httpmock.DeactivateAndReset()
+	httpmock.RegisterResponder("GET",
+		"https://api.bitbucket.org/2.0/repositories/test-owner/test-repo/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		func(_ *http.Request) (*http.Response, error) {
+			return httpmock.NewJsonResponse(http.StatusOK, map[string]any{
+				"values": []map[string]any{
+					{"status": "modified"},
+				},
+			})
+		})
+	client, err := bb.NewOAuthbearerToken("")
+	require.NoError(t, err)
+
+	_, err = fetchDiffStatFromBitbucket(t.Context(), client, nil, "test-owner", "test-repo", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	require.ErrorContains(t, err, "diffstat entry with no path")
 }
 
 func TestIsHeadTouched(t *testing.T) {

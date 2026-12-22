@@ -262,11 +262,23 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		log.Warnf("error parsing bitbucket repository full name %q", payload.Repository.FullName)
 		return
 	}
-	diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, argoRepo, owner, repoSlug, info.SHABefore, info.SHAAfter)
-	if err != nil {
-		log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+	if !git.IsCommitSHA(info.SHABefore) || !git.IsCommitSHA(info.SHAAfter) {
+		// A push that creates or deletes a branch or tag has no previous or next commit, so there is nothing to
+		// compare; leaving the changed files empty refreshes every application for the repository.
+		log.Debugf("skipping bitbucket diffstat for %q..%q: not a pair of commit hashes", info.SHABefore, info.SHAAfter)
+	} else {
+		diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, argoRepo, owner, repoSlug, info.SHABefore, info.SHAAfter)
+		switch {
+		case err != nil:
+			log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+		case len(diffStatChangedFiles) == 0:
+			// An empty diff is correct for an empty commit or a force push that keeps the same files, but it is also
+			// what a wrong request returns, so make the resulting full refresh visible.
+			log.Infof("bitbucket diffstat returned no changed files for %s..%s; applications tracking %s at revision %s can't be filtered by changed paths",
+				info.SHABefore, info.SHAAfter, payload.Repository.FullName, info.Revision)
+		}
+		info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	}
-	info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	info.TouchedHead, err = isHeadTouched(ctx, bbClient, owner, repoSlug, info.Revision)
 	if err != nil {
 		log.Warnf("error fetching bitbucket repo details: %v", err)
@@ -688,6 +700,23 @@ type bitbucketDiffStatPage struct {
 	} `json:"values"`
 }
 
+// setBitbucketCloudAuth sends the same credentials newBitbucketClient configured on the go-bitbucket
+// client, for requests made directly against the Bitbucket Cloud API. Anonymous access to a public
+// repository keeps working when no credentials are stored.
+func setBitbucketCloudAuth(req *http.Request, repository *v1alpha1.Repository) {
+	if repository == nil {
+		return
+	}
+	switch {
+	case repository.Username == "x-token-auth" && repository.Password != "":
+		req.Header.Set("Authorization", "Bearer "+repository.Password)
+	case repository.Username != "" && repository.Password != "":
+		req.SetBasicAuth(repository.Username, repository.Password)
+	case repository.BearerToken != "":
+		req.Header.Set("Authorization", "Bearer "+repository.BearerToken)
+	}
+}
+
 // fetchDiffStatFromBitbucket gets the list of files changed between two commits, by making a diffstat api callback to the
 // bitbucket server from where the webhook originated.
 //
@@ -700,8 +729,8 @@ type bitbucketDiffStatPage struct {
 func fetchDiffStatFromBitbucket(ctx context.Context, bbClient *bb.Client, repository *v1alpha1.Repository, owner, repoSlug, shaBefore, shaAfter string) ([]string, error) {
 	// Getting the files changed from diff API:
 	// https://developer.atlassian.com/cloud/bitbucket/rest/api-group-commits/#api-repositories-workspace-repo-slug-diffstat-spec-get
-	if shaBefore == "" || shaAfter == "" {
-		return nil, errors.New("error getting the diffstat: both the before and after commit hashes are required")
+	if !git.IsCommitSHA(shaBefore) || !git.IsCommitSHA(shaAfter) {
+		return nil, errors.New("error getting the diffstat: both the before and after values must be commit hashes")
 	}
 	// Bitbucket reads ranges the opposite way to git diff: in X..Y, X is the new side. Send after..before so the
 	// old/new labels match the push direction.
@@ -731,18 +760,7 @@ func fetchDiffStatFromBitbucket(ctx context.Context, bbClient *bb.Client, reposi
 		if err != nil {
 			return nil, fmt.Errorf("error getting the diffstat: %w", err)
 		}
-		// Send the same credentials newBitbucketClient configured on bbClient; anonymous access to a public
-		// repository keeps working when none are stored.
-		if repository != nil {
-			switch {
-			case repository.Username == "x-token-auth" && repository.Password != "":
-				req.Header.Set("Authorization", "Bearer "+repository.Password)
-			case repository.Username != "" && repository.Password != "":
-				req.SetBasicAuth(repository.Username, repository.Password)
-			case repository.BearerToken != "":
-				req.Header.Set("Authorization", "Bearer "+repository.BearerToken)
-			}
-		}
+		setBitbucketCloudAuth(req, repository)
 		resp, err := bbClient.HttpClient.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("error getting the diffstat: %w", err)
@@ -759,7 +777,11 @@ func fetchDiffStatFromBitbucket(ctx context.Context, bbClient *bb.Client, reposi
 		}
 		for _, value := range page.Values {
 			// Collect both paths: a rename touches the old and the new location, a removal only has an old
-			// path and an addition only a new one.
+			// path and an addition only a new one. An entry with neither path cannot be filtered on, so
+			// surface it as an error instead of silently returning an incomplete changed-file list.
+			if (value.Old == nil || value.Old.Path == "") && (value.New == nil || value.New.Path == "") {
+				return nil, errors.New("error getting the diffstat: bitbucket returned a diffstat entry with no path")
+			}
 			for _, file := range []*bitbucketDiffStatFile{value.Old, value.New} {
 				if file != nil && file.Path != "" && !seenFiles[file.Path] {
 					seenFiles[file.Path] = true
