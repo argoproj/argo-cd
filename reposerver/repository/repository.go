@@ -3403,11 +3403,12 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		return revision, syncedRevision, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
 	}
 
-	syncedRevision, err = gitClient.LsRemote(syncedRevision)
+	resolved, err := gitClient.LsRemote(syncedRevision)
 	if err != nil {
-		s.metricsServer.IncGitLsRemoteFail(repo.Repo, revision)
-		return revision, syncedRevision, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
+		s.metricsServer.IncGitLsRemoteFail(repo.Repo, syncedRevision)
+		return revision, resolved, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
 	}
+	syncedRevision = resolved
 
 	// No need to compare if it is the same revision
 	if revision == syncedRevision {
