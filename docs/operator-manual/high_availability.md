@@ -859,6 +859,27 @@ containers:
 
 If you observe sustained high CPU utilization alongside frequent GC activity or ongoing `OOMKilled` events, increase the container's total memory limit and recalculate `GOMEMLIMIT` proportionally to give the runtime more breathing room.
 
+## Reducing Baseline Memory Usage
+
+`GOMEMLIMIT` only takes effect when memory usage gets close to the limit. To lower memory usage during normal operation, set the `GOGC` environment variable, which controls how much the heap may grow between garbage collections.
+
+With the default value of `100`, the heap can grow to about twice the size of the live data before the next collection. With `50`, it can grow to about 1.5 times that size. For more detail, see the [Go GC Guide](https://go.dev/doc/gc-guide#GOGC).
+
+```yaml
+containers:
+  - name: argocd-application-controller
+    env:
+      - name: GOGC
+        value: "50"
+```
+
+In one test with Argo CD v3.4.4 (165 applications, about 3,900 cached resources, server-side diff enabled), `GOGC=50` reduced the average memory usage of the application controller by about 22%, from 365 MiB to 286 MiB. Results depend on your workload and Argo CD version.
+
+> [!NOTE]
+> Lower values make garbage collection run more often, which uses more CPU. Compare the `process_resident_memory_bytes` and `process_cpu_seconds_total` [metrics](./metrics.md) before and after the change, and avoid lowering `GOGC` further if CPU usage becomes a concern.
+
+`GOGC` and `GOMEMLIMIT` can be used together: `GOGC` lowers typical memory usage, and `GOMEMLIMIT` protects against spikes.
+
 ## Shallow Clone
 
 Repositories with large histories or large files in past revisions can be slow to clone and update. To speed up the clone process, you can use the `depth: "1"` repository option:
