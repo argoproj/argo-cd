@@ -427,7 +427,7 @@ func (spec AppProjectSpec) GetNamespaceResourceDenylist() []metav1.GroupKind {
 	return spec.NamespaceResourceBlacklist
 }
 
-// WithEffectiveResourceLists returns a copy using one spelling for comparisons and in-memory merges.
+// WithEffectiveResourceLists returns a copy using one spelling for in-memory merges.
 // The legacy namespaced allowlist preserves the distinction between absent and empty.
 func (spec AppProjectSpec) WithEffectiveResourceLists() AppProjectSpec {
 	spec.ClusterResourceWhitelist = spec.GetClusterResourceAllowlist()

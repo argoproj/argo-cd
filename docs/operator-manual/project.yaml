@@ -25,6 +25,9 @@ spec:
     server: https://kubernetes.default.svc
     name: in-cluster
 
+  # The allowlist and denylist fields below are ignored by Argo CD versions that predate them. While you may roll
+  # back to such a version, also set the equivalent whitelist and blacklist fields.
+
   # Deny all cluster-scoped resources from being created, except for Namespace
   clusterResourceAllowlist:
   - group: ''

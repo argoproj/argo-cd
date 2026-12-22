@@ -277,10 +277,8 @@ func (s *Server) Create(ctx context.Context, q *project.ProjectCreateRequest) (*
 			return nil, status.Errorf(codes.Internal, "unable to check existing project details: %v", getErr)
 		}
 		if !q.GetUpsert() {
-			existingSpec := existing.Spec.WithEffectiveResourceLists()
-			requestedSpec := q.GetProject().Spec.WithEffectiveResourceLists()
-			if !reflect.DeepEqual(existingSpec, requestedSpec) {
-				return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("project", existingSpec, requestedSpec))
+			if !reflect.DeepEqual(existing.Spec, q.GetProject().Spec) {
+				return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("project", existing.Spec, q.GetProject().Spec))
 			}
 			return existing, nil
 		}
@@ -367,6 +365,32 @@ func (s *Server) GetGlobalProjects(ctx context.Context, q *project.ProjectQuery)
 	return res, nil
 }
 
+// resourceListsNeedClusterPermission reports whether an update changes any resource restriction.
+func resourceListsNeedClusterPermission(old, updated v1alpha1.AppProjectSpec) bool {
+	// A nil namespaced allowlist permits everything, while an empty one permits nothing.
+	equalPreservingNil := func(a, b []metav1.GroupKind) bool {
+		return (a == nil) == (b == nil) && slices.Equal(a, b)
+	}
+	return resourceListChanged(old.ClusterResourceAllowlist, old.ClusterResourceWhitelist, updated.ClusterResourceAllowlist, updated.ClusterResourceWhitelist, slices.Equal) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.ClusterResourceDenylist, old.ClusterResourceBlacklist, updated.ClusterResourceDenylist, updated.ClusterResourceBlacklist, slices.Equal) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.NamespaceResourceAllowlist, old.NamespaceResourceWhitelist, updated.NamespaceResourceAllowlist, updated.NamespaceResourceWhitelist, equalPreservingNil) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.NamespaceResourceDenylist, old.NamespaceResourceBlacklist, updated.NamespaceResourceDenylist, updated.NamespaceResourceBlacklist, slices.Equal) //nolint:staticcheck // legacy field kept for backward compatibility
+}
+
+// resourceListChanged compares both spellings, because older components enforce only the legacy field.
+// Storing the effective list in the legacy field alone is not a change: every version then enforces
+// the policy that is already in effect.
+func resourceListChanged[T comparable](oldAlias, oldLegacy, newAlias, newLegacy []T, equal func(a, b []T) bool) bool {
+	if slices.Equal(newAlias, oldAlias) && equal(newLegacy, oldLegacy) {
+		return false
+	}
+	effective := oldLegacy
+	if len(oldAlias) > 0 {
+		effective = oldAlias
+	}
+	return len(newAlias) > 0 || !equal(newLegacy, effective)
+}
+
 // Update updates a project
 func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*v1alpha1.AppProject, error) {
 	if q.Project == nil {
@@ -375,7 +399,6 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceProjects, rbac.ActionUpdate, q.Project.Name); err != nil {
 		return nil, err
 	}
-	requestedResourceLists := q.Project.Spec
 	q.Project.NormalizePolicies()
 	q.Project.NormalizeJWTTokens()
 	// Match the Kubernetes client encoding before comparing the requested restrictions.
@@ -406,15 +429,7 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 		}
 	}
 
-	resourceListsEqual := slices.Equal(requestedResourceLists.ClusterResourceWhitelist, oldProj.Spec.ClusterResourceWhitelist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
-		slices.Equal(requestedResourceLists.ClusterResourceBlacklist, oldProj.Spec.ClusterResourceBlacklist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
-		reflect.DeepEqual(requestedResourceLists.NamespaceResourceWhitelist, oldProj.Spec.NamespaceResourceWhitelist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
-		slices.Equal(requestedResourceLists.NamespaceResourceBlacklist, oldProj.Spec.NamespaceResourceBlacklist) && //nolint:staticcheck // raw legacy fields must remain authorization-sensitive
-		slices.Equal(requestedResourceLists.ClusterResourceAllowlist, oldProj.Spec.ClusterResourceAllowlist) &&
-		slices.Equal(requestedResourceLists.ClusterResourceDenylist, oldProj.Spec.ClusterResourceDenylist) &&
-		slices.Equal(requestedResourceLists.NamespaceResourceAllowlist, oldProj.Spec.NamespaceResourceAllowlist) &&
-		slices.Equal(requestedResourceLists.NamespaceResourceDenylist, oldProj.Spec.NamespaceResourceDenylist)
-	if !resourceListsEqual {
+	if resourceListsNeedClusterPermission(oldProj.Spec, q.Project.Spec) {
 		for _, cluster := range q.Project.Spec.DestinationClusters() {
 			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceClusters, rbac.ActionUpdate, cluster); err != nil {
 				return nil, err

@@ -14,8 +14,10 @@ Projects provide a logical grouping of applications, which is useful when Argo C
 > namespaced allowlists default to allowing all namespaced resources, and alias-only deny
 > lists can leave resources permitted when an older version ignores them. If you need to roll
 > back, keep equivalent `*Whitelist` and `*Blacklist` fields in your GitOps manifests until
-> every version you may roll back to understands the aliases. Argo CD's UI and CLI resource
-> list editors continue to write the legacy field names in 3.x.
+> every version you may roll back to understands the aliases, and check that they are present on
+> the live AppProjects before rolling back. API servers and CLIs that predate the aliases also
+> drop them when they save a project, for example when creating a project token. Argo CD's UI and
+> CLI resource list editors continue to write the legacy field names in 3.x.
 
 ### The Default Project
 
@@ -28,7 +30,7 @@ spec:
   destinations:
   - namespace: '*'
     server: '*'
-  clusterResourceAllowlist:
+  clusterResourceWhitelist:
   - group: '*'
     kind: '*'
 ```
@@ -76,7 +78,8 @@ argocd proj remove-source <PROJECT> <REPO>
 > `Allowlist` or `Denylist` field takes precedence over its legacy counterpart; an empty alias
 > does not override a legacy value. If the legacy namespaced allowlist is explicitly `[]` to
 > deny all namespaced resources, keep that key or use a namespaced denylist that matches all
-> resources.
+> resources. Removing the last entry of a namespaced allowlist in the UI or CLI removes the list,
+> which permits all namespaced resources that are not denied.
 
 We can also do negations of sources (i.e. do _not_ use this repo).
 
