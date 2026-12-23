@@ -570,20 +570,7 @@ func (m *nativeGitClient) Fetch(revision string, depth int64) error {
 	}
 	ctx := context.Background()
 
-	err := m.fetch(ctx, revision, depth)
-
-	// When we have LFS support enabled, check for large files and fetch them too.
-	if err == nil && m.IsLFSEnabled() {
-		largeFiles, err := m.LsLargeFiles()
-		if err == nil && len(largeFiles) > 0 {
-			err = m.runCredentialedCmd(ctx, "lfs", "fetch", "--all")
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	return err
+	return m.fetch(ctx, revision, depth)
 }
 
 // LsFiles lists the local working tree, including only files that are under source control
@@ -642,8 +629,17 @@ func (m *nativeGitClient) LsLargeFiles() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ss := strings.Split(out, "\n")
-	return ss, nil
+	if out == "" {
+		return nil, nil
+	}
+	var files []string
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line != "" {
+			files = append(files, line)
+		}
+	}
+	return files, nil
 }
 
 // Submodule embed other repositories into this repository
@@ -672,6 +668,9 @@ func (m *nativeGitClient) Checkout(revision string, submoduleEnabled bool, clean
 			return "", fmt.Errorf("failed to list LFS files: %w", err)
 		}
 		if len(largeFiles) > 0 {
+			if err := m.runCredentialedCmd(ctx, "lfs", "fetch", "--include=", "--exclude=", "origin", "HEAD"); err != nil {
+				return "", fmt.Errorf("failed to fetch LFS files: %w", err)
+			}
 			if out, err := m.runCmd(ctx, "lfs", "checkout"); err != nil {
 				return out, fmt.Errorf("failed to checkout LFS files: %w", err)
 			}
