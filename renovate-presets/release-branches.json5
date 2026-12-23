@@ -92,16 +92,6 @@
         "patch"
       ],
       "enabled": false
-    },
-    {
-      "description": "No lock file maintenance on release branches. That would bump modules outside the Go toolchain patch.",
-      "matchBaseBranches": [
-        "/^release-\\d+\\.\\d+$/"
-      ],
-      "matchUpdateTypes": [
-        "lockFileMaintenance"
-      ],
-      "enabled": false
     }
   ]
 }
