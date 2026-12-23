@@ -2782,11 +2782,12 @@ func (ctrl *ApplicationController) handleRefreshAnnotation(ctx context.Context, 
 			// refresh.
 
 			origTimestamp, hasTimestamp := origAnnotations[timestampAnnotation]
+			origVal, hasOrigAnnotation := origAnnotations[annotation]
 			if hasTimestamp {
 				// If the JSONPatch test operation fails the API server returns status code 422 -
 				// Unprocessable entity, but there is no way to be 100% sure from the error only
-				// that it happened because of the timestamp value mismatch in test, so we get the
-				// value from the Application manifest and compare.
+				// that it happened because of the timestamp or annotation value mismatch in test,
+				// so we get the values from the Application manifest and compare.
 				// We fetch from k8s directly, because Informer might still have the old version
 				newApp, getErr := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(orig.GetNamespace()).Get(context.Background(), orig.GetName(), metav1.GetOptions{})
 				if getErr != nil {
@@ -2797,11 +2798,11 @@ func (ctrl *ApplicationController) handleRefreshAnnotation(ctx context.Context, 
 				newAnnotations := newApp.GetAnnotations()
 				if newAnnotations != nil {
 					newTimestamp, hasNewTimestamp := newAnnotations[timestampAnnotation]
-					_, hasAnnotation := newAnnotations[annotation]
-					if hasAnnotation && hasNewTimestamp && newTimestamp != origTimestamp {
-						// there is refresh set and refresh timestamp changed,
+					newVal, hasAnnotation := newAnnotations[annotation]
+					if hasAnnotation && ((hasNewTimestamp && newTimestamp != origTimestamp) || (hasOrigAnnotation && newVal != origVal)) {
+						// there is refresh set and its timestamp or value changed,
 						// new refresh was requested while the old one was running
-						logCtx.Infof("New request arrived while processing: %s changed from %s to %s", timestampAnnotation, origTimestamp, newTimestamp)
+						logCtx.Infof("New request arrived while processing: %s (%s -> %s), %s (%s -> %s)", timestampAnnotation, origTimestamp, newTimestamp, annotation, origVal, newVal)
 					} else {
 						// there was some other change (like deleted refresh annotation)
 						// retry the operation with the updated annotations
@@ -2845,12 +2846,19 @@ func (ctrl *ApplicationController) removeRefreshAnnotationCombo(app *appv1.Appli
 			},
 		}...)
 	}
-	if _, ok := annotations[annotation]; ok {
+	if val, ok := annotations[annotation]; ok {
 		annotationPath := "/metadata/annotations/" + rfc6901Encoder.Replace(annotation)
-		jsonPatch = append(jsonPatch, map[string]any{
-			"op":   "remove",
-			"path": annotationPath,
-		})
+		jsonPatch = append(jsonPatch, []map[string]any{
+			{
+				"op":    "test",
+				"path":  annotationPath,
+				"value": val,
+			},
+			{
+				"op":   "remove",
+				"path": annotationPath,
+			},
+		}...)
 	}
 
 	if len(jsonPatch) != 0 {
