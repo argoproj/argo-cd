@@ -13,7 +13,7 @@ export function hashCode(str: string) {
 }
 
 // concatMaps merges two maps. Later args take precedence where there's a key conflict.
-export function concatMaps(...maps: (Map<string, string> | null)[]): Map<string, string> {
+export function concatMaps(...maps: (Map<string, string> | Record<string, string> | null)[]): Map<string, string> {
     const newMap = new Map<string, string>();
     for (const map of maps) {
         if (map) {

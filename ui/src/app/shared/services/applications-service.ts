@@ -315,7 +315,7 @@ export class ApplicationsService {
         prune: boolean | undefined,
         dryRun: boolean,
         strategy: models.SyncStrategy,
-        resources: models.SyncOperationResource[],
+        resources: Partial<models.SyncOperationResource>[],
         syncOptions?: string[],
         retryStrategy?: models.RetryStrategy,
         message?: string

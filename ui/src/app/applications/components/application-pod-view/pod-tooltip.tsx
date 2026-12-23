@@ -13,7 +13,7 @@ export const PodTooltip = (props: {pod: Pod}) => {
             </div>
             <div className='row'>
                 <div className='columns small-6'>Health:</div>
-                <div className='columns small-6'>{pod.health}</div>
+                <div className='columns small-6'>{pod.health.status}</div>
             </div>
             {(pod.info || [])
                 .filter(i => {

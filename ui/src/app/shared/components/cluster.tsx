@@ -9,11 +9,11 @@ export const clusterName = (name: string | null) => {
     return name || 'Unknown';
 };
 
-export const clusterTitle = (cluster: models.Cluster) => {
+export const clusterTitle = (cluster: Pick<models.Cluster, 'name' | 'server'>) => {
     return `${clusterName(cluster.name)} (${cluster.server})`;
 };
 
-const clusterHTML = (cluster: models.Cluster, showUrl: boolean) => {
+const clusterHTML = (cluster: Pick<models.Cluster, 'name' | 'server'>, showUrl: boolean) => {
     const text = showUrl ? clusterTitle(cluster) : clusterName(cluster.name);
     return (
         <Tooltip content={cluster.server}>

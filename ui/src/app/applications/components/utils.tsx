@@ -42,10 +42,10 @@ export {
 } from '../../shared/utils';
 
 export interface NodeId {
-    kind: string;
-    namespace: string;
-    name: string;
-    group: string;
+    kind?: string;
+    namespace?: string;
+    name?: string;
+    group?: string;
     createdAt?: models.Time;
 }
 
