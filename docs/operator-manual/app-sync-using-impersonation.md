@@ -166,20 +166,20 @@ Similar to the CLI, you can add destination service account when creating or upd
 
 The following example demonstrates how Application Sync Impersonation changes the Kubernetes permissions used during synchronization.
 
-Assume an Application targets `namespace-a`, while its AppProject permits deployments to both `namespace-a` and `namespace-b`.
+Assume an Application targets `carwash-auto`, while its AppProject permits deployments to both `carwash-auto` and `carwash-truck`.
 
 ### Test 1: Without impersonation
 
-With impersonation disabled, the application controller has sufficient permissions to synchronize a ConfigMap into `namespace-b`, even though the Application targets `namespace-a`.
+With impersonation disabled, the application controller has sufficient permissions to synchronize a ConfigMap into `carwash-truck`, even though the Application targets `carwash-auto`.
 
 ```yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sync-test
-  namespace: namespace-b
+  name: auto-sync-test
+  namespace: carwash-truck
 data:
-  message: before-impersonation
+  message: test-before-impersonation
 ```
 
 The synchronization succeeds because the AppProject permits the namespace and the application controller has the required Kubernetes permissions.
@@ -188,20 +188,20 @@ The synchronization succeeds because the AppProject permits the namespace and th
 
 ### Test 2: With impersonation
 
-Create a ServiceAccount with permissions limited to `namespace-a`:
+Create a ServiceAccount with permissions limited to `carwash-auto`:
 
 ```yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: app-sync
-  namespace: namespace-a
+  name: carwash-auto-sync
+  namespace: carwash-auto
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: app-sync
-  namespace: namespace-a
+  name: carwash-auto-sync
+  namespace: carwash-auto
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -210,16 +210,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: app-sync
-  namespace: namespace-a
+  name: carwash-auto-sync
+  namespace: carwash-auto
 subjects:
   - kind: ServiceAccount
-    name: app-sync
-    namespace: namespace-a
+    name: carwash-auto-sync
+    namespace: carwash-auto
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: app-sync
+  name: carwash-auto-sync
 ```
 
 Configure the existing AppProject to use that ServiceAccount for the Application destination:
@@ -228,20 +228,20 @@ Configure the existing AppProject to use that ServiceAccount for the Application
 spec:
   destinationServiceAccounts:
     - server: https://kubernetes.default.svc
-      namespace: namespace-a
-      defaultServiceAccount: app-sync
+      namespace: carwash-auto
+      defaultServiceAccount: carwash-auto-sync
 ```
 
 The AppProject must still permit both namespaces, as in the first test. Enable impersonation using the configuration described earlier in this guide.
 
-Update the ConfigMap value in Git and synchronize again, keeping `metadata.namespace` set to `namespace-b`.
+Update the ConfigMap value in Git and synchronize again, keeping `metadata.namespace` set to `carwash-truck`.
 
 Kubernetes now rejects the request:
 
 ```text
-configmaps "sync-test" is forbidden:
-User "system:serviceaccount:namespace-a:app-sync"
-cannot get resource "configmaps" in namespace "namespace-b"
+configmaps "auto-sync-test" is forbidden:
+User "system:serviceaccount:carwash-auto:carwash-auto-sync"
+cannot get resource "configmaps" in namespace "carwash-truck"
 ```
 
 ![Cross-namespace sync denied with impersonation](../assets/app-sync-impersonation-denied.webp)
@@ -250,15 +250,15 @@ The AppProject still permits the destination, but the impersonated ServiceAccoun
 
 ### Test 3: Authorized synchronization
 
-Change the ConfigMap destination to `namespace-a`:
+Change the ConfigMap destination to `carwash-auto`:
 
 ```yaml
 metadata:
-  name: sync-test
-  namespace: namespace-a
+  name: auto-sync-test
+  namespace: carwash-auto
 ```
 
-Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `namespace-a`.
+Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `carwash-auto`.
 
 ![Successful sync with impersonation](../assets/app-sync-impersonation-allowed.webp)
 
