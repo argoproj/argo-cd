@@ -171,6 +171,7 @@ type SyncOptions struct {
 
 // PrunePropagationPolicy defines the propagation policy for pruning resources
 // +kubebuilder:validation:Enum=background;foreground;orphan
+// +enum
 type PrunePropagationPolicy string
 
 const (
@@ -184,6 +185,7 @@ const (
 
 // SyncOptionPruneDelete defines the behavior for prune and delete operations
 // +kubebuilder:validation:Enum=enabled;disabled;confirm
+// +enum
 type SyncOptionPruneDelete string
 
 const (

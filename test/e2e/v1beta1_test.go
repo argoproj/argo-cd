@@ -21,13 +21,11 @@ import (
 // These tests verify that CEL validations on v1beta1.Application work correctly.
 // v1beta1 has stricter validation rules than v1alpha1 (or rather v1alpha1 has no validation).
 //
-// These tests only require a Kubernetes cluster with the ArgoCD CRD installed.
-// They do NOT require the full ArgoCD E2E environment (no API server needed).
-// They use DryRun so no actual resources are created.
+// The tests only talk to the apiserver and use DryRun, so no resources are
+// created. They still need the full e2e environment: the package imports
+// test/e2e/fixture, whose init() logs in to the Argo CD API server.
 
 // getV1beta1TestClientset creates a clientset using the same kubeconfig approach as the e2e fixture.
-// This is intentionally separate from the main fixture to avoid triggering the fixture's init()
-// which tries to connect to the ArgoCD API server.
 func getV1beta1TestClientset(t *testing.T) appclientset.Interface {
 	t.Helper()
 

@@ -92,7 +92,7 @@ func NewCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to load serving certificate: %w", err)
 			}
-			tlsConfig := &tls.Config{Certificates: []tls.Certificate{*cert}}
+			tlsConfig := &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}
 
 			// Reconcile the CRD's conversion config (service reference + CA
 			// bundle) BEFORE the server starts listening. The shipped CRD

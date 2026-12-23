@@ -462,6 +462,7 @@ func (source *ApplicationSource) GetAPIVersionsOrDefault(defaultAPIVersions []st
 }
 
 // ApplicationSourceType specifies the type of the application's source
+// +enum
 type ApplicationSourceType string
 
 const (
@@ -2109,6 +2110,7 @@ type ComponentParameter struct {
 }
 
 // SyncStatusCode is a type which represents possible comparison results
+// +enum
 type SyncStatusCode string
 
 // Possible comparison results
