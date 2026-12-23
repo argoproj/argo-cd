@@ -70,7 +70,7 @@ export class ApplicationsService {
                     return res.body as models.ApplicationSetList;
                 }
             })
-            .then(list => {
+            .then((list: models.AbstractApplicationList) => {
                 list.items = (list.items || []).map(app => this.parseAppFields(app, isApplication));
                 return list;
             });

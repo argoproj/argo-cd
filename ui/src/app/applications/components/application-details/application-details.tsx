@@ -1270,7 +1270,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                 {!isAppSelected && selectedNode && (
                                                     <ResourceDetails
                                                         tree={tree}
-                                                        application={application as appModels.Application}
+                                                        application={application as appModels.AbstractApplication as appModels.Application}
                                                         isAppSelected={isAppSelected}
                                                         updateApp={(app: models.Application, query: {validate?: boolean}) => updateApp(app, query)}
                                                         selectedNode={selectedNode}
