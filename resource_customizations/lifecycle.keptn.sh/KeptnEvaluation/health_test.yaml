@@ -11,3 +11,7 @@ tests:
       status: Healthy
       message: "KeptnEvaluation is healthy"
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for the KeptnEvaluation status"
+    inputPath: testdata/noStatus.yaml
