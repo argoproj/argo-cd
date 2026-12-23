@@ -222,6 +222,35 @@ roleRef:
   name: carwash-auto-sync
 ```
 
+The Argo CD application controller must also be allowed to impersonate `carwash-auto-sync`. If this permission is not already provided by the installation, grant it for this specific ServiceAccount:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argocd-sync-impersonator
+  namespace: carwash-auto
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["carwash-auto-sync"]
+    verbs: ["impersonate"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argocd-sync-impersonator
+  namespace: carwash-auto
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argocd-sync-impersonator
+```
+
 Configure the existing AppProject to use that ServiceAccount for the Application destination:
 
 ```yaml
@@ -256,6 +285,12 @@ Change the ConfigMap destination to `carwash-auto`:
 metadata:
   name: auto-sync-test
   namespace: carwash-auto
+```
+
+Before synchronizing, remove the ConfigMap created in Test 1 from `carwash-truck` using an authorized identity. Otherwise, Argo CD may attempt to prune the old resource using `carwash-auto-sync`, which has no permissions in that namespace:
+
+```bash
+kubectl -n carwash-truck delete configmap auto-sync-test
 ```
 
 Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `carwash-auto`.
