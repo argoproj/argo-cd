@@ -93,7 +93,7 @@ Each item in `syncResult.resources` has the fields `group`, `version`, `kind`, `
 
 The following configuration uses these fields to report a failed sync. The message gives the reason, each resource or hook that failed, and the user who started the sync. The `argocdUrl` key comes from `context`.
 
-The trigger reports the final failure of a sync. If the sync has retries left, Argo CD keeps the phase `Running` after a failed attempt. The trigger does not send a message for that attempt. The trigger uses `finishedAt` in `oncePer`, so each final failure sends one message.
+The trigger reports the final failure of a sync. If the sync has retries left, Argo CD keeps the phase `Running` after a failed attempt. The trigger does not send a message for that attempt. The trigger uses `finishedAt` in `oncePer`, so each final failure sends one message. The time has a precision of one second, so two failures that end in the same second send only one message.
 
 ```yaml
 apiVersion: v1

@@ -142,7 +142,7 @@ The template combines several variables:
 - `.app.status.summary.images` lists the container images of the application.
 - The `toJson` function escapes quotes, so the body stays valid JSON. If the Application has no destination namespace, `namespace` is `null`.
 
-The condition skips dry-run syncs, because a dry run does not change the cluster. The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. A rollback to an earlier revision also creates a record.
+The condition skips dry-run syncs, because a dry run does not change the cluster. The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. The time has a precision of one second, so two operations that start in the same second create only one record. A rollback to an earlier revision also creates a record.
 
 This example requires an Application with one Git source. For a multi-source Application, `syncResult.revision` is empty. For a Helm chart source, the revision is a chart version and not a commit. In both cases, `repo.GetCommitMetadata` fails and the controller does not send the record.
 
