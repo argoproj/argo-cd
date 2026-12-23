@@ -184,7 +184,7 @@ data:
 
 The synchronization succeeds because the AppProject permits the namespace and the application controller has the required Kubernetes permissions.
 
-<!-- SCREENSHOT 1: Successful cross-namespace synchronization without impersonation -->
+![Successful cross-namespace sync without impersonation](../assets/app-sync-impersonation-before.webp)
 
 ### Test 2: With impersonation
 
@@ -244,7 +244,7 @@ User "system:serviceaccount:namespace-a:app-sync"
 cannot get resource "configmaps" in namespace "namespace-b"
 ```
 
-<!-- SCREENSHOT 2: Cross-namespace synchronization denied with impersonation -->
+![Cross-namespace sync denied with impersonation](../assets/app-sync-impersonation-denied.webp)
 
 The AppProject still permits the destination, but the impersonated ServiceAccount does not have the required Kubernetes permissions.
 
@@ -260,6 +260,6 @@ metadata:
 
 Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `namespace-a`.
 
-<!-- SCREENSHOT 3: Successful synchronization in the permitted namespace -->
+![Successful sync with impersonation](../assets/app-sync-impersonation-allowed.webp)
 
 These tests demonstrate the difference between AppProject destination restrictions and Kubernetes RBAC enforced through impersonation. The feature restricts permissions used for synchronization without removing the application controller's broader control-plane permissions.
