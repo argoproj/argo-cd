@@ -100,7 +100,7 @@
     "popper.js": "^1.16.1",
     "prettier": "^3.9.10",
     "react-refresh": "^0.18.0",
-    "sass": "^1.105.0",
+    "sass": "^2.2.0",
     "sass-loader": "^17.1.1",
     "source-map-loader": "^5.0.0",
     "style-loader": "^4.0.0",
