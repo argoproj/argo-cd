@@ -161,3 +161,105 @@ argocd proj remove-destination-service-account my-project https://kubernetes.def
 ### Using the UI
 
 Similar to the CLI, you can add destination service account when creating or updating an `AppProject` from the UI
+
+## Validating sync permissions
+
+The following example demonstrates how Application Sync Impersonation changes the Kubernetes permissions used during synchronization.
+
+Assume an Application targets `namespace-a`, while its AppProject permits deployments to both `namespace-a` and `namespace-b`.
+
+### Test 1: Without impersonation
+
+With impersonation disabled, the application controller has sufficient permissions to synchronize a ConfigMap into `namespace-b`, even though the Application targets `namespace-a`.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sync-test
+  namespace: namespace-b
+data:
+  message: before-impersonation
+```
+
+The synchronization succeeds because the AppProject permits the namespace and the application controller has the required Kubernetes permissions.
+
+<!-- SCREENSHOT 1: Successful cross-namespace synchronization without impersonation -->
+
+### Test 2: With impersonation
+
+Create a ServiceAccount with permissions limited to `namespace-a`:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app-sync
+  namespace: namespace-a
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-sync
+  namespace: namespace-a
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: app-sync
+  namespace: namespace-a
+subjects:
+  - kind: ServiceAccount
+    name: app-sync
+    namespace: namespace-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: app-sync
+```
+
+Configure the existing AppProject to use that ServiceAccount for the Application destination:
+
+```yaml
+spec:
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: namespace-a
+      defaultServiceAccount: app-sync
+```
+
+The AppProject must still permit both namespaces, as in the first test. Enable impersonation using the configuration described earlier in this guide.
+
+Update the ConfigMap value in Git and synchronize again, keeping `metadata.namespace` set to `namespace-b`.
+
+Kubernetes now rejects the request:
+
+```text
+configmaps "sync-test" is forbidden:
+User "system:serviceaccount:namespace-a:app-sync"
+cannot get resource "configmaps" in namespace "namespace-b"
+```
+
+<!-- SCREENSHOT 2: Cross-namespace synchronization denied with impersonation -->
+
+The AppProject still permits the destination, but the impersonated ServiceAccount does not have the required Kubernetes permissions.
+
+### Test 3: Authorized synchronization
+
+Change the ConfigMap destination to `namespace-a`:
+
+```yaml
+metadata:
+  name: sync-test
+  namespace: namespace-a
+```
+
+Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `namespace-a`.
+
+<!-- SCREENSHOT 3: Successful synchronization in the permitted namespace -->
+
+These tests demonstrate the difference between AppProject destination restrictions and Kubernetes RBAC enforced through impersonation. The feature restricts permissions used for synchronization without removing the application controller's broader control-plane permissions.
