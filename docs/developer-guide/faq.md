@@ -37,5 +37,6 @@ See the Makefile for targets that can also run these scripts, and the `codegen` 
 | -------- | ------- | ------------ |
 | `*.pb.go`, `*.pb.gw.go` | [Protobuf](https://developers.google.com/protocol-buffers/docs/gotutorial) Interfaces | `hack/generate-proto.sh` |
 | `assets/swagger.json` | Swagger 2 API spec | `hack/update-openapi.sh` |
+| `ui/src/app/shared/models.gen.ts` | API types for the UI | `hack/update-ui-models.sh` |
 | `manifests/` | k8s Installation Manifests | `hack/update-manifests.sh` |
 | `docs/user-guide/commands` | CLI Documentation | `tools/cmd-docs/main.go` |
