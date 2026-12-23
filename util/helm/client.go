@@ -398,6 +398,12 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 
 	err = untarChart(ctx, tempDir, cachedChartPath, manifestMaxExtractedSize, disableManifestMaxExtractedSize)
 	if err != nil {
+		// An archive that cannot be extracted must not stay in the cache: later calls would
+		// find it, skip the download and fail the same way until the cache expires, even
+		// after the repository recovers. Evict it (and its provenance) so the next call
+		// downloads the chart again.
+		_ = os.RemoveAll(cachedChartPath)
+		_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("error untarring chart: %w", err)
 	}
