@@ -640,6 +640,8 @@ func GetSyncedRefSources(refSources argoappv1.RefTargetRevisionMapping, sources 
 	return syncedRefSources
 }
 
+var validRefKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 // GetRefSources creates a map of ref keys (from the sources' 'ref' fields) to information about the referenced source.
 // This function also validates the references use allowed characters and does not define the same ref key more than
 // once (which would lead to ambiguous references).
@@ -653,8 +655,7 @@ func GetRefSources(ctx context.Context, sources argoappv1.ApplicationSources, pr
 			if source.Ref == "" {
 				continue
 			}
-			isValidRefKey := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString
-			if !isValidRefKey(source.Ref) {
+			if !validRefKeyPattern.MatchString(source.Ref) {
 				return nil, fmt.Errorf("sources.ref %s cannot contain any special characters except '_' and '-'", source.Ref)
 			}
 			refKey := "$" + source.Ref
@@ -823,7 +824,7 @@ func ValidatePermissions(ctx context.Context, spec *argoappv1.ApplicationSpec, p
 
 // APIResourcesToStrings converts list of API Resources list into string list
 func APIResourcesToStrings(resources []kube.APIResourceInfo, includeKinds bool) []string {
-	resMap := map[string]bool{}
+	resMap := make(map[string]bool, len(resources))
 	for _, r := range resources {
 		groupVersion := r.GroupVersionResource.GroupVersion().String()
 		resMap[groupVersion] = true
@@ -1059,6 +1060,13 @@ func verifyGenerateManifests(
 // it. This closes the window the previous two-call form left open, where the
 // operation was set but operationState not yet cleared.
 func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation) (*argoappv1.Application, error) {
+	return SetAppOperationChecked(appIf, appName, op, nil)
+}
+
+// SetAppOperationChecked behaves like SetAppOperation but first calls check with a copy of the freshly fetched
+// application, on every attempt. A non-nil error from check is returned as is and nothing is written, which lets
+// callers decide against the current state of the application rather than a copy they read earlier.
+func SetAppOperationChecked(appIf v1alpha1.ApplicationInterface, appName string, op *argoappv1.Operation, check func(*argoappv1.Application) error) (*argoappv1.Application, error) {
 	if op.Sync == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "Operation unspecified")
 	}
@@ -1070,6 +1078,11 @@ func SetAppOperation(appIf v1alpha1.ApplicationInterface, appName string, op *ar
 		a = a.DeepCopy()
 		if a.Operation != nil {
 			return nil, ErrAnotherOperationInProgress
+		}
+		if check != nil {
+			if err := check(a.DeepCopy()); err != nil {
+				return nil, err
+			}
 		}
 		a.Operation = op
 		a.Status.OperationState = nil

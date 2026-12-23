@@ -291,6 +291,12 @@
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
+            "in": "query"
           }
         ],
         "responses": {
@@ -689,6 +695,12 @@
             "collectionFormat": "multi",
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
             "in": "query"
           }
         ],
@@ -1946,6 +1958,47 @@
             "description": "A successful response.",
             "schema": {
               "$ref": "#/definitions/v1alpha1Application"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/applications/{name}/source-integrity/git/inspect": {
+      "get": {
+        "tags": [
+          "ApplicationService"
+        ],
+        "summary": "Inspect the Git source integrity status for an application (problematic signatures)",
+        "operationId": "ApplicationService_InspectGitSourceIntegrity",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "project",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "appNamespace",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/applicationInspectGitSourceIntegrityListResponse"
             }
           },
           "default": {
@@ -4337,6 +4390,12 @@
             "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
             "name": "names",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
+            "in": "query"
           }
         ],
         "responses": {
@@ -5334,6 +5393,9 @@
     "applicationApplicationSyncWindow": {
       "type": "object",
       "properties": {
+        "description": {
+          "type": "string"
+        },
         "duration": {
           "type": "string"
         },
@@ -5344,6 +5406,12 @@
           "type": "boolean"
         },
         "schedule": {
+          "type": "string"
+        },
+        "syncOverrun": {
+          "type": "boolean"
+        },
+        "timeZone": {
           "type": "string"
         }
       }
@@ -5374,6 +5442,66 @@
         "chunk": {
           "type": "string",
           "format": "byte"
+        }
+      }
+    },
+    "applicationGitCommitInfo": {
+      "type": "object",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "verificationResult": {
+          "type": "string"
+        }
+      }
+    },
+    "applicationInspectGitSourceIntegrityListResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/applicationInspectGitSourceIntegrityResponse"
+          }
+        }
+      }
+    },
+    "applicationInspectGitSourceIntegrityResponse": {
+      "type": "object",
+      "properties": {
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/applicationGitCommitInfo"
+          }
+        },
+        "errorMessage": {
+          "type": "string"
+        },
+        "gitPolicy": {
+          "$ref": "#/definitions/v1alpha1SourceIntegrityGitPolicy"
+        },
+        "repoUrl": {
+          "type": "string"
+        },
+        "resolvedRevision": {
+          "type": "string"
+        },
+        "targetRevision": {
+          "type": "string"
         }
       }
     },
@@ -5806,6 +5934,9 @@
           }
         },
         "resourceViewEnabled": {
+          "type": "boolean"
+        },
+        "rollbackAwareAutoSyncEnabled": {
           "type": "boolean"
         },
         "ssoAutoLogin": {
@@ -7330,6 +7461,11 @@
           "type": "string",
           "title": "Message contains human-readable message indicating details about condition"
         },
+        "observedGeneration": {
+          "type": "integer",
+          "format": "int64",
+          "title": "Generation which controller has processed"
+        },
         "reason": {
           "type": "string",
           "title": "Single word camelcase representing the reason for the status eg ErrorOccurred"
@@ -8038,6 +8174,10 @@
       "type": "object",
       "title": "ApplicationStatus contains status information for the application",
       "properties": {
+        "autoSyncResumeCode": {
+          "description": "AutoSyncResumeCode is the code generated by the most recent rollback. While the rolled back revision is\nrecorded, automated sync resumes for a Git source only when a commit made after the rolled back revision\ncarries the code in an Argocd-Resume trailer. It is set and cleared together with RolledBackRevision.",
+          "type": "string"
+        },
         "conditions": {
           "type": "array",
           "title": "Conditions is a list of currently observed application conditions",
@@ -8082,6 +8222,17 @@
           "title": "Resources is a list of Kubernetes resources managed by this application",
           "items": {
             "$ref": "#/definitions/applicationv1alpha1ResourceStatus"
+          }
+        },
+        "rolledBackRevision": {
+          "description": "RolledBackRevision is the revision that was deployed before the most recent rollback. When rollback-aware\nautomated sync is enabled, automated sync skips this revision. A Git source resumes on a commit that carries\nAutoSyncResumeCode in an Argocd-Resume trailer, any other source on a different revision.\nIt is cleared when any other revision is successfully synced.",
+          "type": "string"
+        },
+        "rolledBackRevisions": {
+          "type": "array",
+          "title": "RolledBackRevisions is the multi-source equivalent of RolledBackRevision",
+          "items": {
+            "type": "string"
           }
         },
         "sourceHydrator": {
@@ -10053,6 +10204,13 @@
           "type": "string",
           "title": "Repo contains the URL to the remote repository"
         },
+        "sparsePaths": {
+          "description": "SparsePaths specifies which directories to checkout when using sparse\ncheckout with partial clone. Each entry must be a directory path relative\nto the repository root (e.g., \"charts\" or \"apps/foo\"). Leading slashes are\nrejected by git's cone-mode parser; trailing slashes are accepted and\nstripped. If empty, a full checkout will be used; otherwise a partial\nclone with the listed directories will be used.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "sshPrivateKey": {
           "description": "SSHPrivateKey contains the PEM data for authenticating at the repo server. Only used with Git repos.",
           "type": "string"
@@ -10916,9 +11074,13 @@
     },
     "v1alpha1SourceIntegrity": {
       "type": "object",
+      "title": "+kubebuilder:validation:XValidation:rule=\"has(self.git) || has(self.helm)\",message=\"sourceIntegrity must specify at least one of git or helm\"",
       "properties": {
         "git": {
           "$ref": "#/definitions/v1alpha1SourceIntegrityGit"
+        },
+        "helm": {
+          "$ref": "#/definitions/v1alpha1SourceIntegrityHelm"
         }
       }
     },
@@ -11002,6 +11164,54 @@
         }
       }
     },
+    "v1alpha1SourceIntegrityHelm": {
+      "description": "SourceIntegrityHelm holds policies for Helm chart provenance verification.",
+      "type": "object",
+      "properties": {
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1alpha1SourceIntegrityHelmPolicy"
+          }
+        }
+      }
+    },
+    "v1alpha1SourceIntegrityHelmPolicy": {
+      "description": "SourceIntegrityHelmPolicy applies Provenance to Helm repositories matching Repos.",
+      "type": "object",
+      "properties": {
+        "provenance": {
+          "$ref": "#/definitions/v1alpha1SourceIntegrityHelmPolicyProvenance"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1alpha1SourceIntegrityHelmPolicyRepo"
+          }
+        }
+      }
+    },
+    "v1alpha1SourceIntegrityHelmPolicyProvenance": {
+      "description": "SourceIntegrityHelmPolicyProvenance requires the chart's .prov file to be signed by one of Keys\nand to carry the chart's digest. An empty Keys list rejects every chart.",
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "v1alpha1SourceIntegrityHelmPolicyRepo": {
+      "description": "SourceIntegrityHelmPolicyRepo is a glob matched against the Helm repoURL; a leading ! excludes.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      }
+    },
     "v1alpha1SuccessfulHydrateOperation": {
       "type": "object",
       "title": "SuccessfulHydrateOperation contains information about the most recent successful hydrate operation",
@@ -11057,6 +11267,17 @@
         "revisions": {
           "description": "Revisions is the list of revision (Git) or chart version (Helm) which to sync each source in sources field for the application to\nIf omitted, will use the revision specified in app spec.",
           "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rolledBackFromRevision": {
+          "description": "RolledBackFromRevision is the revision that was deployed when a rollback operation was initiated.\nIt is only set by rollback operations when rollback-aware automated sync is enabled, and is recorded in\nthe application status once the rollback succeeds so that automated sync can skip that revision.",
+          "type": "string"
+        },
+        "rolledBackFromRevisions": {
+          "type": "array",
+          "title": "RolledBackFromRevisions is the multi-source equivalent of RolledBackFromRevision",
           "items": {
             "type": "string"
           }
@@ -11178,6 +11399,10 @@
         "prune": {
           "type": "boolean",
           "title": "Prune specifies whether to delete resources from the cluster that are not found in the sources anymore as part of automated sync (default: false)"
+        },
+        "rollbackAware": {
+          "description": "RollbackAware allows rollbacks while automated sync is enabled. After a rollback, automated sync skips the\nrolled-back revision until a commit carries the Argocd-Resume trailer generated by the rollback, or until a\ndifferent revision is available for sources that have no commit messages. When unset, the value of the\n`application.rollbackAwareAutoSyncEnabled` key in the argocd-cm ConfigMap applies (default: false).",
+          "type": "boolean"
         },
         "selfHeal": {
           "type": "boolean",

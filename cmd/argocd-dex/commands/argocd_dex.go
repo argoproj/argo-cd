@@ -197,7 +197,7 @@ func NewGenDexConfigCommand() *cobra.Command {
 				errors.CheckError(err)
 				maskedDexCfgBytes, err := yaml.Marshal(dexCfg)
 				errors.CheckError(err)
-				fmt.Print(string(maskedDexCfgBytes))
+				fmt.Print(string(maskedDexCfgBytes)) //nolint:forbidigo // gendexcfg prints the generated config to stdout
 			} else {
 				err = os.WriteFile(out, dexCfgBytes, 0o600)
 				errors.CheckError(err)

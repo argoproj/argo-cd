@@ -1,5 +1,5 @@
 import {AutocompleteField, Checkbox, DataLoader, DropDownMenu, FormField, HelpIcon, Select} from 'argo-ui';
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import * as React from 'react';
 import {FieldApi, Form, FormApi, FormFieldHOC as ReactFormField, Text} from 'argo-ui';
 import {cloneDeep, debounce, DebouncedFunc} from 'lodash-es';

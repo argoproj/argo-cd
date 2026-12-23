@@ -1,28 +1,40 @@
 package kube
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/mocks"
 	testingutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/cli-runtime/pkg/genericiooptions"
 	"k8s.io/cli-runtime/pkg/printers"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/kubectl/pkg/cmd/apply"
 	"k8s.io/kubectl/pkg/cmd/auth"
 	"k8s.io/kubectl/pkg/cmd/create"
 	"k8s.io/kubectl/pkg/cmd/replace"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
+	"k8s.io/kubectl/pkg/validation"
 )
 
 func newTestKubectlResourceOperations(t *testing.T) (*kubectlResourceOperations, *mocks.KubectlOptionsRunner) {
@@ -259,27 +271,37 @@ func TestOutputModeJSON(t *testing.T) {
 		assert.JSONEq(t, string(jsonObj), result)
 	})
 
-	t.Run("ApplyResource with outputModeJSON with object and stderr returns object", func(t *testing.T) {
+	t.Run("ApplyResource with outputModeJSON returns the object and logs stderr", func(t *testing.T) {
 		t.Parallel()
 		obj := testingutils.NewPod()
 		jsonObj, err := json.Marshal(obj)
 		require.NoError(t, err)
 
+		var logs bytes.Buffer
 		k, cmdMocks := newTestKubectlResourceOperations(t)
 		k.outputMode = outputModeJSON
+		k.log = funcr.NewJSON(func(entry string) {
+			logs.WriteString(entry)
+		}, funcr.Options{})
+
+		const stderr = "kubectl warning on stderr"
 		cmdMocks.On("Apply", mock.Anything).Run(func(args mock.Arguments) {
 			applyOpts := args[0].(*apply.ApplyOptions)
 			_, err := applyOpts.Out.Write(jsonObj)
 			require.NoError(t, err)
 
-			// add an stderr message that should not be returned in the result
-			_, err = applyOpts.ErrOut.Write([]byte("error message"))
+			_, err = applyOpts.ErrOut.Write([]byte(stderr))
 			require.NoError(t, err)
 		}).Return(nil)
 
 		result, err := k.ApplyResource(t.Context(), obj, cmdutil.DryRunServer, false, false, true, "test-manager")
 		require.NoError(t, err)
 		assert.JSONEq(t, string(jsonObj), result)
+
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+		assert.Equal(t, stderr, entry["stderr"])
+		assert.NotContains(t, logs.String(), "%s")
 	})
 
 	t.Run("ApplyResource with outputModeJSON without object with a stderr returns error", func(t *testing.T) {
@@ -625,4 +647,257 @@ func TestRealKubectlOptionsRunner_AuthReconcile_VisitorError(t *testing.T) {
 
 	err := runner.AuthReconcile(opts)
 	require.ErrorIs(t, err, expectedErr)
+}
+
+// countingFactory counts the validators it is asked for.
+type countingFactory struct {
+	cmdutil.Factory
+	lock  sync.Mutex
+	calls map[string]int
+	err   error
+}
+
+func (f *countingFactory) Validator(validationDirective string) (validation.Schema, error) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.calls[validationDirective]++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return validation.ConjunctiveSchema{validation.NullSchema{}}, nil
+}
+
+func TestValidatorIsSharedByTheObjectsOfASync(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}}
+	k.fact = fact
+
+	// A sync applies its objects in parallel.
+	directives := []string{metav1.FieldValidationStrict, metav1.FieldValidationIgnore}
+	errs := make([]error, 20)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			for _, directive := range directives {
+				if _, err := k.validator(directive); err != nil {
+					errs[i] = err
+				}
+			}
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+
+	assert.Equal(t, map[string]int{metav1.FieldValidationStrict: 1, metav1.FieldValidationIgnore: 1}, fact.calls)
+}
+
+func TestValidatorErrorIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+	fact := &countingFactory{Factory: k.fact, calls: map[string]int{}, err: errors.New("no connection")}
+	k.fact = fact
+
+	_, err := k.validator(metav1.FieldValidationStrict)
+	require.EqualError(t, err, "no connection")
+
+	fact.err = nil
+	v, err := k.validator(metav1.FieldValidationStrict)
+	require.NoError(t, err)
+	assert.NotNil(t, v)
+	assert.Equal(t, 2, fact.calls[metav1.FieldValidationStrict])
+}
+
+// busySchema fails a call that overlaps another.
+type busySchema struct {
+	busy atomic.Bool
+}
+
+func (s *busySchema) ValidateBytes([]byte) error {
+	if !s.busy.CompareAndSwap(false, true) {
+		return errors.New("called concurrently")
+	}
+	defer s.busy.Store(false)
+	time.Sleep(time.Millisecond)
+	return nil
+}
+
+func TestSerializedSchemaIsCalledByOneGoroutineAtATime(t *testing.T) {
+	t.Parallel()
+	schema := &serializedSchema{schema: &busySchema{}}
+
+	errs := make([]error, 20)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = schema.ValidateBytes(nil)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+}
+
+// countingRESTClientGetter records calls and returns fixed sentinels.
+type countingRESTClientGetter struct {
+	config          *rest.Config
+	mapper          meta.RESTMapper
+	discovery       discovery.CachedDiscoveryInterface
+	rawLoader       clientcmd.ClientConfig
+	restConfigCalls int
+	mapperCalls     int
+	discoveryCalls  int
+	rawLoaderCalls  int
+}
+
+// ToRESTConfig counts the call and returns the fixed config.
+func (g *countingRESTClientGetter) ToRESTConfig() (*rest.Config, error) {
+	g.restConfigCalls++
+	return g.config, nil
+}
+
+// ToRESTMapper counts the call and returns the fixed mapper.
+func (g *countingRESTClientGetter) ToRESTMapper() (meta.RESTMapper, error) {
+	g.mapperCalls++
+	return g.mapper, nil
+}
+
+// ToDiscoveryClient counts the call and returns the fixed discovery client.
+func (g *countingRESTClientGetter) ToDiscoveryClient() (discovery.CachedDiscoveryInterface, error) {
+	g.discoveryCalls++
+	return g.discovery, nil
+}
+
+// ToRawKubeConfigLoader counts the call and returns the fixed loader.
+func (g *countingRESTClientGetter) ToRawKubeConfigLoader() clientcmd.ClientConfig {
+	g.rawLoaderCalls++
+	return g.rawLoader
+}
+
+func TestWarningRESTClientGetter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ToRESTConfig injects the handler on a copy without mutating the shared config", func(t *testing.T) {
+		t.Parallel()
+		shared := &countingRESTClientGetter{config: &rest.Config{Host: "https://example.com"}}
+		wh := rest.NewWarningWriter(&bytes.Buffer{}, rest.WarningWriterOptions{})
+		getter := &warningRESTClientGetter{RESTClientGetter: shared, warningHandler: wh}
+
+		cfg, err := getter.ToRESTConfig()
+		require.NoError(t, err)
+		assert.NotSame(t, shared.config, cfg, "config must be a copy")
+		assert.Equal(t, "https://example.com", cfg.Host, "copy preserves the shared config values")
+		assert.Equal(t, rest.WarningHandler(wh), cfg.WarningHandler)
+		assert.Nil(t, shared.config.WarningHandler, "the shared config must not be mutated")
+		assert.Equal(t, 1, shared.restConfigCalls, "expected one delegated REST config lookup")
+	})
+
+	t.Run("ToRESTConfig clears a contextual handler that would take precedence", func(t *testing.T) {
+		t.Parallel()
+		shared := &countingRESTClientGetter{config: &rest.Config{WarningHandlerWithContext: rest.WarningLogger{}}}
+		wh := rest.NewWarningWriter(&bytes.Buffer{}, rest.WarningWriterOptions{})
+		getter := &warningRESTClientGetter{RESTClientGetter: shared, warningHandler: wh}
+
+		cfg, err := getter.ToRESTConfig()
+		require.NoError(t, err)
+		assert.Equal(t, rest.WarningHandler(wh), cfg.WarningHandler)
+		assert.Nil(t, cfg.WarningHandlerWithContext)
+		assert.Equal(t, rest.WarningLogger{}, shared.config.WarningHandlerWithContext, "the shared config must not be mutated")
+	})
+
+	t.Run("discovery and mapper lookups delegate to the shared getter", func(t *testing.T) {
+		t.Parallel()
+		shared := &countingRESTClientGetter{config: &rest.Config{}}
+		getter := &warningRESTClientGetter{RESTClientGetter: shared}
+
+		gotMapper, err := getter.ToRESTMapper()
+		require.NoError(t, err)
+		gotDiscovery, err := getter.ToDiscoveryClient()
+		require.NoError(t, err)
+		gotLoader := getter.ToRawKubeConfigLoader()
+
+		assert.Equal(t, shared.mapper, gotMapper)
+		assert.Equal(t, shared.discovery, gotDiscovery)
+		assert.Equal(t, shared.rawLoader, gotLoader)
+		assert.Equal(t, 1, shared.mapperCalls)
+		assert.Equal(t, 1, shared.discoveryCalls)
+		assert.Equal(t, 1, shared.rawLoaderCalls)
+	})
+}
+
+func TestRunResourceCommandSeparatesWarningsFromStderr(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+
+	const clientSideStderr = "Warning: resource clusterrolebindings/my-crb is missing the " +
+		"kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply."
+	const serverWarning = `would violate PodSecurity "restricted"`
+
+	message, err := k.runResourceCommand(context.Background(), testingutils.NewClusterRoleBinding(),
+		func(ioStreams genericiooptions.IOStreams, _ string, warningHandler rest.WarningHandler) error {
+			_, _ = ioStreams.Out.Write([]byte("clusterrolebinding.rbac.authorization.k8s.io/my-crb configured"))
+			_, _ = ioStreams.ErrOut.Write([]byte(clientSideStderr))
+			require.NotNil(t, warningHandler, "log output mode must supply a warning handler")
+			warningHandler.HandleWarningHeader(299, "", serverWarning)
+			return nil
+		})
+	require.NoError(t, err)
+
+	assert.Contains(t, message, "clusterrolebinding.rbac.authorization.k8s.io/my-crb configured")
+	assert.Contains(t, message, "Warning: "+serverWarning)
+	assert.NotContains(t, message, "last-applied-configuration")
+}
+
+func TestHandleLogOutput(t *testing.T) {
+	t.Parallel()
+	k, _ := newTestKubectlResourceOperations(t)
+
+	t.Run("stdout and API server warnings only", func(t *testing.T) {
+		t.Parallel()
+		msg, err := k.handleLogOutput("pod/my-pod created", `Warning: would violate PodSecurity "restricted"`)
+		require.NoError(t, err)
+		assert.Equal(t, `pod/my-pod created. Warning: would violate PodSecurity "restricted"`, msg)
+	})
+
+	t.Run("stdout only", func(t *testing.T) {
+		t.Parallel()
+		msg, err := k.handleLogOutput("pod/my-pod created", "")
+		require.NoError(t, err)
+		assert.Equal(t, "pod/my-pod created", msg)
+	})
+}
+
+func TestWarningClients(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil handler reuses the shared factory and config", func(t *testing.T) {
+		t.Parallel()
+		k, _ := newTestKubectlResourceOperations(t)
+		fact, cfg := k.warningClients(nil)
+		assert.Same(t, k.config, cfg)
+		assert.Equal(t, k.fact, fact)
+	})
+
+	t.Run("non-nil handler returns an isolated config carrying the handler", func(t *testing.T) {
+		t.Parallel()
+		k, _ := newTestKubectlResourceOperations(t)
+		wh := rest.NewWarningWriter(&bytes.Buffer{}, rest.WarningWriterOptions{})
+
+		fact, cfg := k.warningClients(wh)
+		require.NotNil(t, fact)
+		assert.NotSame(t, k.config, cfg, "config must be a copy, not the shared one")
+		assert.Equal(t, rest.WarningHandler(wh), cfg.WarningHandler)
+		assert.Nil(t, k.config.WarningHandler, "the shared config must not be mutated")
+	})
+
+	t.Run("non-nil handler clears a contextual handler that would take precedence", func(t *testing.T) {
+		t.Parallel()
+		k, _ := newTestKubectlResourceOperations(t)
+		k.config.WarningHandlerWithContext = rest.WarningLogger{}
+		wh := rest.NewWarningWriter(&bytes.Buffer{}, rest.WarningWriterOptions{})
+
+		_, cfg := k.warningClients(wh)
+		assert.Equal(t, rest.WarningHandler(wh), cfg.WarningHandler)
+		assert.Nil(t, cfg.WarningHandlerWithContext)
+		assert.Equal(t, rest.WarningLogger{}, k.config.WarningHandlerWithContext, "the shared config must not be mutated")
+	})
 }

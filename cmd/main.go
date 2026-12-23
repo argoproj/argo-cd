@@ -99,7 +99,7 @@ func main() {
 		if e, ok := errors.AsType[*util.ExitError](err); ok {
 			if msg := e.Message(); msg != "" {
 				if e.IsPlainText() {
-					fmt.Println(msg)
+					fmt.Println(msg) //nolint:forbidigo // CLI exit message for the user
 				} else {
 					argoerrors.Fatal(e.ExitCode(), msg)
 				}

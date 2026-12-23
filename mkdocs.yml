@@ -1,4 +1,6 @@
-exclude_docs: assets/lib/README.md
+exclude_docs: |
+  assets/lib/README.md
+  /proposals/
 extra:
   analytics:
     property: G-5Z1VTPDL73
@@ -203,6 +205,7 @@ nav:
   - Source Integrity Verification:
     - user-guide/source-integrity.md
     - Git GnuPG verification: user-guide/source-integrity-git-gpg.md
+    - Helm chart provenance verification: user-guide/source-integrity-helm-provenance.md
   - user-guide/auto_sync.md
   - Diffing:
     - Diff Strategies: user-guide/diff-strategies.md
@@ -211,6 +214,7 @@ nav:
   - user-guide/resources-view.md
   - user-guide/compare-options.md
   - user-guide/sync-options.md
+  - user-guide/sync-warnings.md
   - user-guide/parameters.md
   - user-guide/environment-variables.md
   - user-guide/build-environment.md
