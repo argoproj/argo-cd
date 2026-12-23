@@ -21,7 +21,7 @@ export const ApplicationSetsSummary = ({appSets}: {appSets: models.ApplicationSe
     });
 
     const attributes = [
-        {title: 'APPLICATIONSETS', value: appSets.length},
+        {title: 'APPLICATION SETS', value: appSets.length},
         {title: 'HEALTHY', value: appSets.filter(appSet => getAppSetHealthStatus(appSet) === 'Healthy').length}
     ];
 

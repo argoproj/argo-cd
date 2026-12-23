@@ -14,7 +14,7 @@ jest.mock('../shared/services', () => ({services: {version: {version: jest.fn()}
 
 const navItems = [
     {path: '/applications', title: 'Applications', iconClassName: ''},
-    {path: '/applicationsets', title: 'ApplicationSets', iconClassName: ''},
+    {path: '/applicationsets', title: 'Application Sets', iconClassName: ''},
     {path: '/resources', title: 'Resources', iconClassName: ''},
     {path: '/settings', title: 'Settings', iconClassName: ''},
     {path: '/user-info', title: 'User Info', iconClassName: ''},
