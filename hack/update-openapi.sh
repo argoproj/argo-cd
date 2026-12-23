@@ -10,24 +10,20 @@ PROJECT_ROOT=$(
   pwd
 )
 PATH="${PROJECT_ROOT}/dist:${PATH}"
-GOPATH=$(go env GOPATH)
-GOPATH_PROJECT_ROOT="${GOPATH}/src/github.com/argoproj/argo-cd"
 
 VERSION="v1alpha1"
 
-[ -e ./v3 ] || ln -s . v3
-[ -e "${GOPATH_PROJECT_ROOT}" ] || (mkdir -p "$(dirname "${GOPATH_PROJECT_ROOT}")" && ln -s "${PROJECT_ROOT}" "${GOPATH_PROJECT_ROOT}")
-
 openapi-gen \
   --go-header-file "${PROJECT_ROOT}/hack/custom-boilerplate.go.txt" \
-  --output-pkg github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION} \
-  --report-filename pkg/apis/api-rules/violation_exceptions.list \
-  --output-dir "${GOPATH}/src" \
-  "$@"
+  --output-pkg "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}" \
+  --output-dir "${PROJECT_ROOT}/pkg/apis/application/${VERSION}" \
+  --output-file openapi_generated.go \
+  --report-filename "${PROJECT_ROOT}/pkg/apis/api-rules/violation_exceptions.list" \
+  "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}"
 
-[ -L "${GOPATH_PROJECT_ROOT}" ] && rm -rf "${GOPATH_PROJECT_ROOT}"
-[ -L ./v3 ] && rm -rf v3
+# openapi-gen prints default values with %#v, which spells the empty interface
+# as interface{}. Rewrite it to any to match the rest of the codebase.
+gofmt -r 'interface{} -> any' -w "${PROJECT_ROOT}/pkg/apis/application/${VERSION}/openapi_generated.go"
 
-export GO111MODULE=on
 go build -o ./dist/gen-crd-spec "${PROJECT_ROOT}/hack/gen-crd-spec"
 ./dist/gen-crd-spec
