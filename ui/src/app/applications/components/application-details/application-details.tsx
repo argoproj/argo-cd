@@ -934,6 +934,8 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                             appName={props.match.params.name}
                                                             objectListKind={objectListKind}
                                                             application={isApplication ? (application as appModels.Application) : undefined}
+                                                            appLabelKey={appLabelKey}
+                                                            trackingMethod={trackingMethod}
                                                         />
                                                     )
                                                 }

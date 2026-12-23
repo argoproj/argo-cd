@@ -428,6 +428,12 @@ $status-panel-toggle-height: 22px;
             flex: 1;
             min-width: 0;
             margin: 0;
+            // The menu is portaled out of the themed page, so the field's themed underline is not guaranteed to apply here.
+            border-bottom: 2px solid $argo-color-gray-4;
+
+            &:focus {
+                border-bottom-color: $argo-color-teal-6;
+            }
         }
     }
 
