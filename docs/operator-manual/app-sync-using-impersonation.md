@@ -293,7 +293,7 @@ Before synchronizing, remove the ConfigMap created in Test 1 from `carwash-truck
 kubectl -n carwash-truck delete configmap auto-sync-test
 ```
 
-Synchronize again with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `carwash-auto`.
+Refresh the Application in Argo CD and wait until the deleted ConfigMap no longer appears in the resource tree. Then trigger a manual Sync with impersonation enabled. The operation succeeds because the ServiceAccount has permission to manage ConfigMaps in `carwash-auto`.
 
 ![Successful sync with impersonation](../assets/app-sync-impersonation-allowed.webp)
 
