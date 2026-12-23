@@ -2,7 +2,7 @@ hs = { status = "Progressing", message = "AdvancedCronJobs has active jobs" }
 -- Extract lastScheduleTime and convert to time objects
 lastScheduleTime = nil
 
-if obj.status.lastScheduleTime ~= nil then
+if obj.status ~= nil and obj.status.lastScheduleTime ~= nil then
   local year, month, day, hour, min, sec = string.match(obj.status.lastScheduleTime, "(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
   lastScheduleTime = os.time({year=year, month=month, day=day, hour=hour, min=min, sec=sec})
 end
@@ -11,6 +11,13 @@ end
 if lastScheduleTime == nil and obj.spec.paused == true then 
     hs.status = "Suspended"
     hs.message = "AdvancedCronJob is Paused"
+    return hs
+end
+
+-- The Kruise controller has not written a status yet, for example right after the AdvancedCronJob is created
+if obj.status == nil then
+    hs.status = "Progressing"
+    hs.message = "Waiting for the AdvancedCronJob status"
     return hs
 end
 

@@ -10,17 +10,12 @@ PROJECT_ROOT=$(
   pwd
 )
 PATH="${PROJECT_ROOT}/dist:${PATH}"
-# openapi-gen writes into --output-dir itself. Use a temp dir so nothing is written into GOPATH.
-# No input package is passed, so nothing generated here is kept: openapi_generated.go is not regenerated.
-GEN_TMP=$(mktemp -d)
 REPORT_TMP_DIR=$(mktemp -d)
-trap 'rm -rf "${GEN_TMP}" "${REPORT_TMP_DIR}"' EXIT
+trap 'rm -rf "${REPORT_TMP_DIR}"' EXIT
 
 # Both served API versions get OpenAPI definitions. v1alpha1 is generated first so
 # that v1beta1 (which embeds/references v1alpha1 types) can $ref its definitions.
 VERSIONS="v1alpha1 v1beta1"
-
-[ -e ./v3 ] || ln -s . v3
 
 # kube-openapi's api linter truncates its report file on every invocation
 # (os.Create), so pointing both versions at the same --report-filename would
@@ -31,9 +26,14 @@ for VERSION in ${VERSIONS}; do
   openapi-gen \
     --go-header-file "${PROJECT_ROOT}/hack/custom-boilerplate.go.txt" \
     --output-pkg "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}" \
+    --output-dir "${PROJECT_ROOT}/pkg/apis/application/${VERSION}" \
+    --output-file openapi_generated.go \
     --report-filename "${REPORT_TMP_DIR}/${VERSION}.list" \
-    --output-dir "${GEN_TMP}" \
-    "$@"
+    "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}"
+
+  # openapi-gen prints default values with %#v, which spells the empty interface
+  # as interface{}. Rewrite it to any to match the rest of the codebase.
+  gofmt -r 'interface{} -> any' -w "${PROJECT_ROOT}/pkg/apis/application/${VERSION}/openapi_generated.go"
 done
 
 : > "${PROJECT_ROOT}/pkg/apis/api-rules/violation_exceptions.list"
@@ -41,8 +41,5 @@ for VERSION in ${VERSIONS}; do
   cat "${REPORT_TMP_DIR}/${VERSION}.list" >> "${PROJECT_ROOT}/pkg/apis/api-rules/violation_exceptions.list"
 done
 
-[ -L ./v3 ] && rm -rf v3
-
-export GO111MODULE=on
 go build -o ./dist/gen-crd-spec "${PROJECT_ROOT}/hack/gen-crd-spec"
 ./dist/gen-crd-spec
