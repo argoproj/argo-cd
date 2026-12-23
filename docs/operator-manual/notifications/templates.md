@@ -89,7 +89,7 @@ The `operationState` field is not set until the first sync starts.
 | `.app.status.operationState.syncResult.revision` | Revision that the operation synced |
 | `.app.status.operationState.syncResult.resources` | List of results per resource |
 
-Each item in `syncResult.resources` has the fields `group`, `version`, `kind`, `namespace`, `name`, `status`, `message`, `hookType`, `hookPhase`, `syncPhase`, and `images`. The `status` field is `Synced`, `SyncFailed`, `Pruned`, or `PruneSkipped`. For a hook, `status` is the result of the apply, and `hookPhase` is the result of the hook. For example, a hook Job that fails has the status `Synced` and the hook phase `Failed`.
+Each item in `syncResult.resources` has the fields `group`, `version`, `kind`, `namespace`, `name`, `status`, `message`, `hookType`, `hookPhase`, `syncPhase`, and `images`. The `status` field is `Synced`, `SyncFailed`, `Pruned`, or `PruneSkipped`. For a hook, `status` is the result of the apply, and `hookPhase` is the result of the hook. For example, a hook Job that fails has the status `Synced` and the hook phase `Failed`. If Argo CD cannot get the state of a hook, the hook phase is `Error`.
 
 The following configuration uses these fields to report a failed sync. The message gives the reason, each resource or hook that failed, and the user who started the sync. The `argocdUrl` key comes from `context`.
 
@@ -116,7 +116,7 @@ data:
       Reason: {{.app.status.operationState.message}}
       {{- with .app.status.operationState.syncResult}}
       {{- range .resources}}
-      {{- if or (eq .status "SyncFailed") (eq .hookPhase "Failed")}}
+      {{- if or (eq .status "SyncFailed") (eq .hookPhase "Failed") (eq .hookPhase "Error")}}
       • {{.kind}}/{{.name}}: {{.message}}
       {{- end}}
       {{- end}}

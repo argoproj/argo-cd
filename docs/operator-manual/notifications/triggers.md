@@ -77,14 +77,14 @@ If a condition has no `oncePer` field, the controller removes the entry when the
 
 If a condition has a `oncePer` field, the controller keeps the entry. The entry key includes the value of the `oncePer` expression. The controller sends a new notification only when this value changes.
 
-If sending fails and the condition has no `oncePer` field, the controller removes the entry. It tries again at the next evaluation. The only exception is the GitHub error for too many commit statuses.
+If sending fails and the condition has no `oncePer` field, the controller removes the entry. The same applies if the `oncePer` expression returns an empty string. It tries again at the next evaluation. The only exception is the GitHub error for too many commit statuses.
 
-If sending fails and the condition has a `oncePer` field, the controller keeps the entry. It does not try again for the same `oncePer` value, even after you fix the cause of the failure.
+If sending fails and the `oncePer` expression returns a value that is not empty, the controller keeps the entry. It does not try again for the same `oncePer` value, even after you fix the cause of the failure.
 
 To send such a notification again, remove the annotation from the Application. The controller then sends a notification for each subscribed condition that is `true` at that time:
 
 ```bash
-kubectl annotate application <application-name> -n argocd notified.notifications.argoproj.io-
+kubectl annotate application <application-name> -n <application-namespace> notified.notifications.argoproj.io-
 ```
 
 A trigger has these fields:

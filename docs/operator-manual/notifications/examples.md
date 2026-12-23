@@ -143,7 +143,7 @@ The template combines several variables:
 - `.app.status.summary.images` lists the container images of the application.
 - The `toJson` function escapes quotes in the commit message, so the body stays valid JSON.
 
-The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. A rollback to an earlier revision also creates a record.
+The condition skips dry-run syncs, because a dry run does not change the cluster. The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. A rollback to an earlier revision also creates a record.
 
 This example requires an Application with one Git source. For a multi-source Application, `syncResult.revision` is empty. For a Helm chart source, the revision is a chart version and not a commit. In both cases, `repo.GetCommitMetadata` fails and the controller does not send the record.
 
@@ -167,6 +167,7 @@ data:
     - description: Sync succeeded and the application is Healthy
       when: >-
         app.status?.operationState?.phase == 'Succeeded'
+        and app.status?.operationState?.operation?.sync?.dryRun != true
         and app.status?.health?.status == 'Healthy'
       oncePer: app.status?.operationState?.startedAt
       send: [deploy-audit]
