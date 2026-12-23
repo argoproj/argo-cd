@@ -58,7 +58,6 @@ import (
 	serverevents "github.com/argoproj/argo-cd/v3/server/events"
 	applog "github.com/argoproj/argo-cd/v3/util/app/log"
 	"github.com/argoproj/argo-cd/v3/util/argo"
-	"github.com/argoproj/argo-cd/v3/util/collections"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/git"
@@ -426,13 +425,23 @@ func (s *Server) Create(ctx context.Context, q *application.ApplicationCreateReq
 		return nil, status.Errorf(codes.Internal, "unable to check existing application details (%s): %v", appNs, err)
 	}
 
+	managedLabels, err := s.controllerManagedLabels()
+	if err != nil {
+		return nil, err
+	}
+
 	equalSpecs := reflect.DeepEqual(existing.Spec.Destination, a.Spec.Destination) &&
 		reflect.DeepEqual(existing.Spec, a.Spec) &&
-		reflect.DeepEqual(existing.Labels, a.Labels) &&
-		reflect.DeepEqual(existing.Annotations, a.Annotations) &&
+		reflect.DeepEqual(existing.Labels, withPreservedKeys(existing.Labels, a.Labels, managedLabels)) &&
+		reflect.DeepEqual(existing.Annotations, withPreservedKeys(existing.Annotations, a.Annotations, controllerManagedAnnotations)) &&
 		reflect.DeepEqual(existing.Finalizers, a.Finalizers)
 
 	if equalSpecs {
+		if !s.enf.Enforce(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionGet, existing.RBACName(s.ns)) {
+			// The create is still idempotent for callers without get permission, but they only get back what they
+			// submitted, not the status and controller-managed metadata of the stored application.
+			return a, nil
+		}
 		return existing, nil
 	}
 	if q.Upsert == nil || !*q.Upsert {
@@ -1001,7 +1010,7 @@ func (s *Server) ListResourceEvents(ctx context.Context, q *application.Applicat
 
 // validateAndUpdateApp validates and updates the application. currentProject is the name of the project the app
 // currently is under. If not specified, we assume that the app is under the project specified in the app spec.
-func (s *Server) validateAndUpdateApp(ctx context.Context, newApp *v1alpha1.Application, merge bool, validate bool, action string, currentProject string) (*v1alpha1.Application, error) {
+func (s *Server) validateAndUpdateApp(ctx context.Context, newApp *v1alpha1.Application, upsert bool, validate bool, action string, currentProject string) (*v1alpha1.Application, error) {
 	s.projectLock.RLock(newApp.Spec.GetProject())
 	defer s.projectLock.RUnlock(newApp.Spec.GetProject())
 
@@ -1015,7 +1024,7 @@ func (s *Server) validateAndUpdateApp(ctx context.Context, newApp *v1alpha1.Appl
 		return nil, fmt.Errorf("error validating and normalizing app: %w", err)
 	}
 
-	a, err := s.updateApp(ctx, app, newApp, merge)
+	a, err := s.updateApp(ctx, app, newApp, upsert)
 	if err != nil {
 		return nil, fmt.Errorf("error updating application: %w", err)
 	}
@@ -1055,7 +1064,69 @@ func (s *Server) waitSync(app *v1alpha1.Application) {
 	logCtx.Warnf("waitSync failed: timed out")
 }
 
-func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newApp *v1alpha1.Application, merge bool) (*v1alpha1.Application, error) {
+// controllerManagedAnnotations are annotations that are written by Argo CD controllers rather than by users.
+var controllerManagedAnnotations = []string{
+	notifiedAnnotationKey,
+	v1alpha1.AnnotationKeyRefresh,
+	v1alpha1.AnnotationKeyRefreshTimestamp,
+	v1alpha1.AnnotationKeyHydrate,
+	v1alpha1.AnnotationKeyHydrateTimestamp,
+	// Resource tracking metadata, set when the Application is itself managed by another Application (app-of-apps).
+	argocommon.AnnotationKeyAppInstance,
+	argocommon.AnnotationInstallationID,
+}
+
+const notifiedAnnotationKey = "notified.notifications.argoproj.io"
+
+// controllerManagedLabels returns the keys of the labels that are written by Argo CD controllers rather than by users.
+func (s *Server) controllerManagedLabels() ([]string, error) {
+	trackingMethod, err := s.settingsMgr.GetTrackingMethod()
+	if err != nil {
+		log.WithError(err).Error("Failed to get tracking method from settings")
+		return nil, status.Error(codes.Internal, "unable to load resource tracking settings")
+	}
+	switch v1alpha1.TrackingMethod(trackingMethod) {
+	case v1alpha1.TrackingMethodLabel, v1alpha1.TrackingMethodAnnotationAndLabel:
+		labelKey, err := s.settingsMgr.GetAppInstanceLabelKey()
+		if err != nil {
+			log.WithError(err).Error("Failed to get app instance label key from settings")
+			return nil, status.Error(codes.Internal, "unable to load resource tracking settings")
+		}
+		return []string{labelKey}, nil
+	default:
+		return nil, nil
+	}
+}
+
+// withPreservedKeys returns a copy of desired, plus the entries of existing for those of the given keys.
+func withPreservedKeys(existing, desired map[string]string, keys []string) map[string]string {
+	res := maps.Clone(desired)
+	for _, key := range keys {
+		val, ok := existing[key]
+		if !ok {
+			continue
+		}
+		if _, set := res[key]; set {
+			continue
+		}
+		if res == nil {
+			res = map[string]string{}
+		}
+		res[key] = val
+	}
+	return res
+}
+
+func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newApp *v1alpha1.Application, upsert bool) (*v1alpha1.Application, error) {
+	var managedLabels []string
+	if upsert {
+		var err error
+		managedLabels, err = s.controllerManagedLabels()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var res *v1alpha1.Application
 	firstAttempt := true
 	err := retry.RetryOnConflict(appUpdateBackoff, func() error {
@@ -1070,10 +1141,19 @@ func (s *Server) updateApp(ctx context.Context, app *v1alpha1.Application, newAp
 		}
 		firstAttempt = false
 
+		// The application may have been moved to another project after the caller's permissions were checked.
+		if app.Spec.GetProject() != newApp.Spec.GetProject() {
+			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceApplications, rbac.ActionUpdate, app.RBACName(s.ns)); err != nil {
+				log.WithFields(applog.GetAppLogFields(app)).WithField(argocommon.SecurityField, argocommon.SecurityMedium).
+					Warnf("user tried to update application in a project which they do not have access to: %s", err)
+				return argocommon.PermissionDeniedAPIError
+			}
+		}
+
 		app.Spec = newApp.Spec
-		if merge {
-			app.Labels = collections.Merge(app.Labels, newApp.Labels)
-			app.Annotations = collections.Merge(app.Annotations, newApp.Annotations)
+		if upsert {
+			app.Labels = withPreservedKeys(app.Labels, newApp.Labels, managedLabels)
+			app.Annotations = withPreservedKeys(app.Annotations, newApp.Annotations, controllerManagedAnnotations)
 		} else {
 			app.Labels = newApp.Labels
 			app.Annotations = newApp.Annotations

@@ -2189,17 +2189,17 @@ func TestCreateAppUpsert(t *testing.T) {
 		require.NotNil(t, app)
 		assert.Equal(t, "my-proj", app.Spec.Project)
 	})
-	t.Run("Existing label and annotations are preserved", func(t *testing.T) {
+	t.Run("Labels and annotations are replaced", func(t *testing.T) {
 		t.Parallel()
 		testApp := newTestApp()
-		testApp.Annotations = map[string]string{"test": "test-value", "update": "old"}
-		testApp.Labels = map[string]string{"test": "test-value", "update": "old"}
+		testApp.Annotations = map[string]string{"removed": "test-value", "update": "old"}
+		testApp.Labels = map[string]string{"removed": "test-value", "update": "old"}
 		appServer := newTestAppServer(t, testApp)
 
 		newApp := newTestAppWithDestName()
 		newApp.TypeMeta = testApp.TypeMeta
-		newApp.Annotations = map[string]string{"update": "new"}
-		newApp.Labels = map[string]string{"update": "new"}
+		newApp.Annotations = map[string]string{"update": "new", "added": "new"}
+		newApp.Labels = map[string]string{"update": "new", "added": "new"}
 		createReq := application.ApplicationCreateRequest{
 			Application: newApp,
 			Upsert:      new(true),
@@ -2207,11 +2207,331 @@ func TestCreateAppUpsert(t *testing.T) {
 		app, err := appServer.Create(t.Context(), &createReq)
 		require.NoError(t, err)
 		require.NotNil(t, app)
-		assert.Len(t, app.Annotations, 2)
-		assert.Equal(t, "new", app.GetAnnotations()["update"])
-		assert.Len(t, app.Labels, 2)
-		assert.Equal(t, "new", app.GetLabels()["update"])
+		assert.Equal(t, map[string]string{"update": "new", "added": "new"}, app.Annotations)
+		assert.Equal(t, map[string]string{"update": "new", "added": "new"}, app.Labels)
 	})
+	t.Run("All labels and annotations can be removed", func(t *testing.T) {
+		t.Parallel()
+		testApp := newTestApp()
+		testApp.Annotations = map[string]string{"removed": "test-value"}
+		testApp.Labels = map[string]string{"removed": "test-value"}
+		appServer := newTestAppServer(t, testApp)
+
+		newApp := newTestAppWithDestName()
+		newApp.TypeMeta = testApp.TypeMeta
+		createReq := application.ApplicationCreateRequest{
+			Application: newApp,
+			Upsert:      new(true),
+		}
+		app, err := appServer.Create(t.Context(), &createReq)
+		require.NoError(t, err)
+		require.NotNil(t, app)
+		assert.Empty(t, app.Annotations)
+		assert.Empty(t, app.Labels)
+	})
+	t.Run("Controller-managed annotations are preserved", func(t *testing.T) {
+		t.Parallel()
+		testApp := newTestApp()
+		testApp.Annotations = map[string]string{
+			"removed":                            "test-value",
+			"notified.notifications.argoproj.io": `{"abc:on-deployed:[0]:slack:test":1617144615}`,
+			v1alpha1.AnnotationKeyRefresh:        string(v1alpha1.RefreshTypeHard),
+		}
+		appServer := newTestAppServer(t, testApp)
+
+		newApp := newTestAppWithDestName()
+		newApp.TypeMeta = testApp.TypeMeta
+		newApp.Annotations = map[string]string{"added": "new"}
+		createReq := application.ApplicationCreateRequest{
+			Application: newApp,
+			Upsert:      new(true),
+		}
+		app, err := appServer.Create(t.Context(), &createReq)
+		require.NoError(t, err)
+		require.NotNil(t, app)
+		assert.Equal(t, map[string]string{
+			"added":                              "new",
+			"notified.notifications.argoproj.io": `{"abc:on-deployed:[0]:slack:test":1617144615}`,
+			v1alpha1.AnnotationKeyRefresh:        string(v1alpha1.RefreshTypeHard),
+		}, app.Annotations)
+	})
+	t.Run("Controller-managed annotations do not make specs differ", func(t *testing.T) {
+		t.Parallel()
+		appServer := newTestAppServer(t)
+		testApp := newTestApp()
+		testApp.Annotations = map[string]string{"user": "value"}
+		created, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+
+		// Simulate the notifications controller recording its state on the application.
+		created.Annotations["notified.notifications.argoproj.io"] = "{}"
+		_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(created.Namespace).Update(t.Context(), created, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			existing, err := appServer.appLister.Applications(created.Namespace).Get(created.Name)
+			require.NoError(c, err)
+			assert.Contains(c, existing.Annotations, "notified.notifications.argoproj.io")
+		}, 5*time.Second, 10*time.Millisecond)
+
+		// Creating the same app again without upsert must succeed.
+		app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+		assert.Equal(t, "{}", app.Annotations["notified.notifications.argoproj.io"])
+	})
+}
+
+func TestCreateAppUpsertTrackingMetadata(t *testing.T) {
+	t.Parallel()
+
+	const (
+		customLabelKey = "example.com/instance"
+		trackingID     = "parent:argoproj.io/Application:default/test-app"
+	)
+	trackingAnnotations := map[string]string{
+		common.AnnotationKeyAppInstance: trackingID,
+		common.AnnotationInstallationID: "my-installation",
+	}
+	existingLabels := map[string]string{
+		"removed":                  "value",
+		common.LabelKeyAppInstance: "parent",
+		customLabelKey:             "custom-parent",
+	}
+
+	tests := []struct {
+		name           string
+		config         map[string]string
+		requestLabels  map[string]string
+		expectedLabels map[string]string
+	}{
+		{
+			name:           "default tracking method replaces the instance label",
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new"},
+		},
+		{
+			name:           "annotation tracking replaces the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "annotation"},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new"},
+		},
+		{
+			name:           "label tracking preserves the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "label"},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new", common.LabelKeyAppInstance: "parent"},
+		},
+		{
+			name:           "annotation+label tracking preserves the instance label",
+			config:         map[string]string{"application.resourceTrackingMethod": "annotation+label"},
+			expectedLabels: map[string]string{common.LabelKeyAppInstance: "parent"},
+		},
+		{
+			name: "custom instance label key is preserved instead of the default one",
+			config: map[string]string{
+				"application.resourceTrackingMethod": "label",
+				"application.instanceLabelKey":       customLabelKey,
+			},
+			requestLabels:  map[string]string{"added": "new"},
+			expectedLabels: map[string]string{"added": "new", customLabelKey: "custom-parent"},
+		},
+		{
+			name:           "instance label in the request wins",
+			config:         map[string]string{"application.resourceTrackingMethod": "label"},
+			requestLabels:  map[string]string{common.LabelKeyAppInstance: "other"},
+			expectedLabels: map[string]string{common.LabelKeyAppInstance: "other"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testApp := newTestApp()
+			testApp.Labels = maps.Clone(existingLabels)
+			testApp.Annotations = maps.Clone(trackingAnnotations)
+			testApp.Annotations["removed"] = "value"
+			appServer := newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+				_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+				enf.SetDefaultRole("role:admin")
+			}, tt.config, testApp)
+
+			newApp := newTestAppWithDestName()
+			newApp.Labels = tt.requestLabels
+			app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{
+				Application: newApp,
+				Upsert:      new(true),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedLabels, app.Labels)
+			assert.Equal(t, trackingAnnotations, app.Annotations)
+		})
+	}
+
+	t.Run("tracking metadata does not make specs differ", func(t *testing.T) {
+		t.Parallel()
+		appServer := newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}, map[string]string{"application.resourceTrackingMethod": "annotation+label"})
+		testApp := newTestApp()
+		created, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+
+		// Simulate the parent Application's sync writing its tracking metadata.
+		created.Labels = map[string]string{common.LabelKeyAppInstance: "parent"}
+		created.Annotations = maps.Clone(trackingAnnotations)
+		_, err = appServer.appclientset.ArgoprojV1alpha1().Applications(created.Namespace).Update(t.Context(), created, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			existing, err := appServer.appLister.Applications(created.Namespace).Get(created.Name)
+			require.NoError(c, err)
+			assert.Contains(c, existing.Labels, common.LabelKeyAppInstance)
+		}, 5*time.Second, 10*time.Millisecond)
+
+		app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: testApp.DeepCopy()})
+		require.NoError(t, err)
+		assert.Equal(t, "parent", app.Labels[common.LabelKeyAppInstance])
+		assert.Equal(t, trackingAnnotations, app.Annotations)
+	})
+}
+
+// newTestAppServerWithPolicy returns a server on which every user has exactly the given permissions.
+func newTestAppServerWithPolicy(t *testing.T, policy string, objects ...runtime.Object) *Server {
+	t.Helper()
+	return newTestAppServerWithEnforcerConfigure(t, func(enf *rbac.Enforcer) {
+		require.NoError(t, enf.SetBuiltinPolicy(policy))
+		enf.SetDefaultRole("role:test")
+	}, map[string]string{}, objects...)
+}
+
+func TestCreateAppExistingRBAC(t *testing.T) {
+	t.Parallel()
+
+	const createOnly = "p, role:test, applications, create, default/*, allow\n"
+	newStoredApp := func() *v1alpha1.Application {
+		storedApp := newTestApp()
+		storedApp.Spec = *argo.NormalizeApplicationSpec(&storedApp.Spec)
+		storedApp.Labels = map[string]string{"user": "stored"}
+		storedApp.Annotations = map[string]string{common.AnnotationKeyAppInstance: "parent:argoproj.io/Application:default/test-app"}
+		storedApp.Status.Resources = []v1alpha1.ResourceStatus{{Kind: "Secret", Name: "hidden"}}
+		return storedApp
+	}
+	newRequestedApp := func(label string) *v1alpha1.Application {
+		requestedApp := newTestApp()
+		requestedApp.Labels = map[string]string{"user": label}
+		return requestedApp
+	}
+
+	for _, upsert := range []bool{false, true} {
+		t.Run(fmt.Sprintf("equal app is not disclosed without get permission, upsert=%t", upsert), func(t *testing.T) {
+			t.Parallel()
+			appServer := newTestAppServerWithPolicy(t, createOnly, newStoredApp())
+
+			app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: newRequestedApp("stored"), Upsert: &upsert})
+			require.NoError(t, err)
+			assert.Equal(t, "test-app", app.Name)
+			assert.Equal(t, map[string]string{"user": "stored"}, app.Labels)
+			assert.Empty(t, app.Annotations)
+			assert.Empty(t, app.Status.Resources)
+		})
+	}
+
+	t.Run("equal app is returned with get permission", func(t *testing.T) {
+		t.Parallel()
+		storedApp := newStoredApp()
+		appServer := newTestAppServerWithPolicy(t, createOnly+"p, role:test, applications, get, default/*, allow\n", storedApp)
+
+		app, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: newRequestedApp("stored")})
+		require.NoError(t, err)
+		assert.Equal(t, storedApp.Annotations, app.Annotations)
+		assert.Equal(t, storedApp.Status.Resources, app.Status.Resources)
+	})
+
+	t.Run("metadata upsert is denied without update permission", func(t *testing.T) {
+		t.Parallel()
+		storedApp := newStoredApp()
+		appServer := newTestAppServerWithPolicy(t, createOnly, storedApp)
+
+		requestedApp := newRequestedApp("changed")
+		requestedApp.Annotations = map[string]string{"added": "new"}
+		_, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: requestedApp, Upsert: new(true)})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		current, err := appServer.appclientset.ArgoprojV1alpha1().Applications(storedApp.Namespace).Get(t.Context(), storedApp.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, storedApp.Labels, current.Labels)
+		assert.Equal(t, storedApp.Annotations, current.Annotations)
+	})
+}
+
+func TestCreateAppUpsertProjectChangedConcurrently(t *testing.T) {
+	t.Parallel()
+
+	const defaultProjOnly = "p, role:test, applications, *, default/*, allow\n"
+	tests := []struct {
+		name    string
+		policy  string
+		allowed bool
+	}{
+		{"denied without update permission in the new project", defaultProjOnly, false},
+		{"allowed with update permission in the new project", defaultProjOnly + "p, role:test, applications, update, my-proj/*, allow\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			storedApp := newTestApp()
+			appServer := newTestAppServerWithPolicy(t, tt.policy, storedApp)
+			fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
+
+			movedApp := storedApp.DeepCopy()
+			movedApp.Spec.Project = "my-proj"
+			movedApp.ResourceVersion = "2"
+			moved := false
+			var written []*v1alpha1.Application
+			fakeAppCs.PrependReactor("get", "applications", func(kubetesting.Action) (bool, runtime.Object, error) {
+				if !moved {
+					return false, nil, nil
+				}
+				return true, movedApp.DeepCopy(), nil
+			})
+			fakeAppCs.PrependReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				if !moved {
+					moved = true
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, storedApp.Name, errors.New("the object has been modified"))
+				}
+				obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
+				written = append(written, obj)
+				res := obj.DeepCopy()
+				// An unparsable resourceVersion makes waitSync return quickly instead of waiting for the informer.
+				res.ResourceVersion = ""
+				return true, res, nil
+			})
+
+			requestedApp := newTestApp()
+			requestedApp.Labels = map[string]string{"added": "new"}
+			_, err := appServer.Create(t.Context(), &application.ApplicationCreateRequest{Application: requestedApp, Upsert: new(true)})
+			require.True(t, moved, "the first update must have hit the conflict")
+			if tt.allowed {
+				require.NoError(t, err)
+				assert.Len(t, written, 1)
+				return
+			}
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.NotContains(t, err.Error(), "my-proj", "the new project must not be disclosed")
+			assert.Empty(t, written)
+		})
+	}
+}
+
+func TestControllerManagedLabels_HidesSettingsError(t *testing.T) {
+	t.Parallel()
+	testApp := newTestApp()
+	appServer := newTestAppServer(t, testApp)
+	appServer.settingsMgr = settings.NewSettingsManager(t.Context(), fake.NewClientset(), testNamespace)
+
+	_, err := appServer.controllerManagedLabels()
+	require.EqualError(t, err, "rpc error: code = Internal desc = unable to load resource tracking settings")
+
+	_, err = appServer.updateApp(t.Context(), testApp.DeepCopy(), testApp.DeepCopy(), true)
+	require.EqualError(t, err, "rpc error: code = Internal desc = unable to load resource tracking settings")
 }
 
 func TestUpdateApp(t *testing.T) {
@@ -6514,7 +6834,7 @@ func TestUpdateAppRetryOnConflict(t *testing.T) {
 		assert.Equal(t, 0, r.getCalls, "the first attempt should use the application passed in by the caller")
 		assert.Equal(t, []string{"1"}, r.updatedVersions)
 		assert.Equal(t, "updated-namespace", res.Spec.Destination.Namespace)
-		assert.Equal(t, map[string]string{"existing": "label", "new": "label"}, res.Labels)
+		assert.Equal(t, map[string]string{"new": "label"}, res.Labels)
 	})
 
 	t.Run("conflict retries with fresh application", func(t *testing.T) {
