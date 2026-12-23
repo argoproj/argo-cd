@@ -111,16 +111,17 @@ make test-local TEST_MODULE=github.com/argoproj/argo-cd/v3/server/project   # on
 
 ### Git Provider Responses
 
-Code that calls a Git provider's API or parses its webhooks (`util/webhook/`, `applicationset/services/scm_provider/`, `applicationset/services/pull_request/`, `applicationset/webhook/`) must be tested against real responses, not only hand-written ones. A hand-written mock encodes what you expect the provider to do; a recorded one shows what it does. A Bitbucket Cloud API change went unnoticed because the tests used hand-built responses (#31811).
+Code that calls a Git provider's API or parses its webhooks (`util/webhook/`, `applicationset/services/scm_provider/`, `applicationset/services/pull_request/`, `applicationset/webhook/`) must be tested against real responses, not only hand-written ones. A hand-written mock encodes what you expect the provider to do; a recorded one shows what it does. A Bitbucket Cloud API change went unnoticed because the tests used hand-built responses (#31811). `docs/developer-guide/git-provider-tests.md` explains how to record, anonymize and use the responses.
 
-If the provider offers a free hosted account that needs no paid subscription (for example GitHub, GitLab.com, Bitbucket Cloud, Azure DevOps Services; some, like GitLab.com, may ask for phone or card verification):
+If the provider offers a free hosted account that needs no paid subscription (for example GitHub, GitLab.com, Bitbucket Cloud, Azure DevOps Services):
 
 1. Create a test repository on it that you own: a public one, and a private one when the change involves authentication.
-2. Make the commits and pushes your test cases need: for example a modified, added, removed and renamed file, a new and a deleted branch, a force push, a tag, and enough files to produce a second page.
-3. Record the API responses and the webhook requests (body and the provider's headers) the code receives for each case, and save them under the provider's `testdata/` directory, one file per case, for example `util/webhook/testdata/bitbucket-cloud-diffstat/<range>.json`. Tests must load these files and pass their bytes through the production decoding, not unmarshal them into a struct first.
+2. Make the commits and pushes your test cases need: for example for a list of changed files, a modified, added, removed and renamed file, a new and a deleted branch, a force push, a tag, and enough files to produce a second page.
+3. Record the API responses and the webhook request bodies the code receives for each case, and save them under the provider's `testdata/` directory, one file per case, for example `util/webhook/testdata/bitbucket-cloud-diffstat/<range>.json`. Tests must load these files and pass their bytes through the production decoding, not unmarshal them into a struct first.
 4. Anonymize what you recorded: replace names, emails, account and organization IDs, webhook secrets and UUIDs with placeholders such as `test-owner`, `Test User` and `test-user@example.com`, but keep the structure, the field names and any `null` values. Never commit a token, even an expired one.
 5. Add a `README.md` next to the files that lists, for each file:
    * the exact request URL that produced it (with the placeholders you used, if any);
+   * for a webhook, the headers the provider sent that Argo CD reads (event type, signature or token header, with secrets replaced); the tests set these on the request;
    * the API version (for example Bitbucket Cloud API 2.0, Azure DevOps `api-version=7.1`, GitHub `X-GitHub-Api-Version: 2022-11-28`, GitLab API v4);
    * the date it was recorded;
    * the public repository it was recorded from, so that anyone can repeat the request.
@@ -129,9 +130,9 @@ If the provider offers a free hosted account that needs no paid subscription (fo
 
 Cases that a real repository cannot produce, such as malformed or truncated responses, an unexpected host in a pagination link, or error statuses other than the ones you recorded, may be written by hand. Mark each one in the test as hand-written and say why.
 
-If the provider is free software you can run yourself (for example Gitea, Gogs, or Azure DevOps Server Express), run it locally, for example in a container, and record from it the same way. There is no public repository to link, so record the server version in the `README.md` instead, and the commands that set up the repository and produced each case.
+GitHub Enterprise Server uses the same API and the same code as GitHub, so record from github.com. Only behaviour that differs on Enterprise needs the published documentation.
 
-If neither is available, because the provider is paid only or not open to new accounts (for example Bitbucket Data Center, GitHub Enterprise Server, AWS CodeCommit), build the responses from the provider's published API reference or example payloads, link the page you used, and say in the PR description that they were not recorded.
+If the provider is paid only or not open to new accounts (for example Bitbucket Data Center, AWS CodeCommit), build the responses from the provider's published API reference or example payloads, link the page you used, and say in the PR description that they were not recorded. Code that calls a provider through its SDK and is tested with mocks of the SDK's interfaces (for example AWS CodeCommit) builds the SDK's return values from the API reference the same way.
 
 State in the PR description which recorded files you added or changed and from which repository.
 
