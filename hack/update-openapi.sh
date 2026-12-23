@@ -17,6 +17,13 @@ trap 'rm -rf "${REPORT_TMP_DIR}"' EXIT
 # that v1beta1 (which embeds/references v1alpha1 types) can $ref its definitions.
 VERSIONS="v1alpha1 v1beta1"
 
+# Status enum types live in gitops-engine; openapi-gen only reads +enum
+# constants from its input packages, so pass these in too.
+ENUM_PACKAGES=(
+  "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+  "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+)
+
 # kube-openapi's api linter truncates its report file on every invocation
 # (os.Create), so pointing both versions at the same --report-filename would
 # leave only the last version's violations in the list. Each version reports
@@ -29,7 +36,8 @@ for VERSION in ${VERSIONS}; do
     --output-dir "${PROJECT_ROOT}/pkg/apis/application/${VERSION}" \
     --output-file openapi_generated.go \
     --report-filename "${REPORT_TMP_DIR}/${VERSION}.list" \
-    "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}"
+    "github.com/argoproj/argo-cd/v3/pkg/apis/application/${VERSION}" \
+    "${ENUM_PACKAGES[@]}"
 
   # openapi-gen prints default values with %#v, which spells the empty interface
   # as interface{}. Rewrite it to any to match the rest of the codebase.
