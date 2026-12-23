@@ -77,7 +77,15 @@ If a condition has no `oncePer` field, the controller removes the entry when the
 
 If a condition has a `oncePer` field, the controller keeps the entry. The entry key includes the value of the `oncePer` expression. The controller sends a new notification only when this value changes.
 
-If sending fails, the controller removes the entry and tries again at the next evaluation. The only exception is the GitHub error for too many commit statuses.
+If sending fails and the condition has no `oncePer` field, the controller removes the entry. It tries again at the next evaluation. The only exception is the GitHub error for too many commit statuses.
+
+If sending fails and the condition has a `oncePer` field, the controller keeps the entry. It does not try again for the same `oncePer` value, even after you fix the cause of the failure.
+
+To send such a notification again, remove the annotation from the Application. The controller then sends a notification for each subscribed condition that is `true` at that time:
+
+```bash
+kubectl annotate application <application-name> -n argocd notified.notifications.argoproj.io-
+```
 
 A trigger has these fields:
 
@@ -195,6 +203,8 @@ data:
       Namespace: `{{.app.spec.destination.namespace}}`
       Details: {{.context.argocdUrl}}/applications/{{.app.metadata.namespace}}/{{.app.metadata.name}}
 ```
+
+If an Application is already `Degraded` and has no `status.health.lastTransitionTime`, this condition stays `false`. The application controller sets this field only when the health status changes. After the next change, the condition works.
 
 The following trigger sends a notification if a sync runs for more than 10 minutes. For example, a `PreSync` hook job that never ends keeps the operation in the `Running` phase. The `oncePer` field uses `startedAt`, so each sync operation sends one notification.
 

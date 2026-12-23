@@ -143,7 +143,9 @@ The template combines several variables:
 - `.app.status.summary.images` lists the container images of the application.
 - The `toJson` function escapes quotes in the commit message, so the body stays valid JSON.
 
-The `oncePer` field uses the synced revision. As a result, each revision creates one record for each Application.
+The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. A rollback to an earlier revision also creates a record.
+
+This example requires an Application with one Git source. For a multi-source Application, `syncResult.revision` is empty. For a Helm chart source, the revision is a chart version and not a commit. In both cases, `repo.GetCommitMetadata` fails and the controller does not send the record.
 
 Store the token for the audit API in `argocd-notifications-secret` with the key `deploy-audit-token`.
 
@@ -166,7 +168,7 @@ data:
       when: >-
         app.status?.operationState?.phase == 'Succeeded'
         and app.status?.health?.status == 'Healthy'
-      oncePer: app.status?.operationState?.syncResult?.revision
+      oncePer: app.status?.operationState?.startedAt
       send: [deploy-audit]
 
   template.deploy-audit: |
@@ -176,7 +178,7 @@ data:
         body: |
           {
             "application": "{{.app.metadata.name}}",
-            "project": "{{.app.spec.project}}",
+            "project": "{{.app.spec.project | default "default"}}",
             "cluster": "{{.app.spec.destination.name | default .app.spec.destination.server}}",
             "namespace": "{{.app.spec.destination.namespace}}",
             "revision": "{{.app.status.operationState.syncResult.revision}}",
@@ -215,4 +217,4 @@ The audit service receives a body like this:
 ```
 
 > [!NOTE]
-> The `repo.GetCommitMetadata` function reads the commit through the repo server. If the call fails, the notification is not sent, and the controller tries again at the next evaluation.
+> The `repo.GetCommitMetadata` function reads the commit through the repo server. If the call fails, the controller does not send the record. Because the trigger has a `oncePer` field, the controller does not try again. See [How Triggers Are Evaluated](triggers.md#how-triggers-are-evaluated).

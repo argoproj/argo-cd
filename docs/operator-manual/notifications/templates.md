@@ -28,7 +28,7 @@ Each template has access to the following variables:
 
 ## The `app` variable
 
-The `app` variable is the Application resource as it is stored in the cluster. The field names are the same as in the Application YAML, so you can read any field with dot notation. For the complete schema, see the [Application CRD reference](../application.yaml).
+The `app` variable is the Application resource as it is stored in the cluster. The field names are the same as in the Application YAML, so you can read any field with dot notation. For the complete schema, including `status`, see the [Application CRD](https://github.com/argoproj/argo-cd/blob/master/manifests/crds/application-crd.yaml). For an annotated example of the spec, see [application.yaml](../application.yaml).
 
 The notifications controller reads the Application from the cluster. For this reason, the template sees the live `status` that Argo CD wrote, not the manifest in Git.
 
@@ -47,7 +47,7 @@ The tables below list the fields that notifications use most.
 
 | Expression | Description |
 |------------|-------------|
-| `.app.spec.project` | Name of the AppProject |
+| `.app.spec.project` | Name of the AppProject. If it is empty, the Application belongs to the `default` project. |
 | `.app.spec.source.repoURL` | Git or Helm repository URL. Not set for multi-source applications. |
 | `.app.spec.source.path` | Path in the repository |
 | `.app.spec.source.targetRevision` | Branch, tag, or commit to track |
@@ -82,18 +82,18 @@ The `operationState` field is not set until the first sync starts.
 | `.app.status.operationState.phase` | `Running`, `Terminating`, `Succeeded`, `Failed`, or `Error` |
 | `.app.status.operationState.message` | Result message of the operation |
 | `.app.status.operationState.startedAt` | Time when the operation started |
-| `.app.status.operationState.finishedAt` | Time when the operation ended. Not set while the phase is `Running`. |
+| `.app.status.operationState.finishedAt` | Time when the operation or the last attempt ended. If Argo CD will retry a failed attempt, the phase is `Running` and this field is set. |
 | `.app.status.operationState.retryCount` | Number of retries |
 | `.app.status.operationState.operation.initiatedBy.username` | User who started the sync |
 | `.app.status.operationState.operation.initiatedBy.automated` | `true` if automated sync started the operation |
 | `.app.status.operationState.syncResult.revision` | Revision that the operation synced |
 | `.app.status.operationState.syncResult.resources` | List of results per resource |
 
-Each item in `syncResult.resources` has the fields `group`, `version`, `kind`, `namespace`, `name`, `status`, `message`, `hookType`, `hookPhase`, `syncPhase`, and `images`. The `status` field is `Synced`, `SyncFailed`, `Pruned`, or `PruneSkipped`.
+Each item in `syncResult.resources` has the fields `group`, `version`, `kind`, `namespace`, `name`, `status`, `message`, `hookType`, `hookPhase`, `syncPhase`, and `images`. The `status` field is `Synced`, `SyncFailed`, `Pruned`, or `PruneSkipped`. For a hook, `status` is the result of the apply, and `hookPhase` is the result of the hook. For example, a hook Job that fails has the status `Synced` and the hook phase `Failed`.
 
-The following configuration uses these fields to report a failed sync. The message gives the reason, each resource that failed, and the user who started the sync. The `argocdUrl` key comes from `context`.
+The following configuration uses these fields to report a failed sync. The message gives the reason, each resource or hook that failed, and the user who started the sync. The `argocdUrl` key comes from `context`.
 
-The trigger uses `finishedAt` in `oncePer`. As a result, each failed attempt sends one message.
+The trigger reports the final failure of a sync. If the sync has retries left, Argo CD keeps the phase `Running` after a failed attempt. The trigger does not send a message for that attempt. The trigger uses `finishedAt` in `oncePer`, so each final failure sends one message.
 
 ```yaml
 apiVersion: v1
@@ -112,11 +112,11 @@ data:
 
   template.app-sync-failed-detail: |
     message: |
-      :x: Sync of *{{.app.metadata.name}}* (project `{{.app.spec.project}}`) failed on `{{.app.spec.destination.name | default .app.spec.destination.server}}`.
+      :x: Sync of *{{.app.metadata.name}}* (project `{{.app.spec.project | default "default"}}`) failed on `{{.app.spec.destination.name | default .app.spec.destination.server}}`.
       Reason: {{.app.status.operationState.message}}
       {{- with .app.status.operationState.syncResult}}
       {{- range .resources}}
-      {{- if eq .status "SyncFailed"}}
+      {{- if or (eq .status "SyncFailed") (eq .hookPhase "Failed")}}
       • {{.kind}}/{{.name}}: {{.message}}
       {{- end}}
       {{- end}}
@@ -249,6 +249,8 @@ type: Opaque
 
 We can use the defined `sampleWebhookToken` in a template as such:
 
+The values in `secrets` are bytes. To render a value as text, use the `toString` function.
+
 ```yaml
 apiVersion: v1
 kind: ConfigMap
@@ -260,7 +262,7 @@ data:
         sample-webhook:
           method: POST
           path: 'webhook/endpoint/with/auth'
-          body: 'token={{ .secrets.sampleWebhookToken }}&variables[APP_SOURCE_PATH]={{ .app.spec.source.path }}'
+          body: 'token={{ .secrets.sampleWebhookToken | toString | urlquery }}&variables[APP_SOURCE_PATH]={{ .app.spec.source.path | urlquery }}'
 ```
 
 ## Notification Service Specific Fields
