@@ -372,7 +372,7 @@ function processTree(
             metadata: {name: rnode.name},
             spec: {nodeName: 'Unknown'},
             health: rnode.health ? rnode.health.status : 'Unknown'
-        } as Pod;
+        };
 
         // Get node name for Pod
         rnode.info?.forEach(i => {

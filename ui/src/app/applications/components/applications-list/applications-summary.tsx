@@ -76,7 +76,7 @@ export const ApplicationsSummary = ({stats}: {stats: AppsListStats}) => {
         {
             title: 'Hydrator',
             data: Object.keys(stats.totalByHydrationStatus).map(key => ({title: key, value: stats.totalByHydrationStatus[key], color: hydratorColors.get(key)})),
-            legend: hydratorColors as Map<string, string>
+            legend: hydratorColors
         }
     ];
 
