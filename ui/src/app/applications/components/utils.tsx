@@ -285,8 +285,8 @@ export const HydrateOperationPhaseIcon = ({operationState, isButton}: {operation
     if (operationState === undefined) {
         return null;
     }
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     switch (operationState.phase) {
         case appModels.HydrateOperationPhases.Hydrated:
             className = `fa fa-check-circle${isButton ? ' status-button' : ''}`;
@@ -1082,7 +1082,7 @@ export const PodHealthIcon = ({state}: {state: appModels.HealthStatus}) => {
 };
 
 export const PodPhaseIcon = ({state}: {state: appModels.PodPhase}) => {
-    let className = '';
+    let className: string;
     switch (state) {
         case appModels.PodPhase.PodSucceeded:
             className = 'fa fa-check';
@@ -1406,7 +1406,7 @@ export const TrackingMethodLabel = 'label';
 export function getAppOfAppsParentRef(application: appModels.AbstractApplication, appLabelKey?: string, trackingMethod?: string): {name: string; namespace?: string} | null {
     const metadata = application.metadata || ({} as appModels.AbstractApplication['metadata']);
 
-    let instanceName = '';
+    let instanceName: string;
     if (trackingMethod === TrackingMethodLabel) {
         const labelKey = appLabelKey || DefaultAppInstanceLabelKey;
         instanceName = metadata.labels?.[labelKey] || '';
@@ -1610,8 +1610,8 @@ export function refreshLinkAttrs(app: appModels.Application) {
 }
 
 export const ApplicationSyncWindowStatusIcon = ({project, state}: {project: string; state?: appModels.ApplicationSyncWindowState}) => {
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     let deny = false;
     let allow = false;
     let inactiveAllow = false;

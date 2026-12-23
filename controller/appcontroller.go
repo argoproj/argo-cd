@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -595,7 +596,7 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 		warnOrphaned = proj.Spec.OrphanedResources.IsWarn()
 	}
 	ts.AddCheckpoint("get_orphaned_resources_ms")
-	managedResourcesKeys := make([]kube.ResourceKey, 0)
+	managedResourcesKeys := make([]kube.ResourceKey, 0, len(managedResources))
 	for i := range managedResources {
 		managedResource := managedResources[i]
 		delete(orphanedNodesMap, kube.NewResourceKey(managedResource.Group, managedResource.Kind, managedResource.Namespace, managedResource.Name))
@@ -644,20 +645,25 @@ func (ctrl *ApplicationController) getResourceTree(destCluster *appv1.Cluster, a
 	}
 	ts.AddCheckpoint("process_managed_resources_ms")
 	orphanedNodes := make([]appv1.ResourceNode, 0)
-	orphanedNodesKeys := make([]kube.ResourceKey, 0)
+	orphanedNodesKeys := make([]kube.ResourceKey, 0, len(orphanedNodesMap))
 	for k := range orphanedNodesMap {
 		if k.Namespace != "" && proj.IsGroupKindNamePermitted(k.GroupKind(), k.Name, true) && !isKnownOrphanedResourceExclusion(k, proj) {
 			orphanedNodesKeys = append(orphanedNodesKeys, k)
 		}
 	}
+	// Many resources in a namespace carry the same app name, so each name is looked up once.
+	appExists := map[string]bool{}
 	// Process orphaned resources
 	err = ctrl.stateCache.IterateHierarchyV2(destCluster, orphanedNodesKeys, func(child appv1.ResourceNode, appName string) bool {
 		belongToAnotherApp := false
 		if appName != "" {
-			appKey := ctrl.toAppKey(appName)
-			if _, exists, err := ctrl.appInformer.GetIndexer().GetByKey(appKey); exists && err == nil {
-				belongToAnotherApp = true
+			exists, checked := appExists[appName]
+			if !checked {
+				_, found, err := ctrl.appInformer.GetIndexer().GetByKey(ctrl.toAppKey(appName))
+				exists = found && err == nil
+				appExists[appName] = exists
 			}
+			belongToAnotherApp = exists
 		}
 
 		if belongToAnotherApp {
@@ -1098,13 +1104,12 @@ func (ctrl *ApplicationController) processAppOperationQueueItem() (processNext b
 		log.WithField("appkey", appKey).Warn("Key in index is not an application")
 		return processNext
 	}
-	app := origApp.DeepCopy()
-
-	if !ctrl.shouldProcessOperation(app) {
+	if !ctrl.shouldProcessOperation(origApp) {
 		// Exit early if the app was added to the operation queue,
 		// but it does not need to process an operation.
 		return processNext
 	}
+	app := origApp.DeepCopy()
 
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 	ts := stats.NewTimingStats()
@@ -2459,7 +2464,7 @@ func (ctrl *ApplicationController) processAppHydrateQueueItem() (processNext boo
 		return processNext
 	}
 
-	ctrl.hydrator.ProcessAppHydrateQueueItem(origApp.DeepCopy())
+	ctrl.hydrator.ProcessAppHydrateQueueItem(origApp)
 
 	log.WithFields(applog.GetAppLogFields(origApp)).Debug("Successfully processed app hydrate queue item")
 	return processNext
@@ -2496,7 +2501,7 @@ func (ctrl *ApplicationController) processHydrationQueueItem() (processNext bool
 }
 
 func resourceStatusKey(res appv1.ResourceStatus) string {
-	return strings.Join([]string{res.Group, res.Kind, res.Namespace, res.Name}, "/")
+	return res.Group + "/" + res.Kind + "/" + res.Namespace + "/" + res.Name
 }
 
 func currentSourceEqualsSyncedSource(app *appv1.Application) bool {
@@ -2554,7 +2559,7 @@ func (ctrl *ApplicationController) needRefreshAppStatus(app *appv1.Application, 
 				reason = fmt.Sprintf("comparison expired, requesting hard refresh. reconciledAt: %v, expiry: %v", reconciledAtStr, statusHardRefreshTimeout)
 				refreshType = appv1.RefreshTypeHard
 			}
-		} else if !reflect.DeepEqual(app.Spec.Destination, app.Status.Sync.ComparedTo.Destination) {
+		} else if app.Spec.Destination != app.Status.Sync.ComparedTo.Destination {
 			reason = "spec.destination differs"
 		} else if app.HasChangedManagedNamespaceMetadata() {
 			reason = "spec.syncPolicy.managedNamespaceMetadata differs"
@@ -2698,7 +2703,8 @@ func (ctrl *ApplicationController) refreshAppConditions(ctx context.Context, app
 
 // normalizeApplication normalizes an application.spec and additionally persists updates if it changed
 func (ctrl *ApplicationController) normalizeApplication(app *appv1.Application) {
-	origSpec := app.Spec.DeepCopy()
+	// NormalizeApplicationSpec returns a modified copy, so the original spec is left as it was.
+	origSpec := app.Spec
 	app.Spec = *argo.NormalizeApplicationSpec(&app.Spec)
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 
@@ -2706,7 +2712,7 @@ func (ctrl *ApplicationController) normalizeApplication(app *appv1.Application) 
 	// whole application. status.resources and status.history would otherwise be marshaled twice
 	// on every refresh.
 	patch, modified, err := diff.CreateTwoWayMergePatch(
-		appv1.Application{Spec: *origSpec},
+		appv1.Application{Spec: origSpec},
 		appv1.Application{Spec: app.Spec},
 		appv1.Application{})
 
@@ -2730,6 +2736,9 @@ func createMergePatch(orig, newV any) ([]byte, bool, error) {
 	newBytes, err := json.Marshal(newV)
 	if err != nil {
 		return nil, false, err
+	}
+	if bytes.Equal(origBytes, newBytes) {
+		return []byte("{}"), false, nil
 	}
 	patch, err := jsonpatch.CreateMergePatch(origBytes, newBytes)
 	if err != nil {
@@ -3085,7 +3094,7 @@ func (ctrl *ApplicationController) autoSync(ctx context.Context, app *appv1.Appl
 			Revisions:   syncStatus.Revisions,
 		},
 		InitiatedBy: appv1.OperationInitiator{Automated: true},
-		Retry:       appv1.RetryStrategy{Limit: 5},
+		Retry:       appv1.RetryStrategy{Limit: ctrl.settingsMgr.GetSyncRetryLimit()},
 	}
 	if app.Spec.SyncPolicy.Retry != nil {
 		op.Retry = *app.Spec.SyncPolicy.Retry

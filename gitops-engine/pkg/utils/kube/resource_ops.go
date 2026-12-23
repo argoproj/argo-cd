@@ -251,7 +251,7 @@ func (k *kubectlResourceOperations) handleJSONOutput(stdout, stderr string) (str
 		return "", err
 	}
 	if stderr != "" {
-		k.log.Info("Warning: Command output had non-empty stderr: %s", stderr)
+		k.log.Info("Warning: Command output had non-empty stderr", "stderr", stderr)
 	}
 	return stdout, nil
 }

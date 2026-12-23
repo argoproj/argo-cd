@@ -572,7 +572,7 @@ func getWildcardHealthOverrideLua(overrides map[string]appv1.ResourceOverride, g
 	gvkKeyToMatch := GetConfigMapKey(gvk)
 
 	for key, override := range overrides {
-		if argoglob.Match(key, gvkKeyToMatch) && override.HealthLua != "" {
+		if override.HealthLua != "" && argoglob.Match(key, gvkKeyToMatch) {
 			return override.HealthLua, override.UseOpenLibs
 		}
 	}
