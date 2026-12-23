@@ -300,9 +300,9 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 		log.Info("Ignoring webhook event")
 		return
 	}
+	webhookRequestsTotal.WithLabelValues(git.NormalizeGitURL(webURLs[0])).Inc()
 	for _, webURL := range webURLs {
 		log.Infof("Received push event repo: %s, revision: %s, touchedHead: %v", webURL, revision, touchedHead)
-		webhookRequestsTotal.WithLabelValues(git.NormalizeGitURL(webURL)).Inc()
 	}
 
 	nsFilter := a.ns

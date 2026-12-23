@@ -29,6 +29,7 @@ import (
 	"github.com/go-playground/webhooks/v6/gitlab"
 	gogsclient "github.com/gogits/go-gogs-client"
 	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubetesting "k8s.io/client-go/testing"
 
@@ -483,6 +484,38 @@ func TestGitLabPushEvent_RefreshesAppOncePerEvent(t *testing.T) {
 		newGitLabTestApp("ssh-app", "ssh://git@gitlab.com/group/name"),
 	)
 	assert.ElementsMatch(t, []string{"https-app", "ssh-app"}, patched)
+}
+
+func TestHandleEvent_CountsWebhookRequestOncePerEvent(t *testing.T) {
+	tests := []struct {
+		name     string
+		payload  any
+		wantRepo string
+	}{
+		{
+			name:     "GitLab push with web and SSH URLs",
+			payload:  loadPayload[gitlab.PushEventPayload](t, "gitlab-event.json"),
+			wantRepo: "https://gitlab.com/group/name",
+		},
+		{
+			name:     "Bitbucket Server push with SSH and HTTP clone URLs",
+			payload:  loadPayload[bitbucketserver.RepositoryReferenceChangedPayload](t, "bitbucket-server-event.json"),
+			wantRepo: "git@bitbucketserver:7999/myproject/test-repo",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			webhookRequestsTotal.Reset()
+			t.Cleanup(webhookRequestsTotal.Reset)
+
+			h := NewMockHandler(nil, []string{})
+			h.HandleEvent(tt.payload)
+			h.Shutdown()
+
+			assert.Equal(t, 1, testutil.CollectAndCount(webhookRequestsTotal))
+			assert.InDelta(t, 1, testutil.ToFloat64(webhookRequestsTotal.WithLabelValues(tt.wantRepo)), 0)
+		})
+	}
 }
 
 func TestInvalidMethod(t *testing.T) {
