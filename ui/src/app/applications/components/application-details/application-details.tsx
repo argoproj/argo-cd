@@ -691,7 +691,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                             };
                             const clearFilter = () => setFilter([]);
                             const refreshing = application.metadata.annotations && application.metadata.annotations[appModels.AnnotationRefreshKey];
-                            const appNodesByName = isApplication ? groupAppNodesByKey(application, tree) : new Map();
+                            const appNodesByName = isApplication ? groupAppNodesByKey(application as appModels.Application, tree) : new Map();
                             // For ApplicationSets, add the appset itself to the map
                             if (!isApplication) {
                                 const appSetKey = AppUtils.nodeKey({
@@ -707,19 +707,20 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                             const selectedItem = (selectedNodeKey && appNodesByName.get(selectedNodeKey)) || null;
                             const isAppSelected = selectedItem === application;
                             const selectedNode = !isAppSelected && (selectedItem as appModels.ResourceNode);
-                            const operationState = isApplication ? application.status.operationState : undefined;
-                            const hydrateOperationState = isApplication ? application.status.sourceHydrator?.currentOperation : undefined;
+                            const operationState = isApplication ? (application as appModels.Application).status.operationState : undefined;
+                            const hydrateOperationState = isApplication ? (application as appModels.Application).status.sourceHydrator?.currentOperation : undefined;
                             const conditions = application.status?.conditions || [];
                             const syncResourceKey = new URLSearchParams(props.history.location.search).get('deploy');
-                            const source = isApplication ? getAppDefaultSource(application) : undefined;
+                            const source = isApplication ? getAppDefaultSource(application as appModels.Application) : undefined;
                             const showToolTip = pref?.userHelpTipMsgs.find(usrMsg => usrMsg.appName === application.metadata.name);
                             const resourceNodes = (): any[] => {
                                 if (!isApplication) {
                                     // For ApplicationSets, use tree nodes directly
                                     return tree.nodes.map(node => ({...node, orphaned: false}));
                                 }
+                                const app = application as appModels.Application;
                                 const statusByKey = new Map<string, models.ResourceStatus>();
-                                application.status.resources.forEach(res => statusByKey.set(AppUtils.nodeKey(res), res));
+                                app.status.resources.forEach(res => statusByKey.set(AppUtils.nodeKey(res), res));
                                 const resources = new Map<string, any>();
                                 tree.nodes
                                     .map(node => ({...node, orphaned: false}))
@@ -789,7 +790,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                 // app-of-apps parent Application), navigate to its page instead of selecting
                                                 // it as a resource. The parent namespace may be unset (parent in the
                                                 // control-plane namespace), so build the URL from the ref via getAppUrl.
-                                                const parentRef = AppUtils.getApplicationParentRef(application, appLabelKey, trackingMethod);
+                                                const parentRef = AppUtils.getApplicationParentRef(application as appModels.Application, appLabelKey, trackingMethod);
                                                 if (parentRef && parentRef.kind === kind && parentRef.name === name && (parentRef.namespace || '') === namespace) {
                                                     appContext.navigation.goto(
                                                         '/' +
@@ -804,8 +805,10 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             selectNode(fullName);
                                         },
                                         nodeMenu: (node: ResourceTreeNode) =>
-                                            AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () => getApplicationActionMenu(application, false, true)),
-                                        app: application,
+                                            AppUtils.renderResourceMenu(node, application as appModels.Application, tree, appContext, appChanged, () =>
+                                                getApplicationActionMenu(application as appModels.Application, false, true)
+                                            ),
+                                        app: application as appModels.Application,
                                         showOrphanedResources: pref.orphanedResources,
                                         showAppParent: pref.showAppParent,
                                         appLabelKey,
@@ -881,7 +884,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                     });
                                     setState(prevState => ({...prevState, collapsedNodes: collapsedNodesList}));
                                 } else {
-                                    const managedKeys = isApplication ? new Set(application.status.resources.map(AppUtils.nodeKey)) : new Set<string>();
+                                    const managedKeys = isApplication ? new Set((application as appModels.Application).status.resources.map(AppUtils.nodeKey)) : new Set<string>();
                                     nodes.forEach(node => {
                                         if (!((node.parentRefs || []).length === 0 || managedKeys.has(AppUtils.nodeKey(node)))) {
                                             node.parentRefs.forEach(parent => {
@@ -908,7 +911,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
 
                             if (isApplication && state.extensionsMap[pref.view] != null) {
                                 const extension = state.extensionsMap[pref.view];
-                                if (!extension.shouldDisplay(application)) {
+                                if (!extension.shouldDisplay(application as appModels.Application)) {
                                     appContext.navigation.goto('.', {view: Tree});
                                 }
                             }
@@ -930,7 +933,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                         <ApplicationsDetailsAppDropdown
                                                             appName={props.match.params.name}
                                                             objectListKind={objectListKind}
-                                                            application={isApplication ? application : undefined}
+                                                            application={isApplication ? (application as appModels.Application) : undefined}
                                                         />
                                                     )
                                                 }
@@ -938,10 +941,10 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             actionMenu: {
                                                 items: isApplication
                                                     ? [
-                                                          ...getApplicationActionMenu(application, true),
+                                                          ...getApplicationActionMenu(application as appModels.Application, true),
                                                           ...(state.topBarActionMenuExts
-                                                              ?.filter(ext => ext.shouldDisplay?.(application))
-                                                              .map(ext => renderActionMenuItem(ext, tree, application, setExtensionPanelVisible)) || [])
+                                                              ?.filter(ext => ext.shouldDisplay?.(application as appModels.Application))
+                                                              .map(ext => renderActionMenuItem(ext, tree, application as appModels.Application, setExtensionPanelVisible)) || [])
                                                       ]
                                                     : [
                                                           {
@@ -998,7 +1001,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                         {isApplication &&
                                                             state.extensions &&
                                                             (state.extensions || [])
-                                                                .filter(ext => ext.shouldDisplay(application))
+                                                                .filter(ext => ext.shouldDisplay(application as appModels.Application))
                                                                 .map(ext => (
                                                                     <i
                                                                         key={ext.title}
@@ -1018,7 +1021,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             <div className='application-details__status-panel'>
                                                 {isApplication ? (
                                                     <ApplicationStatusPanel
-                                                        application={application}
+                                                        application={application as appModels.Application}
                                                         collapsed={pref.hideStatusPanel}
                                                         showDiff={() => selectNode(appFullName, 0, 'diff')}
                                                         showOperation={() => setOperationStatusVisible(true)}
@@ -1135,18 +1138,20 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                     (isApplication && pref.view === 'pods' && (
                                                         <PodView
                                                             tree={tree}
-                                                            app={application}
+                                                            app={application as appModels.Application}
                                                             onItemClick={fullName => selectNode(fullName)}
                                                             nodeMenu={node =>
-                                                                AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
-                                                                    getApplicationActionMenu(application, false, true)
+                                                                AppUtils.renderResourceMenu(node, application as appModels.Application, tree, appContext, appChanged, () =>
+                                                                    getApplicationActionMenu(application as appModels.Application, false, true)
                                                                 )
                                                             }
-                                                            quickStarts={node => AppUtils.renderResourceButtons(node, application, tree, appContext, appChanged)}
+                                                            quickStarts={node =>
+                                                                AppUtils.renderResourceButtons(node, application as appModels.Application, tree, appContext, appChanged)
+                                                            }
                                                         />
                                                     )) ||
                                                     (isApplication && state.extensionsMap[pref.view] != null && (
-                                                        <ExtensionView extension={state.extensionsMap[pref.view]} application={application} tree={tree} />
+                                                        <ExtensionView extension={state.extensionsMap[pref.view]} application={application as appModels.Application} tree={tree} />
                                                     )) || (
                                                         <div>
                                                             <DataLoader load={() => services.viewPreferences.getPreferences()}>
@@ -1183,8 +1188,13 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                                             nodeMenu={
                                                                                 isApplication
                                                                                     ? node =>
-                                                                                          AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
-                                                                                              getApplicationActionMenu(application, false, true)
+                                                                                          AppUtils.renderResourceMenu(
+                                                                                              node,
+                                                                                              application as appModels.Application,
+                                                                                              tree,
+                                                                                              appContext,
+                                                                                              appChanged,
+                                                                                              () => getApplicationActionMenu(application as appModels.Application, false, true)
                                                                                           )
                                                                                     : undefined
                                                                             }
@@ -1225,8 +1235,13 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                             nodeMenu={
                                                                 isApplication
                                                                     ? node =>
-                                                                          AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
-                                                                              getApplicationActionMenu(application, false, true)
+                                                                          AppUtils.renderResourceMenu(
+                                                                              node,
+                                                                              application as appModels.Application,
+                                                                              tree,
+                                                                              appContext,
+                                                                              appChanged,
+                                                                              () => getApplicationActionMenu(application as appModels.Application, false, true)
                                                                           )
                                                                     : undefined
                                                             }
@@ -1240,7 +1255,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             <SlidingPanel isShown={selectedNode != null || isAppSelected} onClose={() => selectNode('')}>
                                                 <ResourceDetails
                                                     tree={tree}
-                                                    application={application}
+                                                    application={application as appModels.Application}
                                                     isAppSelected={isAppSelected}
                                                     updateApp={(app: models.Application, query: {validate?: boolean}) => updateApp(app, query)}
                                                     selectedNode={selectedNode}
@@ -1268,7 +1283,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                         )}
                                         {isApplication && (
                                             <ApplicationSyncPanel
-                                                application={application}
+                                                application={application as appModels.Application}
                                                 hide={() => AppUtils.showDeploy(null, null, appContext)}
                                                 selectedResource={syncResourceKey}
                                             />
@@ -1277,8 +1292,8 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             <SlidingPanel isShown={selectedRollbackDeploymentIndex > -1} onClose={() => setRollbackPanelVisible(-1)}>
                                                 {selectedRollbackDeploymentIndex > -1 && (
                                                     <ApplicationDeploymentHistory
-                                                        app={application}
-                                                        rollbackApp={info => rollbackApplication(info, application)}
+                                                        app={application as appModels.Application}
+                                                        rollbackApp={info => rollbackApplication(info, application as appModels.Application)}
                                                         selectDeployment={i => setRollbackPanelVisible(i)}
                                                     />
                                                 )}
@@ -1286,7 +1301,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                         )}
                                         {isApplication && (
                                             <SlidingPanel isShown={showOperationState && !!operationState} onClose={() => setOperationStatusVisible(false)}>
-                                                {operationState && <ApplicationOperationState application={application} operationState={operationState} />}
+                                                {operationState && <ApplicationOperationState application={application as appModels.Application} operationState={operationState} />}
                                             </SlidingPanel>
                                         )}
                                         {isApplication && (
@@ -1308,15 +1323,21 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                 isMiddle={true}
                                                 onClose={() => setState(prevState => ({...prevState, revision: null}))}>
                                                 {state.revision === 'SYNC_STATUS_REVISION' &&
-                                                    (application.status.sync.revisions || application.status.sync.revision) &&
-                                                    getContent(application, source, application.status.sync.revisions, application.status.sync.revision)}
-                                                {state.revision === 'OPERATION_STATE_REVISION' &&
-                                                    (application.status.operationState.syncResult.revisions || application.status.operationState.syncResult.revision) &&
+                                                    ((application as appModels.Application).status.sync.revisions || (application as appModels.Application).status.sync.revision) &&
                                                     getContent(
-                                                        application,
+                                                        application as appModels.Application,
                                                         source,
-                                                        application.status.operationState.syncResult.revisions,
-                                                        application.status.operationState.syncResult.revision
+                                                        (application as appModels.Application).status.sync.revisions,
+                                                        (application as appModels.Application).status.sync.revision
+                                                    )}
+                                                {state.revision === 'OPERATION_STATE_REVISION' &&
+                                                    ((application as appModels.Application).status.operationState.syncResult.revisions ||
+                                                        (application as appModels.Application).status.operationState.syncResult.revision) &&
+                                                    getContent(
+                                                        application as appModels.Application,
+                                                        source,
+                                                        (application as appModels.Application).status.operationState.syncResult.revisions,
+                                                        (application as appModels.Application).status.operationState.syncResult.revision
                                                     )}
                                             </SlidingPanel>
                                         )}
@@ -1324,7 +1345,9 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                             <SlidingPanel
                                                 isShown={selectedExtension !== '' && activeStatusExt != null && activeStatusExt.flyout != null}
                                                 onClose={() => setExtensionPanelVisible('')}>
-                                                {selectedExtension !== '' && activeStatusExt?.flyout && <activeStatusExt.flyout application={application} tree={tree} />}
+                                                {selectedExtension !== '' && activeStatusExt?.flyout && (
+                                                    <activeStatusExt.flyout application={application as appModels.Application} tree={tree} />
+                                                )}
                                             </SlidingPanel>
                                         )}
                                         {isApplication && (
@@ -1333,7 +1356,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                 isShown={selectedExtension !== '' && activeTopBarActionMenuExt != null && activeTopBarActionMenuExt.flyout != null}
                                                 onClose={() => setExtensionPanelVisible('')}>
                                                 {selectedExtension !== '' && activeTopBarActionMenuExt?.flyout && (
-                                                    <activeTopBarActionMenuExt.flyout application={application} tree={tree} />
+                                                    <activeTopBarActionMenuExt.flyout application={application as appModels.Application} tree={tree} />
                                                 )}
                                             </SlidingPanel>
                                         )}

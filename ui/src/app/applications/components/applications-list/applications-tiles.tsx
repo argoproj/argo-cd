@@ -236,7 +236,7 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
                             isApp(app) ? (
                                 <ApplicationTile
                                     key={AppUtils.appInstanceName(app)}
-                                    app={app}
+                                    app={app as models.Application}
                                     selected={selectedApp === i}
                                     pref={pref}
                                     ctx={ctx}

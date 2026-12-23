@@ -484,7 +484,7 @@ function renderPodGroup(
     }
     const appNode = isAppNode(node);
     const rootNode = !node.root;
-    const extLinks: string[] = isApp(props.app) ? props.app.status.summary.externalURLs : [];
+    const extLinks: string[] = isApp(props.app) ? (props.app as models.Application).status.summary.externalURLs : [];
     const podGroupChildren = childMap.get(treeNodeKey(node));
     const nonPodChildren = podGroupChildren?.reduce((acc, child) => {
         if (child.kind !== 'Pod') {
@@ -852,7 +852,7 @@ function renderResourceNode(
     }
     const appNode = isAppNode(node);
     const rootNode = !node.root;
-    const extLinks: string[] = isApp(props.app) ? props.app.status.summary.externalURLs : [];
+    const extLinks: string[] = isApp(props.app) ? (props.app as models.Application).status.summary.externalURLs : [];
     const childCount = nodesHavingChildren.get(node.uid);
     const isParentNode = !!appParentRef && node.kind === appParentRef.kind && node.namespace === appParentRef.namespace && node.name === appParentRef.name;
     const isManagedAppSet = isAppSetNode(node) && !isParentNode && !rootNode;
@@ -1077,8 +1077,8 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         version: '',
         // @ts-expect-error its not any
         children: [],
-        status: isApp(props.app) ? props.app.status.sync.status : null,
-        health: isApp(props.app) ? props.app.status.health : {status: getAppSetHealthStatus(props.app), message: ''},
+        status: isApp(props.app) ? (props.app as models.Application).status.sync.status : null,
+        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app), message: ''},
         uid: props.app.kind + '-' + props.app.metadata.namespace + '-' + props.app.metadata.name,
         info:
             overridesCount > 0
@@ -1111,7 +1111,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
 
     const statusByKey = new Map<string, models.ResourceStatus>();
     if (isApp(props.app)) {
-        props.app.status.resources.forEach(res => statusByKey.set(nodeKey(res), res));
+        (props.app as models.Application).status.resources.forEach(res => statusByKey.set(nodeKey(res), res));
     }
     const nodeByKey = new Map<string, ResourceTreeNode>();
     props.tree.nodes
@@ -1314,7 +1314,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
     } else {
         // Tree view
         const managedKeys = isApp(props.app)
-            ? new Set(props.app.status.resources.map(nodeKey))
+            ? new Set((props.app as models.Application).status.resources.map(nodeKey))
             : props.app.status?.resources
               ? new Set(props.app.status.resources.map(nodeKey))
               : new Set<string>();

@@ -224,7 +224,7 @@ export class ApplicationsService {
         return requests
             .put(`${getRootPathByApp(app)}/${app.metadata.name}`)
             .query(query)
-            .send(app)
+            .send(isAnApp ? (app as models.Application) : app) // Will always be an Application as AppSet UI is not yet implemented
             .then(res => this.parseAppFields(res.body, isAnApp));
     }
 
@@ -239,7 +239,7 @@ export class ApplicationsService {
         }
         return requests
             .post(getRootPathByApp(app))
-            .send(app)
+            .send(isAnApp ? (app as models.Application) : app) // Will always be an Application as AppSet UI is not yet implemented
             .then(res => this.parseAppFields(res.body, isAnApp));
     }
 
