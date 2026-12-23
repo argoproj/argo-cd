@@ -11,3 +11,7 @@ tests:
       status: Healthy
       message: "KeptnWorkloadVersion is healthy"
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for the KeptnWorkloadVersion status"
+    inputPath: testdata/noStatus.yaml
