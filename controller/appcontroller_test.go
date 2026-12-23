@@ -1320,6 +1320,55 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		})
 	}
 
+	t.Run("manifest-generate-paths, path check fails for the first source and a later one has changed", func(t *testing.T) {
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps-fake.git", Path: "some/other/path", TargetRevision: "HEAD"},
+		}, []string{revA, revB}, []string{revB, revC})
+		data := &fakeData{hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			if req.SinceRevision == revA {
+				return nil, fmt.Errorf("unable to fetch synced revision %s", req.SinceRevision)
+			}
+			return &apiclient.HasPathChangesResponse{Changed: req.SinceRevision == revB && req.Revision == revC}, nil
+		}}
+		sent := pathsSent(data)
+
+		app = autoSyncAfterCompare(t, app, data, revB, revC)
+		requireFullSyncToRevisions(t, app, revB, revC)
+		assert.Equal(t, [][]string{{"some/path"}, {"some/other/path"}}, *sent)
+	})
+
+	for _, annotated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("only a ref source moved, manifest-generate-paths=%v", annotated), func(t *testing.T) {
+			// Without the annotation, change detection cannot rule out a change for a source that reads a ref, so
+			// the revisions are compared. With it, the comparison with the last sync skips the ref source (#31895).
+			app := newMultiSourceApp(v1alpha1.ApplicationSources{
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", TargetRevision: "HEAD", Ref: "values"},
+				{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "1.2.3", Helm: &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$values/values.yaml"}}},
+			}, []string{revA, "1.2.3"}, []string{revB, "1.2.3"})
+			if !annotated {
+				app.SetAnnotations(nil)
+			}
+			data := &fakeData{
+				updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+					return &apiclient.UpdateRevisionForPathsResponse{Revision: req.Revision, Changes: req.SyncedRefSources["$values"].TargetRevision == revA}, nil
+				},
+				hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+					return &apiclient.HasPathChangesResponse{Changed: true}, nil
+				},
+			}
+			sent := pathsSent(data)
+
+			app = autoSyncAfterCompare(t, app, data, "HEAD", "1.2.3")
+			if annotated {
+				assert.Nil(t, app.Operation)
+			} else {
+				requireFullSyncToRevisions(t, app, revB, "1.2.3")
+			}
+			assert.Empty(t, *sent)
+		})
+	}
+
 	t.Run("manifest-generate-paths, repo server unreachable for a git source before a Helm source with a new version", func(t *testing.T) {
 		app := newMultiSourceApp(v1alpha1.ApplicationSources{
 			{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
@@ -1505,6 +1554,7 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		name                 string
 		annotated            bool
 		lastSynced, compared string
+		oci                  bool
 		expectSync           bool
 	}{
 		// All-digit chart versions also look like short SHAs; one being a prefix of the other must not make them equal.
@@ -1512,9 +1562,15 @@ func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
 		{name: "prefixed all-digit version, manifest-generate-paths", annotated: true, lastSynced: "1234567", compared: "12345678", expectSync: true},
 		{name: "new version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.4", expectSync: true},
 		{name: "same version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.3", expectSync: false},
+		{name: "new digest, manifest-generate-paths", oci: true, annotated: true, lastSynced: "sha256:" + strings.Repeat("a", 64), compared: "sha256:" + strings.Repeat("b", 64), expectSync: true},
 	} {
-		t.Run("Helm "+tc.name, func(t *testing.T) {
-			source := v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"}
+		source := v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"}
+		kind := "Helm"
+		if tc.oci {
+			source = v1alpha1.ApplicationSource{RepoURL: "oci://registry.example.com/manifests", Path: ".", TargetRevision: "latest"}
+			kind = "OCI"
+		}
+		t.Run(kind+" "+tc.name, func(t *testing.T) {
 			app := newFakeApp()
 			if tc.annotated {
 				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
