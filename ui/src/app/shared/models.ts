@@ -1,4 +1,85 @@
 import {models} from 'argo-ui';
+import type * as api from './models.gen';
+
+// Types that the UI uses as the API sends them. The types below are not in the generated file, or the UI changes them.
+export type {
+    ApplicationCondition,
+    ApplicationDestination,
+    ApplicationDestinationServiceAccount,
+    ApplicationSetCondition,
+    ApplicationSetSpec,
+    ApplicationSource,
+    ApplicationSourceDirectory,
+    ApplicationSourceHelm,
+    ApplicationSourceJsonnet,
+    ApplicationSourceKustomize,
+    ApplicationSourcePlugin,
+    ApplicationSpec,
+    ApplicationStatus,
+    ApplicationSummary,
+    ApplicationTree,
+    AppProjectStatus,
+    SyncPolicyAutomated as Automated,
+    ChartDetails,
+    Cluster,
+    ClusterCacheInfo,
+    ClusterResourceRestrictionItem,
+    ConnectionState,
+    DrySource,
+    EnvEntry,
+    GroupKind,
+    HealthStatus,
+    HelmFileParameter,
+    HelmParameter,
+    HostResourceInfo,
+    HydrateOperation,
+    HydrateTo,
+    Info,
+    InfoItem,
+    JsonnetVar,
+    JWTToken as JwtToken,
+    JWTTokens as JwtTokens,
+    LoadBalancerIngress,
+    SyncPolicyManualDefaults as ManualDefaults,
+    HostInfo as Node,
+    NodeSystemInfo,
+    Operation,
+    OperationInitiator,
+    OperationState,
+    OrphanedResourceKey as OrphanedResource,
+    ApplicationSourcePluginParameter as Parameter,
+    AppProject as Project,
+    ProjectRole,
+    SignatureKey as ProjectSignatureKey,
+    SourceIntegrity as ProjectSourceIntegrity,
+    AppProjectSpec as ProjectSpec,
+    RepoCreds,
+    Repository,
+    ResourceIgnoreDifferences,
+    ResourceNetworkingInfo,
+    ResourceNode,
+    ResourceRef,
+    ResourceResult,
+    Backoff as RetryBackoff,
+    RetryStrategy,
+    RevisionHistory,
+    RevisionMetadata,
+    SourceHydrator,
+    SourceHydratorStatus,
+    SourceIntegrityGit,
+    SourceIntegrityGitPolicy,
+    SourceIntegrityGitPolicyGPG,
+    SourceIntegrityGitPolicyRepo,
+    SuccessfulHydrateOperation,
+    SyncOperation,
+    SyncOperationResource,
+    SyncOperationResult,
+    SyncPolicy,
+    SyncSource,
+    SyncStatus,
+    SyncStrategy,
+    InlineSyncWindow as SyncWindow
+} from './models.gen';
 
 interface ItemsList<T> {
     /**
@@ -19,55 +100,13 @@ export interface AbstractApplicationList extends ItemsList<AbstractApplication> 
 export interface ApplicationList extends ItemsList<Application> {}
 export interface ApplicationSetList extends ItemsList<ApplicationSet> {}
 
-export interface SyncOperationResource {
-    group: string;
-    kind: string;
-    name: string;
-}
-
-export interface SyncStrategy {
-    apply?: {force?: boolean};
-    hook?: {force?: boolean};
-}
-
-export interface SyncOperation {
-    revision: string;
-    prune: boolean;
-    dryRun: boolean;
-    resources?: SyncOperationResource[];
-    rolledBackFromRevision?: string;
-    rolledBackFromRevisions?: string[];
-}
-
-export interface RetryBackoff {
-    duration: string;
-    maxDuration: string;
-    factor: number;
-}
-
-export interface RetryStrategy {
-    limit: number;
-    backoff: RetryBackoff;
-    refresh: boolean;
-}
-
 export interface RollbackOperation {
     id: number;
     prune: boolean;
     dryRun: boolean;
 }
 
-export interface OperationInitiator {
-    username: string;
-    automated: boolean;
-}
-
-export interface Operation {
-    sync: SyncOperation;
-    initiatedBy: OperationInitiator;
-}
-
-export type OperationPhase = 'Running' | 'Error' | 'Failed' | 'Succeeded' | 'Terminating' | 'Progressing' | 'Pending' | 'Waiting';
+export type OperationPhase = api.OperationState['phase'] | 'Progressing' | 'Pending' | 'Waiting';
 
 export const OperationPhases = {
     Running: 'Running' as OperationPhase,
@@ -79,18 +118,6 @@ export const OperationPhases = {
     Pending: 'Pending' as OperationPhase,
     Waiting: 'Waiting' as OperationPhase
 };
-
-/**
- * OperationState contains information about state of currently performing operation on application.
- */
-export interface OperationState {
-    operation: Operation;
-    phase: OperationPhase;
-    message: string;
-    syncResult: SyncOperationResult;
-    startedAt: models.Time;
-    finishedAt: models.Time;
-}
 
 export type OperationStateTitle = 'Deleting' | 'Syncing' | 'Sync error' | 'Sync failed' | 'Sync OK' | 'Terminated' | 'Unknown';
 
@@ -104,15 +131,7 @@ export const OperationStateTitles = {
     Unknown: 'Unknown'
 } satisfies Record<string, OperationStateTitle>;
 
-export type HookType = 'PreSync' | 'Sync' | 'PostSync' | 'SyncFail' | 'Skip';
-
-export interface RevisionMetadata {
-    author?: string;
-    date: models.Time;
-    tags?: string[];
-    message?: string;
-    signatureInfo?: string;
-}
+export type HookType = api.ResourceResult['hookType'];
 
 export interface OCIMetadata {
     createdAt: string;
@@ -123,19 +142,7 @@ export interface OCIMetadata {
     description: string;
 }
 
-export interface ChartDetails {
-    description?: string;
-    maintainers?: string[];
-    home?: string;
-}
-
-export interface SyncOperationResult {
-    resources: ResourceResult[];
-    revision: string;
-    revisions: string[];
-}
-
-export type ResultCode = 'Synced' | 'SyncFailed' | 'Pruned' | 'PruneSkipped';
+export type ResultCode = api.ResourceResult['status'];
 
 export const ResultCodes = {
     Synced: 'Synced',
@@ -144,21 +151,8 @@ export const ResultCodes = {
     PruneSkipped: 'PruneSkipped'
 };
 
-export interface ResourceResult {
-    name: string;
-    group: string;
-    kind: string;
-    version: string;
-    namespace: string;
-    status: ResultCode;
-    message: string;
-    hookType: HookType;
-    hookPhase: OperationPhase;
-    images?: string[];
-}
-
-export type SyncResourceResult = ResourceResult & {
-    health?: HealthStatus;
+export type SyncResourceResult = api.ResourceResult & {
+    health?: api.HealthStatus;
     syncWave?: number;
 };
 
@@ -168,20 +162,15 @@ export const AnnotationSyncWaveKey = 'argocd.argoproj.io/sync-wave';
 export const AnnotationDefaultView = 'pref.argocd.argoproj.io/default-view';
 export const AnnotationDefaultPodSort = 'pref.argocd.argoproj.io/default-pod-sort';
 
-export interface AbstractApplication {
-    apiVersion?: string;
-    kind?: string;
-    metadata: models.ObjectMeta;
-    spec: any;
-    status?: any;
-}
+/** Either an application or an application set. Use isApp to tell which. */
+export type AbstractApplication = Application | ApplicationSet;
 
-export interface Application extends AbstractApplication {
-    spec: ApplicationSpec;
-    status: ApplicationStatus;
-    operation?: Operation;
+export type Application = api.Application & {
+    kind?: 'Application';
     isAppOfAppsPattern?: boolean;
-}
+};
+
+export type ApplicationSet = api.ApplicationSet & {kind?: 'ApplicationSet'};
 
 export type WatchType = 'ADDED' | 'MODIFIED' | 'DELETED' | 'ERROR';
 
@@ -200,203 +189,7 @@ export interface ComponentParameter {
     name: string;
     value: string;
 }
-
-export interface ApplicationDestination {
-    /**
-     * Server address of the destination cluster
-     */
-    server: string;
-    /**
-     * Namespace of the destination cluster
-     */
-    namespace: string;
-    /**
-     * Name of the destination cluster which can be used instead of server (url) field
-     */
-    name: string;
-}
-
-export interface ApplicationDestinationServiceAccount {
-    server: string;
-    namespace: string;
-    defaultServiceAccount: string;
-}
-
-export interface OrphanedResource {
-    group: string;
-    kind: string;
-    name: string;
-}
-
-export interface ApplicationSource {
-    targetRevision: string;
-    /**
-     * RepoURL is repository URL which contains application project.
-     */
-    repoURL: string;
-
-    /**
-     * Path is a directory path within repository which
-     */
-    path?: string;
-
-    chart?: string;
-
-    helm?: ApplicationSourceHelm;
-
-    kustomize?: ApplicationSourceKustomize;
-
-    plugin?: ApplicationSourcePlugin;
-
-    directory?: ApplicationSourceDirectory;
-
-    ref?: string;
-
-    name?: string;
-
-    tagPrefix?: string;
-}
-
-export interface SourceHydrator {
-    drySource: DrySource;
-    syncSource: SyncSource;
-    hydrateTo?: HydrateTo;
-}
-
-export interface DrySource {
-    repoURL: string;
-    targetRevision: string;
-    path?: string;
-    helm?: ApplicationSourceHelm;
-    kustomize?: ApplicationSourceKustomize;
-    plugin?: ApplicationSourcePlugin;
-    directory?: ApplicationSourceDirectory;
-}
-
-export interface SyncSource {
-    targetBranch: string;
-    path: string;
-    repoURL?: string;
-}
-
-export interface HydrateTo {
-    targetBranch: string;
-}
-
-export interface ApplicationSourceHelm {
-    valueFiles: string[];
-    values?: string;
-    valuesObject?: any;
-    parameters: HelmParameter[];
-    fileParameters: HelmFileParameter[];
-}
-
-export interface ApplicationSourceKustomize {
-    namePrefix: string;
-    nameSuffix: string;
-    images: string[];
-    version: string;
-    namespace: string;
-}
-export interface EnvEntry {
-    name: string;
-    value: string;
-}
-
-export interface ApplicationSourcePlugin {
-    name: string;
-    env: EnvEntry[];
-    parameters?: Parameter[];
-}
-
-export interface Parameter {
-    name: string;
-    string?: string;
-    array?: string[];
-    map?: Map<string, string>;
-}
-
-export interface JsonnetVar {
-    name: string;
-    value: string;
-    code: boolean;
-}
-
-interface ApplicationSourceJsonnet {
-    extVars: JsonnetVar[];
-    tlas: JsonnetVar[];
-}
-
-export interface ApplicationSourceDirectory {
-    recurse: boolean;
-    jsonnet?: ApplicationSourceJsonnet;
-    include?: string;
-    exclude?: string;
-}
-
-export interface Automated {
-    prune: boolean;
-    selfHeal: boolean;
-    enabled: boolean;
-    rollbackAware?: boolean;
-}
-
-export interface ManualDefaults {
-    // Defaults for manual sync requests when the sync request omits the value.
-    prune?: boolean; // default: true
-    dryRun?: boolean; // default: false
-    applyOnly?: boolean; // default: false
-    force?: boolean; // default: false
-}
-
-export interface SyncPolicy {
-    automated?: Automated;
-    manualDefaults?: ManualDefaults;
-    syncOptions?: string[];
-    retry?: RetryStrategy;
-}
-
-export interface Info {
-    name: string;
-    value: string;
-}
-
-export interface ApplicationSpec {
-    project: string;
-    source?: ApplicationSource;
-    sources: ApplicationSource[];
-    sourceHydrator?: SourceHydrator;
-    destination: ApplicationDestination;
-    syncPolicy?: SyncPolicy;
-    ignoreDifferences?: ResourceIgnoreDifferences[];
-    info?: Info[];
-    revisionHistoryLimit?: number;
-}
-
-export interface ResourceIgnoreDifferences {
-    group: string;
-    kind: string;
-    name: string;
-    namespace: string;
-    jsonPointers: string[];
-    jqPathExpressions: string[];
-}
-
-/**
- * RevisionHistory contains information relevant to an application deployment
- */
-export interface RevisionHistory {
-    id: number;
-    revision: string;
-    source: ApplicationSource;
-    revisions: string[];
-    sources: ApplicationSource[];
-    deployStartedAt: models.Time;
-    deployedAt: models.Time;
-    initiatedBy: OperationInitiator;
-}
-
-export type SyncStatusCode = 'Unknown' | 'Synced' | 'OutOfSync';
+export type SyncStatusCode = api.SyncStatus['status'];
 
 export const SyncStatuses: {[key: string]: SyncStatusCode} = {
     Unknown: 'Unknown',
@@ -410,7 +203,7 @@ export const SyncPriority: Record<SyncStatusCode, number> = {
     Synced: 2
 };
 
-export type HealthStatusCode = 'Unknown' | 'Progressing' | 'Healthy' | 'Suspended' | 'Degraded' | 'Missing';
+export type HealthStatusCode = api.HealthStatus['status'];
 
 export const HealthStatuses: {[key: string]: HealthStatusCode} = {
     Progressing: 'Progressing',
@@ -430,32 +223,16 @@ export const HealthPriority: Record<HealthStatusCode, number> = {
     Healthy: 5
 };
 
-export interface HealthStatus {
-    status: HealthStatusCode;
-    message: string;
-}
-
 export type State = models.TypeMeta & {metadata: models.ObjectMeta} & {status: any; spec: any};
 
 export type ReadinessGate = {
     conditionType: string;
 };
 
-export interface ResourceStatus {
-    group: string;
-    version: string;
-    kind: string;
-    namespace: string;
-    name: string;
-    status: SyncStatusCode;
-    health: HealthStatus;
+export type ResourceStatus = api.ResourceStatus & {
     createdAt?: models.Time;
-    hook?: boolean;
-    requiresPruning?: boolean;
-    requiresDeletionConfirmation?: boolean;
-    syncWave?: number;
     orphaned?: boolean;
-}
+};
 
 export interface Resource extends ResourceStatus {
     appProject?: string;
@@ -465,50 +242,7 @@ export interface Resource extends ResourceStatus {
     clusterServer?: string;
 }
 
-export interface ResourceRef {
-    uid: string;
-    kind: string;
-    namespace: string;
-    name: string;
-    version: string;
-    group: string;
-}
-
-export interface ResourceNetworkingInfo {
-    targetLabels: {[name: string]: string};
-    targetRefs: ResourceRef[];
-    labels: {[name: string]: string};
-    ingress: LoadBalancerIngress[];
-    externalURLs: string[];
-}
-
-export interface LoadBalancerIngress {
-    hostname: string;
-    ip: string;
-}
-
-export interface InfoItem {
-    name: string;
-    value: string;
-}
-
-export interface ResourceNode extends ResourceRef {
-    parentRefs: ResourceRef[];
-    info: InfoItem[];
-    networkingInfo?: ResourceNetworkingInfo;
-    images?: string[];
-    resourceVersion: string;
-    createdAt?: models.Time;
-}
-
-export interface AbstractApplicationTree {
-    nodes: ResourceNode[];
-}
-
-export interface ApplicationTree extends AbstractApplicationTree {
-    orphanedNodes: ResourceNode[];
-    hosts: Node[];
-}
+export type AbstractApplicationTree = Pick<api.ApplicationTree, 'nodes'>;
 
 export interface ApplicationSetTree extends AbstractApplicationTree {
     // FFU
@@ -522,86 +256,21 @@ export interface ResourceID {
     name: string;
 }
 
-export interface ResourceDiff extends ResourceID {
-    targetState: State;
-    liveState: State;
-    predictedLiveState: State;
-    normalizedLiveState: State;
-    hook: boolean;
-}
+/** The API sends the states as JSON, which the applications service parses. */
+export type ResourceDiff = Omit<api.ResourceDiff, 'targetState' | 'liveState' | 'predictedLiveState' | 'normalizedLiveState'> & {
+    targetState?: State;
+    liveState?: State;
+    predictedLiveState?: State;
+    normalizedLiveState?: State;
+};
 
-export interface SyncStatus {
-    comparedTo: ApplicationSource;
-    status: SyncStatusCode;
-    revision: string;
-    revisions: string[];
-}
-
-export interface ApplicationCondition {
-    type: string;
-    message: string;
-    lastTransitionTime: string;
-}
-
-export interface ApplicationSummary {
-    externalURLs?: string[];
-    images?: string[];
-    isAppOfApps?: boolean;
-}
-
-export interface ApplicationStatus {
-    observedAt: models.Time;
-    resources: ResourceStatus[];
-    sync: SyncStatus;
-    conditions?: ApplicationCondition[];
-    history: RevisionHistory[];
-    health: HealthStatus;
-    operationState?: OperationState;
-    summary?: ApplicationSummary;
-    sourceHydrator?: SourceHydratorStatus;
-    rolledBackRevision?: string;
-    rolledBackRevisions?: string[];
-    autoSyncResumeCode?: string;
-}
-
-export interface SourceHydratorStatus {
-    lastSuccessfulOperation?: SuccessfulHydrateOperation;
-    currentOperation?: HydrateOperation;
-}
-
-export interface HydrateOperation {
-    startedAt: models.Time;
-    finishedAt?: models.Time;
-    phase: HydrateOperationPhase;
-    message: string;
-    // drySHA is the sha of the DRY commit being hydrated. This will be empty if the operation is not successful.
-    drySHA: string;
-    // hydratedSHA is the sha of the hydrated commit. This will be empty if the operation is not successful.
-    hydratedSHA: string;
-    sourceHydrator: SourceHydrator;
-}
-
-export interface SuccessfulHydrateOperation {
-    drySHA: string;
-    hydratedSHA: string;
-    sourceHydrator: SourceHydrator;
-}
-
-export type HydrateOperationPhase = 'Hydrating' | 'Failed' | 'Hydrated';
+export type HydrateOperationPhase = api.HydrateOperation['phase'];
 
 export const HydrateOperationPhases = {
     Hydrating: 'Hydrating' as OperationPhase,
     Failed: 'Failed' as OperationPhase,
     Hydrated: 'Hydrated' as OperationPhase
 };
-
-export interface JwtTokens {
-    items: JwtToken[];
-}
-export interface AppProjectStatus {
-    jwtTokensByRole: {[name: string]: JwtTokens};
-}
-
 export interface LogEntry {
     content: string;
     timeStamp: models.Time;
@@ -679,12 +348,6 @@ export const ConnectionStatuses = {
     Successful: 'Successful'
 };
 
-export interface ConnectionState {
-    status: ConnectionStatus;
-    message: string;
-    attemptedAt: models.Time;
-}
-
 export interface RepoCert {
     serverName: string;
     certType: string;
@@ -695,83 +358,18 @@ export interface RepoCert {
 
 export interface RepoCertList extends ItemsList<RepoCert> {}
 
-export interface Repository {
-    repo: string;
-    type?: string;
-    name?: string;
-    connectionState: ConnectionState;
-    project?: string;
-    username?: string;
-    password?: string;
-    bearerToken?: string;
-    tlsClientCertData?: string;
-    tlsClientCertKey?: string;
-    proxy?: string;
-    noProxy?: string;
-    insecure?: boolean;
-    enableLfs?: boolean;
-    githubAppID?: string;
-    forceHttpBasicAuth?: boolean;
-    insecureOCIForceHttp?: boolean;
-    enableOCI: boolean;
-    useAzureWorkloadIdentity: boolean;
-    depth?: number;
-    azureServicePrincipalClientId?: string;
-    azureServicePrincipalClientSecret?: string;
-    azureServicePrincipalTenantId?: string;
-    azureActiveDirectoryEndpoint?: string;
-    sparsePaths?: string[];
-}
+export interface RepositoryList extends ItemsList<api.Repository> {}
 
-export interface RepositoryList extends ItemsList<Repository> {}
+export interface RepoCredsList extends ItemsList<api.RepoCreds> {}
 
-export interface RepoCreds {
-    url: string;
-    username?: string;
-    bearerToken?: string;
-    type?: string;
-    enableOCI?: boolean;
-}
-
-export interface RepoCredsList extends ItemsList<RepoCreds> {}
-
-export interface Cluster {
-    name: string;
-    server: string;
-    namespaces?: [];
-    refreshRequestedAt?: models.Time;
-    config?: {
-        awsAuthConfig?: {
-            clusterName: string;
-        };
-        execProviderConfig?: {
-            command: string;
-        };
-    };
-    info?: {
-        applicationsCount: number;
-        serverVersion: string;
-        connectionState: ConnectionState;
-        cacheInfo: ClusterCacheInfo;
-    };
-    annotations?: {[name: string]: string};
-    labels?: {[name: string]: string};
-}
-
-export interface ClusterCacheInfo {
-    resourcesCount: number;
-    apisCount: number;
-    lastCacheSyncTime: models.Time;
-}
-
-export interface ClusterList extends ItemsList<Cluster> {}
+export interface ClusterList extends ItemsList<api.Cluster> {}
 
 export interface HelmChart {
     name: string;
     versions: string[];
 }
 
-export type AppSourceType = 'Helm' | 'Kustomize' | 'Directory' | 'Plugin';
+export type AppSourceType = api.ApplicationStatus['sourceType'];
 
 export interface RepoAppDetails {
     type: AppSourceType;
@@ -792,23 +390,13 @@ export interface AppInfo {
     path: string;
 }
 
-export interface HelmParameter {
-    name: string;
-    value: string;
-}
-
-export interface HelmFileParameter {
-    name: string;
-    path: string;
-}
-
 export interface HelmAppSpec {
     name: string;
     path: string;
     valueFiles: string[];
     values?: string;
-    parameters: HelmParameter[];
-    fileParameters: HelmFileParameter[];
+    parameters: api.HelmParameter[];
+    fileParameters: api.HelmFileParameter[];
 }
 
 export interface KustomizeAppSpec {
@@ -819,7 +407,7 @@ export interface KustomizeAppSpec {
 
 export interface PluginAppSpec {
     name: string;
-    env: EnvEntry[];
+    env: api.EnvEntry[];
     parametersAnnouncement?: ParameterAnnouncement[];
 }
 
@@ -832,7 +420,7 @@ export interface ParameterAnnouncement {
     collectionType?: string;
     string?: string;
     array?: string[];
-    map?: Map<string, string>;
+    map?: Record<string, string>;
 }
 
 export interface ObjectReference {
@@ -879,105 +467,16 @@ export interface Event {
 
 export interface EventList extends ItemsList<Event> {}
 
-export interface ProjectRole {
-    description: string;
-    policies: string[];
-    name: string;
-    groups: string[];
-}
-
-export interface JwtToken {
-    iat: number;
-    exp: number;
-    id: string;
-}
-
-export interface GroupKind {
-    group: string;
-    kind: string;
-}
-
-export interface ClusterResourceRestrictionItem {
-    group: string;
-    kind: string;
-    name?: string;
-}
-
-export interface ProjectSignatureKey {
-    keyID: string;
-}
-
-export interface ProjectSourceIntegrity {
-    git?: SourceIntegrityGit;
-}
-
-export interface SourceIntegrityGit {
-    policies: SourceIntegrityGitPolicy[];
-}
-
-export interface SourceIntegrityGitPolicy {
-    repos: SourceIntegrityGitPolicyRepo[];
-    gpg?: SourceIntegrityGitPolicyGPG;
-}
-
-export interface SourceIntegrityGitPolicyRepo {
-    url: string;
-}
-
-export interface SourceIntegrityGitPolicyGPG {
-    mode: 'none' | 'head' | 'strict';
-    keys: string[];
-}
-
-export interface ProjectSpec {
-    sourceRepos: string[];
-    sourceNamespaces: string[];
-    destinations: ApplicationDestination[];
-    destinationServiceAccounts: ApplicationDestinationServiceAccount[];
-    description: string;
-    roles: ProjectRole[];
-    clusterResourceWhitelist: ClusterResourceRestrictionItem[];
-    clusterResourceBlacklist: ClusterResourceRestrictionItem[];
-    namespaceResourceBlacklist: GroupKind[];
-    namespaceResourceWhitelist: GroupKind[];
-    signatureKeys: ProjectSignatureKey[];
-    sourceIntegrity?: ProjectSourceIntegrity;
-    orphanedResources?: {warn?: boolean; ignore: OrphanedResource[]};
-    syncWindows?: SyncWindows;
-}
-
-export type SyncWindows = SyncWindow[];
-
-export interface SyncWindow {
-    kind: string;
-    schedule: string;
-    duration: string;
-    applications: string[];
-    namespaces: string[];
-    clusters: string[];
-    manualSync: boolean;
-    timeZone: string;
-    andOperator: boolean;
-    description: string;
-    syncOverrun: boolean;
-}
-
-export interface Project {
-    apiVersion?: string;
-    kind?: string;
-    metadata: models.ObjectMeta;
-    spec: ProjectSpec;
-    status: AppProjectStatus;
-}
+export type SyncWindows = api.InlineSyncWindow[];
 
 export interface DetailedProjectsResponse {
-    project: Project;
-    globalProjects: Project[];
-    repositories: Repository[];
-    clusters: Cluster[];
+    project: api.AppProject;
+    globalProjects: api.AppProject[];
+    repositories: api.Repository[];
+    clusters: api.Cluster[];
 }
 
-export type ProjectList = ItemsList<Project>;
+export type ProjectList = ItemsList<api.AppProject>;
 
 export const DEFAULT_PROJECT_NAME = 'default';
 
@@ -988,28 +487,21 @@ export interface ManifestResponse {
     revision: string;
 }
 
-export interface ResourceActionParam {
-    name: string;
-    value: string;
-    type: string;
-    default: string;
-}
+export type ResourceActionParam = api.ResourceActionParam & {
+    value?: string;
+    type?: string;
+    default?: string;
+};
 
-export interface ResourceAction {
-    name: string;
-    params: ResourceActionParam[];
-    disabled: boolean;
-    iconClass: string;
-    displayName: string;
-}
+export type ResourceAction = Omit<api.ResourceAction, 'params'> & {params?: ResourceActionParam[]};
 
 export interface SyncWindowsState {
-    windows: SyncWindow[];
+    windows: api.InlineSyncWindow[];
 }
 
 export interface ApplicationSyncWindowState {
-    activeWindows: SyncWindow[];
-    assignedWindows: SyncWindow[];
+    activeWindows: api.InlineSyncWindow[];
+    assignedWindows: api.InlineSyncWindow[];
     canSync: boolean;
 }
 
@@ -1124,37 +616,16 @@ export const Groups = [
     'storage.k8s.io'
 ];
 
-export interface HostResourceInfo {
-    resourceName: ResourceName;
-    requestedByApp: number;
-    requestedByNeighbors: number;
-    capacity: number;
-}
-
-export interface Node {
-    name: string;
-    systemInfo: NodeSystemInfo;
-    resourcesInfo: HostResourceInfo[];
-    labels: {[name: string]: string};
-}
-
-export interface NodeSystemInfo {
-    architecture: string;
-    operatingSystem: string;
-    kernelVersion: string;
-}
-
 export enum ResourceName {
     ResourceCPU = 'cpu',
     ResourceMemory = 'memory',
     ResourceStorage = 'storage'
 }
 
-export interface Pod extends ResourceNode {
+export interface Pod extends api.ResourceNode {
     fullName: string;
     metadata: models.ObjectMeta;
     spec: PodSpec;
-    health: HealthStatusCode;
 }
 
 export interface PodSpec {
@@ -1194,58 +665,3 @@ export interface UserMessages {
 }
 
 export const AppDeletionConfirmedAnnotation = 'argocd.argoproj.io/deletion-approved';
-
-export interface ApplicationSetSpec {
-    strategy?: {
-        type: 'AllAtOnce' | 'RollingSync';
-        rollingSync?: {
-            steps: Array<{
-                matchExpressions: Array<{
-                    key: string;
-                    operator: string;
-                    values: string[];
-                }>;
-                maxUpdate: number;
-            }>;
-        };
-    };
-}
-
-export interface ApplicationSetCondition {
-    type: string;
-    status: string;
-    message: string;
-    lastTransitionTime: string;
-    reason: string;
-}
-
-export interface ApplicationSetResource {
-    group: string;
-    version: string;
-    kind: string;
-    name: string;
-    namespace: string;
-    status: string;
-    health?: {
-        status: string;
-        lastTransitionTime: models.Time;
-    };
-    labels?: {[key: string]: string};
-}
-
-export interface ApplicationSet extends AbstractApplication {
-    spec: ApplicationSetSpec;
-    status?: {
-        conditions?: ApplicationSetCondition[];
-        applicationStatus?: Array<{
-            application: string;
-            status: 'Waiting' | 'Pending' | 'Progressing' | 'Healthy';
-            message?: string;
-            lastTransitionTime?: string;
-            step?: string;
-            targetRevisions?: string[];
-        }>;
-        resources?: ApplicationSetResource[];
-        resourcesCount?: number;
-    };
-}

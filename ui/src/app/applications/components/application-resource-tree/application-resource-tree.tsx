@@ -436,7 +436,7 @@ function processPodGroup(targetPodGroup: ResourceTreeNode, child: ResourceTreeNo
             fullName: nodeKey(child),
             metadata: {name: child.name},
             spec: {nodeName: 'Unknown'},
-            health: child.health ? child.health.status : 'Unknown'
+            health: child.health || {status: 'Unknown'}
         } as models.Pod;
 
         // Get node name for Pod
@@ -459,7 +459,7 @@ function getPodGroupNumberOfRows(pods: models.Pod[], showPodGroupByStatus: boole
             if (!pod) {
                 continue;
             }
-            const health = pod.health;
+            const health = pod.health.status;
             if (health === 'Healthy' || health === 'Degraded' || health === 'Progressing') {
                 statuses.add(health);
             }
@@ -499,7 +499,7 @@ function renderPodGroup(
     const podGroupInProgress = [];
 
     for (const pod of podGroup?.pods || []) {
-        switch (pod.health) {
+        switch (pod.health.status) {
             case 'Healthy':
                 podGroupHealthy.push(pod);
                 break;
@@ -693,8 +693,8 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
         <div className='application-resource-tree__node--lower-section__pod-group__pod-container__pods'>
             {pods.length !== 0 && showPodGroupByStatus ? (
                 <React.Fragment>
-                    <div className={`pod-view__node__pod pod-view__node__pod--${pods[0].health.toLowerCase()}`}>
-                        <PodHealthIcon state={{status: pods[0].health, message: ''}} key={pods[0].uid} />
+                    <div className={`pod-view__node__pod pod-view__node__pod--${pods[0].health.status.toLowerCase()}`}>
+                        <PodHealthIcon state={{status: pods[0].health.status, message: ''}} key={pods[0].uid} />
                     </div>
 
                     <div className='pod-view__node__label--large'>
@@ -704,8 +704,8 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
                                 props.onGroupdNodeClick && props.onGroupdNodeClick(node.groupdedNodeIds === 'undefined' ? node.groupdedNodeIds : pods.map(pod => pod.uid))
                             }>
                             &nbsp;
-                            <span title={`Click to view the ${pods[0].health.toLowerCase()} pods list`}>
-                                {pods[0].health} {pods.length} pods
+                            <span title={`Click to view the ${pods[0].health.status.toLowerCase()} pods list`}>
+                                {pods[0].health.status} {pods.length} pods
                             </span>
                         </a>
                     </div>
@@ -722,7 +722,7 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
                                         content={
                                             <div>
                                                 {pod.metadata.name}
-                                                <div>Health: {pod.health}</div>
+                                                <div>Health: {pod.health.status}</div>
                                                 {pod.createdAt && (
                                                     <span>
                                                         <span>Created: </span>
@@ -753,8 +753,8 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
                                                 <i className='fas fa-star application-resource-tree__node--lower-section__pod-group__pod application-resource-tree__node--lower-section__pod-group__pod__star-icon' />
                                             )}
                                             <div
-                                                className={`application-resource-tree__node--lower-section__pod-group__pod application-resource-tree__node--lower-section__pod-group__pod--${pod.health.toLowerCase()}`}>
-                                                <PodHealthIcon state={{status: pod.health, message: ''}} />
+                                                className={`application-resource-tree__node--lower-section__pod-group__pod application-resource-tree__node--lower-section__pod-group__pod--${pod.health.status.toLowerCase()}`}>
+                                                <PodHealthIcon state={{status: pod.health.status, message: ''}} />
                                             </div>
                                         </div>
                                     </Tooltip>
@@ -1078,7 +1078,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         // @ts-expect-error its not any
         children: [],
         status: isApp(props.app) ? (props.app as models.Application).status.sync.status : null,
-        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app as models.ApplicationSet), message: ''},
+        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app), message: ''},
         uid: props.app.kind + '-' + props.app.metadata.namespace + '-' + props.app.metadata.name,
         info:
             overridesCount > 0
@@ -1315,8 +1315,8 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         // Tree view
         const managedKeys = isApp(props.app)
             ? new Set((props.app as models.Application).status.resources.map(nodeKey))
-            : (props.app as models.ApplicationSet).status?.resources
-              ? new Set((props.app as models.ApplicationSet).status.resources.map(nodeKey))
+            : props.app.status?.resources
+              ? new Set(props.app.status.resources.map(nodeKey))
               : new Set<string>();
         const orphanedKeys = isApp(props.app) ? new Set(props.tree.orphanedNodes?.map(nodeKey)) : new Set<string>();
         // A Pod is folded into its parent's pod group only in compact view, when it has a parent and

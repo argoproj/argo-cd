@@ -263,6 +263,10 @@ protogen-fast: codegen-go-tools-local
 openapigen: codegen-go-tools-local
 	./hack/update-openapi.sh
 
+.PHONY: uimodels
+uimodels: dep-ui-local
+	./hack/update-ui-models.sh
+
 .PHONY: notification-catalog
 notification-catalog: notification-catalog-test
 	go run ./hack/gen-catalog catalog
@@ -294,10 +298,10 @@ resourceiconsgen:
 	hack/generate-icons-typescript.sh
 
 .PHONY: codegen-local
-codegen-local: mod-download-local gogen protogen clientgen openapigen clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local helm-rendering-local notification-docs notification-catalog
+codegen-local: mod-download-local gogen protogen clientgen openapigen uimodels clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen-local-fast
-codegen-local-fast: gogen protogen-fast clientgen openapigen clidocsgen mockgen manifests-local helm-rendering-local notification-docs notification-catalog
+codegen-local-fast: gogen protogen-fast clientgen openapigen uimodels clidocsgen mockgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen
 codegen: test-tools-image

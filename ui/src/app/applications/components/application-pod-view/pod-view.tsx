@@ -231,8 +231,8 @@ export function PodView(props: PodViewProps) {
                                                                                     {isYoungerThanXMinutes(pod, 30) && (
                                                                                         <i className='fas fa-circle pod-view__node__pod pod-view__node__pod__new-pod-icon' />
                                                                                     )}
-                                                                                    <div className={`pod-view__node__pod pod-view__node__pod--${pod.health.toLowerCase()}`}>
-                                                                                        <PodHealthIcon state={{status: pod.health, message: ''}} />
+                                                                                    <div className={`pod-view__node__pod pod-view__node__pod--${pod.health.status.toLowerCase()}`}>
+                                                                                        <PodHealthIcon state={{status: pod.health.status, message: ''}} />
                                                                                     </div>
                                                                                 </div>
                                                                             </Tooltip>
@@ -371,7 +371,7 @@ function processTree(
             fullName: nodeKey(rnode),
             metadata: {name: rnode.name},
             spec: {nodeName: 'Unknown'},
-            health: rnode.health ? rnode.health.status : 'Unknown'
+            health: rnode.health || {status: 'Unknown'}
         } as Pod;
 
         // Get node name for Pod
@@ -453,7 +453,7 @@ function formatSize(bytes: number) {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
-export function formatMetric(name: ResourceName, val: number) {
+export function formatMetric(name: string, val: number) {
     if (name === ResourceName.ResourceStorage || name === ResourceName.ResourceMemory) {
         // divide by 1000 to convert "milli bytes" to bytes
         return formatSize(val / 1000);

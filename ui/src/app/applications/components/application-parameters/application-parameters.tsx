@@ -416,7 +416,7 @@ export const ApplicationParameters = (props: {
                                 }
                             }
                             if (updatedSrc && updatedSrc.helm?.valuesObject) {
-                                updatedSrc.helm.valuesObject = jsYaml.load(updatedSrc.helm.values); // Deserialize json
+                                updatedSrc.helm.valuesObject = jsYaml.load(updatedSrc.helm.values) as Record<string, unknown>; // Deserialize json
                                 updatedSrc.helm.values = '';
                             }
                             await props.save(input, {});
@@ -563,7 +563,7 @@ export const ApplicationParameters = (props: {
                             appSrc.plugin.parameters = params;
                         }
                         if (appSrc.helm && appSrc.helm.valuesObject) {
-                            appSrc.helm.valuesObject = jsYaml.load(appSrc.helm.values); // Deserialize json
+                            appSrc.helm.valuesObject = jsYaml.load(appSrc.helm.values) as Record<string, unknown>; // Deserialize json
                             appSrc.helm.values = '';
                         }
 
