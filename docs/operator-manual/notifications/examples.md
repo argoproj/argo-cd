@@ -113,11 +113,11 @@ data:
       *Namespace:* `{{.app.spec.destination.namespace}}`
       *Revision:* `{{.app.status.operationState.syncResult.revision | default (join ", " .app.status.operationState.syncResult.revisions)}}`
       *Deployed Images:*
-        {{- range $resource := .app.status.operationState.syncResult.resources -}}
-          {{- range $image := $resource.images -}}
-            - "{{$image}}"
-          {{- end }}
-        {{- end }}
+      {{- range $resource := .app.status.operationState.syncResult.resources }}
+      {{- range $image := $resource.images }}
+      - "{{$image}}"
+      {{- end }}
+      {{- end }}
   trigger.on-deployed-trigger: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
       oncePer: app.status.operationState?.syncResult?.revisions ?? app.status.operationState?.syncResult?.revision
