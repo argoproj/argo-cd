@@ -11,3 +11,7 @@ tests:
       status: Healthy
       message: "KeptnTask is healthy"
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for the KeptnTask status"
+    inputPath: testdata/noStatus.yaml
