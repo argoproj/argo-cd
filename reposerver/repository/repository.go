@@ -3406,7 +3406,7 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 	resolved, err := gitClient.LsRemote(syncedRevision)
 	if err != nil {
 		s.metricsServer.IncGitLsRemoteFail(repo.Repo, syncedRevision)
-		return revision, resolved, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
+		return revision, resolved, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", syncedRevision, err)
 	}
 	syncedRevision = resolved
 

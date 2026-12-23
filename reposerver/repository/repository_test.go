@@ -6453,7 +6453,7 @@ func TestUpdateRevisionForPaths_LsRemoteFailMetric(t *testing.T) {
 		SyncedRevision: "sadfsadf",
 		Paths:          []string{"."},
 	})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "unable to resolve git revision sadfsadf: ah error")
 
 	expected := `
 # HELP argocd_git_lsremote_fail_total Number of git ls-remote requests failures by repo server
