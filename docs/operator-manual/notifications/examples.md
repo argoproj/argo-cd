@@ -26,9 +26,9 @@ data:
 
 
   trigger.on-deployed-trigger: |
-    when: app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy'
-    oncePer: app.status.sync.revision
-    send: [on-deployed-template]
+    - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
+      oncePer: app.status.sync.revision
+      send: [on-deployed-template]
 ```
 
 This, as explained in the [triggers section](triggers.md#avoid-sending-same-notification-too-often), will generate a notification when the app is synced and healthy. We then need to create a subscription for the webhook integration:
@@ -120,9 +120,9 @@ data:
             {{- end }}
           {{- end }}
   trigger.on-deployed-trigger: |
-    when: app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy'
-    oncePer: app.status.sync.revision
-    send: [on-deployed-template]
+    - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
+      oncePer: app.status.sync.revision
+      send: [on-deployed-template]
 ```
 
 Now, with the setup above, a sync will send the list of images to your Slack application. For more information about integration with Slack, see the [Slack integration guide](services/slack.md).
@@ -130,3 +130,89 @@ Now, with the setup above, a sync will send the list of images to your Slack app
 ### Deduplicating images
 
 Although the field in `syncResult.resources` contains only resources declared by the user in the GitOps repository you might end up with duplicated images depending on your setup. To avoid having duplicated images, you need to create an external webhook receiver that deduplicates the images, and then send the message to Slack. 
+
+
+## Sending a deployment record to an audit service
+
+An audit or change management service needs to know what changed, who changed it, and when. The following configuration sends a JSON record to a webhook after each successful and healthy sync.
+
+The template combines several variables:
+
+- `.app.status.operationState.syncResult.revision` is the revision that the sync applied.
+- `repo.GetCommitMetadata` returns the author and the message of that commit.
+- `.app.status.summary.images` lists the container images of the application.
+- The `toJson` function escapes quotes in the commit message, so the body stays valid JSON.
+
+The `oncePer` field uses the synced revision. As a result, each revision creates one record for each Application.
+
+Store the token for the audit API in `argocd-notifications-secret` with the key `deploy-audit-token`.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-notifications-cm
+data:
+  service.webhook.deploy-audit: |
+    url: https://audit.example.com/api/deployments
+    headers:
+    - name: Content-Type
+      value: application/json
+    - name: Authorization
+      value: Bearer $deploy-audit-token
+
+  trigger.on-deployed-audit: |
+    - description: Sync succeeded and the application is Healthy
+      when: >-
+        app.status?.operationState?.phase == 'Succeeded'
+        and app.status?.health?.status == 'Healthy'
+      oncePer: app.status?.operationState?.syncResult?.revision
+      send: [deploy-audit]
+
+  template.deploy-audit: |
+    webhook:
+      deploy-audit:
+        method: POST
+        body: |
+          {
+            "application": "{{.app.metadata.name}}",
+            "project": "{{.app.spec.project}}",
+            "cluster": "{{.app.spec.destination.name | default .app.spec.destination.server}}",
+            "namespace": "{{.app.spec.destination.namespace}}",
+            "revision": "{{.app.status.operationState.syncResult.revision}}",
+            {{- $commit := call .repo.GetCommitMetadata .app.status.operationState.syncResult.revision}}
+            "commitAuthor": {{$commit.Author | toJson}},
+            "commitMessage": {{$commit.Message | toJson}},
+            "images": {{.app.status.summary.images | toJson}},
+            "finishedAt": "{{.app.status.operationState.finishedAt}}"
+          }
+```
+
+Subscribe the Application to the trigger and the webhook:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  annotations:
+    notifications.argoproj.io/subscribe.on-deployed-audit.deploy-audit: ""
+```
+
+The audit service receives a body like this:
+
+```json
+{
+  "application": "web",
+  "project": "default",
+  "cluster": "https://kubernetes.default.svc",
+  "namespace": "web",
+  "revision": "def456",
+  "commitAuthor": "Jane Doe \u003cjane@acme.io\u003e",
+  "commitMessage": "bump \"web\" to 2.0.0",
+  "images": ["acme/web:2.0.0","nginx:1.27"],
+  "finishedAt": "2020-01-01T00:01:00Z"
+}
+```
+
+> [!NOTE]
+> The `repo.GetCommitMetadata` function reads the commit through the repo server. If the call fails, the notification is not sent, and the controller tries again at the next evaluation.
