@@ -50,6 +50,7 @@ export const ResourcesDetailsPanel = (props: {node: string | null; detailsApp: s
     const appContext = React.useContext(Context);
     const parsed = props.detailsApp ? parseDetailsApp(props.detailsApp) : null;
     const isShown = !!props.node && !!parsed;
+    const selectedNodeKey = NodeInfo(props.node).key;
 
     const closePanel = () => {
         appContext.navigation.goto('.', {node: null, tab: null, detailsApp: null}, {replace: true});
@@ -67,7 +68,7 @@ export const ResourcesDetailsPanel = (props: {node: string | null; detailsApp: s
                 return combineLatest([
                     from([application]),
                     merge(
-                        from([fallbackTree]),
+                        from(fallbackTree.nodes.some(node => AppUtils.nodeKey(node) === selectedNodeKey) ? [fallbackTree] : []),
                         from(services.applications.resourceTree(appName, appNamespace, 'application')).pipe(map(tree => tree || emptyTree)),
                         AppUtils.handlePageVisibility(() =>
                             services.applications
@@ -86,7 +87,6 @@ export const ResourcesDetailsPanel = (props: {node: string | null; detailsApp: s
             {isShown && parsed && (
                 <DataLoader load={load} input={`${parsed.appNamespace}/${parsed.appName}/${props.node}`}>
                     {({application, tree}: {application: appModels.Application; tree: appModels.ApplicationTree}) => {
-                        const selectedNodeKey = NodeInfo(props.node).key;
                         const selectedNode = findResourceNode(application, tree, selectedNodeKey);
                         if (!selectedNode) {
                             return <div className='p-3'>Resource not found in application tree.</div>;

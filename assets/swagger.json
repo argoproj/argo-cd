@@ -3028,6 +3028,103 @@
         }
       }
     },
+    "/api/v1/orphaned-resources": {
+      "get": {
+        "tags": [
+          "ApplicationService"
+        ],
+        "summary": "ListOrphanedResources returns the cached orphaned resources of applications visible to the caller.",
+        "operationId": "ApplicationService_ListOrphanedResources",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "the application's name.",
+            "name": "name",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "forces application reconciliation if set to 'hard'.",
+            "name": "refresh",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the project names to restrict returned list applications.",
+            "name": "projects",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "when specified with a watch call, shows changes that occur after that particular version of a resource.",
+            "name": "resourceVersion",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the selector to restrict returned list to applications only with matched labels.",
+            "name": "selector",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the repoURL to restrict returned list applications.",
+            "name": "repo",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the application's namespace.",
+            "name": "appNamespace",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the project names to restrict returned list applications (legacy name for backwards-compatibility).",
+            "name": "project",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "the application names to restrict returned list applications (used by the UI favorites filter). An entry may be qualified as 'namespace/name' to match only the application in that namespace.",
+            "name": "names",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "the fields the client needs, as a comma-separated list in the format of the HTTP API's 'fields' query parameter: for example 'items.metadata.name,items.status.health' for a list, or 'result.application.metadata.name' for a watch. A leading '-' lists the fields to leave out instead. Only List and Watch use it; other calls ignore it. It lets the server leave out data that the HTTP API drops for the same selection. The applications returned hold at least the fields the selection keeps and may hold more: Watch always keeps the name and returns the whole field that holds a selected sub-field (such as status.health), List and Watch return whole applications for a selection with a leading '-', and Watch also returns them for a selected path outside the fields the HTTP API can select from a list. The HTTP gateway filters its responses to the selection either way.",
+            "name": "fields",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/applicationOrphanedResourcesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
@@ -5566,6 +5663,18 @@
     },
     "applicationOperationTerminateResponse": {
       "type": "object"
+    },
+    "applicationOrphanedResourcesResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "Partial trees keyed by application namespace/name. Only orphaned node references and health are included.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/v1alpha1ApplicationTree"
+          }
+        }
+      }
     },
     "applicationResourceActionParameters": {
       "type": "object",

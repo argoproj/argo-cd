@@ -4,7 +4,9 @@ import {NavigationManager} from 'argo-ui';
 import {createMemoryHistory} from 'history';
 
 import {Context} from '../../../shared/context';
+import {Resource} from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {getResourceAppLink} from '../utils';
 import {ResourcesTable} from './resources-table';
 
 const preferences = services.viewPreferences;
@@ -25,6 +27,16 @@ function renderTable(onRender = jest.fn()) {
 }
 
 const arrow = (column: string) => screen.getByTitle(column).querySelector('i.fa-sort-up, i.fa-sort-down')?.className;
+
+test('an orphan link enables Show Orphaned in the reporting application', () => {
+    const history = createMemoryHistory({initialEntries: ['/resources']});
+    const ctx = {navigation: new NavigationManager(history), history, baseHref: '/', popup: null, notifications: null};
+    const resource = {kind: 'ConfigMap', name: 'unmanaged', namespace: 'demo', appName: 'guestbook', appNamespace: 'argocd'} as Resource;
+    const link = getResourceAppLink(ctx, {...resource, orphaned: true});
+
+    expect(new URL(link.href, window.location.origin).searchParams.get('orphaned')).toBe('true');
+    expect(getResourceAppLink(ctx, resource).href).not.toContain('orphaned');
+});
 
 test('header clicks toggle the current sort, start a new column ascending, and reset the page', () => {
     const history = renderTable();

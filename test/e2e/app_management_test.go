@@ -1902,6 +1902,18 @@ func TestOrphanedResource(t *testing.T) {
 		Then().
 		Expect(Condition(ApplicationConditionOrphanedResourceWarning, "Application has 1 orphaned resources")).
 		And(func(app *Application) {
+			closer, client, err := fixture.ArgoCDClientset.NewApplicationClient()
+			require.NoError(t, err)
+			defer utilio.Close(closer)
+			query := &applicationpkg.ApplicationQuery{Names: []string{app.QualifiedName()}}
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				response, err := client.ListOrphanedResources(t.Context(), query)
+				require.NoError(c, err)
+				tree := response.Items[app.QualifiedName()]
+				require.NotNil(c, tree)
+				require.Len(c, tree.OrphanedNodes, 1)
+				require.Equal(c, "orphaned-configmap", tree.OrphanedNodes[0].Name)
+			}, 30*time.Second, 500*time.Millisecond)
 			output, err := fixture.RunCli("app", "resources", app.Name)
 			require.NoError(t, err)
 			assert.Contains(t, output, "orphaned-configmap")

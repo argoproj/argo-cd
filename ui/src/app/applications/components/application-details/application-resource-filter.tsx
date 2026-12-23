@@ -191,8 +191,15 @@ export const Filters = (props: FiltersProps) => {
                     <Checkbox
                         value={!!pref.orphanedResources}
                         onChange={val => {
+                            // Checkbox also reports its initial value on mount.
+                            if (val === !!pref.orphanedResources) {
+                                return;
+                            }
                             ctx.navigation.goto('.', {orphaned: val}, {replace: true});
-                            services.viewPreferences.updatePreferences({appDetails: {...pref, orphanedResources: val}});
+                            services.viewPreferences.updatePreferences({
+                                appDetails: {...pref, orphanedResources: val},
+                                resourcesList: {...services.viewPreferences.getCurrentPreferences().resourcesList, orphanedResources: val}
+                            });
                         }}
                         style={{
                             marginRight: '8px',
