@@ -1353,13 +1353,37 @@ func parseFieldManagers(value string) sets.Set[string] {
 	return managers
 }
 
-// needsClientSideApplyMigration checks if a resource has fields managed by any of the specified managers
-// (a comma-separated list) with operation "Update" (client-side apply) that need to be migrated to server-side apply.
-// Client-side apply uses operation "Update", while server-side apply uses operation "Apply".
-// We only migrate managers with "Update" operation to avoid re-migrating already-migrated managers.
+// isCSAUpdateEntry reports whether entry is a non-subresource Update entry
+// owned by one of csaManagers (the entries csaupgrade operates on).
+func isCSAUpdateEntry(entry metav1.ManagedFieldsEntry, csaManagers sets.Set[string]) bool {
+	return csaManagers.Has(entry.Manager) &&
+		entry.Operation == metav1.ManagedFieldsOperationUpdate &&
+		entry.Subresource == ""
+}
+
+// csaMigrationTargetAPIVersion returns the apiVersion csaupgrade migrates into:
+// the existing non-subresource Apply entry for ssaManager when present, or the
+// first matching non-subresource CSA Update entry otherwise.
+func csaMigrationTargetAPIVersion(managedFields []metav1.ManagedFieldsEntry, csaManagers sets.Set[string], ssaManager string) (string, bool) {
+	for _, entry := range managedFields {
+		if entry.Manager == ssaManager && entry.Operation == metav1.ManagedFieldsOperationApply && entry.Subresource == "" {
+			return entry.APIVersion, true
+		}
+	}
+	for _, entry := range managedFields {
+		if isCSAUpdateEntry(entry, csaManagers) {
+			return entry.APIVersion, true
+		}
+	}
+	return "", false
+}
+
+// needsClientSideApplyMigration checks if a resource has non-subresource fields
+// managed by any of the specified managers (a comma-separated list) with operation
+// "Update" (client-side apply) whose apiVersion matches the migration target Apply entry.
 func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstructured, fieldManagers string) bool {
-	managers := parseFieldManagers(fieldManagers)
-	if liveObj == nil || managers.Len() == 0 {
+	csaManagers := parseFieldManagers(fieldManagers)
+	if liveObj == nil || csaManagers.Len() == 0 {
 		return false
 	}
 
@@ -1368,10 +1392,13 @@ func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstr
 		return false
 	}
 
-	for _, field := range managedFields {
-		// Only consider managers with operation "Update" (client-side apply).
-		// Managers with operation "Apply" are already using server-side apply.
-		if managers.Has(field.Manager) && field.Operation == metav1.ManagedFieldsOperationUpdate {
+	targetAPIVersion, ok := csaMigrationTargetAPIVersion(managedFields, csaManagers, sc.serverSideApplyManager)
+	if !ok {
+		return false
+	}
+
+	for _, entry := range managedFields {
+		if isCSAUpdateEntry(entry, csaManagers) && entry.APIVersion == targetAPIVersion {
 			return true
 		}
 	}
@@ -1470,38 +1497,26 @@ func buildCSAUpgradeMigrationPatch(obj *unstructured.Unstructured, csaManagers s
 		return nil, nil, nil
 	}
 
-	// Determine the target Apply entry's APIVersion. If no Apply entry exists yet for
-	// ssaManager, csaupgrade promotes the first matching Update entry to Apply.
-	var targetAPIVersion string
-	hasTargetAPIVersion := false
-	for _, entry := range managedFields {
-		if entry.Manager == ssaManager && entry.Operation == metav1.ManagedFieldsOperationApply && entry.Subresource == "" {
-			targetAPIVersion = entry.APIVersion
-			hasTargetAPIVersion = true
-			break
-		}
-	}
-	if !hasTargetAPIVersion {
-		for _, entry := range managedFields {
-			if csaManagers.Has(entry.Manager) && entry.Operation == metav1.ManagedFieldsOperationUpdate && entry.Subresource == "" {
-				targetAPIVersion = entry.APIVersion
-				hasTargetAPIVersion = true
-				break
-			}
-		}
-	}
+	targetAPIVersion, hasTargetAPIVersion := csaMigrationTargetAPIVersion(managedFields, csaManagers, ssaManager)
 	if !hasTargetAPIVersion {
 		return nil, nil, nil
 	}
 
 	migratableFields := make([]metav1.ManagedFieldsEntry, 0, len(managedFields))
 	var preservedEntries []metav1.ManagedFieldsEntry
+	hasMigratable := false
 	for _, entry := range managedFields {
-		if csaManagers.Has(entry.Manager) && entry.Operation == metav1.ManagedFieldsOperationUpdate && entry.Subresource == "" && entry.APIVersion != targetAPIVersion {
-			preservedEntries = append(preservedEntries, entry)
-			continue
+		if isCSAUpdateEntry(entry, csaManagers) {
+			if entry.APIVersion != targetAPIVersion {
+				preservedEntries = append(preservedEntries, entry)
+				continue
+			}
+			hasMigratable = true
 		}
 		migratableFields = append(migratableFields, entry)
+	}
+	if !hasMigratable {
+		return nil, preservedEntries, nil
 	}
 
 	if len(preservedEntries) == 0 {

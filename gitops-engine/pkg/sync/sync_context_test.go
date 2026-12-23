@@ -3122,6 +3122,7 @@ func BenchmarkSync(b *testing.B) {
 
 func TestNeedsClientSideApplyMigration(t *testing.T) {
 	syncCtx := newTestSyncCtx(nil)
+	syncCtx.serverSideApplyManager = "argocd-controller"
 
 	tests := []struct {
 		name     string
@@ -3202,6 +3203,135 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 				return obj
 			}(),
 			expected: false,
+		},
+		{
+			name: "CSA Update entry with differing apiVersion from SSA Apply entry",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:    "kubectl-client-side-apply",
+						Operation:  metav1.ManagedFieldsOperationUpdate,
+						APIVersion: "v1beta1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+					},
+					{
+						Manager:    "argocd-controller",
+						Operation:  metav1.ManagedFieldsOperationApply,
+						APIVersion: "v1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: false,
+		},
+		{
+			name: "CSA Update entries with both differing and matching apiVersion",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:    "kubectl-client-side-apply",
+						Operation:  metav1.ManagedFieldsOperationUpdate,
+						APIVersion: "v1beta1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+					},
+					{
+						Manager:    "kubectl-client-side-apply",
+						Operation:  metav1.ManagedFieldsOperationUpdate,
+						APIVersion: "v1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+					},
+					{
+						Manager:    "argocd-controller",
+						Operation:  metav1.ManagedFieldsOperationApply,
+						APIVersion: "v1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: true,
+		},
+		{
+			name: "CSA Update entry with no existing SSA Apply entry",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:    "kubectl-client-side-apply",
+						Operation:  metav1.ManagedFieldsOperationUpdate,
+						APIVersion: "v1beta1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: true,
+		},
+		{
+			name: "CSA Update entry on subresource with existing SSA Apply entry",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:     "kubectl-client-side-apply",
+						Operation:   metav1.ManagedFieldsOperationUpdate,
+						APIVersion:  "v1",
+						Subresource: "status",
+						FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+					},
+					{
+						Manager:    "argocd-controller",
+						Operation:  metav1.ManagedFieldsOperationApply,
+						APIVersion: "v1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: false,
+		},
+		{
+			name: "CSA Update entry on subresource with no existing SSA Apply entry",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:     "kubectl-client-side-apply",
+						Operation:   metav1.ManagedFieldsOperationUpdate,
+						APIVersion:  "v1",
+						Subresource: "status",
+						FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: false,
+		},
+		{
+			name: "CSA Update entry on main resource alongside subresource Update entry",
+			liveObj: func() *unstructured.Unstructured {
+				obj := testingutils.NewPod()
+				obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+					{
+						Manager:     "kubectl-client-side-apply",
+						Operation:   metav1.ManagedFieldsOperationUpdate,
+						APIVersion:  "v1",
+						Subresource: "status",
+						FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+					},
+					{
+						Manager:    "kubectl-client-side-apply",
+						Operation:  metav1.ManagedFieldsOperationUpdate,
+						APIVersion: "v1",
+						FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+					},
+				})
+				return obj
+			}(),
+			expected: true,
 		},
 	}
 
@@ -3674,6 +3804,261 @@ func TestBuildCSAUpgradeMigrationPatch(t *testing.T) {
 		require.Len(t, preserved, 1)
 		assert.Empty(t, preserved[0].Subresource)
 		assert.Equal(t, "v1beta1", preserved[0].APIVersion)
+	})
+}
+
+func TestApplyObject_RepeatedSyncCSAMigrationGETs(t *testing.T) {
+	newCSASyncCtx := func(obj *unstructured.Unstructured) (*syncContext, *fake.FakeDynamicClient, *int, *int) {
+		scheme := runtime.NewScheme()
+		_ = corev1.AddToScheme(scheme)
+
+		dynamicClient := fake.NewSimpleDynamicClient(scheme, obj)
+		getCount := 0
+		patchCount := 0
+		dynamicClient.PrependReactor("get", "*", func(_ testcore.Action) (bool, runtime.Object, error) {
+			getCount++
+			return false, nil, nil
+		})
+		dynamicClient.PrependReactor("patch", "*", func(_ testcore.Action) (bool, runtime.Object, error) {
+			patchCount++
+			return false, nil, nil
+		})
+
+		syncCtx := newTestSyncCtx(nil)
+		syncCtx.serverSideApply = true
+		syncCtx.serverSideApplyManager = "argocd-controller"
+		syncCtx.enableClientSideApplyMigration = true
+		syncCtx.clientSideApplyMigrationManager = "kubectl-client-side-apply"
+		syncCtx.dynamicIf = dynamicClient
+		syncCtx.disco = &fakedisco.FakeDiscovery{
+			Fake: &testcore.Fake{Resources: testingutils.StaticAPIResources},
+		}
+		return syncCtx, dynamicClient, &getCount, &patchCount
+	}
+
+	skipCases := []struct {
+		name          string
+		managedFields []metav1.ManagedFieldsEntry
+	}{
+		{
+			name: "only differing apiVersion Update entry",
+			managedFields: []metav1.ManagedFieldsEntry{
+				{
+					Manager:    "kubectl-client-side-apply",
+					Operation:  metav1.ManagedFieldsOperationUpdate,
+					APIVersion: "v1beta1",
+					FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+				},
+				{
+					Manager:    "argocd-controller",
+					Operation:  metav1.ManagedFieldsOperationApply,
+					APIVersion: "v1",
+					FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+				},
+			},
+		},
+		{
+			name: "only subresource Update entry",
+			managedFields: []metav1.ManagedFieldsEntry{
+				{
+					Manager:     "kubectl-client-side-apply",
+					Operation:   metav1.ManagedFieldsOperationUpdate,
+					APIVersion:  "v1",
+					Subresource: "status",
+					FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+				},
+			},
+		},
+		{
+			name: "subresource Update entry with existing SSA Apply entry",
+			managedFields: []metav1.ManagedFieldsEntry{
+				{
+					Manager:     "kubectl-client-side-apply",
+					Operation:   metav1.ManagedFieldsOperationUpdate,
+					APIVersion:  "v1",
+					Subresource: "status",
+					FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+				},
+				{
+					Manager:    "argocd-controller",
+					Operation:  metav1.ManagedFieldsOperationApply,
+					APIVersion: "v1",
+					FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+				},
+			},
+		},
+	}
+
+	for _, tc := range skipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := testingutils.NewPod()
+			obj.SetNamespace(testingutils.FakeArgoCDNamespace)
+			obj.SetManagedFields(tc.managedFields)
+
+			syncCtx, _, getCount, patchCount := newCSASyncCtx(obj)
+			task := &syncTask{targetObj: obj, liveObj: obj}
+
+			for range 3 {
+				code, msg := syncCtx.applyObject(t.Context(), task, false, false)
+				assert.Equal(t, synccommon.ResultCodeSynced, code, msg)
+			}
+			assert.Equal(t, 0, *getCount, "unmigratable entries must not trigger dynamic GETs across repeated syncs")
+			assert.Equal(t, 0, *patchCount, "unmigratable entries must not trigger patches across repeated syncs")
+		})
+	}
+
+	t.Run("migrates matching entry once then skips GETs on subsequent syncs", func(t *testing.T) {
+		obj := testingutils.NewPod()
+		obj.SetNamespace(testingutils.FakeArgoCDNamespace)
+		obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{
+				Manager:    "kubectl-client-side-apply",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+			},
+			{
+				Manager:    "kubectl-client-side-apply",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1beta1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+			},
+			{
+				Manager:    "argocd-controller",
+				Operation:  metav1.ManagedFieldsOperationApply,
+				APIVersion: "v1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+			},
+		})
+
+		syncCtx, dynamicClient, getCount, patchCount := newCSASyncCtx(obj)
+
+		code, msg := syncCtx.applyObject(t.Context(), &syncTask{targetObj: obj, liveObj: obj}, false, false)
+		require.Equal(t, synccommon.ResultCodeSynced, code, msg)
+		assert.Equal(t, 1, *getCount)
+		assert.Equal(t, 1, *patchCount)
+
+		gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+		trackedObj, err := dynamicClient.Tracker().Get(gvr, obj.GetNamespace(), obj.GetName())
+		require.NoError(t, err)
+		updatedObj, ok := trackedObj.(*unstructured.Unstructured)
+		require.True(t, ok)
+
+		for range 2 {
+			code, msg = syncCtx.applyObject(t.Context(), &syncTask{targetObj: obj, liveObj: updatedObj}, false, false)
+			require.Equal(t, synccommon.ResultCodeSynced, code, msg)
+		}
+		assert.Equal(t, 1, *getCount, "subsequent syncs with only preserved entry must not trigger extra GETs")
+		assert.Equal(t, 1, *patchCount)
+	})
+
+	t.Run("comma-separated managers skip unmigratable entries without GETs", func(t *testing.T) {
+		obj := testingutils.NewPod()
+		obj.SetNamespace(testingutils.FakeArgoCDNamespace)
+		obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{
+				Manager:    "aptakube",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1beta1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+			},
+			{
+				Manager:     "kubectl-edit",
+				Operation:   metav1.ManagedFieldsOperationUpdate,
+				APIVersion:  "v1",
+				Subresource: "status",
+				FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+			},
+			{
+				Manager:    "argocd-controller",
+				Operation:  metav1.ManagedFieldsOperationApply,
+				APIVersion: "v1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+			},
+		})
+
+		syncCtx, _, getCount, patchCount := newCSASyncCtx(obj)
+		syncCtx.clientSideApplyMigrationManager = "kubectl-edit, aptakube"
+		task := &syncTask{targetObj: obj, liveObj: obj}
+
+		for range 3 {
+			code, msg := syncCtx.applyObject(t.Context(), task, false, false)
+			assert.Equal(t, synccommon.ResultCodeSynced, code, msg)
+		}
+		assert.Equal(t, 0, *getCount, "unmigratable entries for listed managers must not trigger dynamic GETs")
+		assert.Equal(t, 0, *patchCount, "unmigratable entries for listed managers must not trigger patches")
+	})
+
+	t.Run("comma-separated managers migrate matching entry and preserve differing apiVersion and subresource entries", func(t *testing.T) {
+		obj := testingutils.NewPod()
+		obj.SetNamespace(testingutils.FakeArgoCDNamespace)
+		obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{
+				Manager:    "kubectl-edit",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+			},
+			{
+				Manager:     "kubectl-edit",
+				Operation:   metav1.ManagedFieldsOperationUpdate,
+				APIVersion:  "v1",
+				Subresource: "status",
+				FieldsV1:    metav1.NewFieldsV1(`{"f:status":{}}`),
+			},
+			{
+				Manager:    "aptakube",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1beta1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`),
+			},
+			{
+				Manager:    "argocd-controller",
+				Operation:  metav1.ManagedFieldsOperationApply,
+				APIVersion: "v1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:containers":{}}}`),
+			},
+		})
+
+		syncCtx, dynamicClient, getCount, patchCount := newCSASyncCtx(obj)
+		syncCtx.clientSideApplyMigrationManager = "kubectl-edit, aptakube"
+
+		code, msg := syncCtx.applyObject(t.Context(), &syncTask{targetObj: obj, liveObj: obj}, false, false)
+		require.Equal(t, synccommon.ResultCodeSynced, code, msg)
+		assert.Equal(t, 1, *getCount)
+		assert.Equal(t, 1, *patchCount)
+
+		gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+		trackedObj, err := dynamicClient.Tracker().Get(gvr, obj.GetNamespace(), obj.GetName())
+		require.NoError(t, err)
+		updatedObj, ok := trackedObj.(*unstructured.Unstructured)
+		require.True(t, ok)
+
+		var foundApply, foundKubectlEditMain, foundKubectlEditStatus, foundAptakube bool
+		for _, mf := range updatedObj.GetManagedFields() {
+			switch {
+			case mf.Manager == "argocd-controller" && mf.Operation == metav1.ManagedFieldsOperationApply && mf.APIVersion == "v1":
+				foundApply = true
+				assert.Contains(t, mf.FieldsV1.GetRawString(), `"f:labels"`)
+			case mf.Manager == "kubectl-edit" && mf.Operation == metav1.ManagedFieldsOperationUpdate && mf.Subresource == "" && mf.APIVersion == "v1":
+				foundKubectlEditMain = true
+			case mf.Manager == "kubectl-edit" && mf.Operation == metav1.ManagedFieldsOperationUpdate && mf.Subresource == "status" && mf.APIVersion == "v1":
+				foundKubectlEditStatus = true
+			case mf.Manager == "aptakube" && mf.Operation == metav1.ManagedFieldsOperationUpdate && mf.Subresource == "" && mf.APIVersion == "v1beta1":
+				foundAptakube = true
+			}
+		}
+		assert.True(t, foundApply)
+		assert.False(t, foundKubectlEditMain)
+		assert.True(t, foundKubectlEditStatus)
+		assert.True(t, foundAptakube)
+
+		for range 2 {
+			code, msg = syncCtx.applyObject(t.Context(), &syncTask{targetObj: obj, liveObj: updatedObj}, false, false)
+			require.Equal(t, synccommon.ResultCodeSynced, code, msg)
+		}
+		assert.Equal(t, 1, *getCount, "subsequent syncs with only preserved entries must not trigger extra GETs")
+		assert.Equal(t, 1, *patchCount)
 	})
 }
 
