@@ -197,7 +197,8 @@ func resolveAdditionalNamespaces(ctx context.Context, configMapsClient dynamic.R
 	fromConfigMap, err := getAdditionalNamespaces(ctx, configMapsClient)
 	if apierrors.IsNotFound(err) {
 		if !opts.allowMissingConfigMap {
-			return nil, fmt.Errorf("%w. Pass both --application-namespaces and --applicationset-namespaces to skip reading it", err)
+			return nil, fmt.Errorf("%w. Pass both --application-namespaces and --applicationset-namespaces to skip reading it. "+
+				"If there are no additional namespaces, pass the control plane namespace to both flags", err)
 		}
 		warnAboutControlPlaneNamespaceFallback(missingApplicationNamespaces, missingApplicationsetNamespaces)
 		fromConfigMap = &argocdAdditionalNamespaces{applicationNamespaces: []string{}, applicationsetNamespaces: []string{}}

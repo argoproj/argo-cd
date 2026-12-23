@@ -982,4 +982,5 @@ func TestImportFailsWithoutCmdParamsConfigMap(t *testing.T) {
 	_, isExitErr := errors.AsType[*exec.ExitError](err)
 	require.True(t, isExitErr, "expected import to fail, got %v", err)
 	assert.Contains(t, stderr, "Pass both --application-namespaces and --applicationset-namespaces")
+	assert.Contains(t, stderr, "pass the control plane namespace to both flags")
 }
