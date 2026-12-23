@@ -27,7 +27,7 @@ data:
 
   trigger.on-deployed-trigger: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision
+      oncePer: app.status.sync.revision ?? app.status.sync.revisions
       send: [on-deployed-template]
 ```
 
@@ -121,7 +121,7 @@ data:
           {{- end }}
   trigger.on-deployed-trigger: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision
+      oncePer: app.status.sync.revision ?? app.status.sync.revisions
       send: [on-deployed-template]
 ```
 
@@ -141,7 +141,7 @@ The template combines several variables:
 - `.app.status.operationState.syncResult.revision` is the revision that the sync applied.
 - `repo.GetCommitMetadata` returns the author and the message of that commit.
 - `.app.status.summary.images` lists the container images of the application.
-- The `toJson` function escapes quotes in the commit message, so the body stays valid JSON.
+- The `toJson` function escapes quotes, so the body stays valid JSON. If the Application has no destination namespace, `namespace` is `null`.
 
 The condition skips dry-run syncs, because a dry run does not change the cluster. The `oncePer` field uses the start time of the operation. As a result, each sync operation creates one record. A rollback to an earlier revision also creates a record.
 
@@ -180,8 +180,8 @@ data:
           {
             "application": "{{.app.metadata.name}}",
             "project": "{{.app.spec.project | default "default"}}",
-            "cluster": "{{.app.spec.destination.name | default .app.spec.destination.server}}",
-            "namespace": "{{.app.spec.destination.namespace}}",
+            "cluster": {{.app.spec.destination.name | default .app.spec.destination.server | toJson}},
+            "namespace": {{.app.spec.destination.namespace | toJson}},
             "revision": "{{.app.status.operationState.syncResult.revision}}",
             {{- $commit := call .repo.GetCommitMetadata .app.status.operationState.syncResult.revision}}
             "commitAuthor": {{$commit.Author | toJson}},

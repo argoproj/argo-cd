@@ -104,7 +104,7 @@ In some cases, the trigger condition might be "flapping". The example below illu
 The trigger is supposed to generate a notification once when Argo CD application is successfully synchronized and healthy.
 However, the application health status might intermittently switch to `Progressing` and then back to `Healthy` so the trigger might unnecessarily generate
 multiple notifications. The `oncePer` field configures triggers to generate the notification only when the corresponding application field changes.
-The `on-deployed` trigger from the example below sends the notification only once per observed Git revision of the deployment repository.
+The `on-deployed` trigger from the example below sends the notification only once per observed Git revision of the deployment repository. For a multi-source Application, `status.sync.revision` is not set, so the expression uses the list in `status.sync.revisions`.
 
 ```yaml
 apiVersion: v1
@@ -116,13 +116,13 @@ data:
   # E.g. following is triggered once per sync revision
   trigger.on-deployed: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision
+      oncePer: app.status.sync.revision ?? app.status.sync.revisions
       send: [app-sync-succeeded]
 ```
 
 **Mono Repo Usage**
 
-When one repo is used to sync multiple applications, the `oncePer: app.status.sync.revision` field will trigger a notification for each commit. For mono repos, the better approach will be using `oncePer: app.status?.operationState?.syncResult?.revision` statement. This way a notification will be sent only for a particular Application's revision.
+When one repo is used to sync multiple applications, the `oncePer: app.status.sync.revision` field will trigger a notification for each commit. For mono repos, the better approach will be using `oncePer: app.status?.operationState?.syncResult?.revision` statement. This way a notification will be sent only for a particular Application's revision. For a multi-source Application, `syncResult.revision` is empty, so use `syncResult.revisions` instead.
 
 ### oncePer
 
