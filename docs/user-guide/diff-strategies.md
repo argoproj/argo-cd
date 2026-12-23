@@ -127,9 +127,9 @@ the same as a real apply. To calculate the diff, Argo CD needs `patch`
 permission on every resource of the Application that is in the desired
 state and already exists in the cluster. The dry-run uses the same
 identity as a sync: the credentials of the destination cluster, or the
-impersonated ServiceAccount when
-[impersonation](../operator-manual/app-sync-using-impersonation.md) is
-enabled.
+matching ServiceAccount from the project's `destinationServiceAccounts`
+when [impersonation](../operator-manual/app-sync-using-impersonation.md)
+is enabled.
 
 If one dry-run is denied, for example because a Role allows `patch` only
 for some `resourceNames`, the comparison of the whole Application fails.
