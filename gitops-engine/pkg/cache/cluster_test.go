@@ -602,6 +602,40 @@ func TestReplaceResourceCacheTreatsUIDChangeAsDeleteAndAdd(t *testing.T) {
 	require.Equal(t, []string{"delete old-uid", "add new-uid"}, dispatched, "handlers must see the replaced StatefulSet as a delete followed by an add")
 }
 
+func TestReplaceResourceCacheUpdatesNodeWhenManifestDecisionChanges(t *testing.T) {
+	t.Parallel()
+	cacheManifest := false
+	cluster := newCluster(t, testDeploy())
+	cluster.Invalidate(SetPopulateResourceInfoHandler(func(_ *unstructured.Unstructured, _ bool) (any, bool) {
+		return nil, cacheManifest
+	}))
+	require.NoError(t, cluster.EnsureSynced())
+
+	var updates int
+	cluster.OnResourceUpdated(func(_, _ *Resource, _ map[kube.ResourceKey]*Resource) { updates++ })
+	deployGK := schema.GroupKind{Group: "apps", Kind: kube.DeploymentKind}
+	key := kube.GetResourceKey(mustToUnstructured(testDeploy()))
+	relist := func() {
+		cluster.lock.Lock()
+		defer cluster.lock.Unlock()
+		cluster.replaceResourceCache(deployGK, []*Resource{cluster.newResource(mustToUnstructured(testDeploy()))}, "")
+	}
+
+	relist()
+	assert.False(t, cluster.resources[key].HasManifest())
+	assert.Equal(t, 0, updates, "unchanged resource is kept")
+
+	cacheManifest = true
+	relist()
+	assert.True(t, cluster.resources[key].HasManifest(), "manifest is cached once the handler asks for it")
+	assert.Equal(t, 1, updates)
+
+	cacheManifest = false
+	relist()
+	assert.False(t, cluster.resources[key].HasManifest(), "manifest is dropped once the handler no longer asks for it")
+	assert.Equal(t, 2, updates)
+}
+
 func TestEnsureSyncedSingleNamespace(t *testing.T) {
 	t.Parallel()
 	obj1 := &appsv1.Deployment{
