@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -873,11 +874,41 @@ func TestAdminBackupCommandSubprocess(t *testing.T) {
 // returns a kubeconfig pointing to it.
 func kubeConfigForFakeAPIServer(t *testing.T, status int, reason string) string {
 	t.Helper()
-	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"code":%d}`, reason, status)
+	return kubeConfigForAPIServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeStatus(w, status, reason)
 	}))
+}
+
+func writeStatus(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"code":%d}`, reason, status)
+}
+
+// argoCDWithoutCmdParamsConfigMap serves an empty Argo CD install that has every ConfigMap except
+// argocd-cmd-params-cm, so export can only finish if it gets past the missing ConfigMap.
+func argoCDWithoutCmdParamsConfigMap(w http.ResponseWriter, r *http.Request) {
+	name := path.Base(r.URL.Path)
+	switch {
+	case name == common.ArgoCDCmdParamsConfigMapName:
+		writeStatus(w, http.StatusNotFound, "NotFound")
+	case path.Base(path.Dir(r.URL.Path)) == "configmaps":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":"argocd"}}`, name)
+	case name == "secrets":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+	case name == "appprojects" || name == "applications" || name == "applicationsets":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"apiVersion":"argoproj.io/v1alpha1","kind":"List","items":[]}`)
+	default:
+		writeStatus(w, http.StatusNotFound, "NotFound")
+	}
+}
+
+func kubeConfigForAPIServer(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	apiServer := httptest.NewServer(handler)
 	t.Cleanup(apiServer.Close)
 
 	kubeConfig := filepath.Join(t.TempDir(), "kubeconfig")
@@ -927,12 +958,18 @@ func TestExportKeepsExistingOutputFileWhenNamespacesCannotBeResolved(t *testing.
 }
 
 func TestExportContinuesWithoutCmdParamsConfigMap(t *testing.T) {
-	kubeConfig := kubeConfigForFakeAPIServer(t, http.StatusNotFound, "NotFound")
+	kubeConfig := kubeConfigForAPIServer(t, http.HandlerFunc(argoCDWithoutCmdParamsConfigMap))
+	out := filepath.Join(t.TempDir(), "backup.yaml")
 
-	stderr, _ := runAdminBackupCommandInSubprocess(t, "export", "--kubeconfig", kubeConfig, "--out", filepath.Join(t.TempDir(), "backup.yaml"))
+	stderr, err := runAdminBackupCommandInSubprocess(t, "export", "--kubeconfig", kubeConfig, "--out", out)
 
+	require.NoError(t, err, stderr)
 	assert.Contains(t, stderr, "only Applications and ApplicationSets in the control plane namespace are exported")
 	assert.NotContains(t, stderr, "Pass both --application-namespaces and --applicationset-namespaces")
+	backup, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(backup), "name: "+common.ArgoCDConfigMapName)
+	assert.Contains(t, string(backup), "name: "+common.ArgoCDRBACConfigMapName)
 }
 
 func TestImportFailsWithoutCmdParamsConfigMap(t *testing.T) {
