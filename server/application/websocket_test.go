@@ -240,6 +240,25 @@ func TestTerminalSession_Write(t *testing.T) {
 	assert.Equal(t, expectedMessage, receivedMessage)
 }
 
+func TestTerminalSessionWriteError(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := newTestTerminalSession(w, r)
+		defer ts.Close()
+		require.NoError(t, ts.writeError("Kubernetes denied access to pods/exec"))
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer ws.Close()
+
+	var message TerminalMessage
+	require.NoError(t, ws.ReadJSON(&message))
+	assert.Equal(t, "error", message.Operation)
+	assert.Equal(t, "Kubernetes denied access to pods/exec", message.Data)
+}
+
 func TestGetToken(t *testing.T) {
 	t.Parallel()
 	// jwtutil.IsValid only checks JWT shape (three dot-separated segments).

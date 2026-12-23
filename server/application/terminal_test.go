@@ -5,14 +5,21 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/argo"
@@ -191,6 +198,93 @@ func TestContainerRunning(t *testing.T) {
 			assert.Equalf(t, tcase.expectedResult, result, "Expected result %v, but got %v", tcase.expectedResult, result)
 		})
 	}
+}
+
+func TestTerminalExecError(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "forbidden",
+			err:  apierrors.NewForbidden(schema.GroupResource{Resource: "pods/exec"}, "test-pod", nil),
+			want: "Kubernetes denied access to pods/exec. Grant the destination cluster identity permission to exec into pods.",
+		},
+		{
+			name: "unauthorized",
+			err:  apierrors.NewUnauthorized("token expired"),
+			want: "Kubernetes rejected the destination cluster credentials. Check the cluster connection.",
+		},
+		{
+			name: "other exec failure",
+			err:  apierrors.NewBadRequest("shell unavailable"),
+			want: "Failed to exec container. Check that an allowed shell exists and that the destination cluster permits pod exec.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, terminalExecError(test.err))
+		})
+	}
+}
+
+func TestExecShellsUpgradeAuthorizationFailure(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		webSockets string
+		status     int
+		getCount   int32
+	}{
+		{name: "SPDY only forbidden", webSockets: "false", status: http.StatusForbidden, getCount: 0},
+		{name: "WebSocket fallback to SPDY forbidden", webSockets: "true", status: http.StatusForbidden, getCount: 1},
+		{name: "SPDY only unauthorized", webSockets: "false", status: http.StatusUnauthorized, getCount: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(string(cmdutil.RemoteCommandWebsockets), test.webSockets)
+			var gets, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/namespaces/default/pods/test-pod/exec", r.URL.Path)
+				switch r.Method {
+				case http.MethodGet:
+					gets.Add(1)
+					http.Error(w, "WebSocket upgrade unavailable", http.StatusBadRequest)
+				case http.MethodPost:
+					posts.Add(1)
+					http.Error(w, "pods/exec upgrade denied", test.status)
+				default:
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+
+			config := &rest.Config{Host: server.URL}
+			client, err := kubernetes.NewForConfig(config)
+			require.NoError(t, err)
+			err = execShells([]string{"bash", "sh"}, "", func(cmd []string) error {
+				return startProcess(t.Context(), client, config, "default", "test-pod", "container", cmd, &terminalSession{})
+			})
+			if test.status == http.StatusForbidden {
+				require.True(t, apierrors.IsForbidden(err), "expected Kubernetes forbidden error, got %v", err)
+			} else {
+				require.True(t, apierrors.IsUnauthorized(err), "expected Kubernetes unauthorized error, got %v", err)
+			}
+			assert.Equal(t, int32(1), posts.Load(), "do not try the next shell after authorization fails")
+			assert.Equal(t, test.getCount, gets.Load())
+		})
+	}
+}
+
+func TestExecShellsRetriesMissingShell(t *testing.T) {
+	var attempts []string
+	err := execShells([]string{"bash", "sh"}, "", func(cmd []string) error {
+		attempts = append(attempts, cmd[0])
+		if cmd[0] == "bash" {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "pods/exec"}, "test-pod")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bash", "sh"}, attempts)
 }
 
 func TestIsValidPodName(t *testing.T) {

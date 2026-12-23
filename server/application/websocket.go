@@ -245,22 +245,34 @@ func (t *terminalSession) Ping() error {
 
 // Write called from remote command whenever there is any output
 func (t *terminalSession) Write(p []byte) (int, error) {
+	err := t.writeTerminalMessage("stdout", string(p))
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (t *terminalSession) writeError(message string) error {
+	return t.writeTerminalMessage("error", message)
+}
+
+func (t *terminalSession) writeTerminalMessage(operation, data string) error {
 	msg, err := json.Marshal(TerminalMessage{
-		Operation: "stdout",
-		Data:      string(p),
+		Operation: operation,
+		Data:      data,
 	})
 	if err != nil {
 		log.Errorf("write parse message err: %v", err)
-		return 0, err
+		return err
 	}
 	t.writeLock.Lock()
 	err = t.wsConn.WriteMessage(websocket.TextMessage, msg)
 	t.writeLock.Unlock()
 	if err != nil {
 		log.Errorf("write message err: %v", err)
-		return 0, err
+		return err
 	}
-	return len(p), nil
+	return nil
 }
 
 // Close closes websocket connection
