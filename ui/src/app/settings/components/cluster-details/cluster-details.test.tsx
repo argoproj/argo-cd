@@ -30,7 +30,16 @@ jest.mock('../../../shared/components', () => ({
 jest.mock('../../../shared/services', () => ({
     services: {
         clusters: {get: jest.fn(), invalidateCache: jest.fn()},
-        applications: {list: jest.fn(() => Promise.resolve({items: [{spec: {destination: {name: 'in-cluster'}}}, {spec: {destination: {name: 'other'}}}]}))}
+        applications: {
+            list: jest.fn(() =>
+                Promise.resolve({
+                    items: [
+                        {kind: 'Application', spec: {destination: {name: 'in-cluster'}}},
+                        {kind: 'Application', spec: {destination: {name: 'other'}}}
+                    ]
+                })
+            )
+        }
     }
 }));
 

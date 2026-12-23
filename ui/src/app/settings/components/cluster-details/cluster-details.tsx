@@ -7,6 +7,7 @@ import {RouteComponentProps, Link} from 'react-router-dom';
 
 import {FormField, Ticker} from 'argo-ui';
 import {ConnectionStateIcon, EditablePanel, Page, Timestamp, MapInputField} from '../../../shared/components';
+import {isApp} from '../../../shared/components/app-utils';
 import {Cluster} from '../../../shared/models';
 import {services} from '../../../shared/services';
 import {useClusterMutations} from '../../../shared/mutations';
@@ -94,7 +95,11 @@ export const ClusterDetails = (props: RouteComponentProps<{server: string}> & {o
                                 <div>
                                     {apps && (
                                         <Link to={`/applications?cluster=${formatClusterQueryParam(cluster)}`}>
-                                            {apps.items.filter(app => app.spec.destination.name === cluster.name || app.spec.destination.server === cluster.server).length}
+                                            {
+                                                apps.items.filter(
+                                                    app => isApp(app) && (app.spec.destination.name === cluster.name || app.spec.destination.server === cluster.server)
+                                                ).length
+                                            }
                                         </Link>
                                     )}
                                 </div>

@@ -1032,7 +1032,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                                     />
                                                 ) : (
                                                     <ApplicationSetStatusPanel
-                                                        appSet={application as appModels.ApplicationSet}
+                                                        appSet={application}
                                                         collapsed={pref.hideStatusPanel}
                                                         showConditions={() => setConditionsStatusVisible(true)}
                                                     />
@@ -1266,11 +1266,11 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                                         )}
                                         {!isApplication && (
                                             <SlidingPanel isShown={selectedNode != null || isAppSelected} onClose={() => selectNode('')}>
-                                                {isAppSelected && <AppSetResourceDetails appSet={application as appModels.ApplicationSet} />}
+                                                {isAppSelected && <AppSetResourceDetails appSet={application} />}
                                                 {!isAppSelected && selectedNode && (
                                                     <ResourceDetails
                                                         tree={tree}
-                                                        application={application as appModels.Application}
+                                                        application={application as appModels.AbstractApplication as appModels.Application}
                                                         isAppSelected={isAppSelected}
                                                         updateApp={(app: models.Application, query: {validate?: boolean}) => updateApp(app, query)}
                                                         selectedNode={selectedNode}

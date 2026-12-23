@@ -1078,7 +1078,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         // @ts-expect-error its not any
         children: [],
         status: isApp(props.app) ? (props.app as models.Application).status.sync.status : null,
-        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app as models.ApplicationSet), message: ''},
+        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app), message: ''},
         uid: props.app.kind + '-' + props.app.metadata.namespace + '-' + props.app.metadata.name,
         info:
             overridesCount > 0
@@ -1315,8 +1315,8 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         // Tree view
         const managedKeys = isApp(props.app)
             ? new Set((props.app as models.Application).status.resources.map(nodeKey))
-            : (props.app as models.ApplicationSet).status?.resources
-              ? new Set((props.app as models.ApplicationSet).status.resources.map(nodeKey))
+            : props.app.status?.resources
+              ? new Set(props.app.status.resources.map(nodeKey))
               : new Set<string>();
         const orphanedKeys = isApp(props.app) ? new Set(props.tree.orphanedNodes?.map(nodeKey)) : new Set<string>();
         // A Pod is folded into its parent's pod group only in compact view, when it has a parent and

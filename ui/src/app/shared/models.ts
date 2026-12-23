@@ -168,15 +168,16 @@ export const AnnotationSyncWaveKey = 'argocd.argoproj.io/sync-wave';
 export const AnnotationDefaultView = 'pref.argocd.argoproj.io/default-view';
 export const AnnotationDefaultPodSort = 'pref.argocd.argoproj.io/default-pod-sort';
 
-export interface AbstractApplication {
+interface ApplicationBase {
     apiVersion?: string;
-    kind?: string;
     metadata: models.ObjectMeta;
-    spec: any;
-    status?: any;
 }
 
-export interface Application extends AbstractApplication {
+/** Either an application or an application set. Use isApp to tell which. */
+export type AbstractApplication = Application | ApplicationSet;
+
+export interface Application extends ApplicationBase {
+    kind?: 'Application';
     spec: ApplicationSpec;
     status: ApplicationStatus;
     operation?: Operation;
@@ -1219,21 +1220,8 @@ export interface ApplicationSetCondition {
     reason: string;
 }
 
-export interface ApplicationSetResource {
-    group: string;
-    version: string;
-    kind: string;
-    name: string;
-    namespace: string;
-    status: string;
-    health?: {
-        status: string;
-        lastTransitionTime: models.Time;
-    };
-    labels?: {[key: string]: string};
-}
-
-export interface ApplicationSet extends AbstractApplication {
+export interface ApplicationSet extends ApplicationBase {
+    kind?: 'ApplicationSet';
     spec: ApplicationSetSpec;
     status?: {
         conditions?: ApplicationSetCondition[];
@@ -1245,7 +1233,7 @@ export interface ApplicationSet extends AbstractApplication {
             step?: string;
             targetRevisions?: string[];
         }>;
-        resources?: ApplicationSetResource[];
+        resources?: ResourceStatus[];
         resourcesCount?: number;
     };
 }
