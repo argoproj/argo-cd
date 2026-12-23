@@ -104,7 +104,7 @@ In some cases, the trigger condition might be "flapping". The example below illu
 The trigger is supposed to generate a notification once when Argo CD application is successfully synchronized and healthy.
 However, the application health status might intermittently switch to `Progressing` and then back to `Healthy` so the trigger might unnecessarily generate
 multiple notifications. The `oncePer` field configures triggers to generate the notification only when the corresponding application field changes.
-The `on-deployed` trigger from the example below sends the notification only once per observed Git revision of the deployment repository. For a multi-source Application, `status.sync.revision` is not set, so the expression uses the list in `status.sync.revisions`.
+The `on-deployed` trigger from the example below sends the notification once for each revision that a sync deploys. The `oncePer` expression reads `status.operationState.syncResult`, which holds the result of the last sync. For a multi-source Application, `syncResult.revision` is empty, so the expression reads the list in `syncResult.revisions` first.
 
 ```yaml
 apiVersion: v1
@@ -116,13 +116,15 @@ data:
   # E.g. following is triggered once per sync revision
   trigger.on-deployed: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision ?? app.status.sync.revisions
+      oncePer: app.status.operationState?.syncResult?.revisions ?? app.status.operationState?.syncResult?.revision
       send: [app-sync-succeeded]
 ```
 
 **Mono Repo Usage**
 
-When one repo is used to sync multiple applications, the `oncePer: app.status.sync.revision` field will trigger a notification for each commit. For mono repos, the better approach will be using `oncePer: app.status?.operationState?.syncResult?.revision` statement. This way a notification will be sent only for a particular Application's revision. For a multi-source Application, `syncResult.revision` is empty, so use `syncResult.revisions` instead.
+Do not use `app.status.sync.revision` in `oncePer` for this trigger. That field holds the revision that Argo CD compared, and it changes when Argo CD detects a new commit. At that time, the last sync is still `Succeeded` and the Application can be `Healthy`. The trigger then sends a notification about the old deployment with the new key. When the sync of the new commit ends, the controller suppresses its notification, because the key already exists.
+
+In a mono repo, a commit for one Application also changes `status.sync.revision` of the other Applications that track the same branch. The `syncResult` key changes only when a sync of that Application ends.
 
 ### oncePer
 

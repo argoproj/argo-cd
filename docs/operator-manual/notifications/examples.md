@@ -27,7 +27,7 @@ data:
 
   trigger.on-deployed-trigger: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision ?? app.status.sync.revisions
+      oncePer: app.status.operationState?.syncResult?.revisions ?? app.status.operationState?.syncResult?.revision
       send: [on-deployed-template]
 ```
 
@@ -107,21 +107,20 @@ data:
     token: <your-slack-bot-token>
 
   template.on-deployed-template: |
-    slack:
-      message: |
-        *Deployment Notification*
-        *Application:* `{{.app.metadata.name}}`
-        *Namespace:* `{{.app.spec.destination.namespace}}`
-        *Revision:* `{{.app.status.sync.revision}}`
-        *Deployed Images:*
-          {{- range $resource := .app.status.operationState.syncResult.resources -}}
-            {{- range $image := $resource.images -}}
-              - "{{$image}}"
-            {{- end }}
+    message: |
+      *Deployment Notification*
+      *Application:* `{{.app.metadata.name}}`
+      *Namespace:* `{{.app.spec.destination.namespace}}`
+      *Revision:* `{{.app.status.operationState.syncResult.revision | default (join ", " .app.status.operationState.syncResult.revisions)}}`
+      *Deployed Images:*
+        {{- range $resource := .app.status.operationState.syncResult.resources -}}
+          {{- range $image := $resource.images -}}
+            - "{{$image}}"
           {{- end }}
+        {{- end }}
   trigger.on-deployed-trigger: |
     - when: app.status?.operationState?.phase in ['Succeeded'] and app.status?.health?.status == 'Healthy'
-      oncePer: app.status.sync.revision ?? app.status.sync.revisions
+      oncePer: app.status.operationState?.syncResult?.revisions ?? app.status.operationState?.syncResult?.revision
       send: [on-deployed-template]
 ```
 
