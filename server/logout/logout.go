@@ -133,7 +133,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Token already expired; no need to persist revocation
 			log.Infof("token '%s' already expired, skipping revocation", id)
 		} else {
-			revokeCtx, cancel := context.WithTimeout(r.Context(), common.TokenRevocationTimeout)
+			// A client that disconnects mid-logout must not cancel the revocation, or the token
+			// stays valid until it expires.
+			revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), common.TokenRevocationTimeout)
 			defer cancel()
 			if err := h.revokeToken(revokeCtx, id, ttl); err != nil {
 				log.Warnf("failed to invalidate token '%s': %v", id, err)
