@@ -197,6 +197,12 @@ ifeq (${STATIC_BUILD}, true)
 override LDFLAGS += -extldflags "-static"
 endif
 
+# Omit the symbol table and DWARF debug info to reduce the binary size. Enabled for the release CLI binaries only,
+# so that local and image builds can still be inspected with a debugger.
+ifeq (${STRIP_BINARY}, true)
+override LDFLAGS += -s -w
+endif
+
 ifneq (${GIT_TAG},)
 IMAGE_TAG=${GIT_TAG}
 override LDFLAGS += -X ${PACKAGE}.gitTag=${GIT_TAG}
@@ -316,6 +322,7 @@ gen-resources-cli-local: clean-debug
 	CGO_ENABLED=${CGO_FLAG} GODEBUG="tarinsecurepath=0,zipinsecurepath=0" go build -v -ldflags '${LDFLAGS}' -o ${DIST_DIR}/${GEN_RESOURCES_CLI_NAME} ./hack/gen-resources/cmd
 
 .PHONY: release-cli
+release-cli: export STRIP_BINARY=true
 release-cli: clean-debug build-ui
 	make BIN_NAME=argocd-darwin-amd64 GOOS=darwin argocd-all
 	make BIN_NAME=argocd-darwin-arm64 GOOS=darwin GOARCH=arm64 argocd-all
