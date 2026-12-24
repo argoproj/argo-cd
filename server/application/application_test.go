@@ -2885,6 +2885,29 @@ func TestSyncMultiSource_PosTooLarge(t *testing.T) {
 		"should fail because source position is greater than the number of sources")
 }
 
+func TestSyncMultiSource_MissingRevision(t *testing.T) {
+	ctx := t.Context()
+	//nolint:staticcheck
+	ctx = context.WithValue(ctx, "claims", &jwt.RegisteredClaims{Subject: "test-user"})
+	appServer := newTestAppServer(t)
+
+	_ = appServer.enf.SetBuiltinPolicy(`
+    p, test-user, applications, get, default/*, allow
+    p, test-user, applications, create, default/*, allow
+    p, test-user, applications, sync, default/*, allow
+    `)
+	app, err := appServer.Create(ctx,
+		&application.ApplicationCreateRequest{Application: newMultiSourceTestApp()})
+	require.NoError(t, err)
+	_, err = appServer.Sync(ctx, &application.ApplicationSyncRequest{
+		Name:            &app.Name,
+		SourcePositions: []int64{1, 2},
+		Revisions:       []string{"appbranch1"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
 func TestSyncMultiSource_PosTooSmall(t *testing.T) {
 	ctx := t.Context()
 	//nolint:staticcheck
@@ -3536,6 +3559,20 @@ func TestGetManifests_WithNoCache(t *testing.T) {
 		NoCache: new(true),
 	})
 	require.NoError(t, err)
+}
+
+func TestGetManifests_MultiSourceMissingRevision(t *testing.T) {
+	testApp := newMultiSourceTestApp()
+	testApp.Spec.Project = "default"
+	appServer := newTestAppServer(t, testApp)
+
+	_, err := appServer.GetManifests(t.Context(), &application.ApplicationManifestQuery{
+		Name:            &testApp.Name,
+		SourcePositions: []int64{1, 2},
+		Revisions:       []string{"requested-revision"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestGetManifests_SourceHydrator(t *testing.T) {
