@@ -25,6 +25,27 @@ func generateNotificationsDocs() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Add Argo CD-specific Teams helpers after copying the notifications-engine service docs.
+	const teamsDocs = "./docs/operator-manual/notifications/services/teams-workflows.md"
+	const teamsHelpers = "./hack/gen-docs/teams-workflows-helpers.md"
+	const rawCardHeading = "### Raw Adaptive Card Payload"
+
+	helpers, err := os.ReadFile(teamsHelpers)
+	if err != nil {
+		log.Fatal(err)
+	}
+	content, err := os.ReadFile(teamsDocs)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if bytes.Count(content, []byte(rawCardHeading)) != 1 {
+		log.Fatal("expected exactly one Raw Adaptive Card Payload heading")
+	}
+	content = bytes.Replace(content, []byte(rawCardHeading), append(append(helpers, '\n'), []byte(rawCardHeading)...), 1)
+	if err := os.WriteFile(teamsDocs, content, 0o644); err != nil {
+		log.Fatal(err)
+	}
+
 	if files != nil {
 		if e := updateMkDocsNav("Operator Manual", "Notifications", "Notification Services", files); e != nil {
 			log.Fatal(e)
