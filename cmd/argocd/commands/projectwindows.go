@@ -46,6 +46,8 @@ argocd proj windows list <project-name>`,
 	roleCommand.AddCommand(NewProjectWindowsEnableManualSyncCommand(clientOpts))
 	roleCommand.AddCommand(NewProjectWindowsDisableSyncOverrunCommand(clientOpts))
 	roleCommand.AddCommand(NewProjectWindowsEnableSyncOverrunCommand(clientOpts))
+	roleCommand.AddCommand(NewProjectWindowsDisableSelfHealCommand(clientOpts))
+	roleCommand.AddCommand(NewProjectWindowsEnableSelfHealCommand(clientOpts))
 	roleCommand.AddCommand(NewProjectWindowsAddWindowCommand(clientOpts))
 	roleCommand.AddCommand(NewProjectWindowsDeleteCommand(clientOpts))
 	roleCommand.AddCommand(NewProjectWindowsListCommand(clientOpts))
@@ -175,6 +177,44 @@ argocd proj windows enable-sync-overrun default 2`,
 	)
 }
 
+// NewProjectWindowsDisableSelfHealCommand returns a new instance of an `argocd proj windows disable-self-heal` command
+func NewProjectWindowsDisableSelfHealCommand(clientOpts *argocdclient.ClientOptions) *cobra.Command {
+	return newProjectWindowsToggleCommand(
+		clientOpts,
+		"disable-self-heal PROJECT ID",
+		"Disable self-heal for a deny sync window",
+		"Disable self-heal for a deny sync window. Requires ID which can be found by running \"argocd proj windows list PROJECT\"",
+		`
+#Disable self-heal for a sync window for the Project
+argocd proj windows disable-self-heal PROJECT ID
+
+#Disabling self-heal for a window set on the default project with Id 0
+argocd proj windows disable-self-heal default 0`,
+		func(window *v1alpha1.InlineSyncWindow) {
+			window.SelfHeal = false
+		},
+	)
+}
+
+// NewProjectWindowsEnableSelfHealCommand returns a new instance of an `argocd proj windows enable-self-heal` command
+func NewProjectWindowsEnableSelfHealCommand(clientOpts *argocdclient.ClientOptions) *cobra.Command {
+	return newProjectWindowsToggleCommand(
+		clientOpts,
+		"enable-self-heal PROJECT ID",
+		"Enable self-heal for a deny sync window",
+		"Enable self-heal for a deny sync window. While the deny window is active, self-heal to the last synced revision keeps running, while syncs to a new revision wait until the window closes. Requires ID which can be found by running \"argocd proj windows list PROJECT\"",
+		`
+#Enable self-heal for a sync window
+argocd proj windows enable-self-heal PROJECT ID
+
+#Enabling self-heal for a window set on the default project with Id 2
+argocd proj windows enable-self-heal default 2`,
+		func(window *v1alpha1.InlineSyncWindow) {
+			window.SelfHeal = true
+		},
+	)
+}
+
 // NewProjectWindowsAddWindowCommand returns a new instance of an `argocd proj windows add` command
 func NewProjectWindowsAddWindowCommand(clientOpts *argocdclient.ClientOptions) *cobra.Command {
 	var (
@@ -186,6 +226,7 @@ func NewProjectWindowsAddWindowCommand(clientOpts *argocdclient.ClientOptions) *
 		clusters     []string
 		manualSync   bool
 		syncOverrun  bool
+		selfHeal     bool
 		timeZone     string
 		andOperator  bool
 		description  string
@@ -227,7 +268,7 @@ argocd proj windows add PROJECT \
 			proj, err := projIf.Get(ctx, &projectpkg.ProjectQuery{Name: projName})
 			errors.CheckError(err)
 
-			err = proj.Spec.AddWindow(kind, schedule, duration, applications, namespaces, clusters, manualSync, timeZone, andOperator, description, syncOverrun)
+			err = proj.Spec.AddWindow(kind, schedule, duration, applications, namespaces, clusters, manualSync, timeZone, andOperator, description, syncOverrun, selfHeal)
 			errors.CheckError(err)
 
 			_, err = projIf.Update(ctx, &projectpkg.ProjectUpdateRequest{Project: proj})
@@ -242,6 +283,7 @@ argocd proj windows add PROJECT \
 	command.Flags().StringSliceVar(&clusters, "clusters", []string{}, "Clusters that the schedule will be applied to. Comma separated, wildcards supported (e.g. --clusters prod,staging)")
 	command.Flags().BoolVar(&manualSync, "manual-sync", false, "Allow manual syncs for both deny and allow windows")
 	command.Flags().BoolVar(&syncOverrun, "sync-overrun", false, "Allow syncs to continue: for deny windows, syncs that started before the window; for allow windows, syncs that started during the window")
+	command.Flags().BoolVar(&selfHeal, "self-heal", false, "Keep self-heal to the last synced revision running during a deny window, while new revisions wait until it closes")
 	command.Flags().StringVar(&timeZone, "time-zone", "UTC", "Time zone of the sync window")
 	command.Flags().BoolVar(&andOperator, "use-and-operator", false, "Use AND operator for matching applications, namespaces and clusters instead of the default OR operator")
 	command.Flags().StringVar(&description, "description", "", `Sync window description`)
@@ -401,7 +443,7 @@ argocd proj windows list test-project`,
 func printSyncWindows(proj *v1alpha1.AppProject) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	var fmtStr string
-	headers := []any{"ID", "STATUS", "KIND", "SCHEDULE", "DURATION", "APPLICATIONS", "NAMESPACES", "CLUSTERS", "MANUALSYNC", "SYNCOVERRUN", "TIMEZONE", "USEANDOPERATOR"}
+	headers := []any{"ID", "STATUS", "KIND", "SCHEDULE", "DURATION", "APPLICATIONS", "NAMESPACES", "CLUSTERS", "MANUALSYNC", "SYNCOVERRUN", "SELFHEAL", "TIMEZONE", "USEANDOPERATOR"}
 	fmtStr = strings.Repeat("%s\t", len(headers)) + "\n"
 	fmt.Fprintf(w, fmtStr, headers...)
 	if proj.Spec.SyncWindows.HasWindows() {
@@ -418,6 +460,7 @@ func printSyncWindows(proj *v1alpha1.AppProject) {
 				formatListOutput(window.Clusters),
 				formatBoolEnabledOutput(window.ManualSync),
 				formatBoolEnabledOutput(window.SyncOverrun),
+				formatBoolEnabledOutput(window.SelfHeal),
 				window.TimeZone,
 				formatBoolEnabledOutput(window.UseAndOperator),
 			}
