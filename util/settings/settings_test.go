@@ -87,6 +87,76 @@ func TestGetConfigMapByName(t *testing.T) {
 	})
 }
 
+func TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated(t *testing.T) {
+	kubeClient := fake.NewClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
+				},
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels: map[string]string{
+					"app.kubernetes.io/part-of": "argocd",
+				},
+			},
+			Data: map[string][]byte{
+				"server.secretkey": []byte("test-secret-key"),
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            externalServerTLSSecretName,
+				Namespace:       "default",
+				ResourceVersion: "1",
+			},
+			Data: map[string][]byte{
+				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+			},
+		},
+	)
+	settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
+
+	before, err := settingsManager.GetSettings()
+	require.NoError(t, err)
+	require.True(t, before.CertificateIsExternal)
+	require.Equal(t, "localhost", getCNFromCertificate(before.Certificate))
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+
+	renewed := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "2",
+		},
+		Data: map[string][]byte{
+			"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+			"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+		},
+	}
+	_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), renewed, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	select {
+	case got := <-updates:
+		require.NotNil(t, got.Certificate)
+		assert.True(t, got.CertificateIsExternal)
+		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(got.Certificate))
+	case <-time.After(10 * time.Second):
+		t.Fatal("updating the unlabelled argocd-server-tls secret did not notify settings subscribers")
+	}
+}
+
 func TestGetSecretByName(t *testing.T) {
 	t.Run("data is never nil", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) { secret.Data = nil })
@@ -2884,6 +2954,47 @@ func TestIsArgoCDConfigMap(t *testing.T) {
 // TestGettersRaceWithResyncInformers verifies that concurrent calls to
 // SettingsManager getters and ResyncInformers do not trigger data races.
 // Run with: go test -race -run TestGettersRaceWithResyncInformers ./util/settings/...
+
+func TestIsExternalServerTLSSecret(t *testing.T) {
+	tests := []struct {
+		name     string
+		obj      any
+		expected bool
+	}{
+		{
+			name: "unlabelled argocd-server-tls secret matches",
+			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: externalServerTLSSecretName,
+			}},
+			expected: true,
+		},
+		{
+			name: "other secret does not match",
+			obj: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: common.ArgoCDSecretName,
+			}},
+			expected: false,
+		},
+		{
+			name: "configmap named argocd-server-tls does not match",
+			obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: externalServerTLSSecretName,
+			}},
+			expected: false,
+		},
+		{
+			name:     "unknown type does not match",
+			obj:      "unexpected-type",
+			expected: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, isExternalServerTLSSecret(tt.obj))
+		})
+	}
+}
+
 func TestGettersRaceWithResyncInformers(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
