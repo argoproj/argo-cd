@@ -2,6 +2,7 @@ package cache
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -52,13 +53,30 @@ func (l *capturedLog) Error(err error, msg string, _ ...any) {
 	l.errors = append(l.errors, msg+": "+err.Error())
 }
 
+// matching returns, under the lock, the error and info messages that contain substr. The cache's
+// background goroutines log too, so tests only look at the messages they care about.
+func (l *capturedLog) matching(substr string) (errs, infos []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, m := range l.errors {
+		if strings.Contains(m, substr) {
+			errs = append(errs, m)
+		}
+	}
+	for _, m := range l.infos {
+		if strings.Contains(m, substr) {
+			infos = append(infos, m)
+		}
+	}
+	return errs, infos
+}
+
 func newCapturingCluster(t *testing.T) (*clusterCache, *capturedLog) {
 	t.Helper()
-	cluster := newClusterWithOptions(t, nil)
+	captured := &capturedLog{}
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetLogr(logr.New(captured))})
 	t.Cleanup(func() { cluster.Invalidate() })
 	require.NoError(t, cluster.EnsureSynced())
-	captured := &capturedLog{}
-	cluster.log = logr.New(captured)
 	return cluster, captured
 }
 
@@ -69,8 +87,9 @@ func TestReconcileAPIServiceWatches_RetryThenSuccessLogsNoError(t *testing.T) {
 
 	cluster.reconcileAPIServiceWatches(engine, "example.com", true)
 
-	assert.Empty(t, captured.errors, "a failure that a later attempt recovers from must not be logged at error level")
-	assert.NotEmpty(t, captured.infos)
+	errs, infos := captured.matching("Failed to start missing watches")
+	assert.Empty(t, errs, "a failure that a later attempt recovers from must not be logged at error level")
+	assert.Len(t, infos, 1)
 }
 
 func TestReconcileAPIServiceWatches_FinalFailureLogsError(t *testing.T) {
@@ -81,6 +100,7 @@ func TestReconcileAPIServiceWatches_FinalFailureLogsError(t *testing.T) {
 	// waitForGroup=false reconciles once, so its failure is final.
 	cluster.reconcileAPIServiceWatches(engine, "example.com", false)
 
-	require.Len(t, captured.errors, 1)
-	assert.Contains(t, captured.errors[0], "aggregated discovery not ready")
+	errs, _ := captured.matching("Failed to start missing watches")
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0], "aggregated discovery not ready")
 }
