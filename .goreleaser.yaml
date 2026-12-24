@@ -16,6 +16,9 @@ builds:
     flags:
       - -v
     ldflags:
+      # Omit the DWARF debug info to reduce the binary size. Keep the symbol table (no -s), because
+      # `govulncheck -mode=binary` needs it to tell which vulnerable functions are in the binary.
+      - -w
       - -X github.com/argoproj/argo-cd/v3/common.version={{ .Version }}
       - -X github.com/argoproj/argo-cd/v3/common.buildDate={{ .Date }}
       - -X github.com/argoproj/argo-cd/v3/common.gitCommit={{ .FullCommit }}
