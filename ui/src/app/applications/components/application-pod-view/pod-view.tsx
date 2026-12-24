@@ -8,7 +8,7 @@ import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {History} from 'history';
 import {EmptyState} from '../../../shared/components';
 import {Application, ApplicationTree, HostResourceInfo, InfoItem, Node, Pod, ResourceName, ResourceNode, ResourceStatus} from '../../../shared/models';
-import {AppDetailsPreferences, PodViewPreferences, services} from '../../../shared/services';
+import {PodViewPreferences, services} from '../../../shared/services';
 
 import {ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
 import {ResourceIcon} from '../resource-icon';
@@ -49,11 +49,14 @@ export interface PodGroup extends Partial<ResourceNode> {
 
 export function PodView(props: PodViewProps) {
     const ctx = useContext(Context);
-    const appDetails = useViewPreferences(pref => pref.appDetails);
-    const podPrefs = appDetails.podView || ({} as PodViewPreferences);
-    const groups = processTree(podPrefs.sortMode, props.tree.hosts || [], props.tree, props.app, props.nodeMenu, props.quickStarts) || [];
+    // Select the values, not the podView object: ApplicationDetails writes sortMode from the URL into it in place,
+    // and output memoized on an unchanged object would go stale.
+    const sortMode = useViewPreferences(pref => pref.appDetails.podView?.sortMode);
+    const sortOrder = useViewPreferences(pref => pref.appDetails.podView?.sortOrder);
+    const hideUnschedulable = useViewPreferences(pref => pref.appDetails.podView?.hideUnschedulable);
+    const groups = processTree(sortMode, props.tree.hosts || [], props.tree, props.app, props.nodeMenu, props.quickStarts) || [];
 
-    if (podPrefs.sortMode !== 'node' && podPrefs.sortOrder) {
+    if (sortMode !== 'node' && sortOrder) {
         // Sort the groups in place based on precomputed timestamps
         groups.sort((a, b) => {
             const timeA = Date.parse(a.createdAt || '0');
@@ -61,7 +64,7 @@ export function PodView(props: PodViewProps) {
             a.timestamp = timeA;
             b.timestamp = timeB;
 
-            return podPrefs.sortOrder === 'asc' ? timeA - timeB : timeB - timeA;
+            return sortOrder === 'asc' ? timeA - timeB : timeB - timeA;
         });
     }
 
@@ -73,38 +76,34 @@ export function PodView(props: PodViewProps) {
                     <DropDownMenu
                         anchor={() => (
                             <button className='argo-button argo-button--base-o'>
-                                {labelForSortMode[podPrefs.sortMode]}&nbsp;&nbsp;
+                                {labelForSortMode[sortMode]}&nbsp;&nbsp;
                                 <i className='fa fa-chevron-circle-down' />
                             </button>
                         )}
-                        items={menuItemsFor(['node', 'parentResource', 'topLevelResource'], appDetails, ctx)}
+                        items={menuItemsFor(['node', 'parentResource', 'topLevelResource'], sortMode, ctx)}
                     />
                 </div>
-                {podPrefs.sortMode !== 'node' && (
+                {sortMode !== 'node' && (
                     <div className='pod-view__settings__section'>
                         SORT BY AGE:&nbsp;
                         <DropDownMenu
                             anchor={() => (
                                 <button className='argo-button argo-button--base-o'>
-                                    {labelForSortOrder[podPrefs.sortOrder || 'desc']}&nbsp;&nbsp;
+                                    {labelForSortOrder[sortOrder || 'desc']}&nbsp;&nbsp;
                                     <i className='fa fa-chevron-circle-down' />
                                 </button>
                             )}
-                            items={sortOrderItemsFor(['asc', 'desc'], appDetails, ctx)}
+                            items={sortOrderItemsFor(['asc', 'desc'], sortOrder, ctx)}
                         />
                     </div>
                 )}
-                {podPrefs.sortMode === 'node' && (
+                {sortMode === 'node' && (
                     <div className='pod-view__settings__section'>
                         <button
-                            className={`argo-button argo-button--base${podPrefs.hideUnschedulable ? '-o' : ''}`}
+                            className={`argo-button argo-button--base${hideUnschedulable ? '-o' : ''}`}
                             style={{border: 'none', width: '170px'}}
-                            onClick={() =>
-                                services.viewPreferences.updatePreferences({
-                                    appDetails: {...appDetails, podView: {...podPrefs, hideUnschedulable: !podPrefs.hideUnschedulable}}
-                                })
-                            }>
-                            <i className={`fa fa-${podPrefs.hideUnschedulable ? 'eye-slash' : 'eye'}`} style={{width: '15px', marginRight: '5px'}} />
+                            onClick={() => updatePodView({hideUnschedulable: !hideUnschedulable})}>
+                            <i className={`fa fa-${hideUnschedulable ? 'eye-slash' : 'eye'}`} style={{width: '15px', marginRight: '5px'}} />
                             UNSCHEDULABLE
                         </button>
                     </div>
@@ -113,7 +112,7 @@ export function PodView(props: PodViewProps) {
             {groups.length > 0 ? (
                 <div className='pod-view__nodes-container'>
                     {groups.map(group => {
-                        if (group.type === 'node' && group.name === 'Unschedulable' && podPrefs.hideUnschedulable) {
+                        if (group.type === 'node' && group.name === 'Unschedulable' && hideUnschedulable) {
                             return null;
                         }
                         return (
@@ -237,9 +236,7 @@ export function PodView(props: PodViewProps) {
                                             )}
                                         </div>
                                         <div className='pod-view__node__label'>PODS</div>
-                                        {(podPrefs.sortMode === 'parentResource' || podPrefs.sortMode === 'topLevelResource') && (
-                                            <div key={group.uid}>{group.renderQuickStarts()}</div>
-                                        )}
+                                        {(sortMode === 'parentResource' || sortMode === 'topLevelResource') && <div key={group.uid}>{group.renderQuickStarts()}</div>}
                                     </div>
                                 </div>
                             </div>
@@ -256,37 +253,35 @@ export function PodView(props: PodViewProps) {
     );
 }
 
-function sortOrderItemsFor(orders: SortOrder[], appDetails: AppDetailsPreferences, ctx: ContextApis & {history: History}): MenuItem[] {
-    const podPrefs = appDetails.podView || ({} as PodViewPreferences);
+function updatePodView(change: Partial<PodViewPreferences>) {
+    const {appDetails} = services.viewPreferences.getCurrentPreferences();
+    services.viewPreferences.updatePreferences({appDetails: {...appDetails, podView: {...appDetails.podView, ...change}}});
+}
+
+function sortOrderItemsFor(orders: SortOrder[], current: SortOrder, ctx: ContextApis & {history: History}): MenuItem[] {
     return orders.map(order => ({
         title: (
             <>
-                {podPrefs.sortOrder === order && <i className='fa fa-check' />} {labelForSortOrder[order]}{' '}
+                {current === order && <i className='fa fa-check' />} {labelForSortOrder[order]}{' '}
             </>
         ),
         action: () => {
             ctx.navigation.goto('.', {podSortOrder: order});
-            services.viewPreferences.updatePreferences({
-                appDetails: {
-                    ...appDetails,
-                    podView: {...podPrefs, sortOrder: order}
-                }
-            });
+            updatePodView({sortOrder: order});
         }
     }));
 }
 
-function menuItemsFor(modes: PodGroupType[], appDetails: AppDetailsPreferences, ctx: ContextApis & {history: History}): MenuItem[] {
-    const podPrefs = appDetails.podView || ({} as PodViewPreferences);
+function menuItemsFor(modes: PodGroupType[], current: PodGroupType, ctx: ContextApis & {history: History}): MenuItem[] {
     return modes.map(mode => ({
         title: (
             <>
-                {podPrefs.sortMode === mode && <i className='fa fa-check' />} {labelForSortMode[mode]}{' '}
+                {current === mode && <i className='fa fa-check' />} {labelForSortMode[mode]}{' '}
             </>
         ),
         action: () => {
             ctx.navigation.goto('.', {podSortMode: mode});
-            services.viewPreferences.updatePreferences({appDetails: {...appDetails, podView: {...podPrefs, sortMode: mode}}});
+            updatePodView({sortMode: mode});
         }
     }));
 }

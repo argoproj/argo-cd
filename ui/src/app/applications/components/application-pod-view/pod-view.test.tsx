@@ -38,8 +38,10 @@ const tree = {
 const app = {metadata: {name: 'guestbook'}, status: {resources: []}} as unknown as Application;
 
 const goto = jest.fn();
+// One object for every render, as in App: a new value each time would hide stale memoized output.
+const context = {navigation: {goto}} as any;
 const podView = () => (
-    <Context.Provider value={{navigation: {goto}} as any}>
+    <Context.Provider value={context}>
         <PodView tree={tree} app={app} onItemClick={jest.fn()} nodeMenu={() => null} quickStarts={() => null} />
     </Context.Provider>
 );
