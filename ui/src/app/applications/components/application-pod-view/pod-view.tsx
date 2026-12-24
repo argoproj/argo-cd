@@ -49,8 +49,8 @@ export interface PodGroup extends Partial<ResourceNode> {
 
 export function PodView(props: PodViewProps) {
     const ctx = useContext(Context);
-    // Select the values, not the podView object: ApplicationDetails writes sortMode from the URL into it in place,
-    // and output memoized on an unchanged object would go stale.
+    // Select each value, not the podView object: the parent ApplicationDetails mutates podView.sortMode in place from the URL,
+    // so the object never changes identity and anything memoized on it would keep the old sortMode.
     const sortMode = useViewPreferences(pref => pref.appDetails.podView?.sortMode);
     const sortOrder = useViewPreferences(pref => pref.appDetails.podView?.sortOrder);
     const hideUnschedulable = useViewPreferences(pref => pref.appDetails.podView?.hideUnschedulable);
