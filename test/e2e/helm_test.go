@@ -122,7 +122,7 @@ func TestHelmValues(t *testing.T) {
 		})
 }
 
-func TestDeclarativeHelmZeroValueFieldIsPreserved(t *testing.T) {
+func TestDeclarativeHelmZeroValueField(t *testing.T) {
 	ctx := Given(t)
 	assertFieldPreserved := func(_ *Application) {
 		output, err := fixture.Run("", "kubectl", "-n", fixture.TestNamespace(), "get", "applications.argoproj.io", ctx.AppName(),
