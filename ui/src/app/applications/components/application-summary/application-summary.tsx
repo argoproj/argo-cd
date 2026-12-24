@@ -825,7 +825,7 @@ export const ApplicationSummary = (props: ApplicationSummaryProps) => {
                     ADD NEW ITEM
                 </button>
             ),
-            view: null as any,
+            view: null,
             edit: null
         });
 

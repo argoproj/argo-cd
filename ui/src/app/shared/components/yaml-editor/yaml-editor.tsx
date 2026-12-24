@@ -85,7 +85,7 @@ export function YamlEditor<T>(props: YamlEditorProps<T>) {
         savingRef.current = true;
         setSaving(true);
         try {
-            const yaml = modelRef.current!.getLinesContent().join('\n');
+            const yaml = modelRef.current.getLinesContent().join('\n');
             const base = snapshotRef.current ?? props.input;
             const patch = buildYamlMergePatch(base, yaml);
             try {

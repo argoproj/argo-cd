@@ -211,7 +211,7 @@ const DEFAULT_PREFERENCES: ViewPreferences = {
         userHelpTipMsgs: []
     },
     appList: {
-        view: 'tiles' as AppsListViewType,
+        view: 'tiles',
         labelsFilter: new Array<string>(),
         annotationsFilter: new Array<string>(),
         projectsFilter: new Array<string>(),
@@ -241,7 +241,7 @@ const DEFAULT_PREFERENCES: ViewPreferences = {
         kindFilter: new Array<string>(),
         apiGroupFilter: new Array<string>(),
         hideFilters: false,
-        view: 'list' as ResourcesListViewType,
+        view: 'list',
         searchRegex: false,
         statusBarView: {
             showHealthStatusBar: true

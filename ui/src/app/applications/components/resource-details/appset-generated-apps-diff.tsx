@@ -88,7 +88,7 @@ export const AppSetGeneratedAppsDiff = (props: AppSetGeneratedAppsDiffProps) => 
             setDiffWarning(null);
             setRunning(true);
             try {
-                const [proposedApps, currentAppsResult] = await Promise.all([
+                const [proposedApps, currentAppsList] = await Promise.all([
                     services.applications.appSetGenerate(proposedAppSet),
                     services.applications.appSetGenerate(currentAppSet).catch(e => {
                         if (!cancelled) {
@@ -99,7 +99,6 @@ export const AppSetGeneratedAppsDiff = (props: AppSetGeneratedAppsDiffProps) => 
                 ]);
                 if (cancelled) return;
 
-                const currentAppsList = currentAppsResult as models.Application[];
                 setGenerated(proposedApps);
                 setCurrentApps(currentAppsList);
 
@@ -137,7 +136,7 @@ export const AppSetGeneratedAppsDiff = (props: AppSetGeneratedAppsDiffProps) => 
                         predictedLiveState: proposed,
                         liveState: current,
                         targetState: proposed
-                    } as models.ResourceDiff;
+                    };
                 });
                 setDiffStates(states);
             } catch (e: any) {
