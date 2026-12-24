@@ -528,7 +528,7 @@ func (s *Server) logEvent(ctx context.Context, a *v1alpha1.AppProject, reason st
 		user = "Unknown user"
 	}
 	message := fmt.Sprintf("%s %s", user, action)
-	s.auditLogger.LogAppProjEvent(a, eventInfo, message, user)
+	s.auditLogger.LogAppProjEvent(ctx, a, eventInfo, message, user)
 }
 
 func (s *Server) GetSyncWindowsState(ctx context.Context, q *project.SyncWindowsQuery) (*project.SyncWindowsResponse, error) {
