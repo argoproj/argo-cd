@@ -246,6 +246,72 @@ func TestSettingsManager_NotifiesWhenClusterCAConfigMapIsDeleted(t *testing.T) {
 	assert.Nil(t, after)
 }
 
+// TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated covers
+// https://github.com/argoproj/argo-cd/issues/31797: argocd-server-tls is often
+// managed by cert-manager without the app.kubernetes.io/part-of=argocd label, and
+// renewing it must still deliver the new certificate to settings subscribers.
+func TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated(t *testing.T) {
+	kubeClient := fake.NewClientset(
+		&corev1.ConfigMap{
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+		},
+		&corev1.Secret{
+			Name:      common.ArgoCDSecretName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+			Data: map[string][]byte{
+				"server.secretkey": []byte("test-secret-key"),
+			},
+		},
+		&corev1.Secret{
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
+			Data: map[string][]byte{
+				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+			},
+		},
+	)
+	settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
+
+	before, err := settingsManager.GetSettings()
+	require.NoError(t, err)
+	require.True(t, before.CertificateIsExternal)
+	require.Equal(t, "localhost", getCNFromCertificate(before.Certificate))
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+
+	renewed := &corev1.Secret{
+		Name:            externalServerTLSSecretName,
+		Namespace:       "default",
+		ResourceVersion: "2",
+		Data: map[string][]byte{
+			"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+			"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+		},
+	}
+	_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), renewed, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	select {
+	case got := <-updates:
+		require.NotNil(t, got.Certificate)
+		assert.True(t, got.CertificateIsExternal)
+		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(got.Certificate))
+	case <-time.After(10 * time.Second):
+		t.Fatal("updating the unlabelled argocd-server-tls secret did not notify settings subscribers")
+	}
+}
+
 func TestGetSecretByName(t *testing.T) {
 	t.Run("data is never nil", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) { secret.Data = nil })
