@@ -1,0 +1,31 @@
+apiVersion: rollouts.kruise.io/v1beta1
+kind: Rollout
+metadata:
+  name: rollouts-demo
+  namespace: default
+  generation: 2
+spec:
+  workloadRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: workload-demo
+  strategy:
+    blueGreen:
+      steps:
+      - replicas: 100%
+        traffic: 0%
+      - replicas: 100%
+        traffic: 100%
+status:
+  blueGreenStatus:
+    currentStepIndex: 2
+    currentStepState: Completed
+    lastUpdateTime: '2025-01-10T08:00:00Z'
+    message: BatchRelease is at state Ready, rollout-id , step 2
+    observedWorkloadGeneration: 5
+    podTemplateHash: 76fd76f75b
+    stableRevision: 6bfdfb5bfb
+    updatedRevision: 76fd76f75b
+  message: Rollout progressing has been completed
+  observedGeneration: 2
+  phase: Healthy
