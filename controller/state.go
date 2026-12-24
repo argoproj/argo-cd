@@ -662,17 +662,15 @@ func isManagedNamespace(ns *unstructured.Unstructured, app *v1alpha1.Application
 // Uses isPreDeleteHook / isPostDeleteHook / hasGitOpsEngineSyncPhaseHook from hook.go.
 func partitionTargetObjsForSync(targetObjs []*unstructured.Unstructured) (syncObjs []*unstructured.Unstructured, hasPreDeleteHooks, hasPostDeleteHooks bool) {
 	for _, obj := range targetObjs {
-		if isPreDeleteHook(obj) {
-			hasPreDeleteHooks = true
-			if !hasGitOpsEngineSyncPhaseHook(obj) {
-				continue
-			}
-		}
-		if isPostDeleteHook(obj) {
-			hasPostDeleteHooks = true
-			if !hasGitOpsEngineSyncPhaseHook(obj) {
-				continue
-			}
+		// A manifest can declare both delete hooks (for example
+		// "PreDelete,PostDelete"), so check both before deciding whether
+		// the object belongs in the sync set.
+		preDelete := isPreDeleteHook(obj)
+		postDelete := isPostDeleteHook(obj)
+		hasPreDeleteHooks = hasPreDeleteHooks || preDelete
+		hasPostDeleteHooks = hasPostDeleteHooks || postDelete
+		if (preDelete || postDelete) && !hasGitOpsEngineSyncPhaseHook(obj) {
+			continue
 		}
 		syncObjs = append(syncObjs, obj)
 	}
