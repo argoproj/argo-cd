@@ -235,28 +235,30 @@ const ApplicationsToolbar: React.FC<ApplicationsToolbarProps> = ({applications, 
                     .*
                 </button>
             </Tooltip>
-            <NonDisclosureTooltip content='Toggle Health Status Bar'>
-                <button
-                    type='button'
-                    aria-label='Toggle Health Status Bar'
-                    aria-pressed={!!healthBarPrefs.showHealthStatusBar}
-                    className={`applications-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
-                    style={{border: 'none'}}
-                    onClick={() => {
-                        const showHealthStatusBar = !healthBarPrefs.showHealthStatusBar;
-                        services.viewPreferences.updatePreferences({
-                            appList: {
-                                ...pref,
-                                statusBarView: {
-                                    ...healthBarPrefs,
-                                    showHealthStatusBar
+            {pref.view !== AppsListViewKey.Summary && (
+                <NonDisclosureTooltip content='Toggle Health Status Bar'>
+                    <button
+                        type='button'
+                        aria-label='Toggle health status bar'
+                        aria-pressed={!!healthBarPrefs.showHealthStatusBar}
+                        className={`applications-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
+                        style={{border: 'none'}}
+                        onClick={() => {
+                            const showHealthStatusBar = !healthBarPrefs.showHealthStatusBar;
+                            services.viewPreferences.updatePreferences({
+                                appList: {
+                                    ...pref,
+                                    statusBarView: {
+                                        ...healthBarPrefs,
+                                        showHealthStatusBar
+                                    }
                                 }
-                            }
-                        });
-                    }}>
-                    <i className='fas fa-ruler-horizontal' aria-hidden='true' />
-                </button>
-            </NonDisclosureTooltip>
+                            });
+                        }}>
+                        <i className='fas fa-ruler-horizontal' aria-hidden='true' />
+                    </button>
+                </NonDisclosureTooltip>
+            )}
         </div>
     );
 };

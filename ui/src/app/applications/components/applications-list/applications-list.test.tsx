@@ -32,6 +32,11 @@ jest.mock('../../../shared/components', () => ({
     FlexTopBar: ({toolbar}: {toolbar?: {tools?: React.ReactNode}}) => <>{toolbar?.tools}</>
 }));
 
+jest.mock('argo-ui', () => ({
+    ...jest.requireActual('argo-ui'),
+    Tooltip: ({children}: {children: React.ReactNode}) => <>{children}</>
+}));
+
 jest.mock('../../../sidebar/sidebar', () => {
     const target = {current: document.createElement('div')};
     return {useSidebarTarget: () => target};
@@ -146,6 +151,18 @@ test('keeps the list scoped to the namespace in the URL across syncing an applic
     expect(listedNamespace()).toBe('team-a');
 });
 
+test.each(['list', 'tiles'])('shows the health status bar toggle in the %s view', async view => {
+    renderAt(`/applications?view=${view}`);
+    expect(await screen.findByLabelText('Toggle regex search')).toBeInTheDocument();
+    expect(screen.getByLabelText('Toggle health status bar')).toBeInTheDocument();
+});
+
+test('hides the health status bar toggle in the summary view', async () => {
+    renderAt('/applications?view=summary');
+    expect(await screen.findByLabelText('Toggle regex search')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
+});
+
 test('a failed cluster list is not an unhandled rejection outside the summary view', async () => {
     jest.mocked(services.clusters.list).mockRejectedValueOnce(new Error('boom'));
     renderAt('/applications?view=list');
@@ -184,7 +201,7 @@ test('the "/" search shortcut is off while the New App panel is open', async () 
 
 test('applications-list accordion button exposes an accessible name, aria-pressed state, and hides decorative icon', async () => {
     renderAt('/applications?view=list');
-    const accordionButton = await screen.findByRole('button', {name: 'Toggle Health Status Bar'});
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle health status bar'});
 
     expect(accordionButton).toHaveClass('applications-list__accordion');
     expect(accordionButton).toHaveAttribute('type', 'button');
@@ -208,7 +225,7 @@ test('applications-list accordion button reports aria-pressed="true" when health
     jest.mocked(services.viewPreferences.getCurrentPreferences).mockImplementation(() => prefs.getValue());
 
     renderAt('/applications?view=list');
-    const accordionButton = await screen.findByRole('button', {name: 'Toggle Health Status Bar'});
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle health status bar'});
 
     expect(accordionButton).toHaveAttribute('aria-pressed', 'true');
     expect(accordionButton).not.toHaveAttribute('aria-expanded');

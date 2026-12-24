@@ -66,7 +66,8 @@ jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),
     Page: ({children}: {children: React.ReactNode}) => <>{children}</>,
     FlexTopBar: ({toolbar}: {toolbar?: {tools?: React.ReactNode}}) => <>{toolbar?.tools}</>,
-    Paginate: ({children, data}: {children: (rows: ApplicationSet[], virtual: boolean) => React.ReactNode; data: ApplicationSet[]}) => <>{children(data, false)}</>
+    Paginate: ({children, data}: {children: (rows: ApplicationSet[], virtual: boolean) => React.ReactNode; data: ApplicationSet[]}) => <>{children(data, false)}</>,
+    SearchBar: (): null => null
 }));
 
 jest.mock('../../../shared/hooks/query', () => ({
@@ -95,9 +96,7 @@ jest.mock('./appset-table-row', () => ({
     AppSetTableRow: ({appSet}: {appSet: ApplicationSet}) => <div data-testid={`appset-row-${appSet.metadata.name}`}>{appSet.metadata.name}</div>
 }));
 
-const mockVirtualizedTilesGrid = jest.fn(({applications}: {applications: ApplicationSet[]}) => (
-    <div data-testid='virtualized-tiles-grid' data-count={applications.length} />
-));
+const mockVirtualizedTilesGrid = jest.fn(({applications}: {applications: ApplicationSet[]}) => <div data-testid='virtualized-tiles-grid' data-count={applications.length} />);
 
 jest.mock('./applications-tiles', () => ({
     VirtualizedTilesGrid: (props: {applications: ApplicationSet[]}) => mockVirtualizedTilesGrid(props)
@@ -122,7 +121,7 @@ jest.mock('react-virtualized/dist/commonjs/List', () => ({
     )
 }));
 
-import {ApplicationSetTable, ApplicationSetTiles, ApplicationSetsList} from './application-sets-list';
+import {ApplicationSetsList, ApplicationSetsToolbar, ApplicationSetTable, ApplicationSetTiles} from './application-sets-list';
 import {useApplicationSetsList} from './application-sets-list-client';
 
 const makeAppSets = (count: number): ApplicationSet[] =>
@@ -217,7 +216,7 @@ describe('ApplicationSetsList accessibility', () => {
 
     it('renders the health status bar toggle with accessible name, aria-pressed state, and hidden icon', () => {
         render(<ApplicationSetsList {...({match: {url: '/applicationsets'}} as any)} />);
-        const accordionButton = screen.getByRole('button', {name: 'Toggle Health Status Bar'});
+        const accordionButton = screen.getByRole('button', {name: 'Toggle health status bar'});
 
         expect(accordionButton).toHaveClass('applications-list__accordion');
         expect(accordionButton).toHaveAttribute('type', 'button');
@@ -248,9 +247,32 @@ describe('ApplicationSetsList accessibility', () => {
         });
 
         render(<ApplicationSetsList {...({match: {url: '/applicationsets'}} as any)} />);
-        const accordionButton = screen.getByRole('button', {name: 'Toggle Health Status Bar'});
+        const accordionButton = screen.getByRole('button', {name: 'Toggle health status bar'});
 
         expect(accordionButton).toHaveAttribute('aria-pressed', 'true');
         expect(accordionButton).not.toHaveAttribute('aria-expanded');
+    });
+});
+
+describe('ApplicationSetsToolbar health status bar toggle', () => {
+    afterEach(() => {
+        cleanup();
+    });
+
+    const renderToolbar = (view: string) => {
+        const pref = {view, search: '', searchRegex: false, page: 0} as any;
+        render(<ApplicationSetsToolbar appSets={[]} pref={pref} ctx={{navigation: {goto: jest.fn()}} as any} healthBarPrefs={{showHealthStatusBar: true}} />);
+    };
+
+    it.each(['list', 'tiles'])('is shown in the %s view', view => {
+        renderToolbar(view);
+        expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
+        expect(screen.getByLabelText('Toggle health status bar')).toBeInTheDocument();
+    });
+
+    it('is hidden in the summary view', () => {
+        renderToolbar('summary');
+        expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
+        expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
     });
 });

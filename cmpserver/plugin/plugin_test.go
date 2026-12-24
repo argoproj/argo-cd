@@ -14,6 +14,11 @@ import (
 	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 	"gopkg.in/yaml.v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -412,6 +417,89 @@ func TestRunCommandContextTimeoutWithCleanup(t *testing.T) {
 	assert.Less(t, after.Sub(before), 2*time.Second)
 	// The command should still have completed the cleanup after termination.
 	assert.Contains(t, output, "cleanup completed")
+}
+
+// useTraceContextPropagator installs the propagator that InitTracer installs,
+// restoring the previous one when the test ends. Tests using it must not run in
+// parallel.
+func useTraceContextPropagator(t *testing.T) {
+	t.Helper()
+	previous := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(previous) })
+}
+
+func TestWithTraceContext(t *testing.T) {
+	useTraceContextPropagator(t)
+	env := []string{"FOO=bar"}
+
+	assert.Equal(t, env, withTraceContext(t.Context(), env), "no span context, nothing to add")
+
+	traceID, err := trace.TraceIDFromHex("0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	spanID, err := trace.SpanIDFromHex("0123456789abcdef")
+	require.NoError(t, err)
+	state, err := trace.ParseTraceState("vendor=value")
+	require.NoError(t, err)
+	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+		TraceState: state,
+	}))
+
+	got := withTraceContext(ctx, env)
+
+	assert.ElementsMatch(t, []string{
+		"FOO=bar",
+		"TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+		"TRACESTATE=vendor=value",
+	}, got)
+	assert.Equal(t, []string{"FOO=bar"}, env, "the input must not be modified")
+
+	inherited := []string{"FOO=bar", "TRACEPARENT=00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01", "TRACESTATE=vendor=old"}
+	assert.Equal(t, inherited, withTraceContext(t.Context(), inherited), "no span context, inherited context kept")
+
+	stateless := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+	assert.ElementsMatch(t, []string{
+		"FOO=bar",
+		"TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+	}, withTraceContext(stateless, inherited), "inherited trace state must not outlive its trace parent")
+}
+
+// TestRunCommandPassesTraceContext makes sure the plugin command can continue the trace of its plugin.runCommand span,
+// overriding any trace context inherited from the sidecar environment.
+func TestRunCommandPassesTraceContext(t *testing.T) {
+	useTraceContextPropagator(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	// The package tracer binds to the first global provider for good, so point it at this test's provider directly.
+	previous := tracer
+	tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/cmpserver/plugin")
+	t.Cleanup(func() { tracer = previous })
+
+	ctx, parent := provider.Tracer("test").Start(t.Context(), "parent")
+	defer parent.End()
+	command := Command{
+		Command: []string{"sh", "-c"},
+		Args:    []string{`echo "$TRACEPARENT"`},
+	}
+
+	output, err := runCommand(ctx, command, "", []string{"TRACEPARENT=00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01"})
+	require.NoError(t, err)
+
+	var runSpan sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "plugin.runCommand" && span.Parent().SpanID() == parent.SpanContext().SpanID() {
+			runSpan = span
+		}
+	}
+	require.NotNil(t, runSpan, "plugin.runCommand span not recorded")
+	assert.Equal(t, "00-"+runSpan.SpanContext().TraceID().String()+"-"+runSpan.SpanContext().SpanID().String()+"-01", output)
 }
 
 func Test_getParametersAnnouncement_empty_command(t *testing.T) {

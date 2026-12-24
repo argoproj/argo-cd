@@ -17,8 +17,19 @@ with at least one value for `hostname` or `IP`.
 * The `status.loadBalancer.ingress` list is non-empty, with at least one value for `hostname` or `IP`.
 
 ### CronJob
-* If the last scheduled job for this CronJob failed, the CronJob will be marked as "Degraded"
-* If the last scheduled job for this CronJob is running, the CronJob will be marked as "Healthy"
+
+The built-in CronJob health check evaluates the CronJob's scheduling and execution status as follows:
+
+* If the CronJob is suspended with `spec.suspend: true`, it is marked as "Healthy" with the message "CronJob is Suspended". It is not marked as "Suspended".
+* If the CronJob has a `status` object but has not been scheduled yet (`status.lastScheduleTime` is unset), it is marked as "Healthy". If the `status` object is absent, it is marked as "Progressing" with the message "Waiting for CronJob".
+* If the CronJob has a scheduled run but has never completed a job successfully (`status.lastSuccessfulTime` is unset), it is marked as "Healthy", because Argo CD cannot determine whether it has failed or has not completed its first successful run.
+* If a job is active, the CronJob is marked as "Healthy", even if its last execution may not have been successful.
+* If no job is active and the last scheduled execution is later than the last successful execution, the CronJob is marked as "Degraded".
+* Otherwise, the CronJob is marked as "Healthy".
+
+These behaviors reflect the information available in the Kubernetes CronJob status; in particular, an active job can prevent Argo CD from determining the outcome of the most recent completed execution. See the [3.1 to 3.2 upgrade notes](./upgrading/3.1-3.2.md#cronjob-health) for related context.
+
+If you need a CronJob to be excluded from its Application's health calculation, use the [`argocd.argoproj.io/ignore-healthcheck: "true"` annotation](#ignoring-child-resource-health-check-in-applications). Alternatively, configure a custom health check with the [`resource.customizations.health.batch_CronJob` key](#configuring-custom-health-checks) in the `argocd-cm` ConfigMap.
 
 ### Job
 * If job `.spec.suspended` is set to 'true', then the job and app health will be marked as suspended.
@@ -56,6 +67,12 @@ metadata:
 * Otherwise, the HPA is "Healthy" if an `AbleToScale` or `ScalingLimited` condition has status `True`, and "Progressing" (`Waiting to Autoscale`) if not.
 
 > [!NOTE]
+> The 2-minute Progressing window for metric retrieval failures is in the `v3.5.11` and `v3.6.5`
+> source tags. Neither tag was published. The first published releases with the window are
+> [v3.5.12](https://github.com/argoproj/argo-cd/releases/tag/v3.5.12) and
+> [v3.6.6](https://github.com/argoproj/argo-cd/releases/tag/v3.6.6). Earlier published 3.5 and 3.6
+> releases mark the HPA "Degraded" immediately for these failures.
+>
 > Application health is re-evaluated when the resource changes or the application is refreshed. A lasting metric
 > failure can therefore turn the application "Degraded" up to one reconciliation later than 2 minutes.
 > The HPA's own node in the resource tree is only re-evaluated when the HPA object changes, and the HPA controller
@@ -193,7 +210,7 @@ The custom health check might return one of the following health statuses:
   * `Healthy` - the resource is healthy
   * `Progressing` - the resource is not healthy yet but still making progress and might be healthy soon
   * `Degraded` - the resource is degraded
-  * `Suspended` - the resource is suspended and waiting for some external event to resume (e.g. suspended CronJob or paused Deployment)
+  * `Suspended` - the resource is suspended and waiting for some external event to resume (e.g. a paused Deployment)
 
 By default, health typically returns a `Progressing` status.
 
