@@ -3,7 +3,9 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 	log "github.com/sirupsen/logrus"
@@ -20,6 +22,9 @@ func NewArgoRedisHook(reconnectCallback func()) *argoRedisHooks {
 func (hook *argoRedisHooks) DialHook(next redis.DialHook) redis.DialHook {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := next(ctx, network, addr)
+		if err != nil && addr != "" && addr != "FailoverClient" && !strings.Contains(err.Error(), addr) {
+			err = fmt.Errorf("failed to dial Redis at %s: %w", addr, err)
+		}
 		return conn, err
 	}
 }
