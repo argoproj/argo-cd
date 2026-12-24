@@ -23,6 +23,7 @@ import {ResourcesTable} from './resources-table';
 import {RESOURCE_SORT_OPTIONS, RESOURCES_LIST_SORT_KEY} from './resources-sort';
 import {ResourcesStatusBar} from './resources-status-bar';
 import {ResourcesDetailsPanel} from './resources-details-panel';
+import {ResourcesChildWarningBanner} from './resources-child-warning-banner';
 import {openResourceDetails} from '../utils';
 
 const EVENTS_BUFFER_TIMEOUT = 500;
@@ -244,6 +245,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
     const query = new URLSearchParams(props.location.search);
     useRefreshClusterList();
     const loaderRef = React.useRef<DataLoader | null>(null);
+    const [warningExpanded, setWarningExpanded] = React.useState(false);
 
     function onFilterPrefChanged(ctx: ContextApis, newPref: ResourcesListPreferences) {
         services.viewPreferences.updatePreferences({resourcesList: newPref});
@@ -331,6 +333,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                                     <SidebarFilter apps={filterResults} onChange={newPrefs => onFilterPrefChanged(ctx, newPrefs)} pref={pref} />,
                                                                     sidebarTarget?.current
                                                                 )}
+                                                                <ResourcesChildWarningBanner expanded={warningExpanded} onToggle={() => setWarningExpanded(prev => !prev)} />
                                                                 {(pref.view === ResourcesListViewKey.Summary && <ResourcesSummary resources={filteredResources} />) || (
                                                                     <Paginate
                                                                         header={filteredResources.length > 1 && <ResourcesStatusBar resources={filteredResources} />}
@@ -372,6 +375,7 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                                                 onOpenDetails={resource => openResourceDetails(ctx, resource)}
                                                                                 useVirtualScrolling={useVirtualScrolling}
                                                                                 statusBarVisible={healthBarPrefs.showHealthStatusBar}
+                                                                                warningExpanded={warningExpanded}
                                                                             />
                                                                         )}
                                                                     </Paginate>
