@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"slices"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -383,9 +384,14 @@ func processApplicationListField(v any, fields map[string]any, exclude bool) (an
 	return filteredApplicationList{list: appList, specs: selectAppFields(fields, exclude)}, nil
 }
 
+// zeroTimeStampStr is the TimeStampStr the server sends for log entries that have no timestamp.
+var zeroTimeStampStr = time.Time{}.Format(time.RFC3339Nano)
+
 // downloadLogs streams log entries to the response as a plain-text file attachment.
 // When the "timestamps" query parameter is "true", each line is prefixed with the
-// entry's timestamp, matching what the UI displays when timestamps are enabled.
+// entry's timestamp, matching what the UI displays when timestamps are enabled. Entries
+// without a timestamp, such as the error sent when a pod's log stream fails to start, are
+// written without a prefix.
 func downloadLogs(w gohttp.ResponseWriter, req *gohttp.Request, recv func() (proto.Message, error)) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	fileName := "log"
@@ -419,8 +425,8 @@ func downloadLogs(w gohttp.ResponseWriter, req *gohttp.Request, recv func() (pro
 				return
 			}
 			content := logEntry.GetContent()
-			if withTimestamps {
-				content = logEntry.GetTimeStampStr() + " " + content
+			if ts := logEntry.GetTimeStampStr(); withTimestamps && ts != "" && ts != zeroTimeStampStr {
+				content = ts + " " + content
 			}
 			if _, err = w.Write([]byte(content + "\n")); err != nil {
 				return

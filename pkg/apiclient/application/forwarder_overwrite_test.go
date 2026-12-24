@@ -767,6 +767,25 @@ func TestDownloadLogs(t *testing.T) {
 		})
 	}
 
+	t.Run("omits missing timestamp of stream startup error", func(t *testing.T) {
+		t.Parallel()
+		// PodLogs reports a log stream that failed to start as an entry with a zero timestamp.
+		startupEntries := []*LogEntry{
+			{Content: proto.String("container is waiting to start"), TimeStampStr: proto.String("0001-01-01T00:00:00Z")},
+			{Content: proto.String("line one"), TimeStampStr: proto.String("2026-08-31T10:00:00.000000001Z")},
+			{Last: proto.Bool(true)},
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/applications/my-app/logs?download=true&timestamps=true", http.NoBody)
+		w := httptest.NewRecorder()
+		i := 0
+		downloadLogs(w, req, func() (proto.Message, error) {
+			entry := startupEntries[i]
+			i++
+			return entry, nil
+		})
+		assert.Equal(t, "container is waiting to start\n2026-08-31T10:00:00.000000001Z line one\n", w.Body.String())
+	})
+
 	t.Run("writes recv error to response", func(t *testing.T) {
 		t.Parallel()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/applications/my-app/logs?download=true", http.NoBody)

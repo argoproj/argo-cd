@@ -6,6 +6,7 @@ import {LogEntry} from '../../../shared/models';
 import {PodsLogsViewer} from './pod-logs-viewer';
 
 const mockGetContainerLogs = jest.fn();
+const mockGetDownloadLogsURL = jest.fn();
 const mockCopyLogsButton = jest.fn();
 
 jest.mock('argo-ui', () => ({
@@ -32,7 +33,8 @@ jest.mock('ansi-to-react', () => ({
 jest.mock('../../../shared/services', () => ({
     services: {
         applications: {
-            getContainerLogs: (...args: any[]) => mockGetContainerLogs(...args)
+            getContainerLogs: (...args: any[]) => mockGetContainerLogs(...args),
+            getDownloadLogsURL: (...args: any[]) => mockGetDownloadLogsURL(...args)
         },
         viewPreferences: {
             getPreferences: jest.fn()
@@ -46,12 +48,10 @@ jest.mock('./copy-logs-button', () => ({
         return null;
     }
 }));
-jest.mock('./download-logs-button', () => ({DownloadLogsButton: () => null}));
 jest.mock('./container-selector', () => ({ContainerSelector: () => null}));
 jest.mock('./follow-toggle-button', () => ({FollowToggleButton: () => null}));
 jest.mock('./show-previous-logs-toggle-button', () => ({ShowPreviousLogsToggleButton: () => null}));
 jest.mock('./pod-logs-highlight-button', () => ({PodHighlightButton: () => null}));
-jest.mock('./timestamps-toggle-button', () => ({TimestampsToggleButton: () => null}));
 jest.mock('./dark-mode-toggle-button', () => ({DarkModeToggleButton: () => null}));
 jest.mock('./fullscreen-button', () => ({FullscreenButton: () => null}));
 jest.mock('./log-message-filter', () => ({LogMessageFilter: () => null}));
@@ -160,6 +160,55 @@ describe('PodsLogsViewer clear logs button', () => {
         const disabledClearButton = getClearButton();
         expect(disabledClearButton).toHaveClass('disabled');
         expect(mockCopyLogsButton).toHaveBeenLastCalledWith(logsFixture);
+    });
+});
+
+describe('PodsLogsViewer download logs button', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+    let openSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockGetContainerLogs.mockReturnValue(of(...logsFixture));
+        mockGetDownloadLogsURL.mockImplementation((...args: any[]) => `logs?timestamps=${!!args[7]}`);
+        openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        act(() => {
+            root.render(makeComponent());
+        });
+    });
+
+    afterEach(() => {
+        act(() => {
+            root.unmount();
+        });
+        container.remove();
+        openSpy.mockRestore();
+        history.replaceState(null, '', location.pathname);
+    });
+
+    const click = (icon: string) => {
+        const button = container.querySelector(`.fa-${icon}`)?.closest('button') as HTMLButtonElement;
+        expect(button).toBeTruthy();
+        act(() => {
+            button.click();
+        });
+    };
+
+    it('downloads logs without timestamps by default', () => {
+        click('download');
+
+        expect(openSpy).toHaveBeenCalledWith('logs?timestamps=false', '_blank');
+    });
+
+    it('downloads logs with timestamps once they are shown', () => {
+        click('clock');
+        click('download');
+
+        expect(openSpy).toHaveBeenCalledWith('logs?timestamps=true', '_blank');
     });
 });
 
