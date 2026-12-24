@@ -32,6 +32,12 @@ export default [
         }
     },
     {
+        // A cast that changes nothing today can hide a mismatch when the type under it changes.
+        files: ['src/app/**/*.{ts,tsx}'],
+        languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}},
+        rules: {'@typescript-eslint/no-unnecessary-type-assertion': 'error'}
+    },
+    {
         // New code fetches with useQuery (shared/queries.ts) instead of argo-ui's DataLoader.
         rules: {
             'no-restricted-imports': [

@@ -293,17 +293,14 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                         {(applications: models.Application[]) => {
                                             const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
                                             const resources = applications.flatMap(app =>
-                                                (app.status.resources || []).map(
-                                                    item =>
-                                                        ({
-                                                            ...item,
-                                                            appName: app.metadata.name,
-                                                            appNamespace: app.metadata.namespace,
-                                                            clusterServer: app.spec.destination.server,
-                                                            clusterName: app.spec.destination.name,
-                                                            appProject: app.spec.project
-                                                        }) as models.Resource
-                                                )
+                                                (app.status.resources || []).map(item => ({
+                                                    ...item,
+                                                    appName: app.metadata.name,
+                                                    appNamespace: app.metadata.namespace,
+                                                    clusterServer: app.spec.destination.server,
+                                                    clusterName: app.spec.destination.name,
+                                                    appProject: app.spec.project
+                                                }))
                                             );
                                             const {filteredResources, filterResults} = filterResources(resources, pref, pref.search);
                                             // Sorting is driven by the sortable table headers (persisted in view preferences);

@@ -201,7 +201,7 @@ export const ApplicationNodeInfo = (props: {
                         <ComparisonStatusIcon status={props.controlled.summary.status} resource={props.controlled.summary} label={true} />
                     </span>
                 )
-            } as any);
+            });
         }
         if (props.controlled.summary.health !== undefined) {
             attributes.push({
@@ -211,7 +211,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={props.controlled.summary.health} /> {props.controlled.summary.health.status}
                     </span>
                 )
-            } as any);
+            });
             if (props.controlled.summary.health.message) {
                 attributes.push({title: 'HEALTH DETAILS', value: props.controlled.summary.health.message});
             }
@@ -226,7 +226,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={treeNode.health} /> {treeNode.health.message || treeNode.health.status}
                     </span>
                 )
-            } as any);
+            });
         }
     }
     if (props.generatedAppNode && props.live && props.live.status) {
@@ -240,7 +240,7 @@ export const ApplicationNodeInfo = (props: {
                         <ComparisonStatusIcon status={appStatus.sync.status} label={true} />
                     </span>
                 )
-            } as any);
+            });
         }
         if (appStatus.health) {
             attributes.push({
@@ -250,7 +250,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={appStatus.health} /> {appStatus.health.status}
                     </span>
                 )
-            } as any);
+            });
             if (appStatus.health.message) {
                 attributes.push({title: 'HEALTH DETAILS', value: appStatus.health.message});
             }

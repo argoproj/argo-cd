@@ -314,14 +314,7 @@ export const ApplicationSetTiles = ({
                 <DataLoader load={() => services.viewPreferences.getPreferences()}>
                     {(pref: ViewPreferences) => {
                         const renderTile = (appSet: models.AbstractApplication, i: number, tileRef?: React.RefObject<HTMLDivElement>) => (
-                            <AppSetTile
-                                key={AppUtils.appInstanceName(appSet)}
-                                appSet={appSet as models.ApplicationSet}
-                                selected={selectedAppSet === i}
-                                pref={pref}
-                                ctx={ctx}
-                                tileRef={tileRef}
-                            />
+                            <AppSetTile key={AppUtils.appInstanceName(appSet)} appSet={appSet} selected={selectedAppSet === i} pref={pref} ctx={ctx} tileRef={tileRef} />
                         );
 
                         if (shouldVirtualize) {

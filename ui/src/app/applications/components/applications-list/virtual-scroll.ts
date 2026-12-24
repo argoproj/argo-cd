@@ -127,7 +127,7 @@ export function computeColumnWidthForIndex(containerWidth: number, columnsPerRow
 }
 
 export function hasActiveHydrator(app: models.AbstractApplication): boolean {
-    return isApp(app) && !!(app as models.Application).status?.sourceHydrator?.currentOperation;
+    return isApp(app) && !!app.status?.sourceHydrator?.currentOperation;
 }
 
 export function getTableRowHeight(app: models.AbstractApplication): number {
@@ -149,15 +149,14 @@ export function tileHeightBits(app: models.AbstractApplication): number {
     if (!isApp(app)) {
         return bits;
     }
-    const application = app as models.Application;
-    const source = getAppDefaultSource(application);
+    const source = getAppDefaultSource(app);
     if (source?.path) {
         bits |= 2;
     }
     if (source?.chart) {
         bits |= 4;
     }
-    if (application.status?.operationState) {
+    if (app.status?.operationState) {
         bits |= 8;
     }
     return bits;
