@@ -600,11 +600,16 @@ func TestHandlerRevokeToken(t *testing.T) {
 
 	t.Run("Client disconnect does not cancel revocation", func(t *testing.T) {
 		t.Parallel()
-		var revokeCtxErr error
+		var revokeCtxErr, verifyCtxErr error
 		var revokeHasDeadline, revokeCalled bool
 
 		handler := NewHandler(settingsMgr, sessionMgr, "", baseHRef)
-		handler.verifyToken = func(_ context.Context, _ string) (jwt.Claims, string, error) {
+		handler.verifyToken = func(ctx context.Context, _ string) (jwt.Claims, string, error) {
+			// SSO tokens are verified against the identity provider, which fails on a cancelled context.
+			verifyCtxErr = ctx.Err()
+			if verifyCtxErr != nil {
+				return nil, "", verifyCtxErr
+			}
 			return jwt.MapClaims{
 				"iss": session.SessionManagerClaimsIssuer,
 				"jti": "token-id-disconnect",
@@ -627,6 +632,7 @@ func TestHandlerRevokeToken(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 
+		require.NoError(t, verifyCtxErr, "token verification context must not inherit the request's cancellation")
 		require.True(t, revokeCalled, "revokeToken should have been called")
 		require.NoError(t, revokeCtxErr, "revocation context must not inherit the request's cancellation")
 		require.True(t, revokeHasDeadline, "revocation context must be bounded by a timeout")

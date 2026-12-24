@@ -108,7 +108,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Set-Cookie", pausedCookie.String())
 	}
 
-	claims, _, err := h.verifyToken(r.Context(), tokenString)
+	// A client that disconnects mid-logout must not stop the token from being revoked, or it stays
+	// valid until it expires. Verifying an SSO token may call the identity provider, so it is
+	// detached as well.
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), common.TokenRevocationTimeout)
+	defer cancel()
+
+	claims, _, err := h.verifyToken(revokeCtx, tokenString)
 	if err != nil {
 		http.Redirect(w, r, logoutRedirectURL, http.StatusSeeOther)
 		return
@@ -133,10 +139,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Token already expired; no need to persist revocation
 			log.Infof("token '%s' already expired, skipping revocation", id)
 		} else {
-			// A client that disconnects mid-logout must not cancel the revocation, or the token
-			// stays valid until it expires.
-			revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), common.TokenRevocationTimeout)
-			defer cancel()
 			if err := h.revokeToken(revokeCtx, id, ttl); err != nil {
 				log.Warnf("failed to invalidate token '%s': %v", id, err)
 			}
