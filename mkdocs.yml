@@ -156,6 +156,7 @@ nav:
     - operator-manual/server-commands/additional-configuration-method.md
   - Upgrading:
     - operator-manual/upgrading/overview.md
+    - operator-manual/upgrading/3.7-3.8.md
     - operator-manual/upgrading/3.6-3.7.md
     - operator-manual/upgrading/3.5-3.6.md
     - operator-manual/upgrading/3.4-3.5.md

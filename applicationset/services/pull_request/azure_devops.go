@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/microsoft/azure-devops-go-api/azuredevops/v7"
 	"github.com/microsoft/azure-devops-go-api/azuredevops/v7/core"
@@ -112,6 +113,10 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 		}
 
 		if *pr.Repository.Name == a.repo {
+			var createdAt time.Time
+			if pr.CreationDate != nil {
+				createdAt = pr.CreationDate.Time.UTC()
+			}
 			pullRequests = append(pullRequests, &PullRequest{
 				Number:       int64(*pr.PullRequestId),
 				Title:        *pr.Title,
@@ -120,6 +125,8 @@ func (a *AzureDevOpsService) List(ctx context.Context) ([]*PullRequest, error) {
 				HeadSHA:      *pr.LastMergeSourceCommit.CommitId,
 				Labels:       azureDevOpsLabels,
 				Author:       strings.Split(*pr.CreatedBy.UniqueName, "@")[0], // Get the part before the @ in the email-address
+				CreatedAt:    createdAt,
+				// UpdatedAt is not set because Azure DevOps doesn't return it when listing pull requests.
 			})
 		}
 	}
