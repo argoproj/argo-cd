@@ -44,6 +44,7 @@ import (
 	appclientset "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/errors"
+	argoexec "github.com/argoproj/argo-cd/v3/util/exec"
 	grpcutil "github.com/argoproj/argo-cd/v3/util/grpc"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/settings"
@@ -1101,8 +1102,17 @@ func RunCli(args ...string) (string, error) {
 	return RunCliWithStdin("", false, args...)
 }
 
+// RunCliWithStderr executes an Argo CD CLI command and includes stderr in the output.
+func RunCliWithStderr(args ...string) (string, error) {
+	return runCliWithStdin("", false, true, args...)
+}
+
 // RunCliWithStdin executes an Argo CD CLI command with optional stdin input and authentication.
 func RunCliWithStdin(stdin string, isKubeConextOnlyCli bool, args ...string) (string, error) {
+	return runCliWithStdin(stdin, isKubeConextOnlyCli, false, args...)
+}
+
+func runCliWithStdin(stdin string, isKubeConextOnlyCli, captureStderr bool, args ...string) (string, error) {
 	if plainText {
 		args = append(args, "--plaintext")
 	}
@@ -1125,7 +1135,7 @@ func RunCliWithStdin(stdin string, isKubeConextOnlyCli bool, args ...string) (st
 		return strings.ReplaceAll(text, authTokenPattern, "--auth-token ******")
 	}
 
-	return RunWithStdinWithRedactor(stdin, "", "../../dist/argocd", redactor, args...)
+	return runWithStdin(stdin, "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor, CaptureStderr: captureStderr}, args...)
 }
 
 // RunCliWithToken executes an Argo CD CLI command using a specific auth token
@@ -1146,7 +1156,7 @@ func RunCliWithToken(authToken string, args ...string) (string, error) {
 		return strings.ReplaceAll(text, authTokenPattern, "--auth-token ******")
 	}
 
-	return RunWithStdinWithRedactor("", "", "../../dist/argocd", redactor, args...)
+	return runWithStdin("", "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor}, args...)
 }
 
 // RunCliWithConfigFile executes an Argo CD CLI command using a custom config file
@@ -1163,7 +1173,7 @@ func RunCliWithConfigFile(configPath string, args ...string) (string, error) {
 		return text
 	}
 
-	return RunWithStdinWithRedactor("", "", "../../dist/argocd", redactor, args...)
+	return runWithStdin("", "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor}, args...)
 }
 
 // RunPluginCli executes an Argo CD CLI plugin with optional stdin input.

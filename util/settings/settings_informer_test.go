@@ -253,6 +253,52 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		assert.Zero(t, count)
 	})
 
+	unlabelledServerTLSSecret := func(creation time.Time, resourceVersion string) *corev1.Secret {
+		return &corev1.Secret{
+			Name:              externalServerTLSSecretName,
+			Namespace:         "argocd",
+			CreationTimestamp: metav1.NewTime(creation),
+			ResourceVersion:   resourceVersion,
+		}
+	}
+
+	t.Run("add of an unlabelled argocd-server-tls secret notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnAdd(unlabelledServerTLSSecret(now.Add(-time.Hour), "1"), false)
+		assert.Zero(t, count, "secrets created before the cutoff must not notify")
+
+		h.OnAdd(unlabelledServerTLSSecret(now.Add(time.Hour), "1"), false)
+		assert.Equal(t, 1, count)
+	})
+
+	t.Run("update of an unlabelled argocd-server-tls secret notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnUpdate(unlabelledServerTLSSecret(now, "1"), unlabelledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count)
+
+		h.OnUpdate(unlabelledServerTLSSecret(now, "2"), unlabelledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count, "unchanged resource version must not notify")
+	})
+
+	t.Run("an unlabelled configmap named argocd-server-tls does not notify", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		cm := func(rv string) *corev1.ConfigMap {
+			return &corev1.ConfigMap{Name: externalServerTLSSecretName, Namespace: "argocd", CreationTimestamp: metav1.NewTime(now.Add(time.Hour)), ResourceVersion: rv}
+		}
+		h.OnAdd(cm("1"), false)
+		h.OnUpdate(cm("1"), cm("2"))
+		assert.Zero(t, count)
+	})
+
 	clusterCAConfigMap := func(labels map[string]string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
 			Name:      common.ArgoCDClusterCAConfigMapName,

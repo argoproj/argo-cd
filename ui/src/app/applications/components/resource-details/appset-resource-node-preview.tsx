@@ -22,7 +22,7 @@ function toAppSet(raw: any, fallbackMeta?: {name?: string; namespace?: string}):
             namespace: fallbackMeta?.namespace || ''
         },
         spec: {}
-    } as unknown as models.ApplicationSet;
+    };
 }
 
 export const AppSetResourceNodePreview = (props: AppSetResourceNodePreviewProps) => {

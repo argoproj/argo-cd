@@ -1,4 +1,9 @@
 local hs = {}
+if obj.status == nil then
+    hs.status = "Progressing"
+    hs.message = "Waiting for the Analysis status"
+    return hs
+end
 if obj.status.pass == true then
     hs.status = "Healthy"
     hs.message = "Analysis is healthy"

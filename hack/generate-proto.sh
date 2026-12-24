@@ -30,7 +30,6 @@ protoc --version
 swagger version
 jq --version
 
-export GO111MODULE=off
 
 # Generate pkg/apis/<group>/<apiversion>/(generated.proto,generated.pb.go)
 # NOTE: any dependencies of our types to the k8s.io apimachinery types should be added to the
@@ -49,7 +48,6 @@ APIMACHINERY_PKGS=(
     k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1
 )
 
-export GO111MODULE=on
 [ -e ./v3 ] || ln -s . v3
 
 # protoc_include is the include directory containing the .proto files distributed with protoc binary
