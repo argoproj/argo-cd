@@ -126,10 +126,10 @@ type VM struct {
 }
 
 func (vm VM) runLua(obj *unstructured.Unstructured, script string) (*lua.LState, error) {
-	return vm.runLuaWithResourceActionParameters(obj, script, nil)
+	return vm.runLuaWithResourceActionParameters(obj, script, nil, nil)
 }
 
-func (vm VM) runLuaWithResourceActionParameters(obj *unstructured.Unstructured, script string, resourceActionParameters []*applicationpkg.ResourceActionParameters) (*lua.LState, error) {
+func (vm VM) runLuaWithResourceActionParameters(obj *unstructured.Unstructured, script string, resourceActionParameters []*applicationpkg.ResourceActionParameters, objectTables map[*lua.LTable]struct{}) (*lua.LState, error) {
 	l := lua.NewState(lua.Options{
 		SkipOpenLibs: !vm.UseOpenLibs,
 	})
@@ -163,12 +163,12 @@ func (vm VM) runLuaWithResourceActionParameters(obj *unstructured.Unstructured, 
 	// Inject action parameters as a hash table global variable
 	actionParams := l.CreateTable(0, len(resourceActionParameters))
 	for _, resourceActionParameter := range resourceActionParameters {
-		value := decodeValue(l, resourceActionParameter.GetValue())
+		value := decodeValue(l, resourceActionParameter.GetValue(), nil)
 		actionParams.RawSetH(lua.LString(resourceActionParameter.GetName()), value)
 	}
 	l.SetGlobal("actionParams", actionParams) // Set the actionParams table as a global variable
 
-	objectValue := decodeValue(l, obj.Object)
+	objectValue := decodeValue(l, obj.Object, objectTables)
 	l.SetGlobal("obj", objectValue)
 
 	fn, err := loadCompiledFunction(l, script)
@@ -286,7 +286,8 @@ func (vm VM) GetHealthScript(obj *unstructured.Unstructured) (script string, use
 }
 
 func (vm VM) ExecuteResourceAction(obj *unstructured.Unstructured, script string, resourceActionParameters []*applicationpkg.ResourceActionParameters) ([]ImpactedResource, error) {
-	l, err := vm.runLuaWithResourceActionParameters(obj, script, resourceActionParameters)
+	objectTables := make(map[*lua.LTable]struct{})
+	l, err := vm.runLuaWithResourceActionParameters(obj, script, resourceActionParameters, objectTables)
 	if err != nil {
 		return nil, err
 	}
@@ -324,15 +325,50 @@ func (vm VM) ExecuteResourceAction(obj *unstructured.Unstructured, script string
 			impactedResources = append(impactedResources, ImpactedResource{newObj, PatchOperation})
 		}
 
-		for _, impactedResource := range impactedResources {
-			// Cleaning the resource is only relevant to "patch"
-			if impactedResource.K8SOperation == PatchOperation {
+		for i, impactedResource := range impactedResources {
+			switch impactedResource.K8SOperation {
+			case CreateOperation:
+				entry, ok := returnValue.(*lua.LTable).RawGetInt(i + 1).(*lua.LTable)
+				if !ok {
+					continue
+				}
+				if resource, ok := entry.RawGetString("resource").(*lua.LTable); ok {
+					restoreEmptyObjectTables(impactedResource.UnstructuredObj.Object, resource, objectTables)
+				}
+			case PatchOperation:
 				impactedResource.UnstructuredObj.Object = cleanReturnedObj(impactedResource.UnstructuredObj.Object, obj.Object)
 			}
 		}
 		return impactedResources, nil
 	}
 	return nil, fmt.Errorf(incorrectReturnType, "table", returnValue.Type().String())
+}
+
+// restoreEmptyObjectTables uses the original Lua table identity even when an
+// action copies a subtree to a different path in a newly created resource.
+func restoreEmptyObjectTables(value any, table *lua.LTable, objectTables map[*lua.LTable]struct{}) any {
+	restore := func(child any, luaChild lua.LValue) any {
+		if childTable, ok := luaChild.(*lua.LTable); ok {
+			return restoreEmptyObjectTables(child, childTable, objectTables)
+		}
+		return child
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		for key, child := range value {
+			value[key] = restore(child, table.RawGetString(key))
+		}
+	case []any:
+		if len(value) == 0 {
+			if _, isObject := objectTables[table]; isObject {
+				return map[string]any{}
+			}
+		}
+		for i, child := range value {
+			value[i] = restore(child, table.RawGetInt(i+1))
+		}
+	}
+	return value
 }
 
 // UnmarshalToImpactedResources unmarshals an ImpactedResource array representation in JSON to ImpactedResource array
@@ -683,7 +719,7 @@ func isValidHealthStatusCode(statusCode health.HealthStatusCode) bool {
 // Took logic from the link below and added the int, int32, and int64 types since the value would have type int64
 // while actually running in the controller and it was not reproducible through testing.
 // https://github.com/layeh/gopher-json/blob/97fed8db84274c421dbfffbb28ec859901556b97/json.go#L154
-func decodeValue(l *lua.LState, value any) lua.LValue {
+func decodeValue(l *lua.LState, value any, objectTables map[*lua.LTable]struct{}) lua.LValue {
 	switch converted := value.(type) {
 	case bool:
 		return lua.LBool(converted)
@@ -702,13 +738,16 @@ func decodeValue(l *lua.LState, value any) lua.LValue {
 	case []any:
 		arr := l.CreateTable(len(converted), 0)
 		for _, item := range converted {
-			arr.Append(decodeValue(l, item))
+			arr.Append(decodeValue(l, item, objectTables))
 		}
 		return arr
 	case map[string]any:
 		tbl := l.CreateTable(0, len(converted))
 		for key, item := range converted {
-			tbl.RawSetH(lua.LString(key), decodeValue(l, item))
+			tbl.RawSetH(lua.LString(key), decodeValue(l, item, objectTables))
+		}
+		if objectTables != nil {
+			objectTables[tbl] = struct{}{}
 		}
 		return tbl
 	case nil:
