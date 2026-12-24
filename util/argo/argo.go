@@ -303,7 +303,11 @@ func FilterByName(apps []argoappv1.Application, name string) ([]argoappv1.Applic
 	return items, status.Errorf(codes.NotFound, "application '%s' not found", name)
 }
 
-// FilterByNameP returns pointer applications
+// FilterByNameP returns all applications with the given name. With
+// apps-in-any-namespace, applications in different namespaces can share a
+// name, so every match is returned and the caller applies its namespace and
+// RBAC filters afterwards. Returning only the first match would let an
+// application the caller cannot see hide a visible one with the same name.
 // This function is for the changes in #12985.
 func FilterByNameP(apps []*argoappv1.Application, name string) []*argoappv1.Application {
 	if name == "" {
@@ -313,7 +317,6 @@ func FilterByNameP(apps []*argoappv1.Application, name string) []*argoappv1.Appl
 	for i := range apps {
 		if apps[i].Name == name {
 			items = append(items, apps[i])
-			return items
 		}
 	}
 	return items
