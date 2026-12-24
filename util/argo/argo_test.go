@@ -418,6 +418,7 @@ func TestValidateRepo(t *testing.T) {
 			Source: &argoappv1.ApplicationSource{
 				RepoURL:   repo.Repo,
 				Kustomize: &argoappv1.ApplicationSourceKustomize{},
+				Directory: &argoappv1.ApplicationSourceDirectory{},
 			},
 			Destination: argoappv1.ApplicationDestination{
 				Server:    cluster.Server,
@@ -504,6 +505,11 @@ func TestValidateRepo(t *testing.T) {
 	assert.Equal(t, app.Spec.Destination.Namespace, receivedRequest.Namespace)
 	assert.Equal(t, &argoappv1.ApplicationSource{RepoURL: repo.Repo}, receivedRequest.ApplicationSource)
 	assert.NotNil(t, app.Spec.Source.Kustomize, "the declared source must not be modified")
+
+	app.Spec.Source.Kustomize.NamePrefix = "foo-"
+	app.Spec.Source.Directory.Recurse = true
+	_, err = ValidateRepo(t.Context(), app, repoClientSet, db, &kubetest.MockKubectlCmd{Version: kubeVersion, APIResources: apiResources}, proj, settingsMgr)
+	require.ErrorContains(t, err, "multiple application sources defined: Kustomize,Directory")
 	assert.Equal(t, kustomizeOptions, receivedRequest.KustomizeOptions)
 }
 

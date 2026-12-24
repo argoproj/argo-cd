@@ -564,7 +564,7 @@ func validateRepo(ctx context.Context,
 		}
 
 		// Verify only one source type is defined
-		_, err = source.ExplicitType()
+		_, err = NormalizedSource(&source).ExplicitType()
 		if err != nil {
 			return nil, fmt.Errorf("error verifying source type: %w", err)
 		}

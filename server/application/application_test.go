@@ -4575,6 +4575,8 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 	defer cancel()
 	testApp := newTestApp()
 	testApp.ResourceVersion = "1"
+	expectedSource := testApp.Spec.Source.DeepCopy()
+	testApp.Spec.Source.Directory = &v1alpha1.ApplicationSourceDirectory{}
 	appServer := newTestAppServer(t, testApp)
 
 	var getAppDetailsQuery *apiclient.RepoServerAppDetailsQuery
@@ -4598,7 +4600,7 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, getAppDetailsQuery)
 	assert.True(t, getAppDetailsQuery.NoCache)
-	assert.Equal(t, testApp.Spec.Source, getAppDetailsQuery.Source)
+	assert.Equal(t, expectedSource, getAppDetailsQuery.Source)
 
 	require.NoError(t, err)
 	select {

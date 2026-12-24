@@ -3386,6 +3386,12 @@ func rollbackPauseCondition(app *appv1.Application, rolledBack []string) *appv1.
 	}
 }
 
+func normalizedSourcesEqual(a, b []appv1.ApplicationSource) bool {
+	return slices.EqualFunc(a, b, func(x, y appv1.ApplicationSource) bool {
+		return reflect.DeepEqual(argo.NormalizedSource(&x), argo.NormalizedSource(&y))
+	})
+}
+
 // alreadyAttemptedSync returns whether the most recently synced revision(s) exactly match the given desiredRevisions
 // and for the same application source. If the revision(s) have changed or the Application source configuration has been updated,
 // it will return false, indicating that a new sync should be attempted.
@@ -3421,9 +3427,9 @@ func alreadyAttemptedSync(app *appv1.Application, desiredRevisions []string, new
 
 	log.WithFields(applog.GetAppLogFields(app)).Debug("Already attempted sync: comparing sources")
 	if app.Spec.HasMultipleSources() {
-		return reflect.DeepEqual(app.Spec.Sources, app.Status.OperationState.SyncResult.Sources), app.Status.OperationState.SyncResult.Revisions, app.Status.OperationState.Phase
+		return normalizedSourcesEqual(app.Spec.Sources, app.Status.OperationState.SyncResult.Sources), app.Status.OperationState.SyncResult.Revisions, app.Status.OperationState.Phase
 	}
-	return reflect.DeepEqual(app.Spec.GetSource(), app.Status.OperationState.SyncResult.Source), []string{app.Status.OperationState.SyncResult.Revision}, app.Status.OperationState.Phase
+	return normalizedSourcesEqual([]appv1.ApplicationSource{app.Spec.GetSource()}, []appv1.ApplicationSource{app.Status.OperationState.SyncResult.Source}), []string{app.Status.OperationState.SyncResult.Revision}, app.Status.OperationState.Phase
 }
 
 func (ctrl *ApplicationController) selfHealRemainingBackoff(app *appv1.Application, selfHealAttemptsCount int) time.Duration {

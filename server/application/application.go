@@ -895,7 +895,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 			}
 			_, err = client.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
 				Repo:               repo,
-				Source:             &source,
+				Source:             argo.NormalizedSource(&source),
 				AppName:            appName,
 				KustomizeOptions:   kustomizeSettings,
 				Repos:              helmRepos,

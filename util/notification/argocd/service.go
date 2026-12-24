@@ -16,6 +16,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 )
@@ -106,7 +107,7 @@ func (svc *argoCDService) GetAppDetails(ctx context.Context, app *v1alpha1.Appli
 	appDetail, err := svc.repoServerClient.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
 		AppName:          app.Name,
 		Repo:             repo,
-		Source:           appSource,
+		Source:           argo.NormalizedSource(appSource),
 		Repos:            helmRepos,
 		KustomizeOptions: kustomizeOptions,
 		HelmOptions:      helmOptions,
@@ -116,6 +117,10 @@ func (svc *argoCDService) GetAppDetails(ctx context.Context, app *v1alpha1.Appli
 	}
 	var has *shared.CustomHelmAppSpec
 	if appDetail.Helm != nil {
+		var parameterOverrides []v1alpha1.HelmParameter
+		if appSource.Helm != nil {
+			parameterOverrides = appSource.Helm.Parameters
+		}
 		has = &shared.CustomHelmAppSpec{
 			HelmAppSpec: apiclient.HelmAppSpec{
 				Name:           appDetail.Helm.Name,
@@ -124,7 +129,7 @@ func (svc *argoCDService) GetAppDetails(ctx context.Context, app *v1alpha1.Appli
 				Values:         appDetail.Helm.Values,
 				FileParameters: appDetail.Helm.FileParameters,
 			},
-			HelmParameterOverrides: appSource.Helm.Parameters,
+			HelmParameterOverrides: parameterOverrides,
 		}
 	}
 	return &shared.AppDetail{

@@ -205,6 +205,30 @@ describe('ApplicationParameters ref-only sources', () => {
         expect(screen.getByText('VALUES FILES').closest('.columns.small-3')?.querySelector('.help-tip')).not.toBeNull();
         expect(screen.queryByText('DIRECTORY')).not.toBeInTheDocument();
     });
+
+    test.each([
+        ['ignores an empty directory block', {}, 'Helm'],
+        ['uses a non-empty directory block', {recurse: true}, 'Directory']
+    ])('%s when repository details report Helm', async (_name, directory, type) => {
+        appDetails.mockResolvedValue({
+            type: 'Helm',
+            path: 'charts/web-app',
+            helm: {name: 'web-app', valueFiles: ['values.yaml'], parameters: [], fileParameters: []}
+        } as models.RepoAppDetails);
+
+        renderParameters(
+            applicationWithValuesSource({
+                repoURL: 'https://git.example.com/org/charts.git',
+                targetRevision: 'main',
+                path: 'charts/web-app',
+                directory
+            } as models.ApplicationSource)
+        );
+
+        expect(await screen.findByText(new RegExp(`Source 2: TYPE=${type}`))).toBeInTheDocument();
+        expect(screen.getByText(type.toUpperCase())).toBeInTheDocument();
+        expect(screen.queryByText(type === 'Helm' ? 'DIRECTORY' : 'HELM')).not.toBeInTheDocument();
+    });
 });
 
 const multiSourceApp = (): models.Application =>
