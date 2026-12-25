@@ -72,9 +72,13 @@ provider's webhook secret configured in step 1.
 | BitBucket       | `webhook.bitbucket.uuid`         |
 | BitBucketServer | `webhook.bitbucketserver.secret` |
 | Gogs            | `webhook.gogs.secret`            |
+| Gitea / Forgejo | `webhook.gitea.secret` (ApplicationSet only) |
 | Azure DevOps    | `webhook.azuredevops.username`   |
 |                 | `webhook.azuredevops.password`   |
 | Harbor          | `webhook.harbor.secret`          |
+
+> [!NOTE]
+> Gitea / Forgejo webhook support with the secret key `webhook.gitea.secret` is only available for ApplicationSet webhooks. For ApplicationSet configuration, refer to [Generators - Git](applicationset/Generators-Git.md#webhook-configuration) and [Generators - Pull Request](applicationset/Generators-Pull-Request.md#webhook-configuration).
 
 Edit the Argo CD Kubernetes secret:
 
@@ -112,6 +116,9 @@ stringData:
 
   # gogs server webhook secret
   webhook.gogs.secret: shhhh! it's a gogs server secret
+
+  # gitea/forgejo server webhook secret (ApplicationSet webhook only)
+  webhook.gitea.secret: shhhh! it's a gitea server secret
 
   # azuredevops username and password
   webhook.azuredevops.username: admin
