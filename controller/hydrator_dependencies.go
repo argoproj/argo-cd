@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/argoproj/argo-cd/v3/controller/hydrator"
 	"github.com/argoproj/argo-cd/v3/controller/hydrator/types"
@@ -13,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 /**
@@ -132,8 +134,27 @@ func (ctrl *ApplicationController) PersistHydrationStatus(orig *appv1.Applicatio
 	ctrl.persistAppStatus(context.Background(), orig, status)
 }
 
+// PersistHydrationBaseline repairs a skipped hydration without rewriting the operation
+// or its timestamps. Return the patch error so the hydrator can keep the request pending.
+func (ctrl *ApplicationController) PersistHydrationBaseline(app *appv1.Application, drySHA string) error {
+	var before, after appv1.Application
+	before.Status.SourceHydrator.LastComparedDryRevision = app.Status.SourceHydrator.LastComparedDryRevision
+	after.Status.SourceHydrator.LastComparedDryRevision = drySHA
+	patch, modified, err := createMergePatch(&before, &after)
+	if err != nil || !modified {
+		return err
+	}
+	_, err = ctrl.PatchAppWithWriteBack(context.Background(), app.Name, app.Namespace, k8stypes.MergePatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
 func (ctrl *ApplicationController) AddHydrationQueueItem(key types.HydrationQueueKey) {
 	ctrl.hydrationQueue.AddRateLimited(key)
+}
+
+func (ctrl *ApplicationController) RetryHydrationQueueItem(key types.HydrationQueueKey) {
+	// Per-item backoff is disabled by default. Avoid a tight loop while the API is unavailable.
+	ctrl.hydrationQueue.AddAfter(key, 10*time.Second)
 }
 
 func (ctrl *ApplicationController) GetHydratorCommitMessageTemplate() (string, error) {

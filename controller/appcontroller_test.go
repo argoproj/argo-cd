@@ -6502,8 +6502,9 @@ func TestHandleRefreshAnnotation(t *testing.T) {
 		assert.Equal(t, []patchOp{
 			{Op: "test", Path: refreshTSPath, Value: ts1},
 			{Op: "remove", Path: refreshTSPath},
+			{Op: "test", Path: refreshPath, Value: string(v1alpha1.RefreshTypeNormal)},
 			{Op: "remove", Path: refreshPath},
-		}, capturedPatches[0], "patch should test the original timestamp before removing both annotations")
+		}, capturedPatches[0], "patch should test the original timestamp and value before removing both annotations")
 	})
 
 	t.Run("retries annotation cleanup after 422 when there is no timestamp conflict", func(t *testing.T) {
@@ -6542,9 +6543,10 @@ func TestHandleRefreshAnnotation(t *testing.T) {
 		expectedOps := []patchOp{
 			{Op: "test", Path: refreshTSPath, Value: ts1},
 			{Op: "remove", Path: refreshTSPath},
+			{Op: "test", Path: refreshPath, Value: string(v1alpha1.RefreshTypeNormal)},
 			{Op: "remove", Path: refreshPath},
 		}
-		assert.Equal(t, expectedOps, capturedPatches[0], "first patch should test+remove timestamp and remove refresh")
+		assert.Equal(t, expectedOps, capturedPatches[0], "first patch should test+remove timestamp and refresh")
 		assert.Equal(t, expectedOps, capturedPatches[1], "retry patch should be identical to the first")
 	})
 
@@ -6582,8 +6584,9 @@ func TestHandleRefreshAnnotation(t *testing.T) {
 		assert.Equal(t, []patchOp{
 			{Op: "test", Path: refreshTSPath, Value: ts1},
 			{Op: "remove", Path: refreshTSPath},
+			{Op: "test", Path: refreshPath, Value: string(v1alpha1.RefreshTypeNormal)},
 			{Op: "remove", Path: refreshPath},
-		}, capturedPatches[0], "patch should test+remove timestamp and remove refresh annotation")
+		}, capturedPatches[0], "patch should test+remove timestamp and refresh annotation")
 	})
 
 	t.Run("does not retry on non-422 patch error", func(t *testing.T) {
@@ -6618,8 +6621,9 @@ func TestHandleRefreshAnnotation(t *testing.T) {
 		assert.Equal(t, []patchOp{
 			{Op: "test", Path: refreshTSPath, Value: ts1},
 			{Op: "remove", Path: refreshTSPath},
+			{Op: "test", Path: refreshPath, Value: string(v1alpha1.RefreshTypeNormal)},
 			{Op: "remove", Path: refreshPath},
-		}, capturedPatches[0], "patch should test+remove timestamp and remove refresh annotation")
+		}, capturedPatches[0], "patch should test+remove timestamp and refresh annotation")
 	})
 
 	t.Run("does not retry on 422 when no timestamp annotation was set", func(t *testing.T) {
@@ -6652,8 +6656,100 @@ func TestHandleRefreshAnnotation(t *testing.T) {
 		assert.GreaterOrEqual(t, duration, time.Millisecond, "duration should reflect the single (failed) patch call time")
 		require.Len(t, capturedPatches, 1)
 		assert.Equal(t, []patchOp{
+			{Op: "test", Path: refreshPath, Value: string(v1alpha1.RefreshTypeNormal)},
 			{Op: "remove", Path: refreshPath},
-		}, capturedPatches[0], "patch without timestamp should only remove the refresh annotation, no test op")
+		}, capturedPatches[0], "patch without timestamp should test and remove the refresh annotation")
+	})
+
+	t.Run("leaves timestamp-less hydrate annotation in place when replaced by hard request", func(t *testing.T) {
+		hydratePath := "/metadata/annotations/argocd.argoproj.io~1hydrate"
+		app := newFakeApp()
+		app.Annotations = map[string]string{
+			v1alpha1.AnnotationKeyHydrate: string(v1alpha1.HydrateTypeNormal),
+		}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+		fakeAppCs.ReactionChain = nil
+
+		var getCalls, patchCalls int
+		var capturedPatches [][]patchOp
+		fakeAppCs.AddReactor("get", "*", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+			getCalls++
+			live := app.DeepCopy()
+			live.Annotations[v1alpha1.AnnotationKeyHydrate] = string(v1alpha1.HydrateTypeHard)
+			return true, live, nil
+		})
+		fakeAppCs.AddReactor("patch", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+			patchCalls++
+			capturedPatches = append(capturedPatches, parsePatch(t, action))
+			return true, nil, unprocessableErr(app.Name)
+		})
+
+		ctrl.handleRefreshAnnotation(t.Context(), app.DeepCopy(), v1alpha1.AnnotationKeyHydrate, v1alpha1.AnnotationKeyHydrateTimestamp)
+
+		assert.Equal(t, 1, patchCalls, "should attempt the guarded patch once")
+		assert.Equal(t, 0, getCalls, "should not retry when orig had no timestamp annotation")
+		require.Len(t, capturedPatches, 1)
+		assert.Equal(t, []patchOp{
+			{Op: "test", Path: hydratePath, Value: string(v1alpha1.HydrateTypeNormal)},
+			{Op: "remove", Path: hydratePath},
+		}, capturedPatches[0])
+	})
+
+	t.Run("leaves timestamped hydrate annotation in place when value changes with same timestamp", func(t *testing.T) {
+		hydratePath := "/metadata/annotations/argocd.argoproj.io~1hydrate"
+		hydrateTSPath := "/metadata/annotations/argocd.argoproj.io~1hydrate-timestamp"
+		app := newFakeApp()
+		app.Annotations = map[string]string{
+			v1alpha1.AnnotationKeyHydrate:          string(v1alpha1.HydrateTypeNormal),
+			v1alpha1.AnnotationKeyHydrateTimestamp: ts1,
+		}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+		fakeAppCs.ReactionChain = nil
+
+		var getCalls, patchCalls int
+		var capturedPatches [][]patchOp
+		fakeAppCs.AddReactor("get", "*", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+			getCalls++
+			live := app.DeepCopy()
+			live.Annotations[v1alpha1.AnnotationKeyHydrate] = string(v1alpha1.HydrateTypeHard)
+			return true, live, nil
+		})
+		fakeAppCs.AddReactor("patch", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+			patchCalls++
+			capturedPatches = append(capturedPatches, parsePatch(t, action))
+			return true, nil, unprocessableErr(app.Name)
+		})
+
+		ctrl.handleRefreshAnnotation(t.Context(), app.DeepCopy(), v1alpha1.AnnotationKeyHydrate, v1alpha1.AnnotationKeyHydrateTimestamp)
+
+		assert.Equal(t, 1, patchCalls, "should not retry when annotation value changed")
+		assert.Equal(t, 1, getCalls, "should read live app state once")
+		require.Len(t, capturedPatches, 1)
+		assert.Equal(t, []patchOp{
+			{Op: "test", Path: hydrateTSPath, Value: ts1},
+			{Op: "remove", Path: hydrateTSPath},
+			{Op: "test", Path: hydratePath, Value: string(v1alpha1.HydrateTypeNormal)},
+			{Op: "remove", Path: hydratePath},
+		}, capturedPatches[0])
+	})
+
+	t.Run("removes unchanged timestamp-less hydrate annotation", func(t *testing.T) {
+		app := newFakeApp()
+		app.Annotations = map[string]string{
+			v1alpha1.AnnotationKeyHydrate: string(v1alpha1.HydrateTypeNormal),
+			"other":                       "value",
+		}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+		ctrl.handleRefreshAnnotation(t.Context(), app.DeepCopy(), v1alpha1.AnnotationKeyHydrate, v1alpha1.AnnotationKeyHydrateTimestamp)
+
+		patched, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		_, hasHydrate := patched.Annotations[v1alpha1.AnnotationKeyHydrate]
+		assert.False(t, hasHydrate, "unchanged hydrate annotation should be removed")
+		assert.Equal(t, "value", patched.Annotations["other"])
 	})
 }
 
