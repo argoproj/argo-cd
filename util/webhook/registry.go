@@ -113,7 +113,7 @@ func (a *ArgoCDWebhookHandler) HandleRegistryEvent(event *RegistryEvent) {
 				log.WithFields(fields).Debug("Skipping app: OCI repository URLs do not match")
 				continue
 			}
-			if !CompareRevisions(revision, source.TargetRevision) {
+			if !compareOCITag(revision, source.TargetRevision) {
 				log.WithFields(log.Fields{
 					"revision":       revision,
 					"targetRevision": source.TargetRevision,
@@ -141,6 +141,15 @@ func (a *ArgoCDWebhookHandler) HandleRegistryEvent(event *RegistryEvent) {
 			break // no need to check other sources
 		}
 	}
+}
+
+// compareOCITag reports whether a pushed OCI tag affects targetRevision.
+//
+// OCI tags cannot contain "+", so registries store Helm chart versions with build
+// metadata (1.2.3+build.1) with an underscore instead (1.2.3_build.1). The tag is
+// compared both as pushed and with that substitution reversed.
+func compareOCITag(tag string, targetRevision string) bool {
+	return CompareRevisions(tag, targetRevision) || CompareRevisions(strings.ReplaceAll(tag, "_", "+"), targetRevision)
 }
 
 // NormalizeOCI normalizes an OCI repository URL for comparison.

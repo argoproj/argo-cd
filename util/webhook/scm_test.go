@@ -216,6 +216,20 @@ func TestNewParsers(t *testing.T) {
 			"*webhook.GHCRParser",
 		}, got)
 	})
+	t.Run("GAR parser handles requests only when audience and service account are set", func(t *testing.T) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook?type=gar", strings.NewReader(`{}`))
+
+		parsers := NewParsers(&settings.ArgoCDSettings{}, ParserOptions{GAR: true})
+		require.Len(t, parsers, 1)
+		assert.False(t, parsers[0].CanHandle(req))
+
+		parsers = NewParsers(&settings.ArgoCDSettings{
+			WebhookGARAudience:       "https://argocd.example.com/api/webhook",
+			WebhookGARServiceAccount: "push@my-project.iam.gserviceaccount.com",
+		}, ParserOptions{GAR: true})
+		require.Len(t, parsers, 1)
+		assert.True(t, parsers[0].CanHandle(req))
+	})
 	t.Run("parser rejects events it was not configured for", func(t *testing.T) {
 		parsers := NewParsers(&settings.ArgoCDSettings{}, ParserOptions{
 			GitHubEvents: []github.Event{github.PushEvent},
