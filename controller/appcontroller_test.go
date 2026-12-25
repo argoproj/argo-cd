@@ -95,6 +95,9 @@ type fakeData struct {
 	// time GenerateManifest is called. Useful for asserting fields that the
 	// controller derives, like SourceIntegrity.
 	onGenerateManifest func(req *apiclient.ManifestRequest)
+
+	updateRevisionForPaths func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error)
+	hasPathChanges         func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error)
 	// persistResourceHealth controls whether managed resource health is stored
 	// inline on the Application. When nil it defaults to true.
 	persistResourceHealth *bool
@@ -264,6 +267,18 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
 		} else if data.manifestResponse != nil {
 			mockRepoClient.EXPECT().GenerateManifest(mock.Anything, mock.Anything).Run(captureRun).Return(data.manifestResponse, nil).Once()
 		}
+	}
+
+	if data.updateRevisionForPaths != nil {
+		mockRepoClient.EXPECT().UpdateRevisionForPaths(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req *apiclient.UpdateRevisionForPathsRequest, _ ...grpc.CallOption) (*apiclient.UpdateRevisionForPathsResponse, error) {
+			return data.updateRevisionForPaths(req)
+		})
+	}
+
+	if data.hasPathChanges != nil {
+		mockRepoClient.EXPECT().HasPathChanges(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req *apiclient.HasPathChangesRequest, _ ...grpc.CallOption) (*apiclient.HasPathChangesResponse, error) {
+			return data.hasPathChanges(req)
+		})
 	}
 
 	if len(data.updateRevisionForPathsResponses) > 0 {
@@ -1028,6 +1043,556 @@ func TestAutoSyncMultiSourceWithoutSelfHeal(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, app.Operation)
 	})
+}
+
+func TestAutoSyncChangeDetectionAgainstLastSync(t *testing.T) {
+	revA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	revC := "cccccccccccccccccccccccccccccccccccccccc"
+
+	// storeComparison records a comparison resolved after the last sync started, as a refresh would.
+	storeComparison := func(app *v1alpha1.Application, sync v1alpha1.SyncStatus) {
+		app.Status.Sync = sync
+		app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(time.Second)))
+	}
+
+	autoSyncAfterCompare := func(t *testing.T, app *v1alpha1.Application, data *fakeData, revisions ...string) *v1alpha1.Application {
+		t.Helper()
+		data.apps = []runtime.Object{app}
+		for range revisions {
+			data.manifestResponses = append(data.manifestResponses, &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB})
+		}
+		ctrl := newFakeController(t.Context(), data, nil)
+
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, app.Spec.GetSources(), "", revisions, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+		require.Nil(t, cond)
+
+		app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		return app
+	}
+
+	compareThenAutoSync := func(t *testing.T, app *v1alpha1.Application, revision string, data *fakeData) *v1alpha1.Application {
+		t.Helper()
+		require.Equal(t, revA, app.Status.OperationState.SyncResult.Revision)
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
+		return autoSyncAfterCompare(t, app, data, revision)
+	}
+
+	requireFullSyncTo := func(t *testing.T, app *v1alpha1.Application, revision string) {
+		t.Helper()
+		require.NotNil(t, app.Operation)
+		require.NotNil(t, app.Operation.Sync)
+		assert.Equal(t, revision, app.Operation.Sync.Revision)
+		assert.Empty(t, app.Operation.Sync.Resources)
+	}
+
+	for _, selfHeal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("CompareWithRecent after a blocked sync, selfHeal=%v", selfHeal), func(t *testing.T) {
+			// #21692: a deny window blocked the sync to revB. Once it opens, a CompareWithRecent
+			// refresh compares revB, which is also the last compared revision.
+			app := newFakeApp()
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(selfHeal)
+
+			app = compareThenAutoSync(t, app, revB, &fakeData{})
+			requireFullSyncTo(t, app, revB)
+		})
+	}
+
+	changedPaths := func() *fakeData {
+		return &fakeData{
+			updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+				return &apiclient.UpdateRevisionForPathsResponse{Revision: revB, Changes: req.SyncedRevision == revA}, nil
+			},
+			hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+				return &apiclient.HasPathChangesResponse{Changed: req.SinceRevision == revA && req.Revision == revB}, nil
+			},
+		}
+	}
+	noChangedPaths := func() *fakeData {
+		return &fakeData{
+			updateRevisionForPaths: func(_ *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+				return &apiclient.UpdateRevisionForPathsResponse{Revision: revB}, nil
+			},
+			hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+				return &apiclient.HasPathChangesResponse{}, nil
+			},
+		}
+	}
+
+	// pathsSent records the paths of each HasPathChanges request data's repo server receives. Like the real one,
+	// it rejects a request without paths.
+	pathsSent := func(data *fakeData) *[][]string {
+		sent := &[][]string{}
+		hasPathChanges := data.hasPathChanges
+		data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			*sent = append(*sent, req.Paths)
+			if len(req.Paths) == 0 {
+				return nil, errors.New("must pass at least one path")
+			}
+			return hasPathChanges(req)
+		}
+		return sent
+	}
+
+	// newComparedWhileSyncRan returns an app tracking HEAD whose last sync deployed revA, and whose comparison,
+	// resolved after that sync started, found revB OutOfSync.
+	newComparedWhileSyncRan := func(manifestGeneratePaths string) *v1alpha1.Application {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: manifestGeneratePaths})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
+		return app
+	}
+
+	t.Run("manifest-generate-paths, commit compared while a sync ran", func(t *testing.T) {
+		// #27875
+		// Relative to the source path some/path, except the absolute entry.
+		app := newComparedWhileSyncRan(".;../shared;/charts/common")
+		data := changedPaths()
+		sent := pathsSent(data)
+
+		app = autoSyncAfterCompare(t, app, data, "HEAD")
+		requireFullSyncTo(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path", "some/shared", "charts/common"}}, *sent)
+	})
+
+	// The comparison with the last sync costs a repo server call, so it only runs when auto-sync could start a sync.
+	for _, tc := range []struct {
+		name   string
+		modify func(app *v1alpha1.Application)
+	}{
+		{name: "auto-sync disabled", modify: func(app *v1alpha1.Application) { app.Spec.SyncPolicy.Automated.Enabled = new(false) }},
+		{name: "already Synced", modify: func(app *v1alpha1.Application) { app.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced }},
+		{name: "operation in progress", modify: func(app *v1alpha1.Application) {
+			app.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: revC}}
+		}},
+	} {
+		t.Run("manifest-generate-paths, commit compared while a sync ran, "+tc.name, func(t *testing.T) {
+			app := newComparedWhileSyncRan(".")
+			tc.modify(app)
+			operation := app.Operation
+			data := changedPaths()
+			sent := pathsSent(data)
+
+			app = autoSyncAfterCompare(t, app, data, "HEAD")
+			assert.Equal(t, operation, app.Operation)
+			assert.Empty(t, *sent)
+		})
+	}
+
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifest-generate-paths, refresh of a commit compared while a sync ran, sync window denies=%v", denied), func(t *testing.T) {
+			app := newComparedWhileSyncRan(".")
+			app.Status.Sync.ComparedTo = v1alpha1.ComparedTo{Source: app.Spec.GetSource(), Destination: app.Spec.Destination}
+			proj := defaultProj.DeepCopy()
+			if denied {
+				proj.Spec.SyncWindows = v1alpha1.SyncWindows{{Kind: "deny", Schedule: "* * * * *", Duration: "1h", Applications: []string{"*"}}}
+			}
+			data := changedPaths()
+			sent := pathsSent(data)
+			data.apps = []runtime.Object{app, proj}
+			data.manifestResponse = &apiclient.ManifestResponse{Manifests: []string{toJSON(t, test.NewDeployment())}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+			data.managedLiveObjs = map[kube.ResourceKey]*unstructured.Unstructured{}
+			ctrl := newFakeController(t.Context(), data, nil)
+
+			key, _ := cache.MetaNamespaceKeyFunc(app)
+			ctrl.requestAppRefresh(app.QualifiedName(), CompareWithRecent.Pointer(), nil)
+			ctrl.appRefreshQueue.AddRateLimited(key)
+			ctrl.processAppRefreshQueueItem()
+
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if denied {
+				assert.Nil(t, app.Operation)
+				assert.Empty(t, *sent)
+			} else {
+				requireFullSyncTo(t, app, revB)
+				assert.Equal(t, [][]string{{"some/path"}}, *sent)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		level      CompareWith
+		expectSync bool
+	}{
+		// Resolves revB again, after the sync to revA started.
+		{name: "CompareWithLatest", level: CompareWithLatest, expectSync: true},
+		// Reuses revB as resolved before the sync to revA started, which may be older than revA.
+		{name: "CompareWithRecent", level: CompareWithRecent, expectSync: false},
+	} {
+		t.Run("manifest-generate-paths, "+tc.name+" of a commit compared before the last sync started", func(t *testing.T) {
+			app := newFakeApp()
+			app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+			app.Spec.Source.TargetRevision = "HEAD"
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+			app.Status.OperationState.StartedAt = metav1.NewTime(time.Now().Add(-10 * time.Second))
+			app.Status.OperationState.FinishedAt = new(metav1.NewTime(time.Now().Add(-5 * time.Second)))
+			app.Status.ReconciledAt = new(metav1.NewTime(time.Now().Add(-20 * time.Second)))
+			app.Status.Sync = v1alpha1.SyncStatus{
+				Status:     v1alpha1.SyncStatusCodeOutOfSync,
+				Revision:   revB,
+				ComparedTo: v1alpha1.ComparedTo{Source: app.Spec.GetSource(), Destination: app.Spec.Destination},
+			}
+			data := changedPaths()
+			sent := pathsSent(data)
+			data.apps = []runtime.Object{app, defaultProj.DeepCopy()}
+			data.manifestResponse = &apiclient.ManifestResponse{Manifests: []string{toJSON(t, test.NewDeployment())}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+			data.managedLiveObjs = map[kube.ResourceKey]*unstructured.Unstructured{}
+			ctrl := newFakeController(t.Context(), data, nil)
+
+			key, _ := cache.MetaNamespaceKeyFunc(app)
+			ctrl.requestAppRefresh(app.QualifiedName(), tc.level.Pointer(), nil)
+			ctrl.appRefreshQueue.AddRateLimited(key)
+			ctrl.processAppRefreshQueueItem()
+
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if tc.expectSync {
+				requireFullSyncTo(t, app, revB)
+				assert.Equal(t, [][]string{{"some/path"}}, *sent)
+			} else {
+				assert.Nil(t, app.Operation)
+				assert.Empty(t, *sent)
+			}
+		})
+	}
+
+	// newMultiSourceApp returns an app with these sources whose last sync deployed lastSynced and whose last
+	// comparison, resolved after that sync started, found it OutOfSync at compared.
+	newMultiSourceApp := func(sources v1alpha1.ApplicationSources, lastSynced, compared []string) *v1alpha1.Application {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		app.Spec.Source = nil
+		app.Spec.Sources = sources
+		app.Status.OperationState.SyncResult.Source = v1alpha1.ApplicationSource{}
+		app.Status.OperationState.SyncResult.Sources = sources
+		app.Status.OperationState.SyncResult.Revision = ""
+		app.Status.OperationState.SyncResult.Revisions = lastSynced
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: compared})
+		return app
+	}
+	requireFullSyncToRevisions := func(t *testing.T, app *v1alpha1.Application, revisions ...string) {
+		t.Helper()
+		require.NotNil(t, app.Operation)
+		require.NotNil(t, app.Operation.Sync)
+		assert.Equal(t, revisions, app.Operation.Sync.Revisions)
+		assert.Empty(t, app.Operation.Sync.Resources)
+	}
+
+	t.Run("manifest-generate-paths, a single source under sources, commit compared while a sync ran", func(t *testing.T) {
+		// One of the reports in #28908 lists a single source under spec.sources.
+		source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"}
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{source}, []string{revA}, []string{revB})
+		data := changedPaths()
+		sent := pathsSent(data)
+
+		app = autoSyncAfterCompare(t, app, data, "HEAD")
+		requireFullSyncToRevisions(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
+	})
+
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifest-generate-paths, two sources and only the second moved, paths changed=%v", changed), func(t *testing.T) {
+			app := newMultiSourceApp(v1alpha1.ApplicationSources{
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps-fake.git", Path: "some/other/path", TargetRevision: "HEAD"},
+			}, []string{revA, revB}, []string{revA, revC})
+			data := &fakeData{hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+				return &apiclient.HasPathChangesResponse{Changed: changed && req.SinceRevision == revB && req.Revision == revC}, nil
+			}}
+			sent := pathsSent(data)
+
+			app = autoSyncAfterCompare(t, app, data, revA, revC)
+			if changed {
+				requireFullSyncToRevisions(t, app, revA, revC)
+			} else {
+				assert.Nil(t, app.Operation)
+			}
+			assert.Equal(t, [][]string{{"some/other/path"}}, *sent)
+		})
+	}
+
+	t.Run("manifest-generate-paths, path check fails for the first source and a later one has changed", func(t *testing.T) {
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps-fake.git", Path: "some/other/path", TargetRevision: "HEAD"},
+		}, []string{revA, revB}, []string{revB, revC})
+		data := &fakeData{hasPathChanges: func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			if req.SinceRevision == revA {
+				return nil, fmt.Errorf("unable to fetch synced revision %s", req.SinceRevision)
+			}
+			return &apiclient.HasPathChangesResponse{Changed: req.SinceRevision == revB && req.Revision == revC}, nil
+		}}
+		sent := pathsSent(data)
+
+		app = autoSyncAfterCompare(t, app, data, revB, revC)
+		requireFullSyncToRevisions(t, app, revB, revC)
+		assert.Equal(t, [][]string{{"some/path"}, {"some/other/path"}}, *sent)
+	})
+
+	for _, annotated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("only a ref source moved, manifest-generate-paths=%v", annotated), func(t *testing.T) {
+			// Without the annotation, change detection cannot rule out a change for a source that reads a ref, so
+			// the revisions are compared. With it, the comparison with the last sync skips the ref source (#31895).
+			app := newMultiSourceApp(v1alpha1.ApplicationSources{
+				{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", TargetRevision: "HEAD", Ref: "values"},
+				{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "1.2.3", Helm: &v1alpha1.ApplicationSourceHelm{ValueFiles: []string{"$values/values.yaml"}}},
+			}, []string{revA, "1.2.3"}, []string{revB, "1.2.3"})
+			if !annotated {
+				app.SetAnnotations(nil)
+			}
+			data := &fakeData{
+				updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+					return &apiclient.UpdateRevisionForPathsResponse{Revision: req.Revision, Changes: req.SyncedRefSources["$values"].TargetRevision == revA}, nil
+				},
+				hasPathChanges: func(_ *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+					return &apiclient.HasPathChangesResponse{Changed: true}, nil
+				},
+			}
+			sent := pathsSent(data)
+
+			app = autoSyncAfterCompare(t, app, data, "HEAD", "1.2.3")
+			if annotated {
+				assert.Nil(t, app.Operation)
+			} else {
+				requireFullSyncToRevisions(t, app, revB, "1.2.3")
+			}
+			assert.Empty(t, *sent)
+		})
+	}
+
+	t.Run("manifest-generate-paths, repo server unreachable for a git source before a Helm source with a new version", func(t *testing.T) {
+		app := newMultiSourceApp(v1alpha1.ApplicationSources{
+			{RepoURL: "https://github.com/argoproj/argocd-example-apps.git", Path: "some/path", TargetRevision: "HEAD"},
+			{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"},
+		}, []string{revA, "1.2.3"}, []string{revB, "1.2.4"})
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		ctrl.repoClientset = &mockrepoclient.FailingRepoClientset{Err: errors.New("connection refused")}
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+		require.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		requireFullSyncToRevisions(t, app, revB, "1.2.4")
+	})
+
+	t.Run("manifest-generate-paths, CompareWithRecent after a failed comparison", func(t *testing.T) {
+		// A failed comparison stores the unresolved target revision.
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeUnknown, Revision: "HEAD"})
+		data := changedPaths()
+		sent := pathsSent(data)
+		data.apps = []runtime.Object{app}
+		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+		ctrl := newFakeController(t.Context(), data, nil)
+
+		_, manifests, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{app.Status.Sync.Revision}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: manifests[0].Revision}
+		cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+		require.Nil(t, cond)
+
+		app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		requireFullSyncTo(t, app, revB)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
+	})
+
+	t.Run("manifest-generate-paths, drift without relevant commits since the last sync", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+
+		data := noChangedPaths()
+		sent := pathsSent(data)
+
+		app = compareThenAutoSync(t, app, "HEAD", data)
+		assert.Nil(t, app.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
+	})
+
+	t.Run("manifest-generate-paths, drift after a dry run to an older revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		app.Status.OperationState.Operation.Sync = &v1alpha1.SyncOperation{Revision: revA, DryRun: true}
+
+		app = compareThenAutoSync(t, app, "HEAD", changedPaths())
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("manifest-generate-paths, drift after the last synced commit was force-pushed away", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+
+		data := noChangedPaths()
+		data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+			return nil, fmt.Errorf("unable to fetch synced revision %s", req.SinceRevision)
+		}
+		sent := pathsSent(data)
+		app = compareThenAutoSync(t, app, "HEAD", data)
+		assert.Nil(t, app.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
+	})
+
+	for _, pin := range []string{revA[:7], strings.ToUpper(revA)} {
+		t.Run("drift with the target revision pinned to "+pin, func(t *testing.T) {
+			// A manifest cache hit returns the pinned spelling; the last sync recorded the full lowercase SHA.
+			app := newFakeApp()
+			app.Spec.Source.TargetRevision = pin
+			app.Status.OperationState.SyncResult.Source.TargetRevision = pin
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: pin})
+			ctrl := newFakeController(t.Context(), &fakeData{
+				apps:             []runtime.Object{app},
+				manifestResponse: &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: pin},
+			}, nil)
+
+			_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{pin}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+			require.NoError(t, err)
+			cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+			require.Nil(t, cond)
+
+			app, err = ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Nil(t, app.Operation)
+		})
+	}
+
+	t.Run("last sync recorded an unresolved revision", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		// A sync that failed before resolving its revision records the target revision.
+		app.Status.OperationState.SyncResult.Revision = "HEAD"
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+		require.Nil(t, cond)
+		app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, app.Operation)
+	})
+
+	t.Run("manifest-generate-paths, a sync to the compared commit finished during the refresh", func(t *testing.T) {
+		app := newFakeApp()
+		app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+		app.Spec.Source.TargetRevision = "HEAD"
+		app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+		app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+		storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB})
+
+		// The refresh works from this snapshot, while the stored app already records the finished sync to revB.
+		synced := app.DeepCopy()
+		synced.Status.OperationState.SyncResult.Revision = revB
+		synced.Status.Sync.Status = v1alpha1.SyncStatusCodeSynced
+		data := changedPaths()
+		sent := pathsSent(data)
+		data.apps = []runtime.Object{synced}
+		data.manifestResponse = &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: revB}
+		ctrl := newFakeController(t.Context(), data, nil)
+
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{"HEAD"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, revisionsMayHaveChanges)
+		require.Nil(t, cond)
+
+		stored, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, stored.Operation)
+		assert.Equal(t, [][]string{{"some/path"}}, *sent)
+	})
+
+	for _, annotated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("CompareWithRecent of a commit resolved before a newer manual sync, manifest-generate-paths=%v", annotated), func(t *testing.T) {
+			// The manual sync deployed revC, and the refresh after it failed, so the stored comparison is still revB.
+			app := newFakeApp()
+			data := &fakeData{}
+			hasPathChangesCalls := 0
+			if annotated {
+				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+				data.hasPathChanges = func(req *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+					hasPathChangesCalls++
+					return &apiclient.HasPathChangesResponse{Changed: req.SinceRevision != req.Revision}, nil
+				}
+			}
+			app.Spec.Source.TargetRevision = "HEAD"
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.Operation.InitiatedBy = v1alpha1.OperationInitiator{Username: "admin"}
+			app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+			app.Status.OperationState.SyncResult.Revision = revC
+			app.Status.ReconciledAt = new(metav1.NewTime(app.Status.OperationState.StartedAt.Add(-time.Minute)))
+			app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revB}
+
+			app = autoSyncAfterCompare(t, app, data, revB)
+			assert.Nil(t, app.Operation)
+			assert.Zero(t, hasPathChangesCalls)
+		})
+	}
+
+	for _, tc := range []struct {
+		name                 string
+		annotated            bool
+		lastSynced, compared string
+		oci                  bool
+		expectSync           bool
+	}{
+		// All-digit chart versions also look like short SHAs; one being a prefix of the other must not make them equal.
+		{name: "prefixed all-digit version", lastSynced: "1234567", compared: "12345678", expectSync: true},
+		{name: "prefixed all-digit version, manifest-generate-paths", annotated: true, lastSynced: "1234567", compared: "12345678", expectSync: true},
+		{name: "new version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.4", expectSync: true},
+		{name: "same version, manifest-generate-paths", annotated: true, lastSynced: "1.2.3", compared: "1.2.3", expectSync: false},
+		{name: "new digest, manifest-generate-paths", oci: true, annotated: true, lastSynced: "sha256:" + strings.Repeat("a", 64), compared: "sha256:" + strings.Repeat("b", 64), expectSync: true},
+	} {
+		source := v1alpha1.ApplicationSource{RepoURL: "https://charts.example.com", Chart: "my-chart", TargetRevision: "*"}
+		kind := "Helm"
+		if tc.oci {
+			source = v1alpha1.ApplicationSource{RepoURL: "oci://registry.example.com/manifests", Path: ".", TargetRevision: "latest"}
+			kind = "OCI"
+		}
+		t.Run(kind+" "+tc.name, func(t *testing.T) {
+			app := newFakeApp()
+			if tc.annotated {
+				app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+			}
+			app.Spec.Source = &source
+			app.Spec.SyncPolicy.Automated.SelfHeal = new(false)
+			app.Status.OperationState.SyncResult.Source = source
+			app.Status.OperationState.SyncResult.Revision = tc.lastSynced
+			storeComparison(app, v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: tc.compared})
+			ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+			cond, _ := ctrl.autoSync(t.Context(), app, &app.Status.Sync, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, false)
+			require.Nil(t, cond)
+			app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			if tc.expectSync {
+				requireFullSyncTo(t, app, tc.compared)
+			} else {
+				assert.Nil(t, app.Operation)
+			}
+		})
+	}
 }
 
 func TestAutoSyncNotAllowEmpty(t *testing.T) {
