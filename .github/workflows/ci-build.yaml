@@ -283,6 +283,8 @@ jobs:
             flux-schema-
       - name: Validate install manifests
         run: make validate-manifests-local
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   test-go:
     name: Run unit tests for Go packages

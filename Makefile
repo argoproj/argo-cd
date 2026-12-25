@@ -446,8 +446,8 @@ actionlint-local:
 # k8s.io/api in go.mod and the three before it, which matches the versions used for e2e tests in CI.
 VALIDATE_MANIFESTS_KUBERNETES_MINOR ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | cut -d. -f2)
 VALIDATE_MANIFESTS_KUBERNETES_VERSIONS ?= $(foreach offset,0 1 2 3,1.$(shell echo $$(($(VALIDATE_MANIFESTS_KUBERNETES_MINOR) - $(offset)))).0)
-# Schemas are extracted once per Kubernetes version from its OpenAPI spec and reused, so validation runs offline
-# after the first run. CI caches this directory.
+# Schemas extracted by hack/validate-manifests.sh are kept here, so validation runs offline after the first run.
+# CI caches this directory.
 VALIDATE_MANIFESTS_SCHEMA_DIR ?= $(CURRENT_DIR)/dist/flux-schema
 
 # Validate the generated install manifests, including the CRDs and their CEL rules, against the Kubernetes schemas
@@ -458,17 +458,7 @@ validate-manifests: test-tools-image
 # Validate the generated install manifests against the Kubernetes schemas (local version).
 .PHONY: validate-manifests-local
 validate-manifests-local:
-	flux-schema version
-	@for version in $(VALIDATE_MANIFESTS_KUBERNETES_VERSIONS); do \
-		dir="$(VALIDATE_MANIFESTS_SCHEMA_DIR)/$$version"; \
-		if [ ! -d "$$dir" ]; then \
-			rm -rf "$$dir.tmp" && \
-			flux-schema extract k8s --version "$$version" -d "$$dir.tmp" > /dev/null && \
-			mv "$$dir.tmp" "$$dir" || exit 1; \
-		fi; \
-		echo "Validating against Kubernetes $$version"; \
-		flux-schema validate --schema-location "$$dir" manifests/*.yaml manifests/ha/*.yaml || exit 1; \
-	done
+	SCHEMA_DIR=$(VALIDATE_MANIFESTS_SCHEMA_DIR) ./hack/validate-manifests.sh $(VALIDATE_MANIFESTS_KUBERNETES_VERSIONS)
 
 .PHONY: lint-ui
 lint-ui: test-tools-image
