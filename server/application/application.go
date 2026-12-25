@@ -617,7 +617,7 @@ func (s *Server) GetManifests(ctx context.Context, q *application.ApplicationMan
 				AppLabelKey:                     appInstanceLabelKey,
 				AppName:                         a.InstanceName(s.ns),
 				Namespace:                       a.Spec.Destination.Namespace,
-				ApplicationSource:               &source,
+				ApplicationSource:               argo.NormalizedSource(&source),
 				Repos:                           repos,
 				KustomizeOptions:                kustomizeSettings,
 				KubeVersion:                     serverVersion,
@@ -749,7 +749,7 @@ func (s *Server) GetManifestsWithFiles(stream application.ApplicationService_Get
 			AppLabelKey:                     appInstanceLabelKey,
 			AppName:                         a.InstanceName(s.ns),
 			Namespace:                       a.Spec.Destination.Namespace,
-			ApplicationSource:               &source,
+			ApplicationSource:               argo.NormalizedSource(&source),
 			Repos:                           helmRepos,
 			KustomizeOptions:                kustomizeSettings,
 			KubeVersion:                     serverVersion,
@@ -895,7 +895,7 @@ func (s *Server) Get(ctx context.Context, q *application.ApplicationQuery) (*v1a
 			}
 			_, err = client.GetAppDetails(ctx, &apiclient.RepoServerAppDetailsQuery{
 				Repo:               repo,
-				Source:             &source,
+				Source:             argo.NormalizedSource(&source),
 				AppName:            appName,
 				KustomizeOptions:   kustomizeSettings,
 				Repos:              helmRepos,
@@ -2821,8 +2821,17 @@ func (s *Server) TerminateOperation(ctx context.Context, termOpReq *application.
 			// Returned unwrapped so that the gRPC status message is preserved as-is.
 			return status.Errorf(codes.InvalidArgument, "Unable to terminate operation. No operation is in progress")
 		}
-		a.Status.OperationState.Phase = common.OperationTerminating
-		res, err := s.appclientset.ArgoprojV1alpha1().Applications(appNs).Update(ctx, a, metav1.UpdateOptions{})
+		// A merge patch is used instead of an update so that fields the user set to their zero value
+		// are not dropped when the application is re-serialized. The resourceVersion keeps the
+		// optimistic concurrency check.
+		patch, err := json.Marshal(map[string]any{
+			"metadata": map[string]any{"resourceVersion": a.ResourceVersion},
+			"status":   map[string]any{"operationState": map[string]any{"phase": common.OperationTerminating}},
+		})
+		if err != nil {
+			return fmt.Errorf("error marshaling terminate operation patch: %w", err)
+		}
+		res, err := s.appclientset.ArgoprojV1alpha1().Applications(appNs).Patch(ctx, appName, types.MergePatchType, patch, metav1.PatchOptions{})
 		if err != nil {
 			return fmt.Errorf("error updating application: %w", err)
 		}

@@ -36,6 +36,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/controller/testdata"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	mockrepoclient "github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
 	"github.com/argoproj/argo-cd/v3/test"
 	argodiff "github.com/argoproj/argo-cd/v3/util/argo/diff"
 	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
@@ -3649,4 +3650,74 @@ func TestSyncWarningCondition(t *testing.T) {
 		require.NotNil(t, cond)
 		assert.Less(t, len(cond.Message), 4096)
 	})
+}
+
+// TestCompareAppStateEmptySourceTypeBlocks verifies that empty source type blocks.
+func TestCompareAppStateEmptySourceTypeBlocks(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		setSource    func(source *v1alpha1.ApplicationSource)
+		expectedType *v1alpha1.ApplicationSourceType
+	}{
+		{"empty kustomize", func(s *v1alpha1.ApplicationSource) { s.Kustomize = &v1alpha1.ApplicationSourceKustomize{} }, nil},
+		{"empty helm", func(s *v1alpha1.ApplicationSource) { s.Helm = &v1alpha1.ApplicationSourceHelm{} }, nil},
+		{"empty directory", func(s *v1alpha1.ApplicationSource) { s.Directory = &v1alpha1.ApplicationSourceDirectory{} }, nil},
+		{"non-empty kustomize", func(s *v1alpha1.ApplicationSource) {
+			s.Kustomize = &v1alpha1.ApplicationSourceKustomize{NamePrefix: "foo-"}
+		}, new(v1alpha1.ApplicationSourceTypeKustomize)},
+	}
+	for _, tt := range tests {
+		for _, multiSource := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, multiSource=%t", tt.name, multiSource), func(t *testing.T) {
+				t.Parallel()
+				app := newFakeApp()
+				app.Annotations = map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."}
+				source := app.Spec.GetSource()
+				source.Helm, source.Kustomize, source.Directory, source.Plugin = nil, nil, nil, nil
+				tt.setSource(&source)
+				if multiSource {
+					app.Spec.Source = nil
+					app.Spec.Sources = v1alpha1.ApplicationSources{source}
+					app.Status.Sync.Revisions = []string{"old"}
+				} else {
+					app.Spec.Source = &source
+					app.Status.Sync.Revision = "old"
+				}
+				declared := app.Spec.DeepCopy()
+
+				var manifestSources []*v1alpha1.ApplicationSource
+				ctrl := newFakeController(t.Context(), &fakeData{
+					apps:                           []runtime.Object{app, &defaultProj},
+					manifestResponse:               &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: "abc123"},
+					updateRevisionForPathsResponse: &apiclient.UpdateRevisionForPathsResponse{Changes: true, Revision: "abc123"},
+					onGenerateManifest: func(req *apiclient.ManifestRequest) {
+						manifestSources = append(manifestSources, req.ApplicationSource)
+					},
+				}, nil)
+
+				res, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{"new"}, app.Spec.GetSources(), false, false, nil, multiSource)
+				require.NoError(t, err)
+
+				require.Len(t, manifestSources, 1)
+				var pathsSources []*v1alpha1.ApplicationSource
+				repoClient := ctrl.appStateManager.(*appStateManager).repoClientset.(*mockrepoclient.Clientset).RepoServerServiceClient.(*mockrepoclient.RepoServerServiceClient)
+				for _, call := range repoClient.Calls {
+					if call.Method == "UpdateRevisionForPaths" {
+						pathsSources = append(pathsSources, call.Arguments.Get(1).(*apiclient.UpdateRevisionForPathsRequest).ApplicationSource)
+					}
+				}
+				require.Len(t, pathsSources, 1)
+				for _, sent := range []*v1alpha1.ApplicationSource{manifestSources[0], pathsSources[0]} {
+					sentType, err := sent.ExplicitType()
+					require.NoError(t, err)
+					assert.Equal(t, tt.expectedType, sentType)
+				}
+
+				assert.Equal(t, *declared, app.Spec)
+				app.Status.Sync = *res.syncStatus
+				assert.True(t, currentSourceEqualsSyncedSource(app), "comparedTo must equal the declared source")
+			})
+		}
+	}
 }

@@ -2701,19 +2701,25 @@ func (ctrl *ApplicationController) refreshAppConditions(ctx context.Context, app
 	return proj, len(errorConditions) > 0
 }
 
-// normalizeApplication normalizes an application.spec and additionally persists updates if it changed
+// normalizeApplication normalizes an application.spec and additionally persists the defaulted project if it changed
 func (ctrl *ApplicationController) normalizeApplication(app *appv1.Application) {
 	// NormalizeApplicationSpec returns a modified copy, so the original spec is left as it was.
 	origSpec := app.Spec
 	app.Spec = *argo.NormalizeApplicationSpec(&app.Spec)
 	logCtx := log.WithFields(applog.GetAppLogFields(app))
 
+	// Only the defaulted project is persisted. The rest of the normalization (e.g. dropping an empty
+	// spec.source.directory or spec.syncPolicy) is kept in memory: writing it back would remove
+	// fields the user declared and cause a perpetual diff with the user's manifest.
+	persistedSpec := origSpec
+	persistedSpec.Project = app.Spec.Project
+
 	// Only the spec can differ, so the patch is built from the spec alone rather than from the
 	// whole application. status.resources and status.history would otherwise be marshaled twice
 	// on every refresh.
 	patch, modified, err := diff.CreateTwoWayMergePatch(
 		appv1.Application{Spec: origSpec},
-		appv1.Application{Spec: app.Spec},
+		appv1.Application{Spec: persistedSpec},
 		appv1.Application{})
 
 	if err != nil {
@@ -3380,6 +3386,12 @@ func rollbackPauseCondition(app *appv1.Application, rolledBack []string) *appv1.
 	}
 }
 
+func normalizedSourcesEqual(a, b []appv1.ApplicationSource) bool {
+	return slices.EqualFunc(a, b, func(x, y appv1.ApplicationSource) bool {
+		return reflect.DeepEqual(argo.NormalizedSource(&x), argo.NormalizedSource(&y))
+	})
+}
+
 // alreadyAttemptedSync returns whether the most recently synced revision(s) exactly match the given desiredRevisions
 // and for the same application source. If the revision(s) have changed or the Application source configuration has been updated,
 // it will return false, indicating that a new sync should be attempted.
@@ -3415,9 +3427,9 @@ func alreadyAttemptedSync(app *appv1.Application, desiredRevisions []string, new
 
 	log.WithFields(applog.GetAppLogFields(app)).Debug("Already attempted sync: comparing sources")
 	if app.Spec.HasMultipleSources() {
-		return reflect.DeepEqual(app.Spec.Sources, app.Status.OperationState.SyncResult.Sources), app.Status.OperationState.SyncResult.Revisions, app.Status.OperationState.Phase
+		return normalizedSourcesEqual(app.Spec.Sources, app.Status.OperationState.SyncResult.Sources), app.Status.OperationState.SyncResult.Revisions, app.Status.OperationState.Phase
 	}
-	return reflect.DeepEqual(app.Spec.GetSource(), app.Status.OperationState.SyncResult.Source), []string{app.Status.OperationState.SyncResult.Revision}, app.Status.OperationState.Phase
+	return normalizedSourcesEqual([]appv1.ApplicationSource{app.Spec.GetSource()}, []appv1.ApplicationSource{app.Status.OperationState.SyncResult.Source}), []string{app.Status.OperationState.SyncResult.Revision}, app.Status.OperationState.Phase
 }
 
 func (ctrl *ApplicationController) selfHealRemainingBackoff(app *appv1.Application, selfHealAttemptsCount int) time.Duration {

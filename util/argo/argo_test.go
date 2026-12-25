@@ -2,6 +2,7 @@ package argo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -415,7 +416,9 @@ func TestValidateRepo(t *testing.T) {
 	app := &argoappv1.Application{
 		Spec: argoappv1.ApplicationSpec{
 			Source: &argoappv1.ApplicationSource{
-				RepoURL: repo.Repo,
+				RepoURL:   repo.Repo,
+				Kustomize: &argoappv1.ApplicationSourceKustomize{},
+				Directory: &argoappv1.ApplicationSourceDirectory{},
 			},
 			Destination: argoappv1.ApplicationDestination{
 				Server:    cluster.Server,
@@ -500,7 +503,13 @@ func TestValidateRepo(t *testing.T) {
 	assert.ElementsMatch(t, []string{"apps/v1beta1", "apps/v1beta1/Deployment", "apps/v1beta2", "apps/v1beta2/Deployment"}, receivedRequest.ApiVersions)
 	assert.Equal(t, kubeVersion, receivedRequest.KubeVersion)
 	assert.Equal(t, app.Spec.Destination.Namespace, receivedRequest.Namespace)
-	assert.Equal(t, &source, receivedRequest.ApplicationSource)
+	assert.Equal(t, &argoappv1.ApplicationSource{RepoURL: repo.Repo}, receivedRequest.ApplicationSource)
+	assert.NotNil(t, app.Spec.Source.Kustomize, "the declared source must not be modified")
+
+	app.Spec.Source.Kustomize.NamePrefix = "foo-"
+	app.Spec.Source.Directory.Recurse = true
+	_, err = ValidateRepo(t.Context(), app, repoClientSet, db, &kubetest.MockKubectlCmd{Version: kubeVersion, APIResources: apiResources}, proj, settingsMgr)
+	require.ErrorContains(t, err, "multiple application sources defined: Kustomize,Directory")
 	assert.Equal(t, kustomizeOptions, receivedRequest.KustomizeOptions)
 }
 
@@ -1426,6 +1435,62 @@ func TestSetAppOperations(t *testing.T) {
 		app, err := SetAppOperation(appIf, "someapp", &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}})
 		require.NoError(t, err)
 		assert.NotNil(t, app)
+	})
+
+	t.Run("Patches operation without touching the spec", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{
+			Name:            "someapp",
+			Namespace:       "default",
+			ResourceVersion: "5",
+			Spec: argoappv1.ApplicationSpec{
+				Source: &argoappv1.ApplicationSource{Helm: &argoappv1.ApplicationSourceHelm{ReleaseName: "foo"}},
+			},
+			Status: argoappv1.ApplicationStatus{OperationState: &argoappv1.OperationState{Phase: common.OperationSucceeded}},
+		}
+		clientset := appclientset.NewSimpleClientset(&a)
+		var patches []string
+		clientset.PrependReactor("*", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+			switch action := action.(type) {
+			case kubetesting.UpdateAction:
+				t.Errorf("unexpected update of application %s", action.GetObject().(*argoappv1.Application).Name)
+			case kubetesting.PatchAction:
+				patches = append(patches, string(action.GetPatch()))
+			}
+			return false, nil, nil
+		})
+
+		app, err := SetAppOperation(clientset.ArgoprojV1alpha1().Applications("default"), "someapp", &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}})
+		require.NoError(t, err)
+		require.Len(t, patches, 1)
+		var patch map[string]any
+		require.NoError(t, json.Unmarshal([]byte(patches[0]), &patch))
+		assert.NotContains(t, patch, "spec")
+		assert.Equal(t, map[string]any{"resourceVersion": "5"}, patch["metadata"])
+		assert.Equal(t, map[string]any{"operationState": nil}, patch["status"])
+		assert.Contains(t, patch, "operation")
+		assert.Equal(t, "aaa", app.Operation.Sync.Revision)
+		assert.Nil(t, app.Status.OperationState)
+		assert.Equal(t, "foo", app.Spec.Source.Helm.ReleaseName)
+	})
+
+	t.Run("Retries on conflict", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default"}
+		clientset := appclientset.NewSimpleClientset(&a)
+		patchCalls := 0
+		clientset.PrependReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+			patchCalls++
+			if patchCalls == 1 {
+				return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, "someapp", errors.New("the object has been modified"))
+			}
+			return false, nil, nil
+		})
+
+		app, err := SetAppOperation(clientset.ArgoprojV1alpha1().Applications("default"), "someapp", &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}})
+		require.NoError(t, err)
+		assert.Equal(t, 2, patchCalls)
+		assert.Equal(t, "aaa", app.Operation.Sync.Revision)
 	})
 }
 

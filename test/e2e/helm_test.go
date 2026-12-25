@@ -11,6 +11,7 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
 	. "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -119,6 +120,34 @@ func TestHelmValues(t *testing.T) {
 		And(func(app *Application) {
 			assert.Equal(t, []string{"foo.yml"}, app.Spec.GetSource().Helm.ValueFiles)
 		})
+}
+
+func TestDeclarativeHelmZeroValueField(t *testing.T) {
+	ctx := Given(t)
+	assertFieldPreserved := func(_ *Application) {
+		output, err := fixture.Run("", "kubectl", "-n", fixture.TestNamespace(), "get", "applications.argoproj.io", ctx.AppName(),
+			"-o", "jsonpath={.spec.source.helm.ignoreMissingValueFiles}")
+		require.NoError(t, err)
+		assert.Equal(t, "false", output)
+	}
+	ctx.
+		Path("helm").
+		When().
+		Declarative("declarative-apps/helm-zero-value-field.yaml").
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
+		And(assertFieldPreserved).
+		When().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(assertFieldPreserved).
+		When().
+		Refresh(RefreshTypeHard).
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(assertFieldPreserved)
 }
 
 func TestHelmIgnoreMissingValueFiles(t *testing.T) {

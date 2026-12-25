@@ -3651,6 +3651,57 @@ func TestGetManifestsWithFiles_SendsInstallationID(t *testing.T) {
 	assert.Equal(t, installationID, sentRequest.InstallationID)
 }
 
+func TestGetManifests_EmptySourceTypeBlock(t *testing.T) {
+	newApp := func() *v1alpha1.Application {
+		testApp := newTestApp()
+		testApp.Spec.Source.Directory = &v1alpha1.ApplicationSourceDirectory{}
+		return testApp
+	}
+
+	t.Run("GetManifests", func(t *testing.T) {
+		testApp := newApp()
+		appServer := newTestAppServer(t, testApp)
+		var sentRequest *apiclient.ManifestRequest
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifest(mock.Anything, mock.Anything).Run(func(_ context.Context, req *apiclient.ManifestRequest, _ ...googlegrpc.CallOption) {
+			sentRequest = req
+		}).Return(&apiclient.ManifestResponse{}, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		_, err := appServer.GetManifests(t.Context(), &application.ApplicationManifestQuery{Name: &testApp.Name})
+		require.NoError(t, err)
+		require.NotNil(t, sentRequest)
+		assert.Equal(t, testApp.Spec.Source.RepoURL, sentRequest.ApplicationSource.RepoURL)
+		assert.Nil(t, sentRequest.ApplicationSource.Directory)
+	})
+
+	t.Run("GetManifestsWithFiles", func(t *testing.T) {
+		testApp := newApp()
+		f := func(enf *rbac.Enforcer) {
+			_ = enf.SetBuiltinPolicy(assets.BuiltinPolicyCSV)
+			enf.SetDefaultRole("role:admin")
+		}
+		appServer := newTestAppServerWithEnforcerConfigure(t, f, map[string]string{}, testApp)
+		var sentRequest *apiclient.ManifestRequest
+		mockWithFilesClient := mocks.NewRepoServerService_GenerateManifestWithFilesClient(t)
+		mockWithFilesClient.EXPECT().Send(mock.Anything).Run(func(part *apiclient.ManifestRequestWithFiles) {
+			if req := part.GetRequest(); req != nil {
+				sentRequest = req
+			}
+		}).Return(nil)
+		mockWithFilesClient.EXPECT().CloseAndRecv().Return(&apiclient.ManifestResponse{}, nil)
+		mockRepoServiceClient := mocks.NewRepoServerServiceClient(t)
+		mockRepoServiceClient.EXPECT().GenerateManifestWithFiles(mock.Anything).Return(mockWithFilesClient, nil)
+		appServer.repoClientset = &mocks.Clientset{RepoServerServiceClient: mockRepoServiceClient}
+
+		err := appServer.GetManifestsWithFiles(&TestServerStream{ctx: t.Context(), appName: testApp.Name})
+		require.NoError(t, err)
+		require.NotNil(t, sentRequest)
+		assert.Equal(t, testApp.Spec.Source.RepoURL, sentRequest.ApplicationSource.RepoURL)
+		assert.Nil(t, sentRequest.ApplicationSource.Directory)
+	})
+}
+
 func TestRollbackApp(t *testing.T) {
 	testApp := newTestApp()
 	testApp.Status.History = []v1alpha1.RevisionHistory{{
@@ -4524,6 +4575,8 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 	defer cancel()
 	testApp := newTestApp()
 	testApp.ResourceVersion = "1"
+	expectedSource := testApp.Spec.Source.DeepCopy()
+	testApp.Spec.Source.Directory = &v1alpha1.ApplicationSourceDirectory{}
 	appServer := newTestAppServer(t, testApp)
 
 	var getAppDetailsQuery *apiclient.RepoServerAppDetailsQuery
@@ -4547,7 +4600,7 @@ func TestGetAppRefresh_HardRefresh(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, getAppDetailsQuery)
 	assert.True(t, getAppDetailsQuery.NoCache)
-	assert.Equal(t, testApp.Spec.Source, getAppDetailsQuery.Source)
+	assert.Equal(t, expectedSource, getAppDetailsQuery.Source)
 
 	require.NoError(t, err)
 	select {
@@ -6404,7 +6457,7 @@ func TestTerminateOperationWithConflicts(t *testing.T) {
 	fakeAppCs := appServer.appclientset.(*deepCopyAppClientset).GetUnderlyingClientSet().(*apps.Clientset)
 
 	getCallCount := 0
-	updateCallCount := 0
+	patchCallCount := 0
 
 	// Remove default reactors and add our custom ones
 	fakeAppCs.ReactionChain = nil
@@ -6423,24 +6476,24 @@ func TestTerminateOperationWithConflicts(t *testing.T) {
 		return true, freshApp, nil
 	})
 
-	// Mock Update to return conflict on first call, success on second
-	fakeAppCs.AddReactor("update", "applications", func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
-		updateCallCount++
-		updateAction := action.(kubetesting.UpdateAction)
-		app := updateAction.GetObject().(*v1alpha1.Application)
+	// Mock Patch to return conflict on first call, success on second
+	fakeAppCs.AddReactor("patch", "applications", func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
+		patchCallCount++
+		var patch v1alpha1.Application
+		require.NoError(t, json.Unmarshal(action.(kubetesting.PatchAction).GetPatch(), &patch))
+		assert.Equal(t, synccommon.OperationTerminating, patch.Status.OperationState.Phase)
 
 		// First call (with original resource version): return conflict
-		if app.ResourceVersion == "1" {
+		if patch.ResourceVersion == "1" {
 			return true, nil, apierrors.NewConflict(
 				schema.GroupResource{Group: "argoproj.io", Resource: "applications"},
-				app.Name,
+				testApp.Name,
 				errors.New("the object has been modified"),
 			)
 		}
 
 		// Second call (with refreshed resource version from Get): return success
-		updatedApp := app.DeepCopy()
-		return true, updatedApp, nil
+		return true, testApp.DeepCopy(), nil
 	})
 
 	// Attempt to terminate the operation
@@ -6450,14 +6503,14 @@ func TestTerminateOperationWithConflicts(t *testing.T) {
 
 	// Should succeed after retrying with the fresh app
 	require.NoError(t, err)
-	assert.GreaterOrEqual(t, updateCallCount, 2, "Update should be called at least twice (once with conflict, once with success)")
+	assert.GreaterOrEqual(t, patchCallCount, 2, "Patch should be called at least twice (once with conflict, once with success)")
 }
 
-// conflictReactors replaces the fake Application clientset's reactors so that Update fails with a conflict for the
-// first `conflicts` calls (or always, if conflicts < 0), and then fails with updateErr (if set) or succeeds.
+// conflictReactors replaces the fake Application clientset's reactors so that Update and Patch fail with a conflict
+// for the first `conflicts` calls (or always, if conflicts < 0), and then fail with updateErr (if set) or succeed.
 type conflictReactors struct {
 	getCalls int
-	// updatedVersions records the resourceVersion of each object passed to Update.
+	// updatedVersions records the resourceVersion of each object passed to Update, or set in each patch.
 	updatedVersions []string
 }
 
@@ -6473,19 +6526,27 @@ func installConflictReactors(t *testing.T, appServer *Server, testApp *v1alpha1.
 		fresh.ResourceVersion = strconv.Itoa(r.getCalls + 1)
 		return true, fresh, nil
 	})
-	fakeAppCs.AddReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
-		obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
-		r.updatedVersions = append(r.updatedVersions, obj.ResourceVersion)
+	write := func(resourceVersion string, result *v1alpha1.Application) (bool, runtime.Object, error) {
+		r.updatedVersions = append(r.updatedVersions, resourceVersion)
 		if conflicts < 0 || len(r.updatedVersions) <= conflicts {
-			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, obj.Name, errors.New("the object has been modified"))
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "argoproj.io", Resource: "applications"}, testApp.Name, errors.New("the object has been modified"))
 		}
 		if updateErr != nil {
 			return true, nil, updateErr
 		}
-		res := obj.DeepCopy()
+		res := result.DeepCopy()
 		// An unparsable resourceVersion makes waitSync return quickly instead of waiting for the informer.
 		res.ResourceVersion = ""
 		return true, res, nil
+	}
+	fakeAppCs.AddReactor("update", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		obj := action.(kubetesting.UpdateAction).GetObject().(*v1alpha1.Application)
+		return write(obj.ResourceVersion, obj)
+	})
+	fakeAppCs.AddReactor("patch", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		var patch v1alpha1.Application
+		require.NoError(t, json.Unmarshal(action.(kubetesting.PatchAction).GetPatch(), &patch))
+		return write(patch.ResourceVersion, testApp)
 	})
 	return r
 }
