@@ -155,8 +155,9 @@ func (s *Server) List(ctx context.Context, q *repositorypkg.RepoQuery) (*v1alpha
 
 // Get return the requested configured repository by URL and the state of its connections.
 func (s *Server) Get(ctx context.Context, q *repositorypkg.RepoQuery) (*v1alpha1.Repository, error) {
-	// ListRepositories normalizes the repo, sanitizes it, and augments it with connection details.
-	repo, err := getRepository(ctx, s.ListRepositories, q)
+	// listAccessibleRepositories normalizes and sanitizes the repo. Only the requested repo's
+	// connection is checked, not that of every repo the caller can see.
+	repo, err := getRepository(ctx, s.listAccessibleRepositories, q)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +174,7 @@ func (s *Server) Get(ctx context.Context, q *repositorypkg.RepoQuery) (*v1alpha1
 		return nil, status.Errorf(codes.NotFound, "repo '%s' not found", q.Repo)
 	}
 
+	repo.ConnectionState = s.getConnectionState(ctx, repo.Repo, repo.Project, q.ForceRefresh)
 	return repo, nil
 }
 
@@ -181,7 +183,7 @@ func (s *Server) GetWrite(ctx context.Context, q *repositorypkg.RepoQuery) (*v1a
 		return nil, status.Error(codes.Unimplemented, "hydrator is disabled")
 	}
 
-	repo, err := getRepository(ctx, s.ListWriteRepositories, q)
+	repo, err := getRepository(ctx, s.listAccessibleWriteRepositories, q)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +200,7 @@ func (s *Server) GetWrite(ctx context.Context, q *repositorypkg.RepoQuery) (*v1a
 		return nil, status.Errorf(codes.NotFound, "write repo '%s' not found", q.Repo)
 	}
 
+	repo.ConnectionState = s.getConnectionState(ctx, repo.Repo, repo.Project, q.ForceRefresh)
 	return repo, nil
 }
 
@@ -236,13 +239,7 @@ func (s *Server) ListWriteRepositories(ctx context.Context, q *repositorypkg.Rep
 // normalizes, sanitizes, and filters out repositories that the user does not have access to in the specified project.
 // It also sorts the repositories by project and repo name.
 func (s *Server) prepareRepoList(ctx context.Context, resourceType string, repos []*v1alpha1.Repository, forceRefresh bool) (v1alpha1.Repositories, error) {
-	items := v1alpha1.Repositories{}
-	for _, repo := range repos {
-		items = append(items, repo.Normalize().Sanitized())
-	}
-	items = items.Filter(func(r *v1alpha1.Repository) bool {
-		return s.enf.Enforce(ctx.Value("claims"), resourceType, rbac.ActionGet, createRBACObject(r.Project, r.Repo))
-	})
+	items := s.filterAccessibleRepos(ctx, resourceType, repos)
 	err := kube.RunAllAsync(len(items), func(i int) error {
 		items[i].ConnectionState = s.getConnectionState(ctx, items[i].Repo, items[i].Project, forceRefresh)
 		return nil
@@ -256,6 +253,38 @@ func (s *Server) prepareRepoList(ctx context.Context, resourceType string, repos
 		return fmt.Sprintf("%s/%s", first.Project, first.Repo) < fmt.Sprintf("%s/%s", second.Project, second.Repo)
 	})
 	return items, nil
+}
+
+// filterAccessibleRepos normalizes and sanitizes repos and drops the ones the caller may not get.
+func (s *Server) filterAccessibleRepos(ctx context.Context, resourceType string, repos []*v1alpha1.Repository) v1alpha1.Repositories {
+	items := v1alpha1.Repositories{}
+	for _, repo := range repos {
+		items = append(items, repo.Normalize().Sanitized())
+	}
+	return items.Filter(func(r *v1alpha1.Repository) bool {
+		return s.enf.Enforce(ctx.Value("claims"), resourceType, rbac.ActionGet, createRBACObject(r.Project, r.Repo))
+	})
+}
+
+// listAccessibleRepositories is ListRepositories without the connection checks.
+func (s *Server) listAccessibleRepositories(ctx context.Context, _ *repositorypkg.RepoQuery) (*v1alpha1.RepositoryList, error) {
+	repos, err := s.db.ListRepositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &v1alpha1.RepositoryList{Items: s.filterAccessibleRepos(ctx, rbac.ResourceRepositories, repos)}, nil
+}
+
+// listAccessibleWriteRepositories is ListWriteRepositories without the connection checks.
+func (s *Server) listAccessibleWriteRepositories(ctx context.Context, _ *repositorypkg.RepoQuery) (*v1alpha1.RepositoryList, error) {
+	if !s.hydratorEnabled {
+		return nil, status.Error(codes.Unimplemented, "hydrator is disabled")
+	}
+	repos, err := s.db.ListWriteRepositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &v1alpha1.RepositoryList{Items: s.filterAccessibleRepos(ctx, rbac.ResourceWriteRepositories, repos)}, nil
 }
 
 func (s *Server) ListOCITags(ctx context.Context, q *repositorypkg.RepoQuery) (*apiclient.Refs, error) {
@@ -647,7 +676,7 @@ func (s *Server) Delete(ctx context.Context, q *repositorypkg.RepoQuery) (*repos
 
 // DeleteRepository removes a repository from the configuration
 func (s *Server) DeleteRepository(ctx context.Context, q *repositorypkg.RepoQuery) (*repositorypkg.RepoResponse, error) {
-	repo, err := getRepository(ctx, s.ListRepositories, q)
+	repo, err := getRepository(ctx, s.listAccessibleRepositories, q)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +700,7 @@ func (s *Server) DeleteWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		return nil, status.Error(codes.Unimplemented, "hydrator is disabled")
 	}
 
-	repo, err := getRepository(ctx, s.ListWriteRepositories, q)
+	repo, err := getRepository(ctx, s.listAccessibleWriteRepositories, q)
 	if err != nil {
 		return nil, err
 	}
