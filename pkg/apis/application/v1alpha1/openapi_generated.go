@@ -2589,10 +2589,10 @@ func schema_pkg_apis_application_v1alpha1_ApplicationStatus(ref common.Reference
 					},
 					"sourceType": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SourceType specifies the type of this application\n\nPossible enum values:\n - `\"Directory\"`\n - `\"Helm\"`\n - `\"Kustomize\"`\n - `\"Plugin\"`",
+							Description: "SourceType specifies the type of this application\n\nPossible enum values:\n - `\"\"` is set for sources that generate no manifests, such as ref-only sources\n - `\"Directory\"`\n - `\"Helm\"`\n - `\"Kustomize\"`\n - `\"Plugin\"`",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []any{"Directory", "Helm", "Kustomize", "Plugin"},
+							Enum:        []any{"", "Directory", "Helm", "Kustomize", "Plugin"},
 						},
 					},
 					"summary": {
@@ -2618,7 +2618,7 @@ func schema_pkg_apis_application_v1alpha1_ApplicationStatus(ref common.Reference
 									SchemaProps: spec.SchemaProps{
 										Type:   []string{"string"},
 										Format: "",
-										Enum:   []any{"Directory", "Helm", "Kustomize", "Plugin"},
+										Enum:   []any{"", "Directory", "Helm", "Kustomize", "Plugin"},
 									},
 								},
 							},
@@ -7923,10 +7923,10 @@ func schema_pkg_apis_application_v1alpha1_ResourceStatus(ref common.ReferenceCal
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status represents the synchronization state of the resource (e.g., Synced, OutOfSync).\n\nPossible enum values:\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
+							Description: "Status represents the synchronization state of the resource (e.g., Synced, OutOfSync).\n\nPossible enum values:\n - `\"\"` indicates that the application has not been compared yet\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []any{"OutOfSync", "Synced", "Unknown"},
+							Enum:        []any{"", "OutOfSync", "Synced", "Unknown"},
 						},
 					},
 					"health": {
@@ -9680,11 +9680,11 @@ func schema_pkg_apis_application_v1alpha1_SyncStatus(ref common.ReferenceCallbac
 				Properties: map[string]spec.Schema{
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the sync state of the comparison\n\nPossible enum values:\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
+							Description: "Status is the sync state of the comparison\n\nPossible enum values:\n - `\"\"` indicates that the application has not been compared yet\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []any{"OutOfSync", "Synced", "Unknown"},
+							Enum:        []any{"", "OutOfSync", "Synced", "Unknown"},
 						},
 					},
 					"comparedTo": {
