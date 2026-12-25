@@ -3421,3 +3421,33 @@ func TestStatusBadgeEscapesApplicationStatus(t *testing.T) {
 			}, 30*time.Second, time.Second)
 		})
 }
+
+// TestServiceNEGStatusResourceTree verifies that cloud.google.com/neg-status on a
+// synced Service is exposed in ApplicationTree ResourceNetworkingInfo.NegStatus.
+func TestServiceNEGStatusResourceTree(t *testing.T) {
+	Given(t).
+		Path(guestbookPath).
+		When().
+		PatchFile("guestbook-ui-svc.yaml", `[{"op": "add", "path": "/metadata/annotations", "value": {"cloud.google.com/neg-status": "{\"network_endpoint_groups\":{\"80\":\"neg-banana\",\"443\":\"neg-apple\"},\"zones\":[\"region1-a\",\"region1-b\",\"region1-q\"]}"}}]`).
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(HealthIs(health.HealthStatusHealthy)).
+		Expect(ResourceTreeNode(func(node ResourceNode) bool {
+			return node.Kind == kube.ServiceKind &&
+				node.Name == "guestbook-ui" &&
+				node.NetworkingInfo != nil &&
+				node.NetworkingInfo.NegStatus != nil &&
+				reflect.DeepEqual(node.NetworkingInfo.NegStatus.NetworkEndpointGroups, map[string]string{
+					"80":  "neg-banana",
+					"443": "neg-apple",
+				}) &&
+				reflect.DeepEqual(node.NetworkingInfo.NegStatus.Zones, []string{
+					"region1-a",
+					"region1-b",
+					"region1-q",
+				})
+		}))
+}

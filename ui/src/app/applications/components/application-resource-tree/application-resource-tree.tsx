@@ -140,6 +140,8 @@ const NODE_TYPES = {
     filteredIndicator: 'filtered_indicator',
     externalTraffic: 'external_traffic',
     externalLoadBalancer: 'external_load_balancer',
+    externalNeg: 'external_neg',
+    externalZone: 'external_zone',
     internalTraffic: 'internal_traffic',
     groupedNodes: 'grouped_nodes',
     podGroup: 'pod_group'
@@ -382,10 +384,15 @@ function renderTrafficNode(node: dagre.Node) {
     );
 }
 
-function renderLoadBalancerNode(node: dagre.Node & {label: string; color: string; kind: string}) {
+function renderExternalNetworkNode(
+    node: dagre.Node & {label: string; color: string; kind?: string; ports?: string[]},
+    options: {iconClass: string; modifierClass?: string; kindLabel?: string; title?: string}
+) {
+    const portsText = node.ports && node.ports.length > 0 ? node.ports.map(port => `:${port}`).join(', ') : null;
     return (
         <div
-            className='application-resource-tree__node application-resource-tree__node--load-balancer'
+            className={classNames('application-resource-tree__node application-resource-tree__node--load-balancer', options.modifierClass)}
+            title={options.title}
             style={{
                 left: node.x,
                 top: node.y,
@@ -393,10 +400,17 @@ function renderLoadBalancerNode(node: dagre.Node & {label: string; color: string
                 height: node.height
             }}>
             <div className='application-resource-tree__node-kind-icon'>
-                <i title={node.kind} className={`icon fa fa-network-wired`} style={{color: node.color}} />
+                <i title={node.kind} className={`icon ${options.iconClass}`} style={{color: node.color}} />
+                {options.kindLabel && (
+                    <>
+                        <br />
+                        <div className='application-resource-tree__node-kind'>{options.kindLabel}</div>
+                    </>
+                )}
             </div>
             <div className='application-resource-tree__node-content'>
                 <span className='application-resource-tree__node-title'>{node.label}</span>
+                {portsText && <span className='application-resource-tree__node-status-icon'>{portsText}</span>}
             </div>
         </div>
     );
@@ -1047,6 +1061,51 @@ function renderResourceNode(
     );
 }
 
+interface NegEntry {
+    name: string;
+    ports: string[];
+}
+
+function hasIngressLoadBalancer(node: ResourceTreeNode): boolean {
+    return (node.networkingInfo?.ingress || []).some(ingress => Boolean(ingress.hostname || ingress.ip));
+}
+
+function getNegStatusDetails(node: ResourceTreeNode): {negs: NegEntry[]; zones: string[]} {
+    const negStatus = node.networkingInfo?.negStatus;
+    if (!negStatus) {
+        return {negs: [], zones: []};
+    }
+    const portsByNeg = new Map<string, string[]>();
+    Object.entries(negStatus.networkEndpointGroups || {}).forEach(([port, negName]) => {
+        if (!port || !negName) {
+            return;
+        }
+        const ports = portsByNeg.get(negName) || [];
+        ports.push(port);
+        portsByNeg.set(negName, ports);
+    });
+    const negs = Array.from(portsByNeg.entries())
+        .map(([name, ports]) => ({
+            name,
+            ports: ports.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}))
+        }))
+        .sort((a, b) => a.ports[0].localeCompare(b.ports[0], undefined, {numeric: true}) || a.name.localeCompare(b.name, undefined, {numeric: true}));
+    const zones = Array.from(new Set((negStatus.zones || []).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+    return {negs, zones};
+}
+
+function hasNegExternalTraffic(node: ResourceTreeNode): boolean {
+    if (hasIngressLoadBalancer(node)) {
+        return false;
+    }
+    const {negs, zones} = getNegStatusDetails(node);
+    return negs.length > 0 || zones.length > 0;
+}
+
+function isExternalRoot(node: ResourceTreeNode): boolean {
+    return hasIngressLoadBalancer(node) || hasNegExternalTraffic(node);
+}
+
 function findNetworkTargets(nodes: ResourceTreeNode[], networkingInfo: models.ResourceNetworkingInfo): ResourceTreeNode[] {
     let result = new Array<ResourceTreeNode>();
     const refs = new Set((networkingInfo.targetRefs || []).map(nodeKey));
@@ -1249,54 +1308,103 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
             }
             return acc;
         }, []);
-        const externalRoots = roots.filter(root => (root.networkingInfo.ingress || []).length > 0).sort(compareNodes);
-        const internalRoots = roots.filter(root => (root.networkingInfo.ingress || []).length === 0).sort(compareNodes);
+        const externalRoots = roots.filter(isExternalRoot).sort(compareNodes);
+        const internalRoots = roots.filter(root => !isExternalRoot(root)).sort(compareNodes);
         const colorsBySource = new Map<string, string>();
-        // sources are root internal services and external ingress/service IPs
-        const sources = Array.from(
-            new Set(
-                internalRoots
-                    .map(root => treeNodeKey(root))
-                    .concat(
-                        externalRoots.map(root => root.networkingInfo.ingress.map(ingress => ingress.hostname || ingress.ip)).reduce((first, second) => first.concat(second), [])
-                    )
-            )
-        );
+        // sources are root internal services, external ingress/service IPs, and external NEG/zone entry points
+        const externalSources = externalRoots.reduce((acc: string[], root) => {
+            if (hasIngressLoadBalancer(root)) {
+                return acc.concat(root.networkingInfo.ingress.map(ingress => ingress.hostname || ingress.ip).filter(Boolean));
+            }
+            const rootKey = treeNodeKey(root);
+            const {negs, zones} = getNegStatusDetails(root);
+            if (negs.length > 0) {
+                return acc.concat(negs.map(neg => `${rootKey}:neg:${neg.name}`));
+            }
+            return acc.concat(zones.map(zone => `${rootKey}:zone:${zone}`));
+        }, []);
+        const sources = Array.from(new Set(internalRoots.map(root => treeNodeKey(root)).concat(externalSources)));
         // assign unique color to each traffic source
         sources.forEach((key, i) => colorsBySource.set(key, TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]));
 
         if (externalRoots.length > 0) {
             graph.setNode(EXTERNAL_TRAFFIC_NODE, {height: NODE_HEIGHT, width: 30, type: NODE_TYPES.externalTraffic});
             externalRoots.sort(compareNodes).forEach(root => {
-                const loadBalancers = root.networkingInfo.ingress.map(ingress => ingress.hostname || ingress.ip);
+                const rootKey = treeNodeKey(root);
                 const colorByService = new Map<string, string>();
-                (childrenByParentKey.get(treeNodeKey(root)) || []).forEach((child, i) => colorByService.set(treeNodeKey(child), TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]));
-                (childrenByParentKey.get(treeNodeKey(root)) || []).sort(compareNodes).forEach(child => {
+                (childrenByParentKey.get(rootKey) || []).forEach((child, i) => colorByService.set(treeNodeKey(child), TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]));
+                (childrenByParentKey.get(rootKey) || []).sort(compareNodes).forEach(child => {
                     processNode(child, root, [colorByService.get(treeNodeKey(child))]);
                 });
                 if (root.podGroup && props.showCompactNodes) {
                     setPodGroupNode(root, root);
                 } else {
-                    graph.setNode(treeNodeKey(root), {...root, width: NODE_WIDTH, height: NODE_HEIGHT, root});
+                    graph.setNode(rootKey, {...root, width: NODE_WIDTH, height: NODE_HEIGHT, root});
                 }
-                (childrenByParentKey.get(treeNodeKey(root)) || []).forEach(child => {
+                (childrenByParentKey.get(rootKey) || []).forEach(child => {
                     // Draw edge if nodes are in same namespace OR if parent is cluster-scoped (no namespace)
                     if (root.namespace === child.namespace || !root.namespace) {
-                        graph.setEdge(treeNodeKey(root), treeNodeKey(child), {colors: [colorByService.get(treeNodeKey(child))]});
+                        graph.setEdge(rootKey, treeNodeKey(child), {colors: [colorByService.get(treeNodeKey(child))]});
                     }
                 });
-                loadBalancers.forEach(key => {
-                    const loadBalancerNodeKey = `${EXTERNAL_TRAFFIC_NODE}:${key}`;
-                    graph.setNode(loadBalancerNodeKey, {
-                        height: NODE_HEIGHT,
-                        width: NODE_WIDTH,
-                        type: NODE_TYPES.externalLoadBalancer,
-                        label: key,
-                        color: colorsBySource.get(key)
+                if (hasIngressLoadBalancer(root)) {
+                    const loadBalancers = root.networkingInfo.ingress.map(ingress => ingress.hostname || ingress.ip).filter(Boolean);
+                    loadBalancers.forEach(key => {
+                        const loadBalancerNodeKey = `${EXTERNAL_TRAFFIC_NODE}:${key}`;
+                        graph.setNode(loadBalancerNodeKey, {
+                            height: NODE_HEIGHT,
+                            width: NODE_WIDTH,
+                            type: NODE_TYPES.externalLoadBalancer,
+                            label: key,
+                            color: colorsBySource.get(key)
+                        });
+                        graph.setEdge(loadBalancerNodeKey, rootKey, {colors: [colorsBySource.get(key)]});
+                        graph.setEdge(EXTERNAL_TRAFFIC_NODE, loadBalancerNodeKey, {colors: [colorsBySource.get(key)]});
                     });
-                    graph.setEdge(loadBalancerNodeKey, treeNodeKey(root), {colors: [colorsBySource.get(key)]});
-                    graph.setEdge(EXTERNAL_TRAFFIC_NODE, loadBalancerNodeKey, {colors: [colorsBySource.get(key)]});
-                });
+                } else {
+                    const {negs, zones} = getNegStatusDetails(root);
+                    const zoneNodeKeys = zones.map(zone => `${EXTERNAL_TRAFFIC_NODE}:zone:${rootKey}:${zone}`);
+                    const negColors = negs.map(neg => colorsBySource.get(`${rootKey}:neg:${neg.name}`));
+
+                    zones.forEach((zone, i) => {
+                        const zoneNodeKey = zoneNodeKeys[i];
+                        const edgeColors = negColors.length > 0 ? negColors : [colorsBySource.get(`${rootKey}:zone:${zone}`)];
+                        graph.setNode(zoneNodeKey, {
+                            height: NODE_HEIGHT,
+                            width: NODE_WIDTH,
+                            type: NODE_TYPES.externalZone,
+                            label: zone,
+                            kind: 'Zone',
+                            color: edgeColors[0]
+                        });
+                        if (negs.length === 0) {
+                            graph.setEdge(EXTERNAL_TRAFFIC_NODE, zoneNodeKey, {colors: edgeColors});
+                        }
+                        graph.setEdge(zoneNodeKey, rootKey, {colors: edgeColors});
+                    });
+
+                    negs.forEach(neg => {
+                        const negNodeKey = `${EXTERNAL_TRAFFIC_NODE}:neg:${rootKey}:${neg.name}`;
+                        const negColor = colorsBySource.get(`${rootKey}:neg:${neg.name}`);
+                        graph.setNode(negNodeKey, {
+                            height: NODE_HEIGHT,
+                            width: NODE_WIDTH,
+                            type: NODE_TYPES.externalNeg,
+                            label: neg.name,
+                            kind: 'NEG',
+                            ports: neg.ports,
+                            color: negColor
+                        });
+                        graph.setEdge(EXTERNAL_TRAFFIC_NODE, negNodeKey, {colors: [negColor]});
+                        if (zoneNodeKeys.length > 0) {
+                            zoneNodeKeys.forEach(zoneNodeKey => {
+                                graph.setEdge(negNodeKey, zoneNodeKey, {colors: [negColor]});
+                            });
+                        } else {
+                            graph.setEdge(negNodeKey, rootKey, {colors: [negColor]});
+                        }
+                    });
+                }
             });
         }
 
@@ -1560,7 +1668,29 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                         case NODE_TYPES.internalTraffic:
                             return null;
                         case NODE_TYPES.externalLoadBalancer:
-                            return <React.Fragment key={key}>{renderLoadBalancerNode(node as any)}</React.Fragment>;
+                            return <React.Fragment key={key}>{renderExternalNetworkNode(node as any, {iconClass: 'fa fa-network-wired'})}</React.Fragment>;
+                        case NODE_TYPES.externalNeg:
+                            return (
+                                <React.Fragment key={key}>
+                                    {renderExternalNetworkNode(node as any, {
+                                        iconClass: 'fa fa-network-wired',
+                                        modifierClass: 'application-resource-tree__node--neg',
+                                        kindLabel: 'NEG',
+                                        title: `Network Endpoint Group: ${node.label}${node.ports?.length ? ` (${node.ports.map((p: string) => `:${p}`).join(', ')})` : ''}`
+                                    })}
+                                </React.Fragment>
+                            );
+                        case NODE_TYPES.externalZone:
+                            return (
+                                <React.Fragment key={key}>
+                                    {renderExternalNetworkNode(node as any, {
+                                        iconClass: 'fa fa-globe',
+                                        modifierClass: 'application-resource-tree__node--zone',
+                                        kindLabel: 'Zone',
+                                        title: `Zone: ${node.label}`
+                                    })}
+                                </React.Fragment>
+                            );
                         case NODE_TYPES.groupedNodes:
                             return <React.Fragment key={key}>{renderGroupedNodes(props, node as any, nodes)}</React.Fragment>;
                         case NODE_TYPES.podGroup:
@@ -1582,7 +1712,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                                 if (Array.isArray(edge.colors)) {
                                     const firstColor = edge.colors[0];
                                     if (firstColor.colors) {
-                                        arrowColor = firstColor.colors;
+                                        arrowColor = Array.isArray(firstColor.colors) ? firstColor.colors[0] : firstColor.colors;
                                     }
                                 }
                             }
