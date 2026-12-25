@@ -1709,6 +1709,33 @@ func TestCompareOptionIgnoreExtraneous(t *testing.T) {
 		Expect(SyncStatusIs(SyncStatusCodeSynced))
 }
 
+// make sure that a resource annotated with helm.sh/resource-policy: keep is not pruned when it is removed from the app,
+// and that it does not make the app OutOfSync
+func TestHelmResourcePolicyKeepNotPruned(t *testing.T) {
+	Given(t).
+		Prune(true).
+		Path("two-nice-pods").
+		When().
+		PatchFile("pod-1.yaml", `[{"op": "add", "path": "/metadata/annotations", "value": {"helm.sh/resource-policy": "keep"}}]`).
+		CreateApp().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		When().
+		DeleteFile("pod-1.yaml").
+		Refresh(RefreshTypeHard).
+		Then().
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(ResourceSyncStatusIs("Pod", "pod-1", SyncStatusCodeOutOfSync)).
+		When().
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		Expect(Pod(func(p corev1.Pod) bool { return p.Name == "pod-1" && p.DeletionTimestamp == nil }))
+}
+
 func TestSourceNamespaceCanBeMigratedToManagedNamespaceWithoutBeingPrunedOrOutOfSync(t *testing.T) {
 	ctx := Given(t)
 	ctx.Prune(true).
