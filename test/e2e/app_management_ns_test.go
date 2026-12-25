@@ -1158,7 +1158,7 @@ func TestNamespacedPermissions(t *testing.T) {
 				AddDestination("*", "*").
 				AddSource("*").
 				UpdateProject(func(proj *AppProject) {
-					proj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Group: "*", Kind: "Deployment"}}
+					proj.Spec.NamespaceResourceBlacklist = []metav1.GroupKind{{Group: "*", Kind: "Deployment"}} //nolint:staticcheck
 				})
 		}).
 		Refresh(RefreshTypeNormal).
@@ -1540,7 +1540,7 @@ func TestNamespacedNotPermittedResources(t *testing.T) {
 		SourceRepos:      []string{"*"},
 		Destinations:     []ApplicationDestination{{Namespace: ctx.DeploymentNamespace(), Server: "*"}},
 		SourceNamespaces: []string{fixture.AppNamespace()},
-		NamespaceResourceBlacklist: []metav1.GroupKind{
+		NamespaceResourceBlacklist: []metav1.GroupKind{ //nolint:staticcheck
 			{Group: "", Kind: "Service"},
 		},
 	}).

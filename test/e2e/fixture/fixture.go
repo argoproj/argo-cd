@@ -924,7 +924,7 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 				OrphanedResources:        nil,
 				SourceRepos:              []string{"*"},
 				Destinations:             []v1alpha1.ApplicationDestination{{Namespace: "*", Server: "*"}},
-				ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+				ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 				SourceNamespaces:         []string{AppNamespace()},
 			})
 			if err != nil {
@@ -940,8 +940,8 @@ func EnsureCleanState(t *testing.T, opts ...TestOption) *TestState {
 						OrphanedResources:        nil,
 						SourceRepos:              []string{"*"},
 						Destinations:             []v1alpha1.ApplicationDestination{{Namespace: "*", Server: "*"}},
-						ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
-						SignatureKeys:            []v1alpha1.SignatureKey{{KeyID: GpgGoodKeyID}}, // nolint:staticcheck
+						ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
+						SignatureKeys:            []v1alpha1.SignatureKey{{KeyID: GpgGoodKeyID}},                     // nolint:staticcheck
 						SourceNamespaces:         []string{AppNamespace()},
 					},
 				},

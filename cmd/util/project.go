@@ -176,6 +176,22 @@ func readProjFromURI(fileURL string, proj *v1alpha1.AppProject) error {
 	return nil
 }
 
+// EditProjectResourceList edits the effective list and stores it using the legacy field.
+func EditProjectResourceList[T any](replacement, legacy *[]T, edit func(*[]T)) {
+	replacementIsSet := len(*replacement) > 0
+	list := *legacy
+	if replacementIsSet {
+		list = *replacement
+	}
+	edit(&list)
+	if replacementIsSet && len(list) == 0 {
+		*legacy = nil
+	} else {
+		*legacy = list
+	}
+	*replacement = nil
+}
+
 func SetProjSpecOptions(flags *pflag.FlagSet, spec *v1alpha1.AppProjectSpec, projOpts *ProjectOpts) int {
 	visited := 0
 	flags.Visit(func(f *pflag.Flag) {
@@ -192,13 +208,21 @@ func SetProjSpecOptions(flags *pflag.FlagSet, spec *v1alpha1.AppProjectSpec, pro
 			log.Warn("Warning: --signature-keys option is deprecated. Configure Source Integrity instead with: argocd proj source-integrity git policies ...")
 			spec.SignatureKeys = projOpts.GetSignatureKeys() // nolint:staticcheck
 		case "allow-cluster-resource":
-			spec.ClusterResourceWhitelist = projOpts.GetAllowedClusterResources()
+			EditProjectResourceList(&spec.ClusterResourceAllowlist, &spec.ClusterResourceWhitelist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) { //nolint:staticcheck // legacy field kept for backward compatibility
+				*list = projOpts.GetAllowedClusterResources()
+			})
 		case "deny-cluster-resource":
-			spec.ClusterResourceBlacklist = projOpts.GetDeniedClusterResources()
+			EditProjectResourceList(&spec.ClusterResourceDenylist, &spec.ClusterResourceBlacklist, func(list *[]v1alpha1.ClusterResourceRestrictionItem) { //nolint:staticcheck // legacy field kept for backward compatibility
+				*list = projOpts.GetDeniedClusterResources()
+			})
 		case "allow-namespaced-resource":
-			spec.NamespaceResourceWhitelist = projOpts.GetAllowedNamespacedResources()
+			EditProjectResourceList(&spec.NamespaceResourceAllowlist, &spec.NamespaceResourceWhitelist, func(list *[]metav1.GroupKind) { //nolint:staticcheck // legacy field kept for backward compatibility
+				*list = projOpts.GetAllowedNamespacedResources()
+			})
 		case "deny-namespaced-resource":
-			spec.NamespaceResourceBlacklist = projOpts.GetDeniedNamespacedResources()
+			EditProjectResourceList(&spec.NamespaceResourceDenylist, &spec.NamespaceResourceBlacklist, func(list *[]metav1.GroupKind) { //nolint:staticcheck // legacy field kept for backward compatibility
+				*list = projOpts.GetDeniedNamespacedResources()
+			})
 		case "source-namespaces":
 			spec.SourceNamespaces = projOpts.GetSourceNamespaces()
 		case "dest-service-accounts":

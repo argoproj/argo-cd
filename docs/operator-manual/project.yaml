@@ -25,8 +25,11 @@ spec:
     server: https://kubernetes.default.svc
     name: in-cluster
 
+  # The allowlist and denylist fields below are ignored by Argo CD versions that predate them. While you may roll
+  # back to such a version, also set the equivalent whitelist and blacklist fields.
+
   # Deny all cluster-scoped resources from being created, except for Namespace
-  clusterResourceWhitelist:
+  clusterResourceAllowlist:
   - group: ''
     kind: Namespace
     # Name is optional. If specified, only resources with a matching name will be allowed.
@@ -34,14 +37,14 @@ spec:
     name: ''
 
   # Deny all Namespace resources from being created if their name starts with 'kube-'
-  clusterResourceBlacklist:
+  clusterResourceDenylist:
     - group: ''
       kind: Namespace
       # Name is optional. If specified, only resources with a matching name will be denied.
       name: 'kube-*'
 
   # Allow all namespaced-scoped resources to be created, except for ResourceQuota, LimitRange, NetworkPolicy
-  namespaceResourceBlacklist:
+  namespaceResourceDenylist:
   - group: ''
     kind: ResourceQuota
   - group: ''
@@ -50,7 +53,7 @@ spec:
     kind: NetworkPolicy
 
   # Deny all namespaced-scoped resources from being created, except for Deployment and StatefulSet
-  namespaceResourceWhitelist:
+  namespaceResourceAllowlist:
   - group: 'apps'
     kind: Deployment
   - group: 'apps'

@@ -159,6 +159,6 @@ func generateProjectAllowList(serverResources []*metav1.APIResourceList, cluster
 		Name:       projName,
 		Spec:       v1alpha1.AppProjectSpec{},
 	}
-	globalProj.Spec.NamespaceResourceWhitelist = resourceList
+	globalProj.Spec.NamespaceResourceWhitelist = resourceList //nolint:staticcheck // keep generated projects compatible with older servers
 	return &globalProj, nil
 }

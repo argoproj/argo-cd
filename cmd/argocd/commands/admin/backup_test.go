@@ -97,7 +97,7 @@ func newAppProject() *unstructured.Unstructured {
 					Server:    "*",
 				},
 			},
-			ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{
+			ClusterResourceWhitelist: []v1alpha1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 				{
 					Group: "*",
 					Kind:  "*",
