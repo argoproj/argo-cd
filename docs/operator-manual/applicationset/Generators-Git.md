@@ -543,7 +543,7 @@ data:
 
 The ApplicationSet webhook only accepts events from a provider that has a webhook secret configured.
 Events for a provider with no secret are rejected with `400 Bad Request`. The ApplicationSet
-controller reads the webhook secret when it starts, so restart the controller after changing it.
+controller picks up changes to the webhook secret without a restart.
 To accept unauthenticated events instead, see
 [Configure Argo CD With The WebHook Secret](../webhook.md#2-configure-argo-cd-with-the-webhook-secret).
 
@@ -578,7 +578,9 @@ stringData:
   webhook.gitlab.secret: shhhh! it's a gitlab secret
 ```
 
-After saving, please restart the ApplicationSet pod for the changes to take effect.
+The ApplicationSet controller uses the new secret as soon as it is saved, no restart is needed.
+This relies on `argocd-secret` keeping the `app.kubernetes.io/part-of: argocd` label, which the
+default install sets. Without it, changes are only picked up after a restart.
 
 ## Repository credentials for ApplicationSets
 If your [ApplicationSets](index.md) uses a repository where you need credentials to be able to access it _and_ if the
