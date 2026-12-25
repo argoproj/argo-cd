@@ -620,10 +620,17 @@ func (s *secretsRepositoryBackend) getRepoCredsSecret(repoURL string) (*corev1.S
 }
 
 func (s *secretsRepositoryBackend) getRepositoryCredentialIndex(repoCredentials []*corev1.Secret, repoURL string) int {
+	normCredURLs := make([]string, len(repoCredentials))
+	for i, cred := range repoCredentials {
+		normCredURLs[i] = git.NormalizeGitURL(string(cred.Data["url"]))
+	}
+	return getRepositoryCredentialIndexNormalized(normCredURLs, repoURL)
+}
+
+func getRepositoryCredentialIndexNormalized(normCredURLs []string, repoURL string) int {
 	maxLen, idx := 0, -1
 	repoURL = git.NormalizeGitURL(repoURL)
-	for i, cred := range repoCredentials {
-		credURL := git.NormalizeGitURL(string(cred.Data["url"]))
+	for i, credURL := range normCredURLs {
 		if strings.HasPrefix(repoURL, credURL) {
 			if len(credURL) == maxLen {
 				log.Warnf("Found multiple credentials for repoURL: %s", repoURL)
