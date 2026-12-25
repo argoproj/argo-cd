@@ -2,11 +2,12 @@ import classNames from 'classnames';
 import moment from 'moment';
 import {useQuery} from '@tanstack/react-query';
 import * as React from 'react';
-import {FieldApi, FormFieldHOC as ReactFormField, Text} from 'argo-ui';
+import {FieldApi, FormFieldHOC as ReactFormField, NotificationType, Text} from 'argo-ui';
 import {RouteComponentProps, Link} from 'react-router-dom';
 
 import {FormField, Ticker} from 'argo-ui';
-import {ConnectionStateIcon, EditablePanel, Page, Timestamp, MapInputField} from '../../../shared/components';
+import {ConnectionStateIcon, EditablePanel, ErrorNotification, Page, Timestamp, MapInputField} from '../../../shared/components';
+import {Context} from '../../../shared/context';
 import {Cluster} from '../../../shared/models';
 import {services} from '../../../shared/services';
 import {useClusterMutations} from '../../../shared/mutations';
@@ -26,6 +27,7 @@ export const NamespacesEditor = ReactFormField((props: {fieldApi: FieldApi; clas
 export const ClusterDetails = (props: RouteComponentProps<{server: string}> & {objectListKind?: string}) => {
     const server = decodeURIComponent(props.match.params.server);
     const clusterMutations = useClusterMutations();
+    const ctx = React.useContext(Context);
     const objectListKind = props.objectListKind || 'application';
     // Polls like the old 1s timer, but stops on failure so the error notification doesn't repeat every second.
     const {data: cluster, isError, refetch} = useQuery({...clusterQueries.detail(server), refetchInterval: query => (query.state.status === 'error' ? false : 1000)});
@@ -47,7 +49,13 @@ export const ClusterDetails = (props: RouteComponentProps<{server: string}> & {o
                             iconClassName: classNames('fa fa-redo', {'status-icon--spin': isRefreshRequested(cluster)}),
                             title: 'Invalidate Cache',
                             disabled: isRefreshRequested(cluster) || clusterMutations.invalidateCache.isPending,
-                            action: () => clusterMutations.invalidateCache.mutateAsync(props.match.params.server)
+                            action: () =>
+                                clusterMutations.invalidateCache.mutateAsync(props.match.params.server).catch(e =>
+                                    ctx.notifications.show({
+                                        content: <ErrorNotification title='Unable to invalidate cluster cache' e={e} />,
+                                        type: NotificationType.Error
+                                    })
+                                )
                         }
                     ]
                 }

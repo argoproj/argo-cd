@@ -1,9 +1,10 @@
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {act, fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter, Route} from 'react-router';
 
+import {Context} from '../../../shared/context';
 import {services} from '../../../shared/services';
 import {ClusterDetails} from './cluster-details';
 
@@ -42,13 +43,17 @@ const cluster = (version: string) => ({
     info: {serverVersion: version, connectionState: {status: 'Successful', attemptedAt: '2026-10-24T00:00:00Z'}, cacheInfo: {}}
 });
 
+const notifications = {show: jest.fn()};
+
 const renderDetails = () =>
     render(
-        <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
-            <MemoryRouter initialEntries={[`/settings/clusters/${encodeURIComponent(server)}`]}>
-                <Route path='/settings/clusters/:server' component={ClusterDetails} />
-            </MemoryRouter>
-        </QueryClientProvider>
+        <Context.Provider value={{notifications} as any}>
+            <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+                <MemoryRouter initialEntries={[`/settings/clusters/${encodeURIComponent(server)}`]}>
+                    <Route path='/settings/clusters/:server' component={ClusterDetails} />
+                </MemoryRouter>
+            </QueryClientProvider>
+        </Context.Provider>
     );
 
 describe('ClusterDetails', () => {
@@ -73,6 +78,18 @@ describe('ClusterDetails', () => {
         fireEvent.click(await screen.findByText('Invalidate Cache'));
 
         expect(await screen.findByText('v1.34.0')).toBeInTheDocument();
+    });
+
+    it('shows an error when invalidate cache fails', async () => {
+        jest.mocked(services.clusters.get).mockResolvedValue(cluster('v1.33.0') as any);
+        jest.mocked(services.clusters.invalidateCache).mockRejectedValue(new Error('permission denied'));
+        renderDetails();
+
+        fireEvent.click(await screen.findByText('Invalidate Cache'));
+
+        await waitFor(() => expect(notifications.show).toHaveBeenCalledTimes(1));
+        render(notifications.show.mock.calls[0][0].content);
+        expect(screen.getByText(/Unable to invalidate cluster cache/)).toBeInTheDocument();
     });
 
     it('stops polling once a request fails', async () => {
