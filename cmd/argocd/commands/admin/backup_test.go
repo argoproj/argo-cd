@@ -3,6 +3,14 @@ package admin
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
@@ -841,4 +849,138 @@ func TestPruneResource(t *testing.T) {
 		_, ok := pruneResource(kube.ResourceKey{Group: "apps", Kind: "Deployment", Name: "argocd-server"})
 		assert.False(t, ok)
 	})
+}
+
+const adminSubprocessArgsEnv = "TEST_ADMIN_BACKUP_ARGS"
+
+// TestAdminBackupCommandSubprocess runs admin export or import with the arguments from adminSubprocessArgsEnv.
+// It is only meant to be started by runAdminBackupCommandInSubprocess, because the commands exit the process
+// on errors.
+func TestAdminBackupCommandSubprocess(t *testing.T) {
+	args := os.Getenv(adminSubprocessArgsEnv)
+	if args == "" {
+		t.Skip("only runs as a subprocess")
+	}
+	argv := strings.Split(args, "\n")
+	command := NewExportCommand()
+	if argv[0] == "import" {
+		command = NewImportCommand()
+	}
+	command.SetArgs(argv[1:])
+	_ = command.Execute()
+}
+
+// kubeConfigForFakeAPIServer starts an API server that answers every request with the given status and
+// returns a kubeconfig pointing to it.
+func kubeConfigForFakeAPIServer(t *testing.T, status int, reason string) string {
+	t.Helper()
+	return kubeConfigForAPIServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeStatus(w, status, reason)
+	}))
+}
+
+func writeStatus(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"code":%d}`, reason, status)
+}
+
+// argoCDWithoutCmdParamsConfigMap serves an empty Argo CD install that has every ConfigMap except
+// argocd-cmd-params-cm, so export can only finish if it gets past the missing ConfigMap.
+func argoCDWithoutCmdParamsConfigMap(w http.ResponseWriter, r *http.Request) {
+	name := path.Base(r.URL.Path)
+	switch {
+	case name == common.ArgoCDCmdParamsConfigMapName:
+		writeStatus(w, http.StatusNotFound, "NotFound")
+	case path.Base(path.Dir(r.URL.Path)) == "configmaps":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":"argocd"}}`, name)
+	case name == "secrets":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+	case name == "appprojects" || name == "applications" || name == "applicationsets":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"apiVersion":"argoproj.io/v1alpha1","kind":"List","items":[]}`)
+	default:
+		writeStatus(w, http.StatusNotFound, "NotFound")
+	}
+}
+
+func kubeConfigForAPIServer(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	apiServer := httptest.NewServer(handler)
+	t.Cleanup(apiServer.Close)
+
+	kubeConfig := filepath.Join(t.TempDir(), "kubeconfig")
+	require.NoError(t, os.WriteFile(kubeConfig, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: test
+  cluster:
+    server: `+apiServer.URL+`
+contexts:
+- name: test
+  context:
+    cluster: test
+    user: test
+    namespace: argocd
+current-context: test
+users:
+- name: test
+  user:
+    token: test
+`), 0o600))
+	return kubeConfig
+}
+
+func runAdminBackupCommandInSubprocess(t *testing.T, args ...string) (stderr string, err error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAdminBackupCommandSubprocess$")
+	cmd.Env = append(os.Environ(), adminSubprocessArgsEnv+"="+strings.Join(args, "\n"))
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	err = cmd.Run()
+	return errOut.String(), err
+}
+
+func TestExportKeepsExistingOutputFileWhenNamespacesCannotBeResolved(t *testing.T) {
+	kubeConfig := kubeConfigForFakeAPIServer(t, http.StatusForbidden, "Forbidden")
+	out := filepath.Join(t.TempDir(), "backup.yaml")
+	require.NoError(t, os.WriteFile(out, []byte("previous backup\n"), 0o600))
+
+	_, err := runAdminBackupCommandInSubprocess(t, "export", "--kubeconfig", kubeConfig, "--out", out)
+
+	_, isExitErr := errors.AsType[*exec.ExitError](err)
+	require.True(t, isExitErr, "expected export to fail, got %v", err)
+	content, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Equal(t, "previous backup\n", string(content))
+}
+
+func TestExportContinuesWithoutCmdParamsConfigMap(t *testing.T) {
+	kubeConfig := kubeConfigForAPIServer(t, http.HandlerFunc(argoCDWithoutCmdParamsConfigMap))
+	out := filepath.Join(t.TempDir(), "backup.yaml")
+
+	stderr, err := runAdminBackupCommandInSubprocess(t, "export", "--kubeconfig", kubeConfig, "--out", out)
+
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stderr, "only Applications and ApplicationSets in the control plane namespace are exported")
+	assert.NotContains(t, stderr, "Pass both --application-namespaces and --applicationset-namespaces")
+	backup, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(backup), "name: "+common.ArgoCDConfigMapName)
+	assert.Contains(t, string(backup), "name: "+common.ArgoCDRBACConfigMapName)
+}
+
+func TestImportFailsWithoutCmdParamsConfigMap(t *testing.T) {
+	kubeConfig := kubeConfigForFakeAPIServer(t, http.StatusNotFound, "NotFound")
+	input := filepath.Join(t.TempDir(), "backup.yaml")
+	require.NoError(t, os.WriteFile(input, []byte(""), 0o600))
+
+	stderr, err := runAdminBackupCommandInSubprocess(t, "import", "--kubeconfig", kubeConfig, input)
+
+	_, isExitErr := errors.AsType[*exec.ExitError](err)
+	require.True(t, isExitErr, "expected import to fail, got %v", err)
+	assert.Contains(t, stderr, "Pass both --application-namespaces and --applicationset-namespaces")
+	assert.Contains(t, stderr, "pass the control plane namespace to both flags")
 }
