@@ -1433,6 +1433,15 @@ func isSettingsObject(obj any) bool {
 	return false
 }
 
+// isExternalServerTLSSecret reports whether obj is the argocd-server-tls Secret.
+// argocd-server reads it by name, and it is often created by tools such as
+// cert-manager that do not set app.kubernetes.io/part-of=argocd, so changes to it
+// must trigger a settings reload regardless of its labels.
+func isExternalServerTLSSecret(obj any) bool {
+	secret, ok := obj.(*corev1.Secret)
+	return ok && secret.Name == externalServerTLSSecretName
+}
+
 // isArgoCDConfigMap reports whether obj is the argocd-cm ConfigMap. Only argocd-cm
 // carries settings that affect project cache validity (the "globalProjects" key, read
 // by GetGlobalProjectsSettings). Unwraps cache.DeletedFinalStateUnknown tombstones for
@@ -1565,11 +1574,13 @@ func (mgr *SettingsManager) initialize(ctx context.Context) error {
 	// handler notifies subscribers of settings changes. Guarded by isSettingsObject
 	// so that only changes to app.kubernetes.io/part-of=argocd objects (the documented
 	// contract for secrets/configmaps that participate in ArgoCD settings) trigger a
-	// full GetSettings() reload. This prevents spurious reloads caused by the informer
+	// full GetSettings() reload. The argocd-server-tls Secret is the one exception: it
+	// is read by name and reloads regardless of its labels (see isExternalServerTLSSecret).
+	// This prevents spurious reloads caused by the informer
 	// resync period delivering synthetic UPDATE events for unrelated objects.
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			if isSettingsObject(obj) {
+			if isSettingsObject(obj) || isExternalServerTLSSecret(obj) {
 				if metaObj, ok := obj.(metav1.Object); ok {
 					if metaObj.GetCreationTimestamp().After(now) {
 						tryNotify()
@@ -1578,7 +1589,7 @@ func (mgr *SettingsManager) initialize(ctx context.Context) error {
 			}
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			if isSettingsObject(newObj) {
+			if isSettingsObject(newObj) || isExternalServerTLSSecret(newObj) {
 				oldMeta, oldOk := oldObj.(metav1.Common)
 				newMeta, newOk := newObj.(metav1.Common)
 				if oldOk && newOk && oldMeta.GetResourceVersion() != newMeta.GetResourceVersion() {
