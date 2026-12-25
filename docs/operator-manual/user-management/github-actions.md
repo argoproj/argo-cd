@@ -270,15 +270,19 @@ jobs:
 
 ## Configuring RBAC
 
-When using ArgoCD v3.0.0 or later, then you define your `policy.csv` like so:
+When using ArgoCD v3.0.0 or later, edit the `argocd-rbac-cm` ConfigMap and define your `policy.csv` like so:
 
 ```yaml
-configs:
-  rbac:
-    policy.csv: |
-      p, repo:my-org/my-repo:pull_request, projects, get, my-project, allow
-      p, repo:my-org/my-repo:pull_request, applications, get, my-project/*, allow
-      p, repo:my-org/my-repo:pull_request, applicationsets, get, my-project/*, allow
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.csv: |
+    p, repo:my-org/my-repo:pull_request, projects, get, my-project, allow
+    p, repo:my-org/my-repo:pull_request, applications, get, my-project/*, allow
+    p, repo:my-org/my-repo:pull_request, applicationsets, get, my-project/*, allow
 ```
 
 When authenticating through **Microsoft Entra ID**, the subject differs. Tokens
@@ -288,11 +292,15 @@ service principal** (`sub`/`oid` claim) rather than a `repo:org/repo:ref`
 subject. Bind your role to that ID instead:
 
 ```yaml
-configs:
-  rbac:
-    policy.csv: |
-      p, role:ci-argo-app, applications, get, */*, allow
-      g, {obj-id}, role:ci-argo-app
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.csv: |
+    p, role:ci-argo-app, applications, get, */*, allow
+    g, {obj-id}, role:ci-argo-app
 ```
 
 Where `{obj-id}` is the object ID of the service

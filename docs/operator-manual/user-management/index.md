@@ -732,7 +732,7 @@ Set the output as `ARGOCD_AUTH_TOKEN` and configure the account's RBAC in `argoc
 
 ### Dex Token Exchange
 
-If your CI platform issues OIDC tokens ([GitHub Actions](github-actions.md), [GitLab CI](gitlab-ci.md), [Microsoft Entra ID](microsoft.md), etc.), Dex can exchange them for Argo CD tokens without any browser interaction. This uses the OAuth 2.0 Token Exchange grant (RFC 8693).
+If your CI platform issues OIDC tokens ([GitHub Actions](github-actions.md), [GitLab CI/CD](gitlab-ci.md), [Microsoft Entra ID](microsoft.md), etc.), Dex can exchange them for Argo CD tokens without any browser interaction. This uses the OAuth 2.0 Token Exchange grant (RFC 8693).
 
 **Configure Dex**
 
@@ -807,7 +807,7 @@ data:
 If you manage Argo CD with Helm, set the same policies under `configs.rbac.policy.csv` in
 your values file instead.
 
-For full worked examples see [GitHub Actions](github-actions.md) and [GitLab CI](gitlab-ci.md).
+For full worked examples see [GitHub Actions](github-actions.md) and [GitLab CI/CD](gitlab-ci.md).
 
 > [!WARNING]
 > The RBAC subject must be the full, exact `federated_claims.user_id` value — not a partial
