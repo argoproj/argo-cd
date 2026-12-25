@@ -242,9 +242,10 @@ func schema_pkg_apis_application_v1alpha1_AppHealthStatus(ref common.ReferenceCa
 				Properties: map[string]spec.Schema{
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status holds the status code of the application",
+							Description: "Status holds the status code of the application\n\nPossible enum values:\n - `\"Degraded\"` Degrade status is used if resource status indicates failure or resource could not reach healthy state within some timeout.\n - `\"Healthy\"` Resource is 100% healthy\n - `\"Missing\"` Indicates that resource is missing in the cluster.\n - `\"Progressing\"` Progressing health status means that resource is not healthy but still have a chance to reach healthy state\n - `\"Suspended\"` Assigned to resources that are suspended or paused. The typical example is a [suspended](https://kubernetes.io/docs/tasks/job/automated-tasks-with-cron-jobs/#suspend) CronJob.\n - `\"Unknown\"` Indicates that health assessment failed and actual health status is unknown",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"Degraded", "Healthy", "Missing", "Progressing", "Suspended", "Unknown"},
 						},
 					},
 					"message": {
@@ -2588,9 +2589,10 @@ func schema_pkg_apis_application_v1alpha1_ApplicationStatus(ref common.Reference
 					},
 					"sourceType": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SourceType specifies the type of this application",
+							Description: "SourceType specifies the type of this application\n\nPossible enum values:\n - `\"\"` is set for sources that generate no manifests, such as ref-only sources\n - `\"Directory\"`\n - `\"Helm\"`\n - `\"Kustomize\"`\n - `\"Plugin\"`",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"", "Directory", "Helm", "Kustomize", "Plugin"},
 						},
 					},
 					"summary": {
@@ -2616,6 +2618,7 @@ func schema_pkg_apis_application_v1alpha1_ApplicationStatus(ref common.Reference
 									SchemaProps: spec.SchemaProps{
 										Type:   []string{"string"},
 										Format: "",
+										Enum:   []any{"", "Directory", "Helm", "Kustomize", "Plugin"},
 									},
 								},
 							},
@@ -4155,9 +4158,10 @@ func schema_pkg_apis_application_v1alpha1_HealthStatus(ref common.ReferenceCallb
 				Properties: map[string]spec.Schema{
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status holds the status code of the resource",
+							Description: "Status holds the status code of the resource\n\nPossible enum values:\n - `\"Degraded\"` Degrade status is used if resource status indicates failure or resource could not reach healthy state within some timeout.\n - `\"Healthy\"` Resource is 100% healthy\n - `\"Missing\"` Indicates that resource is missing in the cluster.\n - `\"Progressing\"` Progressing health status means that resource is not healthy but still have a chance to reach healthy state\n - `\"Suspended\"` Assigned to resources that are suspended or paused. The typical example is a [suspended](https://kubernetes.io/docs/tasks/job/automated-tasks-with-cron-jobs/#suspend) CronJob.\n - `\"Unknown\"` Indicates that health assessment failed and actual health status is unknown",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"Degraded", "Healthy", "Missing", "Progressing", "Suspended", "Unknown"},
 						},
 					},
 					"message": {
@@ -5537,10 +5541,11 @@ func schema_pkg_apis_application_v1alpha1_OperationState(ref common.ReferenceCal
 					},
 					"phase": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Phase is the current phase of the operation",
+							Description: "Phase is the current phase of the operation\n\nPossible enum values:\n - `\"Error\"`\n - `\"Failed\"`\n - `\"Running\"`\n - `\"Succeeded\"`\n - `\"Terminating\"`",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"Error", "Failed", "Running", "Succeeded", "Terminating"},
 						},
 					},
 					"message": {
@@ -7817,9 +7822,10 @@ func schema_pkg_apis_application_v1alpha1_ResourceResult(ref common.ReferenceCal
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status holds the final result of the sync. Will be empty if the resources is yet to be applied/pruned and is always zero-value for hooks",
+							Description: "Status holds the final result of the sync. Will be empty if the resources is yet to be applied/pruned and is always zero-value for hooks\n\nPossible enum values:\n - `\"PruneSkipped\"`\n - `\"Pruned\"`\n - `\"SyncFailed\"`\n - `\"Synced\"`",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"PruneSkipped", "Pruned", "SyncFailed", "Synced"},
 						},
 					},
 					"message": {
@@ -7831,16 +7837,18 @@ func schema_pkg_apis_application_v1alpha1_ResourceResult(ref common.ReferenceCal
 					},
 					"hookType": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HookType specifies the type of the hook. Empty for non-hook resources",
+							Description: "HookType specifies the type of the hook. Empty for non-hook resources\n\nPossible enum values:\n - `\"PostSync\"`\n - `\"PreSync\"`\n - `\"Skip\"`\n - `\"Sync\"`\n - `\"SyncFail\"`",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"PostSync", "PreSync", "Skip", "Sync", "SyncFail"},
 						},
 					},
 					"hookPhase": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HookPhase contains the state of any operation associated with this resource OR hook This can also contain values for non-hook resources.",
+							Description: "HookPhase contains the state of any operation associated with this resource OR hook This can also contain values for non-hook resources.\n\nPossible enum values:\n - `\"Error\"`\n - `\"Failed\"`\n - `\"Running\"`\n - `\"Succeeded\"`\n - `\"Terminating\"`",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"Error", "Failed", "Running", "Succeeded", "Terminating"},
 						},
 					},
 					"syncPhase": {
@@ -7915,9 +7923,10 @@ func schema_pkg_apis_application_v1alpha1_ResourceStatus(ref common.ReferenceCal
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status represents the synchronization state of the resource (e.g., Synced, OutOfSync).",
+							Description: "Status represents the synchronization state of the resource (e.g., Synced, OutOfSync).\n\nPossible enum values:\n - `\"\"` indicates that the application has not been compared yet\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"", "OutOfSync", "Synced", "Unknown"},
 						},
 					},
 					"health": {
@@ -9671,10 +9680,11 @@ func schema_pkg_apis_application_v1alpha1_SyncStatus(ref common.ReferenceCallbac
 				Properties: map[string]spec.Schema{
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the sync state of the comparison",
+							Description: "Status is the sync state of the comparison\n\nPossible enum values:\n - `\"\"` indicates that the application has not been compared yet\n - `\"OutOfSync\"` indicates that there is a drift between desired and live states\n - `\"Synced\"` indicates that desired and live states match\n - `\"Unknown\"` indicates that the status of a sync could not be reliably determined",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []any{"", "OutOfSync", "Synced", "Unknown"},
 						},
 					},
 					"comparedTo": {

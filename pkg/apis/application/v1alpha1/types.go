@@ -461,9 +461,12 @@ func (source *ApplicationSource) GetAPIVersionsOrDefault(defaultAPIVersions []st
 }
 
 // ApplicationSourceType specifies the type of the application's source
+// +enum
 type ApplicationSourceType string
 
 const (
+	// ApplicationSourceTypeNone is set for sources that generate no manifests, such as ref-only sources
+	ApplicationSourceTypeNone      ApplicationSourceType = ""
 	ApplicationSourceTypeHelm      ApplicationSourceType = "Helm"
 	ApplicationSourceTypeKustomize ApplicationSourceType = "Kustomize"
 	ApplicationSourceTypeDirectory ApplicationSourceType = "Directory"
@@ -2101,10 +2104,13 @@ type ComponentParameter struct {
 }
 
 // SyncStatusCode is a type which represents possible comparison results
+// +enum
 type SyncStatusCode string
 
 // Possible comparison results
 const (
+	// SyncStatusCodeNone indicates that the application has not been compared yet
+	SyncStatusCodeNone SyncStatusCode = ""
 	// SyncStatusCodeUnknown indicates that the status of a sync could not be reliably determined
 	SyncStatusCodeUnknown SyncStatusCode = "Unknown"
 	// SyncStatusCodeSynced indicates that desired and live states match
