@@ -24,7 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/codecommit v1.46.2
 	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.44.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
-	github.com/aws/smithy-go v1.31.2
+	github.com/aws/smithy-go v1.32.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/bombsimon/logrusr/v4 v4.2.0
 	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
@@ -35,7 +35,7 @@ require (
 	github.com/chainguard-dev/git-urls v1.0.2
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/cyphar/filepath-securejoin v0.7.0
-	github.com/dlclark/regexp2/v2 v2.15.0
+	github.com/dlclark/regexp2/v2 v2.15.1
 	github.com/dustin/go-humanize v1.1.0
 	github.com/evanphx/json-patch v5.9.11+incompatible
 	github.com/expr-lang/expr v1.18.2
@@ -49,7 +49,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-logr/logr v1.4.4
 	github.com/go-openapi/loads v0.27.0
-	github.com/go-openapi/runtime/server-middleware v0.34.1
+	github.com/go-openapi/runtime/server-middleware v0.35.0
 	github.com/go-playground/webhooks/v6 v6.4.0
 	github.com/go-redis/cache/v9 v9.0.0
 	github.com/gobwas/glob v1.1.0

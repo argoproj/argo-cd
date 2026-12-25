@@ -328,7 +328,12 @@ spec:
 
 The ApplicationSet controller will leave this annotation and label as-is when reconciling, even though it is not defined in the metadata of the ApplicationSet itself.
 
-By default, the Argo CD notifications and the Argo CD refresh type annotations are also preserved.
+By default, the Argo CD notifications state annotation (`notified.notifications.argoproj.io`) and the refresh and hydrate
+request annotations (`argocd.argoproj.io/refresh`, `argocd.argoproj.io/refresh-timestamp`, `argocd.argoproj.io/hydrate`,
+`argocd.argoproj.io/hydrate-timestamp`) are also preserved. These annotations are written by other Argo CD components, so
+adding or removing them on an Application (for example when an Application is refreshed) does not trigger a reconcile of
+its ApplicationSet, unless progressive syncs are enabled on the controller: progressive syncs rely on the refresh
+annotation being removed to move a rollout forward.
 
 > [!NOTE]
 > One can also set global preserved fields for the controller by passing a comma separated list of annotations and labels to 
