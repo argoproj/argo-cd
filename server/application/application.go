@@ -550,6 +550,9 @@ func (s *Server) GetManifests(ctx context.Context, q *application.ApplicationMan
 		sources := make([]v1alpha1.ApplicationSource, 0)
 		appSpec := a.Spec
 		if a.Spec.HasMultipleSources() {
+			if len(q.Revisions) < len(q.SourcePositions) {
+				return status.Error(codes.InvalidArgument, "each source position needs a revision")
+			}
 			numOfSources := int64(len(a.Spec.GetSources()))
 			for i, pos := range q.SourcePositions {
 				if pos <= 0 || pos > numOfSources {
@@ -2459,6 +2462,9 @@ func (s *Server) resolveSourceRevisions(ctx context.Context, a *v1alpha1.Applica
 		sourceRevisions := make([]string, numOfSources)
 		displayRevisions := make([]string, numOfSources)
 		desiredRevisions := make([]string, numOfSources)
+		if len(syncReq.Revisions) < len(syncReq.SourcePositions) {
+			return "", "", nil, nil, status.Error(codes.InvalidArgument, "each source position needs a revision")
+		}
 		for i, pos := range syncReq.SourcePositions {
 			if pos <= 0 || pos > numOfSources {
 				return "", "", nil, nil, errors.New("source position is out of range")
