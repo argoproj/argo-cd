@@ -220,6 +220,7 @@ type ArgoCDServer struct {
 	serviceSet         *ArgoCDServiceSet
 	extensionManager   *extension.Manager
 	Shutdown           func()
+	shutdownTimeout    time.Duration
 	terminateRequested atomic.Bool
 	available          atomic.Bool
 	// gatewayToken identifies requests relayed by this process's own grpc-gateway. The gateway dials
@@ -638,11 +639,12 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 	grpcWebS := grpcweb.WrapServer(grpcS)
 	var httpS *http.Server
 	var httpsS *http.Server
+	var webhookHandler *webhook.ArgoCDWebhookHandler
 	if server.useTLS() {
 		httpS = newRedirectServer(server.ListenPort, server.RootPath)
-		httpsS = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
+		httpsS, webhookHandler = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
 	} else {
-		httpS = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
+		httpS, webhookHandler = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
 	}
 	if server.RootPath != "" {
 		httpS.Handler = withRootPath(httpS.Handler, server)
@@ -714,7 +716,7 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 	shutdownFunc := func() {
 		log.Info("API Server shutdown initiated. Shutting down servers...")
 		server.available.Store(false)
-		shutdownCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.gracefulShutdownTimeout())
 		defer cancel()
 		var wg gosync.WaitGroup
 
@@ -735,6 +737,17 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 				}
 			})
 		}
+
+		// Drain queued and in-flight webhook events concurrently with HTTP shutdown so
+		// long-lived non-webhook HTTP streams cannot starve the webhook drain budget.
+		// ShutdownWithContext immediately rejects new webhook deliveries with 503.
+		webhookDone := make(chan struct{})
+		wg.Go(func() {
+			defer close(webhookDone)
+			if err := webhookHandler.ShutdownWithContext(shutdownCtx); err != nil {
+				log.Errorf("Error shutting down webhook handler: %s", err)
+			}
+		})
 
 		// Shutdown gRPC server
 		wg.Go(func() {
@@ -773,6 +786,7 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 		case <-c:
 			log.Info("All servers were gracefully shutdown. Exiting...")
 		case <-shutdownCtx.Done():
+			<-webhookDone
 			log.Warn("Graceful shutdown timeout. Exiting...")
 		}
 	}
@@ -803,6 +817,15 @@ func (server *ArgoCDServer) Initialized() bool {
 // as opposed to a watch.
 func (server *ArgoCDServer) TerminateRequested() bool {
 	return server.terminateRequested.Load()
+}
+
+const defaultGracefulShutdownTimeout = 20 * time.Second
+
+func (server *ArgoCDServer) gracefulShutdownTimeout() time.Duration {
+	if server.shutdownTimeout > 0 {
+		return server.shutdownTimeout
+	}
+	return defaultGracefulShutdownTimeout
 }
 
 // checkServeErr checks the error from a .Serve() call to decide if it was a graceful shutdown
@@ -1248,9 +1271,9 @@ func registerSwaggerUI(mux *http.ServeMux, rootPath string, disableSwaggerUI boo
 	}
 }
 
-// newHTTPServer returns the HTTP server to serve HTTP/HTTPS requests. This is implemented
-// using grpc-gateway as a proxy to the gRPC server.
-func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWebHandler http.Handler, appResourceTreeFn application.AppResourceTreeFn, conn *grpc.ClientConn, metricsReg HTTPMetricsRegistry) *http.Server {
+// newHTTPServer returns the HTTP server to serve HTTP/HTTPS requests and the webhook handler
+// registered on it. The HTTP server uses grpc-gateway as a proxy to the gRPC server.
+func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWebHandler http.Handler, appResourceTreeFn application.AppResourceTreeFn, conn *grpc.ClientConn, metricsReg HTTPMetricsRegistry) (*http.Server, *webhook.ArgoCDWebhookHandler) {
 	endpoint := fmt.Sprintf("localhost:%d", port)
 	mux := http.NewServeMux()
 	httpS := http.Server{
@@ -1381,7 +1404,7 @@ func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWeb
 		assetsHandler = compressHandler(assetsHandler)
 	}
 	mux.Handle("/", assetsHandler)
-	return &httpS
+	return &httpS, acdWebhookHandler
 }
 
 // withNoCacheHeaders marks responses as uncacheable. API responses may contain sensitive data, and without

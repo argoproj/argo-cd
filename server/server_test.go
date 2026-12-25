@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	gosync "sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	dynfake "k8s.io/client-go/dynamic/fake"
@@ -494,6 +496,302 @@ func TestGracefulShutdown(t *testing.T) {
 	assert.True(t, s.terminateRequested.Load())
 	assert.False(t, s.available.Load())
 	assert.True(t, shutdown)
+}
+
+type webhookShutdownTestHarness struct {
+	server       *ArgoCDServer
+	port         int
+	patchStarted <-chan struct{}
+	releasePatch chan struct{}
+	patchCount   *atomic.Int64
+}
+
+func setupWebhookShutdownTestServer(t *testing.T, appName string) *webhookShutdownTestHarness {
+	t.Helper()
+
+	port, err := test.GetFreePort()
+	require.NoError(t, err)
+
+	secret := test.NewFakeSecret()
+	secret.Data["webhook.gitlab.secret"] = []byte("test-webhook-secret")
+	kubeclientset := fake.NewSimpleClientset(test.NewFakeConfigMap(), secret)
+
+	app := &v1alpha1.Application{
+		Name:      appName,
+		Namespace: test.FakeArgoCDNamespace,
+		Spec: v1alpha1.ApplicationSpec{
+			Source: &v1alpha1.ApplicationSource{
+				RepoURL:        "https://gitlab.com/org/repo",
+				TargetRevision: "main",
+			},
+		},
+	}
+	appClientset := apps.NewSimpleClientset(app)
+	patchStarted := make(chan struct{})
+	releasePatch := make(chan struct{})
+	var patchStartOnce gosync.Once
+	var patchCount atomic.Int64
+	appClientset.PrependReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		patchStartOnce.Do(func() { close(patchStarted) })
+		<-releasePatch
+		patchCount.Add(1)
+		return true, app, nil
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releasePatch:
+		default:
+			close(releasePatch)
+		}
+	})
+
+	mockRepoClient := &mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}}
+	redis, redisCloser := test.NewInMemoryRedis()
+	t.Cleanup(redisCloser)
+
+	s := NewServer(
+		t.Context(),
+		ArgoCDServerOpts{
+			ListenPort:            port,
+			Insecure:              true,
+			Namespace:             test.FakeArgoCDNamespace,
+			KubeClientset:         kubeclientset,
+			AppClientset:          appClientset,
+			RepoClientset:         mockRepoClient,
+			RedisClient:           redis,
+			WebhookParallelism:    2,
+			WebhookRefreshWorkers: 2,
+		},
+		ApplicationSetOpts{},
+	)
+
+	t.Cleanup(test.StartInformer(s.projInformer))
+	t.Cleanup(test.StartInformer(s.appInformer))
+	t.Cleanup(test.StartInformer(s.appsetInformer))
+	t.Cleanup(test.StartInformer(s.clusterInformer))
+
+	return &webhookShutdownTestHarness{
+		server:       s,
+		port:         port,
+		patchStarted: patchStarted,
+		releasePatch: releasePatch,
+		patchCount:   &patchCount,
+	}
+}
+
+func (h *webhookShutdownTestHarness) startServer(t *testing.T, runCtx context.Context) (<-chan struct{}, func()) {
+	t.Helper()
+
+	lns, err := h.server.Listen()
+	require.NoError(t, err)
+	closeListeners := func() {
+		if lns.GatewayConn != nil {
+			_ = lns.GatewayConn.Close()
+		}
+		_ = lns.Close()
+	}
+	t.Cleanup(closeListeners)
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		h.server.Run(runCtx, lns)
+	}()
+
+	require.Eventually(t, func() bool {
+		return h.server.available.Load()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	return runDone, closeListeners
+}
+
+func (h *webhookShutdownTestHarness) deliverPush(t *testing.T) {
+	t.Helper()
+
+	payload := `{"ref":"refs/heads/main","project":{"web_url":"https://gitlab.com/org/repo","default_branch":"main"},"commits":[{"added":["app.yaml"]}]}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/webhook", h.port), strings.NewReader(payload))
+	require.NoError(t, err)
+	req.Close = true
+	req.Header.Set("X-Gitlab-Event", "Push Hook")
+	req.Header.Set("X-Gitlab-Token", "test-webhook-secret")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func (h *webhookShutdownTestHarness) startAndDeliverPush(t *testing.T, runCtx context.Context) <-chan struct{} {
+	t.Helper()
+
+	runDone, _ := h.startServer(t, runCtx)
+	h.deliverPush(t)
+
+	select {
+	case <-h.patchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for webhook refresh patch to start")
+	}
+
+	return runDone
+}
+
+func TestGracefulShutdownDrainsWebhookEvents(t *testing.T) {
+	h := setupWebhookShutdownTestServer(t, "webhook-drain-app")
+	runCtx, runCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer runCancel()
+
+	runDone := h.startAndDeliverPush(t, runCtx)
+
+	h.server.stopCh <- syscall.SIGTERM
+
+	require.Eventually(t, func() bool {
+		return !h.server.available.Load()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-runDone:
+		t.Fatal("server exited before draining in-flight webhook refresh")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(h.releasePatch)
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server shutdown after releasing webhook refresh")
+	}
+
+	assert.Equal(t, int64(1), h.patchCount.Load(), "in-flight webhook refresh must complete before server exits")
+}
+
+func TestGracefulShutdownWebhookTimeout(t *testing.T) {
+	h := setupWebhookShutdownTestServer(t, "webhook-timeout-app")
+	h.server.shutdownTimeout = 150 * time.Millisecond
+
+	runCtx, runCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer runCancel()
+
+	runDone := h.startAndDeliverPush(t, runCtx)
+
+	oldHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	hook := logtest.NewGlobal()
+	t.Cleanup(func() {
+		log.StandardLogger().ReplaceHooks(oldHooks)
+	})
+
+	shutdownStart := time.Now()
+	h.server.stopCh <- syscall.SIGTERM
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not exit after graceful shutdown timeout")
+	}
+	assert.GreaterOrEqual(t, time.Since(shutdownStart), 100*time.Millisecond)
+	assert.Less(t, time.Since(shutdownStart), 3*time.Second)
+
+	var foundTimeoutWarn bool
+	for _, entry := range hook.AllEntries() {
+		if strings.Contains(entry.Message, "Webhook handler shutdown timed out") {
+			foundTimeoutWarn = true
+			assert.Equal(t, int64(1), entry.Data["in_flight_refreshes"])
+			break
+		}
+	}
+	assert.True(t, foundTimeoutWarn, "expected webhook shutdown timeout warning before server exit")
+
+	// Unblock the timed-out refresh worker and wait for it to finish before restoring global hooks.
+	close(h.releasePatch)
+	require.Eventually(t, func() bool {
+		return h.patchCount.Load() == 1
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestGracefulShutdownOnContextCancel(t *testing.T) {
+	h := setupWebhookShutdownTestServer(t, "webhook-ctx-cancel-app")
+	runCtx, runCancel := context.WithCancel(t.Context())
+	defer runCancel()
+
+	runDone := h.startAndDeliverPush(t, runCtx)
+
+	// Cancel Run's ctx directly to verify context.WithoutCancel gives shutdown its drain budget.
+	runCancel()
+
+	require.Eventually(t, func() bool {
+		return !h.server.available.Load()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-runDone:
+		t.Fatal("server exited immediately on ctx cancel instead of draining webhook")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(h.releasePatch)
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server shutdown after context cancel")
+	}
+
+	assert.Equal(t, int64(1), h.patchCount.Load(), "in-flight webhook refresh must complete on ctx.Done() shutdown")
+}
+
+func TestGracefulRestartDrainsWebhookEvents(t *testing.T) {
+	h := setupWebhookShutdownTestServer(t, "webhook-restart-app")
+	runCtx, runCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer runCancel()
+
+	runDone, closeListeners := h.startServer(t, runCtx)
+	h.deliverPush(t)
+
+	select {
+	case <-h.patchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first webhook refresh patch to start")
+	}
+
+	h.server.stopCh <- GracefulRestartSignal{}
+
+	require.Eventually(t, func() bool {
+		return !h.server.available.Load()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-runDone:
+		t.Fatal("server exited graceful restart before draining in-flight webhook refresh")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(h.releasePatch)
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server graceful restart to complete")
+	}
+	closeListeners()
+
+	assert.False(t, h.server.TerminateRequested())
+	assert.Equal(t, int64(1), h.patchCount.Load())
+
+	// Restart Run on fresh listeners and confirm a fresh webhook handler processes subsequent deliveries.
+	runDone2, _ := h.startServer(t, runCtx)
+	h.deliverPush(t)
+
+	require.Eventually(t, func() bool {
+		return h.patchCount.Load() == 2
+	}, 5*time.Second, 10*time.Millisecond)
+
+	h.server.stopCh <- syscall.SIGTERM
+	select {
+	case <-runDone2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for restarted server shutdown")
+	}
+	assert.True(t, h.server.TerminateRequested())
 }
 
 func TestOIDCRefresh(t *testing.T) {

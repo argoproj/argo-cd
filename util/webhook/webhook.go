@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bb "github.com/ktrysmt/go-bitbucket"
@@ -88,8 +89,110 @@ type appRefreshRequest struct {
 	hydrateType  *v1alpha1.HydrateType
 }
 
+// flushableRefreshQueue wraps a workqueue with cancellable delay timers so
+// already-delayed refreshes can be promoted for immediate execution during
+// graceful shutdown instead of being dropped.
+type flushableRefreshQueue struct {
+	workqueue.TypedInterface[*appRefreshRequest]
+	mu       sync.Mutex
+	flushing bool
+	closed   bool
+	pending  map[*time.Timer]*appRefreshRequest
+}
+
+var _ workqueue.TypedDelayingInterface[*appRefreshRequest] = (*flushableRefreshQueue)(nil)
+
+func newFlushableRefreshQueue() *flushableRefreshQueue {
+	return &flushableRefreshQueue{
+		TypedInterface: workqueue.NewTyped[*appRefreshRequest](),
+		pending:        make(map[*time.Timer]*appRefreshRequest),
+	}
+}
+
+func (q *flushableRefreshQueue) AddAfter(item *appRefreshRequest, duration time.Duration) {
+	if q.ShuttingDown() {
+		return
+	}
+	if duration <= 0 {
+		q.Add(item)
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.closed || q.ShuttingDown() {
+		return
+	}
+	if q.flushing {
+		q.Add(item)
+		return
+	}
+
+	var timer *time.Timer
+	timer = time.AfterFunc(duration, func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		req, ok := q.pending[timer]
+		if !ok {
+			return
+		}
+		delete(q.pending, timer)
+		// Enqueue under q.mu so FlushDelayed cannot return and let ShutDown run
+		// while a fired timer callback is still about to call q.Add.
+		q.Add(req)
+	})
+	q.pending[timer] = item
+}
+
+// FlushDelayed stops all pending delay timers and immediately enqueues their
+// refresh requests so they are drained before the underlying queue shuts down.
+func (q *flushableRefreshQueue) FlushDelayed() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.closed {
+		return
+	}
+	q.flushing = true
+	for timer, req := range q.pending {
+		timer.Stop()
+		q.Add(req)
+	}
+	clear(q.pending)
+}
+
+func (q *flushableRefreshQueue) cancelPending() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.closed = true
+	for timer := range q.pending {
+		timer.Stop()
+	}
+	clear(q.pending)
+}
+
+func (q *flushableRefreshQueue) ShutDown() {
+	q.cancelPending()
+	q.TypedInterface.ShutDown()
+}
+
+func (q *flushableRefreshQueue) ShutDownWithDrain() {
+	q.cancelPending()
+	q.TypedInterface.ShutDownWithDrain()
+}
+
 type ArgoCDWebhookHandler struct {
-	sync.WaitGroup                // for testing
+	payloadWG                     sync.WaitGroup
+	refreshWG                     sync.WaitGroup
+	queueMu                       sync.RWMutex
+	queueClosed                   bool
+	closing                       atomic.Bool
+	inFlight                      atomic.Int64
+	inFlightRefreshes             atomic.Int64
+	closeQueueOnce                sync.Once
+	shutdownDone                  chan struct{}
 	repoCache                     *cache.Cache
 	serverCache                   *servercache.Cache
 	db                            db.ArgoDB
@@ -102,7 +205,7 @@ type ArgoCDWebhookHandler struct {
 	settings                      *settings.ArgoCDSettings
 	settingsSrc                   settingsSource
 	queue                         chan any
-	refreshQueue                  workqueue.TypedDelayingInterface[*appRefreshRequest]
+	refreshQueue                  *flushableRefreshQueue
 	maxWebhookPayloadSizeB        int64
 	webhookRefreshJitter          time.Duration
 	webhookRefreshJitterThreshold int
@@ -131,7 +234,8 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 	log.Debugf("webhookRefreshJitter=%v", webhookRefreshJitter)
 	log.Debugf("webhookRefreshJitterThreshold=%d", webhookRefreshJitterThreshold)
 
-	acdWebhook := ArgoCDWebhookHandler{
+	acdWebhook := &ArgoCDWebhookHandler{
+		shutdownDone:                  make(chan struct{}),
 		ns:                            namespace,
 		appNs:                         applicationNamespaces,
 		appClientset:                  appClientset,
@@ -142,7 +246,7 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		settings:                      set,
 		db:                            argoDB,
 		queue:                         make(chan any, payloadQueueSize),
-		refreshQueue:                  workqueue.NewTypedDelayingQueue[*appRefreshRequest](),
+		refreshQueue:                  newFlushableRefreshQueue(),
 		maxWebhookPayloadSizeB:        maxWebhookPayloadSizeB,
 		appsLister:                    appsLister,
 		appProjectsLister:             appProjectsLister,
@@ -150,23 +254,27 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		webhookRefreshJitterThreshold: webhookRefreshJitterThreshold,
 	}
 
-	StartWorkers(&acdWebhook.WaitGroup, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
+	StartWorkers(&acdWebhook.payloadWG, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
 	acdWebhook.startRefreshWorkers(webhookRefreshWorkers)
 
-	return &acdWebhook
+	return acdWebhook
 }
 
 // startRefreshWorkers starts worker goroutines to process app refresh requests from the refresh queue
 func (a *ArgoCDWebhookHandler) startRefreshWorkers(count int) {
 	for range count {
-		a.Go(func() {
+		a.refreshWG.Go(func() {
 			for {
 				req, shutdown := a.refreshQueue.Get()
 				if shutdown {
 					return
 				}
-				guard.RecoverAndLog(func() { a.processAppRefresh(req) }, log.WithField("component", "api-server-webhook-refresh"), panicMsgServer)
-				a.refreshQueue.Done(req)
+				func() {
+					a.inFlightRefreshes.Add(1)
+					defer a.inFlightRefreshes.Add(-1)
+					defer a.refreshQueue.Done(req)
+					guard.RecoverAndLog(func() { a.processAppRefresh(req) }, log.WithField("component", "api-server-webhook-refresh"), panicMsgServer)
+				}()
 			}
 		})
 	}
@@ -283,7 +391,11 @@ type changeInfo struct {
 // HandleEvent handles webhook events for repo push events
 func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 	webhookHandlersInFlight.Inc()
-	defer webhookHandlersInFlight.Dec()
+	a.inFlight.Add(1)
+	defer func() {
+		a.inFlight.Add(-1)
+		webhookHandlersInFlight.Dec()
+	}()
 
 	start := time.Now()
 	log.Info("Webhook handler started")
@@ -369,8 +481,9 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 				appNamespace: app.Namespace,
 				hydrateType:  hydrateType,
 			}
-			// Apply jitter only if more than threshold apps are affected
-			if appCount > a.webhookRefreshJitterThreshold && a.webhookRefreshJitter != 0 {
+			// Skip jitter while shutting down so in-flight refreshes enqueue immediately
+			// instead of waiting on a delay timer during the shutdown budget.
+			if appCount > a.webhookRefreshJitterThreshold && a.webhookRefreshJitter != 0 && !a.closing.Load() {
 				jitter := time.Duration(float64(a.webhookRefreshJitter) * rand.Float64())
 				a.refreshQueue.AddAfter(req, jitter)
 			} else {
@@ -866,14 +979,81 @@ func isBBServerHeadTouched(client *bitbucketv1.APIClient, projectKey, repoSlug, 
 }
 
 func (a *ArgoCDWebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
-	HandleRequest(w, r, a.parsers, a.maxWebhookPayloadSizeB, a.queue)
+	if a.closing.Load() {
+		log.Info("Server is shutting down, rejecting webhook payload")
+		http.Error(w, "Server is shutting down, rejecting webhook payload", http.StatusServiceUnavailable)
+		return
+	}
+	handleRequest(w, r, a.parsers, a.maxWebhookPayloadSizeB, a.enqueuePayload)
 }
 
-// Shutdown gracefully shuts down the webhook handler by closing queues and waiting for workers
+func (a *ArgoCDWebhookHandler) enqueuePayload(payload any) (int, string) {
+	a.queueMu.RLock()
+	defer a.queueMu.RUnlock()
+
+	if a.queueClosed {
+		log.Info("Server is shutting down, rejecting webhook payload")
+		return http.StatusServiceUnavailable, "Server is shutting down, rejecting webhook payload"
+	}
+
+	select {
+	case a.queue <- payload:
+		return 0, ""
+	default:
+		log.Info("Queue is full, discarding webhook payload")
+		return http.StatusServiceUnavailable, "Queue is full, discarding webhook payload"
+	}
+}
+
+// Shutdown gracefully shuts down the webhook handler by draining queued and in-flight
+// webhook payloads and their resulting app refreshes until all workers exit.
 func (a *ArgoCDWebhookHandler) Shutdown() {
-	close(a.queue)
-	a.refreshQueue.ShutDownWithDrain()
-	// delayingType overrides ShutDown but not ShutDownWithDrain, so its waitingLoop goroutine only stops here
-	a.refreshQueue.ShutDown()
-	a.Wait()
+	_ = a.ShutdownWithContext(context.Background())
+}
+
+// ShutdownWithContext gracefully shuts down the webhook handler, rejecting new webhook
+// deliveries and draining queued payloads followed by queued app refreshes until all
+// workers exit or ctx is done.
+func (a *ArgoCDWebhookHandler) ShutdownWithContext(ctx context.Context) error {
+	a.closing.Store(true)
+	a.closeQueueOnce.Do(func() {
+		a.queueMu.Lock()
+		a.queueClosed = true
+		close(a.queue)
+		a.queueMu.Unlock()
+
+		// Promote already-delayed refreshes immediately and switch AddAfter into
+		// immediate-enqueue mode so remaining payload workers drain within budget.
+		a.refreshQueue.FlushDelayed()
+
+		// Drain in two stages in a single coordinator goroutine: payload workers must
+		// finish enqueueing app refreshes before refreshQueue is marked shutting down.
+		// Running cleanup here also ensures refresh workers exit without leaking if
+		// ShutdownWithContext returns early on ctx.Done().
+		go func() {
+			a.payloadWG.Wait()
+			a.refreshQueue.ShutDown()
+			a.refreshWG.Wait()
+			close(a.shutdownDone)
+		}()
+	})
+
+	select {
+	case <-a.shutdownDone:
+		return nil
+	default:
+	}
+
+	select {
+	case <-a.shutdownDone:
+		return nil
+	case <-ctx.Done():
+		log.WithFields(log.Fields{
+			"queued_payloads":     len(a.queue),
+			"in_flight_handlers":  a.inFlight.Load(),
+			"queued_refreshes":    a.refreshQueue.Len(),
+			"in_flight_refreshes": a.inFlightRefreshes.Load(),
+		}).Warn("Webhook handler shutdown timed out; remaining webhook work may be dropped")
+		return ctx.Err()
+	}
 }

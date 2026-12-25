@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"text/template"
@@ -38,6 +40,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/db/mocks"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2660,4 +2663,357 @@ func TestRepoURLMatches(t *testing.T) {
 			assert.Equal(t, tt.expected, RepoURLMatches(tt.repoURL, repoRegexp))
 		})
 	}
+}
+
+// blockingAppsLister signals when List is entered and blocks until release is closed,
+// allowing tests to trigger Shutdown deterministically while HandleEvent is in flight.
+type blockingAppsLister struct {
+	argov1.ApplicationLister
+	argov1.ApplicationNamespaceLister
+	delegate  *fakeAppsLister
+	started   chan struct{}
+	startOnce *sync.Once
+	release   <-chan struct{}
+}
+
+func (b *blockingAppsLister) Applications(namespace string) argov1.ApplicationNamespaceLister {
+	return &blockingAppsLister{
+		delegate:  &fakeAppsLister{namespace: namespace, clientset: b.delegate.clientset},
+		started:   b.started,
+		startOnce: b.startOnce,
+		release:   b.release,
+	}
+}
+
+func (b *blockingAppsLister) List(selector labels.Selector) ([]*v1alpha1.Application, error) {
+	b.startOnce.Do(func() { close(b.started) })
+	<-b.release
+	return b.delegate.List(selector)
+}
+
+func newGitHubPushRequest(t *testing.T) *http.Request {
+	t.Helper()
+	eventJSON, err := os.ReadFile("testdata/github-commit-event.json")
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(eventJSON))
+	req.Header.Set("X-GitHub-Event", "push")
+	return req
+}
+
+func newTestRefreshApp(namespace string) *v1alpha1.Application {
+	return &v1alpha1.Application{
+		Name:      "test-app",
+		Namespace: namespace,
+		Spec: v1alpha1.ApplicationSpec{
+			Source: &v1alpha1.ApplicationSource{
+				RepoURL:        "https://github.com/jessesuen/test-repo",
+				TargetRevision: "master",
+			},
+		},
+	}
+}
+
+func newShutdownTestHandler(t *testing.T, lister argov1.ApplicationLister, appClientset *appclientset.Clientset, jitter time.Duration, jitterThreshold int) *ArgoCDWebhookHandler {
+	t.Helper()
+	mockDB := &mocks.ArgoDB{}
+	mockDB.EXPECT().ListRepositories(mock.Anything).Return([]*v1alpha1.Repository{}, nil).Maybe()
+	cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
+	return NewHandler(
+		"argocd",
+		nil,
+		2,
+		2,
+		appClientset,
+		lister,
+		&settings.ArgoCDSettings{},
+		&fakeSettingsSrc{},
+		cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
+		servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
+		mockDB,
+		int64(50)*1024*1024,
+		jitter,
+		jitterThreshold,
+		&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
+	)
+}
+
+func waitForShutdownInitiated(t *testing.T, h *ArgoCDWebhookHandler) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		if !h.closing.Load() {
+			return false
+		}
+		h.queueMu.RLock()
+		closed := h.queueClosed
+		h.queueMu.RUnlock()
+		return closed
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestShutdownDrainsInFlightPayloadAndRefreshQueue(t *testing.T) {
+	var patched atomic.Bool
+	appClientset := appclientset.NewSimpleClientset(newTestRefreshApp("argocd"))
+	defaultReactor := appClientset.ReactionChain[0]
+	appClientset.ReactionChain = nil
+	appClientset.AddReactor("list", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		return defaultReactor.React(action)
+	})
+	appClientset.AddReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		patched.Store(true)
+		return true, nil, nil
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	lister := &blockingAppsLister{
+		delegate:  &fakeAppsLister{clientset: appClientset},
+		started:   started,
+		startOnce: &startOnce,
+		release:   release,
+	}
+
+	h := newShutdownTestHandler(t, lister, appClientset, 0, 10)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		h.Shutdown()
+	})
+
+	w := httptest.NewRecorder()
+	h.Handler(w, newGitHubPushRequest(t))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HandleEvent to start")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		h.Shutdown()
+	}()
+
+	waitForShutdownInitiated(t, h)
+	close(release)
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Shutdown to complete")
+	}
+
+	assert.True(t, patched.Load(), "in-flight HandleEvent must finish enqueueing and draining its refresh request before Shutdown returns")
+}
+
+func TestShutdownSkipsRefreshJitter(t *testing.T) {
+	var patched atomic.Bool
+	appClientset := appclientset.NewSimpleClientset(newTestRefreshApp("argocd"))
+	defaultReactor := appClientset.ReactionChain[0]
+	appClientset.ReactionChain = nil
+	appClientset.AddReactor("list", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		return defaultReactor.React(action)
+	})
+	appClientset.AddReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		patched.Store(true)
+		return true, nil, nil
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	lister := &blockingAppsLister{
+		delegate:  &fakeAppsLister{clientset: appClientset},
+		started:   started,
+		startOnce: &startOnce,
+		release:   release,
+	}
+
+	// Threshold 0 with 10s jitter guarantees every refresh would normally be delayed via AddAfter.
+	h := newShutdownTestHandler(t, lister, appClientset, 10*time.Second, 0)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		h.Shutdown()
+	})
+
+	w := httptest.NewRecorder()
+	h.Handler(w, newGitHubPushRequest(t))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HandleEvent to start")
+	}
+
+	shutdownDone := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(shutdownDone)
+		h.Shutdown()
+	}()
+
+	waitForShutdownInitiated(t, h)
+	close(release)
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Shutdown to complete")
+	}
+
+	assert.Less(t, time.Since(start), 3*time.Second, "shutdown should bypass refresh jitter instead of waiting for AddAfter delay")
+	assert.True(t, patched.Load(), "app refresh must complete during shutdown even when jitter is configured")
+}
+
+func TestShutdownFlushesAlreadyDelayedJitterRefreshes(t *testing.T) {
+	var patched atomic.Bool
+	appClientset := appclientset.NewSimpleClientset(newTestRefreshApp("argocd"))
+	defaultReactor := appClientset.ReactionChain[0]
+	appClientset.ReactionChain = nil
+	appClientset.AddReactor("list", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		return defaultReactor.React(action)
+	})
+	appClientset.AddReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		patched.Store(true)
+		return true, nil, nil
+	})
+
+	h := newShutdownTestHandler(t, &fakeAppsLister{clientset: appClientset}, appClientset, 10*time.Second, 0)
+	t.Cleanup(h.Shutdown)
+
+	// Schedule a delayed refresh before shutdown starts, simulating a jittered item queued before SIGTERM.
+	h.refreshQueue.AddAfter(&appRefreshRequest{
+		appName:      "test-app",
+		appNamespace: "argocd",
+	}, 10*time.Second)
+
+	start := time.Now()
+	require.NoError(t, h.ShutdownWithContext(t.Context()))
+
+	assert.Less(t, time.Since(start), 3*time.Second, "shutdown should flush pending delayed refreshes immediately")
+	assert.True(t, patched.Load(), "already-delayed refresh must be flushed and processed before Shutdown returns")
+}
+
+func TestHandlerReturns503DuringShutdown(t *testing.T) {
+	appClientset := appclientset.NewSimpleClientset()
+	h := newShutdownTestHandler(t, &fakeAppsLister{clientset: appClientset}, appClientset, 0, 10)
+	t.Cleanup(h.Shutdown)
+
+	eventJSON, err := os.ReadFile("testdata/github-commit-event.json")
+	require.NoError(t, err)
+
+	// Exercise concurrent Handler calls racing with ShutdownWithContext under -race.
+	var wg sync.WaitGroup
+	var okOrUnavailable atomic.Int64
+	const callers = 8
+	for range callers {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(eventJSON))
+		req.Header.Set("X-GitHub-Event", "push")
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			h.Handler(w, req)
+			if w.Code == http.StatusOK || w.Code == http.StatusServiceUnavailable {
+				okOrUnavailable.Add(1)
+			}
+		})
+	}
+	require.NoError(t, h.ShutdownWithContext(t.Context()))
+	wg.Wait()
+	assert.Equal(t, int64(callers), okOrUnavailable.Load())
+
+	// After shutdown, new requests must always be rejected with 503 rather than panicking.
+	w := httptest.NewRecorder()
+	h.Handler(w, newGitHubPushRequest(t))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+	// Deterministically exercise enqueuePayload's queueClosed guard directly.
+	status, msg := h.enqueuePayload("payload")
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Contains(t, msg, "shutting down")
+}
+
+func TestShutdownWithContextTimeoutLogsRemaining(t *testing.T) {
+	oldHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	hook := test.NewGlobal()
+	t.Cleanup(func() {
+		log.StandardLogger().ReplaceHooks(oldHooks)
+	})
+
+	appClientset := appclientset.NewSimpleClientset(newTestRefreshApp("argocd"))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	lister := &blockingAppsLister{
+		delegate:  &fakeAppsLister{clientset: appClientset},
+		started:   started,
+		startOnce: &startOnce,
+		release:   release,
+	}
+
+	h := newShutdownTestHandler(t, lister, appClientset, 0, 10)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		h.Shutdown()
+	})
+
+	w := httptest.NewRecorder()
+	h.Handler(w, newGitHubPushRequest(t))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HandleEvent to start")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	err := h.ShutdownWithContext(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	var foundWarn bool
+	for _, entry := range hook.AllEntries() {
+		if !strings.Contains(entry.Message, "Webhook handler shutdown timed out") {
+			continue
+		}
+		foundWarn = true
+		assert.Contains(t, entry.Data, "queued_payloads")
+		assert.Equal(t, int64(1), entry.Data["in_flight_handlers"])
+		assert.Contains(t, entry.Data, "queued_refreshes")
+		assert.Contains(t, entry.Data, "in_flight_refreshes")
+	}
+	assert.True(t, foundWarn, "expected structured warning log when shutdown times out")
+
+	// Unblock the handler and verify subsequent Shutdown completes cleanly without leaking workers.
+	close(release)
+	require.NoError(t, h.ShutdownWithContext(t.Context()))
+}
+
+func TestShutdownIdempotent(t *testing.T) {
+	appClientset := appclientset.NewSimpleClientset()
+	h := newShutdownTestHandler(t, &fakeAppsLister{clientset: appClientset}, appClientset, 0, 10)
+
+	require.NoError(t, h.ShutdownWithContext(t.Context()))
+	require.NoError(t, h.ShutdownWithContext(t.Context()))
+	h.Shutdown()
+
+	// Even with an already-canceled context, a completed shutdown returns nil.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, h.ShutdownWithContext(canceledCtx))
 }

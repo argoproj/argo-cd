@@ -153,6 +153,18 @@ func Dispatch(parsers []Extractor, r *http.Request) (any, bool, error) {
 // it and queues the payload for the handler's workers, writing the HTTP
 // response. Request bodies larger than maxPayloadSizeB are rejected.
 func HandleRequest(w http.ResponseWriter, r *http.Request, parsers []Extractor, maxPayloadSizeB int64, queue chan<- any) {
+	handleRequest(w, r, parsers, maxPayloadSizeB, func(payload any) (int, string) {
+		select {
+		case queue <- payload:
+			return 0, ""
+		default:
+			log.Info("Queue is full, discarding webhook payload")
+			return http.StatusServiceUnavailable, "Queue is full, discarding webhook payload"
+		}
+	})
+}
+
+func handleRequest(w http.ResponseWriter, r *http.Request, parsers []Extractor, maxPayloadSizeB int64, enqueue func(any) (int, string)) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPayloadSizeB)
 	payload, handled, err := Dispatch(parsers, r)
 	if !handled {
@@ -189,11 +201,8 @@ func HandleRequest(w http.ResponseWriter, r *http.Request, parsers []Extractor, 
 		return
 	}
 
-	select {
-	case queue <- payload:
-	default:
-		log.Info("Queue is full, discarding webhook payload")
-		http.Error(w, "Queue is full, discarding webhook payload", http.StatusServiceUnavailable)
+	if status, msg := enqueue(payload); status != 0 {
+		http.Error(w, msg, status)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
