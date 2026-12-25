@@ -1178,6 +1178,27 @@ func Test_resolveRefValueFile_NilOCIPaths(t *testing.T) {
 	require.ErrorContains(t, err, "was not successfully extracted")
 }
 
+func TestSameRepoIgnoringTrailingSlash(t *testing.T) {
+	tests := []struct {
+		name  string
+		left  string
+		right string
+		want  bool
+	}{
+		{"identical", "https://github.com/test/repo.git", "https://github.com/test/repo.git", true},
+		{"single trailing slash", "https://github.com/test/repo.git/", "https://github.com/test/repo.git", true},
+		{"single trailing slash plus dot git", "https://github.com/test/repo/", "https://github.com/test/repo.git", true},
+		{"double trailing slash", "https://github.com/test/repo//", "https://github.com/test/repo", false},
+		{"different repository", "https://github.com/test/repo/", "https://github.com/test/other", false},
+		{"empty", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sameRepoIgnoringTrailingSlash(tt.left, tt.right))
+		})
+	}
+}
+
 func TestResolveGitRefSource(t *testing.T) {
 	const repo = "https://github.com/test/repo.git"
 
@@ -1218,6 +1239,22 @@ func TestResolveGitRefSource(t *testing.T) {
 		}, ".")
 
 		_, closer, err := service.resolveGitRefSource(t.Context(), gitRefRequest())
+		assert.Nil(t, closer)
+		require.ErrorContains(t, err, "cannot reference a different revision of the same repository")
+	})
+
+	t.Run("different revision is rejected when the referenced URL only differs by a trailing slash", func(t *testing.T) {
+		service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+			paths.EXPECT().GetPath(mock.Anything).Return(t.TempDir(), nil)
+			gitClient.EXPECT().Root().Return("/tmp/repo")
+			gitClient.EXPECT().LsRemote(mock.Anything).Return("referenced-sha", nil)
+		}, ".")
+
+		req := gitRefRequest()
+		req.refSourceMapping.Repo.Repo = repo + "/"
+		req.normalizedRepoURL = req.refSourceMapping.Repo.NormalizeRepoURL()
+
+		_, closer, err := service.resolveGitRefSource(t.Context(), req)
 		assert.Nil(t, closer)
 		require.ErrorContains(t, err, "cannot reference a different revision of the same repository")
 	})
