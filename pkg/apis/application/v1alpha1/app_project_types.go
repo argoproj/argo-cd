@@ -456,16 +456,22 @@ func globMatch(pattern string, val string, allowNegation bool, separators ...run
 
 // IsSourcePermitted validates if the provided application's source is a one of the allowed sources for the project.
 func (proj AppProject) IsSourcePermitted(src ApplicationSource) bool {
-	srcNormalized := git.NormalizeGitURL(src.RepoURL)
+	srcNormalized := git.NormalizeGitURLForMatching(src.RepoURL)
 
 	var normalized string
 	anySourceMatched := false
 
 	for _, repoURL := range proj.Spec.SourceRepos {
 		if isDenyPattern(repoURL) {
-			normalized = "!" + git.NormalizeGitURL(strings.TrimPrefix(repoURL, "!"))
+			denyPattern := git.NormalizeGitURLPatternForMatching(strings.TrimPrefix(repoURL, "!"))
+			if denyPattern == "" {
+				// Fail closed if a deny pattern cannot be normalized instead of passing "!"
+				// to globMatch (which inverts "" into a wildcard allow).
+				return false
+			}
+			normalized = "!" + denyPattern
 		} else {
-			normalized = git.NormalizeGitURL(repoURL)
+			normalized = git.NormalizeGitURLPatternForMatching(repoURL)
 		}
 
 		matched := globMatch(normalized, srcNormalized, true, '/')
