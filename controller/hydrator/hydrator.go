@@ -100,18 +100,20 @@ type Hydrator struct {
 	commitClientset      commitclient.Clientset
 	repoClientset        apiclient.Clientset
 	repoGetter           RepoGetter
+	hydrationFormat      string
 }
 
 // NewHydrator creates a new Hydrator instance with the given dependencies, status refresh timeout, commit clientset,
 // repo clientset, and repo getter. The refresh timeout determines how often the hydrator checks if an application
 // needs to be hydrated.
-func NewHydrator(dependencies Dependencies, statusRefreshTimeout time.Duration, commitClientset commitclient.Clientset, repoClientset apiclient.Clientset, repoGetter RepoGetter) *Hydrator {
+func NewHydrator(dependencies Dependencies, statusRefreshTimeout time.Duration, commitClientset commitclient.Clientset, repoClientset apiclient.Clientset, repoGetter RepoGetter, hydrationFormat string) *Hydrator {
 	return &Hydrator{
 		dependencies:         dependencies,
 		statusRefreshTimeout: statusRefreshTimeout,
 		commitClientset:      commitClientset,
 		repoClientset:        repoClientset,
 		repoGetter:           repoGetter,
+		hydrationFormat:      hydrationFormat,
 	}
 }
 
@@ -300,20 +302,22 @@ func (h *Hydrator) ProcessHydrationQueueItem(hydrationKey types.HydrationQueueKe
 	for _, app := range apps {
 		origApp := app.DeepCopy()
 		operation := &appv1.HydrateOperation{
-			StartedAt:      app.Status.SourceHydrator.CurrentOperation.StartedAt,
-			FinishedAt:     &finishedAt,
-			Phase:          appv1.HydrateOperationPhaseHydrated,
-			Message:        "",
-			DrySHA:         drySHA,
-			HydratedSHA:    hydratedSHA,
-			SourceHydrator: app.Status.SourceHydrator.CurrentOperation.SourceHydrator,
+			StartedAt:       app.Status.SourceHydrator.CurrentOperation.StartedAt,
+			FinishedAt:      &finishedAt,
+			Phase:           appv1.HydrateOperationPhaseHydrated,
+			Message:         "",
+			DrySHA:          drySHA,
+			HydratedSHA:     hydratedSHA,
+			SourceHydrator:  app.Status.SourceHydrator.CurrentOperation.SourceHydrator,
+			HydrationFormat: h.hydrationFormat,
 		}
 		app.Status.SourceHydrator.CurrentOperation = operation
 		app.Status.SourceHydrator.LastComparedDryRevision = drySHA
 		app.Status.SourceHydrator.LastSuccessfulOperation = &appv1.SuccessfulHydrateOperation{
-			DrySHA:         drySHA,
-			HydratedSHA:    hydratedSHA,
-			SourceHydrator: app.Status.SourceHydrator.CurrentOperation.SourceHydrator,
+			DrySHA:          drySHA,
+			HydratedSHA:     hydratedSHA,
+			SourceHydrator:  app.Status.SourceHydrator.CurrentOperation.SourceHydrator,
+			HydrationFormat: h.hydrationFormat,
 		}
 		h.dependencies.PersistHydrationStatus(origApp, &app.Status.SourceHydrator)
 		h.dependencies.RemoveHydrationAnnotations(origApp)
@@ -488,8 +492,16 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 
 		lastDrySHA := app.Status.SourceHydrator.LastSuccessfulOperation.DrySHA
 		lastConfig := app.Status.SourceHydrator.LastSuccessfulOperation.SourceHydrator
+		lastHydrationFormat := app.Status.SourceHydrator.LastSuccessfulOperation.HydrationFormat
+		gitShaEqual := false
+		formatEqual := false
 
-		if targetRevision != lastDrySHA || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
+		if apps[0].Status.SourceHydrator.LastSuccessfulOperation != nil {
+			gitShaEqual = lastDrySHA == targetRevision
+			formatEqual = lastHydrationFormat == h.hydrationFormat
+		}
+
+		if !gitShaEqual || !formatEqual || !app.Spec.SourceHydrator.DeepEquals(lastConfig) {
 			allAppsAlreadyHydrated = false
 			break
 		}
@@ -580,6 +592,7 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 		return targetRevision, "", errors, fmt.Errorf("failed to get commit author email: %w", err)
 	}
 
+	log.Infof("preparing CommitHydratedManifestsRequest with hydrationFormat %s", h.hydrationFormat)
 	manifestsRequest := commitclient.CommitHydratedManifestsRequest{
 		Repo:              repo,
 		SyncBranch:        syncBranch,
@@ -592,6 +605,7 @@ func (h *Hydrator) hydrate(ctx context.Context, logCtx *log.Entry, apps []*appv1
 		AuthorName:        authorName,
 		AuthorEmail:       authorEmail,
 		DrySourceRepoURL:  drySourceRepoURL,
+		HydrationFormat:   h.hydrationFormat,
 	}
 
 	closer, commitService, err := h.commitClientset.NewCommitServerClient()
@@ -877,6 +891,13 @@ func (h *Hydrator) appNeedsHydration(ctx context.Context, app *appv1.Application
 		}
 		// Within cooldown with a baseline: fall through to newRevisionHasChanges so a
 		// new dry commit retries immediately while an unchanged revision stays idle.
+	}
+
+	// check hydration format
+	if app.Status.SourceHydrator.LastSuccessfulOperation != nil {
+		if h.hydrationFormat != app.Status.SourceHydrator.LastSuccessfulOperation.HydrationFormat {
+			return true, fmt.Sprintf("hydrator hydrationFormat ('%s') and LastSuccessfulOperation.HydrationFormat('%s') differ", h.hydrationFormat, app.Status.SourceHydrator.LastSuccessfulOperation.HydrationFormat), ""
+		}
 	}
 
 	// Check for new revision changes
