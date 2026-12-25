@@ -16,6 +16,8 @@ builds:
     flags:
       - -v
     ldflags:
+      # Omit the symbol table and DWARF debug info to reduce the binary size.
+      - -s -w
       - -X github.com/argoproj/argo-cd/v3/common.version={{ .Version }}
       - -X github.com/argoproj/argo-cd/v3/common.buildDate={{ .Date }}
       - -X github.com/argoproj/argo-cd/v3/common.gitCommit={{ .FullCommit }}
