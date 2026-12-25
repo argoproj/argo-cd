@@ -120,6 +120,31 @@ metadata:
 *Note: Please report any issues that forced you to disable the
 Server-Side Diff feature*
 
+### Required permissions
+
+Kubernetes authorizes a Server-Side Apply dry-run as a `patch` request,
+the same as a real apply. To calculate the diff, Argo CD needs `patch`
+permission on every resource of the Application that is in the desired
+state and already exists in the cluster. The dry-run uses the same
+identity as a sync: the credentials of the destination cluster, or the
+matching ServiceAccount from the project's `destinationServiceAccounts`
+when [impersonation](../operator-manual/app-sync-using-impersonation.md)
+is enabled.
+
+If one dry-run is denied, for example because a Role allows `patch` only
+for some `resourceNames`, the comparison of the whole Application fails.
+The Application gets a `ComparisonError`, its sync status becomes
+`Unknown`, and automated sync does not run until the permission is
+granted. In the following example, impersonation is enabled and the
+`deployer` ServiceAccount may patch only other Deployments:
+
+```text
+Failed to compare desired state to live state: failed to calculate diff: error calculating server side diff: serverSideDiff error: error running server side apply in dryrun mode for resource Deployment/guestbook-ui: deployments.apps "guestbook-ui" is forbidden: User "system:serviceaccount:team-b:deployer" cannot patch resource "deployments" in API group "apps" in the namespace "team-b"
+```
+
+Grant the missing permission, or disable Server-Side Diff for the
+Application [as shown above](#enabling-it).
+
 ### Local diff with server-side generation
 
 `argocd app diff` supports a `--local` flag that compares a local directory against the live state. When combined with `--server-side-generate`, the CLI uploads the local source to the repo-server for manifest generation instead of running generation locally — this is useful in CI pipelines or when the local environment lacks the required tools (e.g. Helm plugins, Kustomize components).
