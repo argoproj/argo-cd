@@ -427,7 +427,7 @@ lint: test-tools-image
 
 # Run linter on the code (local version)
 .PHONY: lint-local
-lint-local: actionlint-local
+lint-local: actionlint-local validate-manifests-local
 	golangci-lint --version
 	golangci-lint run --fix --verbose
 
@@ -444,24 +444,21 @@ actionlint-local:
 
 # Kubernetes versions whose schemas the generated install manifests are validated against: the minor version of
 # k8s.io/api in go.mod and the three before it, which matches the versions used for e2e tests in CI.
-KUBECONFORM_KUBERNETES_MINOR ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | cut -d. -f2)
-KUBECONFORM_KUBERNETES_VERSIONS ?= $(foreach offset,0 1 2 3,1.$(shell echo $$(($(KUBECONFORM_KUBERNETES_MINOR) - $(offset)))).0)
+VALIDATE_MANIFESTS_KUBERNETES_MINOR ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | cut -d. -f2)
+VALIDATE_MANIFESTS_KUBERNETES_VERSIONS ?= $(foreach offset,0 1 2 3,1.$(shell echo $$(($(VALIDATE_MANIFESTS_KUBERNETES_MINOR) - $(offset)))).0)
+# Schemas extracted by hack/validate-manifests.sh are kept here, so validation runs offline after the first run.
+# CI caches this directory.
+VALIDATE_MANIFESTS_SCHEMA_DIR ?= $(CURRENT_DIR)/dist/flux-schema
 
-# Validate the generated install manifests against the Kubernetes schemas
-.PHONY: kubeconform
-kubeconform: test-tools-image
-	$(call run-in-test-client,make kubeconform-local)
+# Validate the generated install manifests, including the CRDs, against the Kubernetes schemas
+.PHONY: validate-manifests
+validate-manifests: test-tools-image
+	$(call run-in-test-client,make validate-manifests-local)
 
 # Validate the generated install manifests against the Kubernetes schemas (local version).
-# CustomResourceDefinitions are skipped because kubeconform has no schema for them.
-.PHONY: kubeconform-local
-kubeconform-local:
-	kubeconform -v
-	@for version in $(KUBECONFORM_KUBERNETES_VERSIONS); do \
-		echo "Validating against Kubernetes $$version"; \
-		kubeconform -strict -summary -skip CustomResourceDefinition -kubernetes-version $$version \
-			manifests/*.yaml manifests/ha/*.yaml || exit 1; \
-	done
+.PHONY: validate-manifests-local
+validate-manifests-local:
+	SCHEMA_DIR=$(VALIDATE_MANIFESTS_SCHEMA_DIR) ./hack/validate-manifests.sh $(VALIDATE_MANIFESTS_KUBERNETES_VERSIONS)
 
 .PHONY: lint-ui
 lint-ui: test-tools-image
@@ -733,7 +730,7 @@ codegen-go-tools-local:
 install-go-tools-local: codegen-go-tools-local
 	./hack/install.sh lint-tools
 	./hack/install.sh actionlint
-	./hack/install.sh kubeconform
+	./hack/install.sh flux-schema
 
 .PHONY: dep-ui
 dep-ui: test-tools-image

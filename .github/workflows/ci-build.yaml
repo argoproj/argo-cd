@@ -270,12 +270,21 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GOLANG_VERSION }}
-      - name: Install kubeconform
+      - name: Install flux-schema
         run: |
-          ./hack/install.sh kubeconform
+          ./hack/install.sh flux-schema
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Run kubeconform
-        run: make kubeconform-local
+      - name: Restore Kubernetes schema cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/flux-schema
+          key: flux-schema-${{ hashFiles('go.mod', 'hack/installers/install-flux-schema.sh') }}
+          restore-keys: |
+            flux-schema-
+      - name: Validate install manifests
+        run: make validate-manifests-local
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   test-go:
     name: Run unit tests for Go packages
