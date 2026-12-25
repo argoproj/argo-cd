@@ -2919,12 +2919,6 @@ func (ctrl *ApplicationController) persistAppStatus(ctx context.Context, orig *a
 	} else {
 		// make sure the last transition time is the same and populated if the health is the same
 		newStatus.Health.LastTransitionTime = orig.Status.Health.LastTransitionTime
-		if newStatus.ResourceHealthSource != appv1.ResourceHealthLocationInline {
-			// Preserve the existing health message if the resource health is not inline to avoid
-			// updating the status. In that case, the health message is persisted and reflects
-			// what caused the last health transition instead of the immediate state.
-			newStatus.Health.Message = orig.Status.Health.Message
-		}
 	}
 	reconciledAtChanged := !newStatus.ReconciledAt.Equal(orig.Status.ReconciledAt)
 	defer func() {
