@@ -98,6 +98,9 @@ Need help? Start with the [Contributors FAQ](faq.md)
 - [Contributing to argo-ui](dependencies.md#argo-ui-components-githubcomargoprojargo-ui)
 - [Contributing to notifications-engine](dependencies.md#notifications-engine-githubcomargoprojnotifications-engine)
 
+## Contributing to Argo CD Git provider integrations
+- [Test Git provider responses and webhooks](git-provider-tests.md)
+
 ## Extensions and Third-Party Applications
 * [UI Extensions](extensions/ui-extensions.md)
 * [Proxy Extensions](extensions/proxy-extensions.md)
