@@ -17,7 +17,7 @@ Never hand-edit generated files. Change the source, then run the generator:
 | Lua resource actions | `make actionsdocsgen` |
 | Resource icons | `make resourceiconsgen` |
 | CLI commands or flags | `make clidocsgen` |
-| `manifests/base/` or other kustomizations | `make manifests-local` |
+| `manifests/base/` or other kustomizations | `make manifests-local`, then `make validate-manifests-local` |
 | UI code | `make lint-ui-local` (lint and `knip`) and `pnpm test` in `ui/` |
 
 Generated files include: `*.pb.go`, `*.pb.gw.go`, `pkg/apis/application/v1alpha1/{zz_generated.deepcopy.go,openapi_generated.go,generated.proto}`, `pkg/client/`, `assets/swagger.json`, `manifests/install*.yaml`, `manifests/*-install*.yaml`, `manifests/crds/*-crd.yaml`, `**/mocks/*.go`, `docs/user-guide/commands/*.md`, `docs/operator-manual/resource_actions_builtin.md` and `ui/src/app/applications/components/resource-customizations.ts`. If your diff changes one of them, the change must come from the generator.
@@ -112,7 +112,7 @@ Do not finalize your code or suggest a commit to your user without ensuring the 
 
 1. **Build the Code:** `make build-local`
 2. **Generate API Code & Manifests:** `make codegen-local` *(CRITICAL: Must be run if any API structs are changed)*
-3. **Linting:** `make lint-local` and `make lint-ui-local`
+3. **Linting:** `make lint-local` and `make lint-ui-local`. `make lint-local` also runs `actionlint` and validates the install manifests against the Kubernetes schemas with `flux-schema` (installed by `make install-go-tools-local`)
 4. **Testing:** `make test-local`
 5. **CLI Build:** `make cli-local`
 
