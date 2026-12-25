@@ -257,6 +257,7 @@ func untarChart(ctx context.Context, tempDir string, cachedChartPath string, man
 	if err != nil {
 		return fmt.Errorf("error opening cached chart path %s: %w", cachedChartPath, err)
 	}
+	defer func() { _ = reader.Close() }()
 	return files.Untgz(tempDir, reader, manifestMaxExtractedSize, false)
 }
 
@@ -398,6 +399,15 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 
 	err = untarChart(ctx, tempDir, cachedChartPath, manifestMaxExtractedSize, disableManifestMaxExtractedSize)
 	if err != nil {
+		// An archive that cannot be extracted must not stay in the cache: later calls would
+		// find it, skip the download and fail the same way until the cache expires, even
+		// after the repository recovers. Evict it (and its provenance) so the next call
+		// downloads the chart again. A cancelled context says nothing about the archive,
+		// though: keep a valid cached chart for the next live request.
+		if ctx.Err() == nil {
+			_ = os.RemoveAll(cachedChartPath)
+			_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
+		}
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("error untarring chart: %w", err)
 	}
