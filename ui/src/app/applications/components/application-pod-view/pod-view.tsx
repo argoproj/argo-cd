@@ -286,7 +286,8 @@ function menuItemsFor(modes: PodGroupType[], current: PodGroupType, ctx: Context
     }));
 }
 
-function processTree(
+/** Exported for unit tests (unschedulable group metadata, grouping). */
+export function processTree(
     sortMode: PodGroupType,
     initNodes: Node[],
     tree: ApplicationTree,
@@ -380,10 +381,7 @@ function processTree(
                         kind: 'node',
                         name: 'Unschedulable',
                         pods: [p],
-                        info: [
-                            {name: 'Kernel Version', value: 'N/A'},
-                            {name: 'OS/Arch', value: 'N/A'}
-                        ],
+                        info: [],
                         hostResourcesInfo: [],
                         hostLabels: {}
                     };
