@@ -84,25 +84,19 @@ Used when formatting time instances as strings (e.g. `time.Now().Format(time.RFC
 String related functions.
 
 <hr>
-**`strings.ReplaceAll() string`**
+**`strings.ReplaceAll(s, old, new string) string`**
 
 Executes function built-in Golang [strings.ReplaceAll](https://pkg.go.dev/strings#ReplaceAll) function.
 
 <hr>
-**`strings.ToUpper() string`**
+**`strings.ToUpper(s string) string`**
 
 Executes function built-in Golang [strings.ToUpper](https://pkg.go.dev/strings#ToUpper) function.
 
 <hr>
-**`strings.ToLower() string`**
+**`strings.ToLower(s string) string`**
 
 Executes function built-in Golang [strings.ToLower](https://pkg.go.dev/strings#ToLower) function.
-
-### **sync**
-
-<hr>
-**`sync.GetInfoItem(app map, name string) string`**
-Returns the `info` item value by given name stored in the Argo CD App sync operation.
 
 ### **repo**
 Functions that provide additional information about Application source repository.
@@ -123,7 +117,7 @@ QueryEscape escapes the string, so it can be safely placed inside a URL
 
 Example:
 ```
-/projects/{{ call .repo.QueryEscape (call .repo.FullNameByRepoURL .app.status.RepoURL) }}/merge_requests
+/projects/{{ call .repo.QueryEscape (call .repo.FullNameByRepoURL .app.spec.source.repoURL) }}/merge_requests
 ```
 
 <hr>
