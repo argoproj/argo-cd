@@ -63,6 +63,7 @@ interface FilterInput {
     health: string[];
     sync: string[];
     namespace: string[];
+    kindNegate: boolean;
 }
 
 const ApplicationDetailsFilters = (props: FiltersProps) => {
@@ -1492,7 +1493,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
             const hook = root && root.hook;
             if (
                 (filterInput.name.length === 0 || nodeNameMatchesWildcardFilters(node.name, filterInput.name)) &&
-                (filterInput.kind.length === 0 || filterInput.kind.indexOf(node.kind) > -1) &&
+                (filterInput.kind.length === 0 || (filterInput.kindNegate ? filterInput.kind.indexOf(node.kind) === -1 : filterInput.kind.indexOf(node.kind) > -1)) &&
                 // include if node's root sync matches filter
                 (syncStatuses.length === 0 || hook || (root.status && syncStatuses.indexOf(root.status) > -1)) &&
                 // include if node or node's root health matches filter
@@ -1595,6 +1596,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
         const health = new Array<string>();
         const sync = new Array<string>();
         const namespace = new Array<string>();
+        let kindNegate = false;
         for (const item of filterInput || []) {
             const [type, val] = item.split(':');
             switch (type) {
@@ -1602,7 +1604,11 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     name.push(val);
                     break;
                 case 'kind':
-                    kind.push(val);
+                    if (val === '!') {
+                        kindNegate = true;
+                    } else {
+                        kind.push(val);
+                    }
                     break;
                 case 'health':
                     health.push(val);
@@ -1615,7 +1621,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     break;
             }
         }
-        return {kind, health, sync, namespace, name};
+        return {kind, health, sync, namespace, name, kindNegate};
     }, []);
 
     // Return the render function
