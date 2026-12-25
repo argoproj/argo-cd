@@ -34,7 +34,7 @@ if obj.status ~= nil then
     -- then we know it failed the last execution
         if obj.status.lastSuccessfulTime ~= nil and obj.status.lastSuccessfulTime < obj.status.lastScheduleTime then
             hs.status = "Degraded"
-            hs.message = "CronJob has not completed its last execution successfully"
+            hs.message = "CronJob did not complete its last execution successfully"
             return hs
         end
 

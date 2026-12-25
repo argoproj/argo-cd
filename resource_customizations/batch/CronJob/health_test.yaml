@@ -9,7 +9,7 @@ tests:
     inputPath: testdata/never-scheduled.yaml
   - healthStatus:
       status: Degraded
-      message: CronJob has not completed its last execution successfully
+      message: CronJob did not complete its last execution successfully
     inputPath: testdata/degraded.yaml
   - healthStatus:
       status: Healthy
