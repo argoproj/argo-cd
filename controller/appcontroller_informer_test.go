@@ -133,6 +133,32 @@ func TestApplicationEventHandlerFuncs(t *testing.T) {
 		h.OnAdd(newFakeApp(), false)
 
 		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assertNotEnqueued(t, ctrl.appOperationQueue)
+	})
+
+	t.Run("add of an application with an ongoing operation requeues an operation", func(t *testing.T) {
+		ctrl := newFakeController(t.Context(), &fakeData{}, nil)
+		h := ctrl.applicationEventHandlerFuncs()
+
+		app := newFakeApp()
+		app.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}
+		h.OnAdd(app, false)
+
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
+	})
+
+	t.Run("add of a terminating application requeues an operation", func(t *testing.T) {
+		ctrl := newFakeController(t.Context(), &fakeData{}, nil)
+		h := ctrl.applicationEventHandlerFuncs()
+
+		now := metav1.Now()
+		app := newFakeApp()
+		app.DeletionTimestamp = &now
+		h.OnAdd(app, false)
+
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
 	})
 
 	t.Run("update of a processable application requeues a refresh", func(t *testing.T) {
@@ -319,4 +345,36 @@ func TestResyncAppsAfterShardChange_InvalidatesLocalCache(t *testing.T) {
 	require.Len(t, got.Nodes, 1)
 	assert.Equal(t, "pod-1", got.Nodes[0].Name)
 	assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+	assertNotEnqueued(t, ctrl.appOperationQueue)
+}
+
+func TestResyncAppsAfterShardChange_RequeuesOperation(t *testing.T) {
+	t.Run("ongoing operation", func(t *testing.T) {
+		app := newFakeApp()
+		app.Operation = &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		// Drain items queued by the informer's add handler on startup.
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
+
+		require.NoError(t, ctrl.resyncAppsAfterShardChange())
+
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
+	})
+
+	t.Run("terminating application", func(t *testing.T) {
+		now := metav1.Now()
+		app := newFakeApp()
+		app.DeletionTimestamp = &now
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		// Drain items queued by the informer's add handler on startup.
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
+
+		require.NoError(t, ctrl.resyncAppsAfterShardChange())
+
+		assert.Contains(t, assertEnqueued(t, ctrl.appRefreshQueue), "my-app")
+		assert.Contains(t, assertEnqueued(t, ctrl.appOperationQueue), "my-app")
+	})
 }
