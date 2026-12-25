@@ -17,16 +17,16 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
-// resourceEventTimeout bounds the creation of an audit event on an application's destination
-// cluster, whose client has no request timeout of its own.
-const resourceEventTimeout = 10 * time.Second
+// eventTimeout bounds the creation of an audit event. The destination cluster client used by
+// LogResourceEvent has no request timeout of its own.
+const eventTimeout = 10 * time.Second
 
 type AuditLogger struct {
 	kIf            kubernetes.Interface
 	component      string
 	enableEventLog map[string]bool
-	// resourceEventTimeout bounds LogResourceEvent's request to the destination cluster.
-	resourceEventTimeout time.Duration
+	// eventTimeout bounds each request that creates an audit event.
+	eventTimeout time.Duration
 }
 
 type EventInfo struct {
@@ -121,11 +121,19 @@ func (l *AuditLogger) logEvent(ctx context.Context, kIf kubernetes.Interface, ob
 	}
 }
 
+// eventContext returns the context for writing an audit event. The action being audited has
+// already happened, so a caller that disconnects or a reconcile that ends must not cancel the
+// record; the timeout keeps an unresponsive API server from blocking the caller. Values such as
+// the trace span are kept.
+func (l *AuditLogger) eventContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), l.eventTimeout)
+}
+
 func (l *AuditLogger) enableK8SEventLog(info EventInfo) bool {
 	return l.enableEventLog["all"] || l.enableEventLog[info.Reason]
 }
 
-func (l *AuditLogger) LogAppEvent(app *v1alpha1.Application, info EventInfo, message, user string, eventLabels map[string]string) {
+func (l *AuditLogger) LogAppEvent(ctx context.Context, app *v1alpha1.Application, info EventInfo, message, user string, eventLabels map[string]string) {
 	if !l.enableK8SEventLog(info) {
 		return
 	}
@@ -143,10 +151,12 @@ func (l *AuditLogger) LogAppEvent(app *v1alpha1.Application, info EventInfo, mes
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.ApplicationSchemaGroupVersionKind, info, message, fields, eventLabels)
+	ctx, cancel := l.eventContext(ctx)
+	defer cancel()
+	l.logEvent(ctx, nil, objectMeta, v1alpha1.ApplicationSchemaGroupVersionKind, info, message, fields, eventLabels)
 }
 
-func (l *AuditLogger) LogAppSetEvent(app *v1alpha1.ApplicationSet, info EventInfo, message, user string) {
+func (l *AuditLogger) LogAppSetEvent(ctx context.Context, app *v1alpha1.ApplicationSet, info EventInfo, message, user string) {
 	if !l.enableK8SEventLog(info) {
 		return
 	}
@@ -161,12 +171,14 @@ func (l *AuditLogger) LogAppSetEvent(app *v1alpha1.ApplicationSet, info EventInf
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.ApplicationSetSchemaGroupVersionKind, info, message, fields, nil)
+	ctx, cancel := l.eventContext(ctx)
+	defer cancel()
+	l.logEvent(ctx, nil, objectMeta, v1alpha1.ApplicationSetSchemaGroupVersionKind, info, message, fields, nil)
 }
 
 // LogResourceEvent records an audit event on the destination cluster where the resource lives.
 // kubeClient must be a client for the application's destination cluster.
-func (l *AuditLogger) LogResourceEvent(kubeClient kubernetes.Interface, res *v1alpha1.ResourceNode, info EventInfo, message, user string) {
+func (l *AuditLogger) LogResourceEvent(ctx context.Context, kubeClient kubernetes.Interface, res *v1alpha1.ResourceNode, info EventInfo, message, user string) {
 	if !l.enableK8SEventLog(info) {
 		return
 	}
@@ -181,10 +193,7 @@ func (l *AuditLogger) LogResourceEvent(kubeClient kubernetes.Interface, res *v1a
 	if user != "" {
 		fields["user"] = user
 	}
-	// The action has already run, so the event is not tied to the caller's context: a client that
-	// disconnects does not cancel the audit record. The timeout keeps an unresponsive destination
-	// cluster from blocking the caller.
-	ctx, cancel := context.WithTimeout(context.Background(), l.resourceEventTimeout)
+	ctx, cancel := l.eventContext(ctx)
 	defer cancel()
 	l.logEvent(ctx, kubeClient, objectMeta, schema.GroupVersionKind{
 		Group:   res.Group,
@@ -193,7 +202,7 @@ func (l *AuditLogger) LogResourceEvent(kubeClient kubernetes.Interface, res *v1a
 	}, info, message, fields, nil)
 }
 
-func (l *AuditLogger) LogAppProjEvent(proj *v1alpha1.AppProject, info EventInfo, message, user string) {
+func (l *AuditLogger) LogAppProjEvent(ctx context.Context, proj *v1alpha1.AppProject, info EventInfo, message, user string) {
 	if !l.enableK8SEventLog(info) {
 		return
 	}
@@ -208,15 +217,17 @@ func (l *AuditLogger) LogAppProjEvent(proj *v1alpha1.AppProject, info EventInfo,
 	if user != "" {
 		fields["user"] = user
 	}
-	l.logEvent(context.Background(), nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, fields, nil)
+	ctx, cancel := l.eventContext(ctx)
+	defer cancel()
+	l.logEvent(ctx, nil, objectMeta, v1alpha1.AppProjectSchemaGroupVersionKind, info, message, fields, nil)
 }
 
 func NewAuditLogger(kIf kubernetes.Interface, component string, enableK8sEvent []string) *AuditLogger {
 	return &AuditLogger{
-		kIf:                  kIf,
-		component:            component,
-		enableEventLog:       setK8sEventList(enableK8sEvent),
-		resourceEventTimeout: resourceEventTimeout,
+		kIf:            kIf,
+		component:      component,
+		enableEventLog: setK8sEventList(enableK8sEvent),
+		eventTimeout:   eventTimeout,
 	}
 }
 

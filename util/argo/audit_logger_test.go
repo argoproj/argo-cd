@@ -2,10 +2,12 @@ package argo
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,7 +140,7 @@ func TestLogAppProjEvent(t *testing.T) {
 	}
 
 	captureLogEntries(func() {
-		logger.LogAppProjEvent(&proj, ei, "This is a test message", "admin")
+		logger.LogAppProjEvent(t.Context(), &proj, ei, "This is a test message", "admin")
 	})
 
 	events, err := fakeClient.CoreV1().Events(_argocdNs).List(t.Context(), metav1.ListOptions{})
@@ -179,7 +181,7 @@ func TestLogAppEvent(t *testing.T) {
 		Type:   "info",
 	}
 	captureLogEntries(func() {
-		logger.LogAppEvent(&app, ei, "This is a test message", "admin", nil)
+		logger.LogAppEvent(t.Context(), &app, ei, "This is a test message", "admin", nil)
 	})
 
 	events, err := fakeClient.CoreV1().Events(_argocdNs).List(t.Context(), metav1.ListOptions{})
@@ -199,7 +201,7 @@ func TestLogAppEvent(t *testing.T) {
 
 	ei.Reason = "Unknown"
 	output := captureLogEntries(func() {
-		logger.LogAppEvent(&app, ei, "This is a test message", "", nil)
+		logger.LogAppEvent(t.Context(), &app, ei, "This is a test message", "", nil)
 	})
 
 	assert.Empty(t, output)
@@ -226,7 +228,7 @@ func TestLogResourceEvent(t *testing.T) {
 	}
 
 	output := captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "This is a test message", "")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "This is a test message", "")
 	})
 
 	assert.Contains(t, output, "level=info")
@@ -241,7 +243,7 @@ func TestLogResourceEvent(t *testing.T) {
 
 	ei.Reason = "Unknown"
 	output = captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "This is a test message", "")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "This is a test message", "")
 	})
 
 	assert.Empty(t, output)
@@ -268,7 +270,7 @@ func TestLogResourceEvent_RecordsResourceVersionAndUser(t *testing.T) {
 	}
 
 	captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "This is a test message", "admin")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "This is a test message", "admin")
 	})
 
 	events, err := destClient.CoreV1().Events(_targetNs).List(t.Context(), metav1.ListOptions{})
@@ -300,7 +302,7 @@ func TestLogResourceEvent_CreatesEventInResourceNamespace(t *testing.T) {
 		Type:   corev1.EventTypeNormal,
 	}
 	captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "Resource action executed", "admin")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "Resource action executed", "admin")
 	})
 
 	events, err := destClient.CoreV1().Events(_argocdNs).List(t.Context(), metav1.ListOptions{})
@@ -336,7 +338,7 @@ func TestLogAppSetEvent_CreatesEventInAppSetNamespace(t *testing.T) {
 		Type:   corev1.EventTypeNormal,
 	}
 	captureLogEntries(func() {
-		logger.LogAppSetEvent(&appset, ei, "ApplicationSet event test", "admin")
+		logger.LogAppSetEvent(t.Context(), &appset, ei, "ApplicationSet event test", "admin")
 	})
 
 	events, err := fakeClient.CoreV1().Events(_argocdNs).List(t.Context(), metav1.ListOptions{})
@@ -404,7 +406,7 @@ func TestLogResourceEvent_DifferentKinds_InResourceNamespace(t *testing.T) {
 				Type:   corev1.EventTypeNormal,
 			}
 			captureLogEntries(func() {
-				logger.LogResourceEvent(destClient, &res, ei, "Action ran", "admin")
+				logger.LogResourceEvent(t.Context(), destClient, &res, ei, "Action ran", "admin")
 			})
 
 			events, err := destClient.CoreV1().Events(tc.resourceNs).List(t.Context(), metav1.ListOptions{})
@@ -437,7 +439,7 @@ func TestLogResourceEvent_EmptyNamespace(t *testing.T) {
 		Type:   corev1.EventTypeNormal,
 	}
 	captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "Cluster role action", "admin")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "Cluster role action", "admin")
 	})
 
 	events, err := destClient.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
@@ -477,7 +479,7 @@ func TestLogResourceEvent_DestinationClusterCreateError(t *testing.T) {
 	}
 
 	output := captureLogEntries(func() {
-		logger.LogResourceEvent(destClient, &res, ei, "Resource action executed", "admin")
+		logger.LogResourceEvent(t.Context(), destClient, &res, ei, "Resource action executed", "admin")
 	})
 
 	assert.Contains(t, output, "level=error")
@@ -517,7 +519,7 @@ func TestLogResourceEvent_UnresponsiveDestinationCluster(t *testing.T) {
 	require.NoError(t, err)
 
 	logger := NewAuditLogger(fake.NewClientset(), _somecomponent, []string{EventReasonResourceActionRan})
-	logger.resourceEventTimeout = 100 * time.Millisecond
+	logger.eventTimeout = 100 * time.Millisecond
 
 	res := argoappv1.ResourceNode{
 		Group: "apps", Version: "v1", Kind: "Deployment", Name: "my-deployment", Namespace: _targetNs,
@@ -527,7 +529,7 @@ func TestLogResourceEvent_UnresponsiveDestinationCluster(t *testing.T) {
 	done := make(chan string)
 	go func() {
 		done <- captureLogEntries(func() {
-			logger.LogResourceEvent(destClient, &res, ei, "Resource action executed", "admin")
+			logger.LogResourceEvent(t.Context(), destClient, &res, ei, "Resource action executed", "admin")
 		})
 	}()
 	select {
@@ -536,5 +538,77 @@ func TestLogResourceEvent_UnresponsiveDestinationCluster(t *testing.T) {
 		assert.Contains(t, output, "context deadline exceeded")
 	case <-time.After(10 * time.Second):
 		t.Fatal("LogResourceEvent did not return while the destination cluster was unresponsive")
+	}
+}
+
+func TestLogEvent_DetachedFromCaller(t *testing.T) {
+	t.Parallel()
+	ei := EventInfo{Reason: EventReasonResourceUpdated, Type: corev1.EventTypeNormal}
+	app := argoappv1.Application{Name: "my-app", Namespace: _argocdNs}
+	appset := argoappv1.ApplicationSet{Name: "my-appset", Namespace: _argocdNs}
+	proj := argoappv1.AppProject{Name: "my-proj", Namespace: _argocdNs}
+	cases := map[string]func(ctx context.Context, l *AuditLogger){
+		"application": func(ctx context.Context, l *AuditLogger) {
+			l.LogAppEvent(ctx, &app, ei, "app event", "admin", nil)
+		},
+		"applicationset": func(ctx context.Context, l *AuditLogger) {
+			l.LogAppSetEvent(ctx, &appset, ei, "appset event", "admin")
+		},
+		"project": func(ctx context.Context, l *AuditLogger) {
+			l.LogAppProjEvent(ctx, &proj, ei, "project event", "admin")
+		},
+	}
+
+	for name, logFn := range cases {
+		t.Run(name+"/caller cancelled", func(t *testing.T) {
+			t.Parallel()
+			var posted atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posted.Store(true)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"kind":"Event","apiVersion":"v1","metadata":{"name":"e"}}`))
+			}))
+			t.Cleanup(srv.Close)
+			kIf, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			require.NoError(t, err)
+			logger := NewAuditLogger(kIf, _somecomponent, []string{"all"})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			output := captureLogEntries(func() { logFn(ctx, logger) })
+			assert.NotContains(t, output, "Unable to create audit event")
+			assert.True(t, posted.Load(), "audit event was not posted after the caller's context was cancelled")
+		})
+
+		t.Run(name+"/unresponsive API server", func(t *testing.T) {
+			t.Parallel()
+			unblock := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-unblock:
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(unblock) })
+			kIf, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			require.NoError(t, err)
+			logger := NewAuditLogger(kIf, _somecomponent, []string{"all"})
+			logger.eventTimeout = 100 * time.Millisecond
+
+			done := make(chan string)
+			go func() {
+				done <- captureLogEntries(func() { logFn(t.Context(), logger) })
+			}()
+			select {
+			case output := <-done:
+				assert.Contains(t, output, "context deadline exceeded")
+			case <-time.After(10 * time.Second):
+				t.Fatal("audit event write did not return while the API server was unresponsive")
+			}
+		})
 	}
 }
