@@ -2129,3 +2129,43 @@ func BenchmarkGenerateManifestHash(b *testing.B) {
 		}
 	}
 }
+
+func TestTruncateIngressRegexPath(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "plain path unchanged",
+			path: "/app/v1",
+			want: "/app/v1",
+		},
+		{
+			name: "trailing wildcard trimmed",
+			path: "/app/*",
+			want: "/app/",
+		},
+		{
+			name: "regex group after slash",
+			path: "/base-path/(pattern1|pattern2)(/.*)?",
+			want: "/base-path/",
+		},
+		{
+			name: "regex group mid-segment",
+			path: "/api(/|$)(.*)",
+			want: "/",
+		},
+		{
+			name: "regex without leading slash",
+			path: "foo(bar)",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, truncateIngressRegexPath(tt.path))
+		})
+	}
+}
