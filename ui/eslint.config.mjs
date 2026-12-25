@@ -69,7 +69,6 @@ export default [
             'src/app/applications/components/applications-list/applications-list.tsx',
             'src/app/applications/components/applications-list/applications-table.tsx',
             'src/app/applications/components/applications-list/applications-tiles.tsx',
-            'src/app/applications/components/pod-logs-viewer/pod-logs-viewer.tsx',
             'src/app/applications/components/resource-details/resource-details.tsx',
             'src/app/applications/components/utils.tsx',
             'src/app/resources/components/resources-list/resources-details-panel.tsx',
