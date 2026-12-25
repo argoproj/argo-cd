@@ -716,6 +716,7 @@ func TestInterpolatedMatrixGenerateGoTemplate(t *testing.T) {
 					"server":         "https://dev-01.example.com",
 					"project":        "",
 					"metadata": map[string]any{
+						"annotations": map[string]string{},
 						"labels": map[string]string{
 							"environment":                    "dev",
 							"argocd.argoproj.io/secret-type": "cluster",
@@ -733,6 +734,7 @@ func TestInterpolatedMatrixGenerateGoTemplate(t *testing.T) {
 					"server":         "https://prod-01.example.com",
 					"project":        "",
 					"metadata": map[string]any{
+						"annotations": map[string]string{},
 						"labels": map[string]string{
 							"environment":                    "prod",
 							"argocd.argoproj.io/secret-type": "cluster",
@@ -1402,7 +1404,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"nameNormalized": "staging-01",
 					"server":         "https://staging-01.example.com",
 					"project":        "",
-					"metadata":       map[string]any{"labels": stagingLabels(nil)},
+					"metadata":       map[string]any{"annotations": map[string]string{}, "labels": stagingLabels(nil)},
 				},
 				{
 					"path":           "apps/two",
@@ -1410,7 +1412,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"nameNormalized": "staging-01",
 					"server":         "https://staging-01.example.com",
 					"project":        "",
-					"metadata":       map[string]any{"labels": stagingLabels(nil)},
+					"metadata":       map[string]any{"annotations": map[string]string{}, "labels": stagingLabels(nil)},
 				},
 			},
 		},
@@ -1428,7 +1430,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"nameNormalized": "staging-01",
 					"server":         "https://staging-01.example.com",
 					"project":        "",
-					"metadata":       map[string]any{"labels": stagingLabels(nil)},
+					"metadata":       map[string]any{"annotations": map[string]string{}, "labels": stagingLabels(nil)},
 				},
 				{
 					"env":            "production",
@@ -1436,7 +1438,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"nameNormalized": "production-01",
 					"server":         "https://production-01.example.com",
 					"project":        "",
-					"metadata": map[string]any{"labels": map[string]string{
+					"metadata": map[string]any{"annotations": map[string]string{}, "labels": map[string]string{
 						"argocd.argoproj.io/secret-type": "cluster",
 						"environment":                    "production",
 					}},
@@ -1458,6 +1460,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"server":         "https://staging-01.example.com",
 					"project":        "",
 					"metadata": map[string]any{
+						"annotations":   map[string]string{},
 						"labels":        stagingLabels(nil),
 						"only-in-first": "yes",
 					},
@@ -1468,6 +1471,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"server":         "https://staging-01.example.com",
 					"project":        "",
 					"metadata": map[string]any{
+						"annotations":    map[string]string{},
 						"labels":         stagingLabels(nil),
 						"only-in-second": "yes",
 					},
@@ -1478,7 +1482,7 @@ func TestMatrixGenerateReusesSecondGeneratorParams(t *testing.T) {
 					"nameNormalized": "staging-01",
 					"server":         "https://staging-01.example.com",
 					"project":        "",
-					"metadata":       map[string]any{"labels": stagingLabels(nil)},
+					"metadata":       map[string]any{"annotations": map[string]string{}, "labels": stagingLabels(nil)},
 				},
 			},
 		},
