@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -261,12 +262,23 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		log.Warnf("error parsing bitbucket repository full name %q", payload.Repository.FullName)
 		return
 	}
-	spec := info.SHABefore + ".." + info.SHAAfter
-	diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, owner, repoSlug, spec)
-	if err != nil {
-		log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+	if !git.IsCommitSHA(info.SHABefore) || !git.IsCommitSHA(info.SHAAfter) {
+		// A push that creates or deletes a branch or tag has no previous or next commit, so there is nothing to
+		// compare; leaving the changed files empty refreshes every application for the repository.
+		log.Debugf("skipping bitbucket diffstat for %q..%q: not a pair of commit hashes", info.SHABefore, info.SHAAfter)
+	} else {
+		diffStatChangedFiles, err := fetchDiffStatFromBitbucket(ctx, bbClient, argoRepo, owner, repoSlug, info.SHABefore, info.SHAAfter)
+		switch {
+		case err != nil:
+			log.Warnf("error fetching changed files using bitbucket diffstat api: %v", err)
+		case len(diffStatChangedFiles) == 0:
+			// An empty diff is correct for an empty commit or a force push that keeps the same files, but it is also
+			// what a wrong request returns, so make the resulting full refresh visible.
+			log.Infof("bitbucket diffstat returned no changed files for %s..%s; applications tracking %s at revision %s can't be filtered by changed paths",
+				info.SHABefore, info.SHAAfter, payload.Repository.FullName, info.Revision)
+		}
+		info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	}
-	info.ChangedFiles = append(info.ChangedFiles, diffStatChangedFiles...)
 	info.TouchedHead, err = isHeadTouched(ctx, bbClient, owner, repoSlug, info.Revision)
 	if err != nil {
 		log.Warnf("error fetching bitbucket repo details: %v", err)
@@ -675,29 +687,109 @@ func newBitbucketClient(_ context.Context, repository *v1alpha1.Repository, apiB
 	return bbClient, nil
 }
 
+// bitbucketDiffStatPage is one page of a Bitbucket Cloud diffstat response.
+type bitbucketDiffStatFile struct {
+	Path string `json:"path"`
+}
+
+type bitbucketDiffStatPage struct {
+	Next   string `json:"next"`
+	Values []struct {
+		Old *bitbucketDiffStatFile `json:"old"`
+		New *bitbucketDiffStatFile `json:"new"`
+	} `json:"values"`
+}
+
+// setBitbucketCloudAuth sends the same credentials newBitbucketClient configured on the go-bitbucket
+// client, for requests made directly against the Bitbucket Cloud API. Anonymous access to a public
+// repository keeps working when no credentials are stored.
+func setBitbucketCloudAuth(req *http.Request, repository *v1alpha1.Repository) {
+	if repository == nil {
+		return
+	}
+	switch {
+	case repository.Username == "x-token-auth" && repository.Password != "":
+		req.Header.Set("Authorization", "Bearer "+repository.Password)
+	case repository.Username != "" && repository.Password != "":
+		req.SetBasicAuth(repository.Username, repository.Password)
+	case repository.BearerToken != "":
+		req.Header.Set("Authorization", "Bearer "+repository.BearerToken)
+	}
+}
+
 // fetchDiffStatFromBitbucket gets the list of files changed between two commits, by making a diffstat api callback to the
 // bitbucket server from where the webhook originated.
-func fetchDiffStatFromBitbucket(_ context.Context, bbClient *bb.Client, owner, repoSlug, spec string) ([]string, error) {
+//
+// The request is made directly instead of through go-bitbucket: Bitbucket Cloud removed the diffstat "merge"
+// parameter (CHANGE-3407) and answers 410 Gone to any request that still sends it, and the two-dot comparison the
+// old merge=false selected is now requested with topic=false, which go-bitbucket cannot express
+// (https://github.com/ktrysmt/go-bitbucket/issues/390). Without topic=false Bitbucket falls back to its default
+// three-dot comparison, which returns an empty diffstat for an ordinary fast-forward push -- and an empty changed
+// file list makes manifest-generate-paths refresh every application.
+func fetchDiffStatFromBitbucket(ctx context.Context, bbClient *bb.Client, repository *v1alpha1.Repository, owner, repoSlug, shaBefore, shaAfter string) ([]string, error) {
 	// Getting the files changed from diff API:
 	// https://developer.atlassian.com/cloud/bitbucket/rest/api-group-commits/#api-repositories-workspace-repo-slug-diffstat-spec-get
-
-	// invoke the diffstat api call to get the list of changed files between two commit shas
-	log.Debugf("invoking diffstat call with parameters: [Owner:%s, RepoSlug:%s, Spec:%s]", owner, repoSlug, spec)
-	diffStatResp, err := bbClient.Repositories.Diff.GetDiffStat(&bb.DiffStatOptions{
-		Owner:    owner,
-		RepoSlug: repoSlug,
-		Spec:     spec,
-		Renames:  true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error getting the diffstat: %w", err)
+	if !git.IsCommitSHA(shaBefore) || !git.IsCommitSHA(shaAfter) {
+		return nil, errors.New("error getting the diffstat: both the before and after values must be commit hashes")
 	}
-	changedFiles := make([]string, len(diffStatResp.DiffStats))
-	for i, value := range diffStatResp.DiffStats {
-		changedFilePath := value.New["path"]
-		if changedFilePath != nil {
-			changedFiles[i] = changedFilePath.(string)
+	// Bitbucket reads ranges the opposite way to git diff: in X..Y, X is the new side. Send after..before so the
+	// old/new labels match the push direction.
+	spec := shaAfter + ".." + shaBefore
+	log.Debugf("invoking diffstat call with parameters: [Owner:%s, RepoSlug:%s, Spec:%s]", owner, repoSlug, spec)
+	pageURL := fmt.Sprintf("%s/repositories/%s/%s/diffstat/%s?topic=false&renames=true&pagelen=100",
+		strings.TrimSuffix(bbClient.GetApiBaseURL(), "/"), url.PathEscape(owner), url.PathEscape(repoSlug), spec)
+	changedFiles := []string{}
+	seenFiles := map[string]bool{}
+	visited := map[string]bool{}
+	for pageURL != "" {
+		// A next link we have already followed cannot make progress, and would otherwise spin against the API.
+		if visited[pageURL] {
+			return nil, fmt.Errorf("error getting the diffstat: bitbucket returned a repeated next page url %q", pageURL)
 		}
+		visited[pageURL] = true
+		// The request carries the repository's stored credentials, so only follow a next link that stays on the
+		// configured Bitbucket API host.
+		parsed, err := url.Parse(pageURL)
+		if err != nil {
+			return nil, fmt.Errorf("error getting the diffstat: parsing page url %q: %w", pageURL, err)
+		}
+		if apiHost := bbClient.GetApiHostnameURL(); parsed.Scheme+"://"+parsed.Host != apiHost {
+			return nil, fmt.Errorf("error getting the diffstat: refusing to follow page url %q: expected the Bitbucket API host %s", pageURL, apiHost)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, http.NoBody)
+		if err != nil {
+			return nil, fmt.Errorf("error getting the diffstat: %w", err)
+		}
+		setBitbucketCloudAuth(req, repository)
+		resp, err := bbClient.HttpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("error getting the diffstat: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, fmt.Errorf("error getting the diffstat: %s", resp.Status)
+		}
+		page := &bitbucketDiffStatPage{}
+		err = json.NewDecoder(resp.Body).Decode(page)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("error getting the diffstat: decoding response: %w", err)
+		}
+		for _, value := range page.Values {
+			// Collect both paths: a rename touches the old and the new location, a removal only has an old
+			// path and an addition only a new one. An entry with neither path cannot be filtered on, so
+			// surface it as an error instead of silently returning an incomplete changed-file list.
+			if (value.Old == nil || value.Old.Path == "") && (value.New == nil || value.New.Path == "") {
+				return nil, errors.New("error getting the diffstat: bitbucket returned a diffstat entry with no path")
+			}
+			for _, file := range []*bitbucketDiffStatFile{value.Old, value.New} {
+				if file != nil && file.Path != "" && !seenFiles[file.Path] {
+					seenFiles[file.Path] = true
+					changedFiles = append(changedFiles, file.Path)
+				}
+			}
+		}
+		pageURL = page.Next
 	}
 	log.Debugf("changed files for spec %s: %v", spec, changedFiles)
 	return changedFiles, nil
