@@ -640,6 +640,8 @@ func GetSyncedRefSources(refSources argoappv1.RefTargetRevisionMapping, sources 
 	return syncedRefSources
 }
 
+var validRefKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 // GetRefSources creates a map of ref keys (from the sources' 'ref' fields) to information about the referenced source.
 // This function also validates the references use allowed characters and does not define the same ref key more than
 // once (which would lead to ambiguous references).
@@ -653,8 +655,7 @@ func GetRefSources(ctx context.Context, sources argoappv1.ApplicationSources, pr
 			if source.Ref == "" {
 				continue
 			}
-			isValidRefKey := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString
-			if !isValidRefKey(source.Ref) {
+			if !validRefKeyPattern.MatchString(source.Ref) {
 				return nil, fmt.Errorf("sources.ref %s cannot contain any special characters except '_' and '-'", source.Ref)
 			}
 			refKey := "$" + source.Ref
@@ -823,7 +824,7 @@ func ValidatePermissions(ctx context.Context, spec *argoappv1.ApplicationSpec, p
 
 // APIResourcesToStrings converts list of API Resources list into string list
 func APIResourcesToStrings(resources []kube.APIResourceInfo, includeKinds bool) []string {
-	resMap := map[string]bool{}
+	resMap := make(map[string]bool, len(resources))
 	for _, r := range resources {
 		groupVersion := r.GroupVersionResource.GroupVersion().String()
 		resMap[groupVersion] = true

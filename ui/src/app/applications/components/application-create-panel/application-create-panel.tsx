@@ -95,7 +95,7 @@ const ManualSyncDefaultsFormField = ReactFormField((props: {fieldApi: FieldApi})
         fieldApi: {getValue, setValue}
     } = props;
     const configured = getValue() as models.ManualDefaults | undefined;
-    const manualDefaults = (configured || {}) as models.ManualDefaults;
+    const manualDefaults = configured || {};
     // Creating manualDefaults for a non-prune field must not opt into the API's
     // true-when-nil prune default; keep legacy prune=false until prune is set.
     const update = (patch: Partial<models.ManualDefaults>) => setValue({...(configured ? manualDefaults : {prune: false}), ...patch});

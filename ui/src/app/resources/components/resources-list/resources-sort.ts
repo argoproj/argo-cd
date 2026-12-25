@@ -1,5 +1,5 @@
 import * as models from '../../../shared/models';
-import {HealthPriority, SyncPriority, SyncStatusCode} from '../../../shared/models';
+import {HealthPriority, SyncPriority} from '../../../shared/models';
 import {SortOption} from '../../../shared/components';
 import {resourceHealthStatus} from '../utils';
 
@@ -43,8 +43,8 @@ export const RESOURCE_SORT_OPTIONS: SortOption<models.Resource>[] = [
         compare: (a, b) => {
             const healthA = resourceHealthStatus(a);
             const healthB = resourceHealthStatus(b);
-            const syncA = (a.status as SyncStatusCode) ?? 'Unknown';
-            const syncB = (b.status as SyncStatusCode) ?? 'Unknown';
+            const syncA = a.status ?? 'Unknown';
+            const syncB = b.status ?? 'Unknown';
             let compare = HealthPriority[healthA] - HealthPriority[healthB];
             if (compare === 0) {
                 compare = SyncPriority[syncA] - SyncPriority[syncB];

@@ -57,7 +57,7 @@ function EditableSection<T extends {} = {}>({
         async input => {
             try {
                 setIsSaving(true);
-                await save(input as any, {});
+                await save(input, {});
                 setIsEditing(false);
                 onModeSwitch?.();
             } catch (e) {
