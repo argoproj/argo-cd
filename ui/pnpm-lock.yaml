@@ -261,11 +261,11 @@ importers:
         specifier: ^0.18.0
         version: 0.18.0
       sass:
-        specifier: ^1.105.0
-        version: 1.105.0
+        specifier: ^2.2.0
+        version: 2.2.0
       sass-loader:
         specifier: ^17.1.1
-        version: 17.1.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1)
+        version: 17.1.1(sass-embedded@1.104.1)(sass@2.2.0)(webpack@5.111.1)
       source-map-loader:
         specifier: ^5.0.0
         version: 5.0.0(webpack@5.111.1)
@@ -5095,8 +5095,8 @@ packages:
     engines: {node: '>=20.19.0'}
     hasBin: true
 
-  sass@1.105.0:
-    resolution: {integrity: sha512-4EjSuRTyG8M4yRXXY1PT9OUV5zz23xBxJkbIAprohKHqf6HOU4MCpE3U3vAC+iO1gxobBjESNbcj8rYAQZWnyA==}
+  sass@2.2.0:
+    resolution: {integrity: sha512-+siJGE7GCLFbsU2n1E0QsqE0qwCqDRFTkCV12yfjTvHGT5i/n5GRYQia+IdbSQgKmAi6kxiZbd9ePPKqPA2RkA==}
     engines: {node: '>=20.19.0'}
     hasBin: true
 
@@ -11428,9 +11428,9 @@ snapshots:
       sass-embedded-win32-arm64: 1.104.1
       sass-embedded-win32-x64: 1.104.1
 
-  sass-loader@17.1.1(sass-embedded@1.104.1)(sass@1.105.0)(webpack@5.111.1):
+  sass-loader@17.1.1(sass-embedded@1.104.1)(sass@2.2.0)(webpack@5.111.1):
     optionalDependencies:
-      sass: 1.105.0
+      sass: 2.2.0
       sass-embedded: 1.104.1
       webpack: 5.111.1(clean-css@5.3.3)(esbuild@0.28.2)(html-minifier-terser@6.1.0)(postcss@8.5.23)(uglify-js@3.19.3)(webpack-cli@7.2.3)
 
@@ -11443,7 +11443,7 @@ snapshots:
       '@parcel/watcher': 2.6.0
     optional: true
 
-  sass@1.105.0:
+  sass@2.2.0:
     dependencies:
       chokidar: 5.0.0
       immutable: 5.1.9
