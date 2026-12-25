@@ -62,7 +62,6 @@ export default [
             'src/app/applications/components/application-node-info/application-node-info.tsx',
             'src/app/applications/components/application-parameters/application-parameters.tsx',
             'src/app/applications/components/application-parameters/source-panel.tsx',
-            'src/app/applications/components/application-pod-view/pod-view.tsx',
             'src/app/applications/components/application-status-panel/application-status-panel.tsx',
             'src/app/applications/components/application-status-panel/revision-metadata-panel.tsx',
             'src/app/applications/components/application-summary/application-summary.tsx',
