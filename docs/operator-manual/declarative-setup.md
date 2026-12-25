@@ -1643,6 +1643,27 @@ The `resource.exclusions` node is a list of objects. Each object can have:
 
 If all three match, then the resource is ignored.
 
+The Argo CD manifests ship a default `resource.exclusions` list, and setting `resource.exclusions` replaces it. To exclude more
+resources while keeping the defaults, add them to `resource.additionalExclusions` instead. It takes the same list of objects,
+which is appended to the `resource.exclusions` list:
+
+```yaml
+apiVersion: v1
+data:
+  resource.additionalExclusions: |
+    - apiGroups:
+      - acme.cert-manager.io
+      kinds:
+      - Order
+      - Challenge
+      clusters:
+      - "*"
+kind: ConfigMap
+```
+
+The resources that are always excluded, listed at the start of this section, still apply, and listing a group/kind in both
+keys has the same effect as listing it once.
+
 In addition to exclusions, you might configure the list of included resources using the `resource.inclusions` setting.
 By default, all resource group/kinds are included. The `resource.inclusions` setting allows customizing the list of included group/kinds:
 

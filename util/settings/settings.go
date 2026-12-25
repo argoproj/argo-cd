@@ -503,6 +503,9 @@ const (
 	resourceCustomizationsKey = "resource.customizations"
 	// resourceExclusions is the key to the list of excluded resources
 	resourceExclusionsKey = "resource.exclusions"
+	// resourceAdditionalExclusionsKey is the key to a list of excluded resources appended to the resource.exclusions list,
+	// so the default exclusions can be extended without copying them
+	resourceAdditionalExclusionsKey = "resource.additionalExclusions"
 	// resourceInclusions is the key to the list of explicitly watched resources
 	resourceInclusionsKey = "resource.inclusions"
 	// resourceSelectorsKey is the key to the list of label selectors that narrow down the watched resources
@@ -930,6 +933,15 @@ func (mgr *SettingsManager) GetResourcesFilter() (*ResourcesFilter, error) {
 			return nil, fmt.Errorf("error unmarshalling excluded resources %w", err)
 		}
 		rf.ResourceExclusions = excludedResources
+	}
+
+	if value, ok := argoCDCM.Data[resourceAdditionalExclusionsKey]; ok {
+		additionalExcludedResources := make([]FilteredResource, 0)
+		err := yaml.Unmarshal([]byte(value), &additionalExcludedResources)
+		if err != nil {
+			return nil, fmt.Errorf("error unmarshalling additional excluded resources: %w", err)
+		}
+		rf.ResourceExclusions = append(rf.ResourceExclusions, additionalExcludedResources...)
 	}
 
 	if value, ok := argoCDCM.Data[resourceSelectorsKey]; ok {
