@@ -18,9 +18,11 @@ flux-schema version
 for version in "$@"; do
   dir="${SCHEMA_DIR}/${version}"
   if [ ! -d "${dir}" ]; then
-    tmp="${dir}.tmp"
-    rm -rf "${tmp}"
-    mkdir -p "${tmp}"
+    # Concurrent runs (for example several agents running make lint-local in one checkout) each extract into their
+    # own directory and publish it with a symlink, which fails if another run published the version first.
+    mkdir -p "${SCHEMA_DIR}"
+    tmp=$(mktemp -d "${dir}.XXXXXX")
+    trap 'rm -rf "${tmp}"' EXIT
     auth=()
     if [ -n "${GITHUB_TOKEN:-}" ]; then
       auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
@@ -32,7 +34,8 @@ for version in "$@"; do
       "https://api.github.com/repos/kubernetes/kubernetes/contents/api/openapi-spec/swagger.json?ref=v${version}"
     flux-schema extract k8s --strip-description -d "${tmp}" "${tmp}/swagger.json" > /dev/null
     rm "${tmp}/swagger.json"
-    mv "${tmp}" "${dir}"
+    ln -sn "$(basename "${tmp}")" "${dir}" 2> /dev/null || rm -rf "${tmp}"
+    trap - EXIT
   fi
   echo "Validating against Kubernetes ${version}"
   flux-schema validate --schema-location "${dir}" manifests/*.yaml manifests/ha/*.yaml

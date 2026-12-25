@@ -450,7 +450,7 @@ VALIDATE_MANIFESTS_KUBERNETES_VERSIONS ?= $(foreach offset,0 1 2 3,1.$(shell ech
 # CI caches this directory.
 VALIDATE_MANIFESTS_SCHEMA_DIR ?= $(CURRENT_DIR)/dist/flux-schema
 
-# Validate the generated install manifests, including the CRDs and their CEL rules, against the Kubernetes schemas
+# Validate the generated install manifests, including the CRDs, against the Kubernetes schemas
 .PHONY: validate-manifests
 validate-manifests: test-tools-image
 	$(call run-in-test-client,make validate-manifests-local)
