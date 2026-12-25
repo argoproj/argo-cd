@@ -2,11 +2,13 @@ package apiclient
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,8 +21,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/argoproj/argo-cd/v3/common"
+	settingspkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/settings"
+	settingsserver "github.com/argoproj/argo-cd/v3/server/settings"
 	"github.com/argoproj/argo-cd/v3/util/localconfig"
+	utilsettings "github.com/argoproj/argo-cd/v3/util/settings"
 )
 
 func Test_parseHeaders(t *testing.T) {
@@ -677,4 +685,174 @@ func TestNewClient_RetriesOn502_OverTLS(t *testing.T) {
 	require.NotNil(t, resp)
 	defer resp.Body.Close()
 	assert.Equal(t, int32(3), attempts.Load(), "expected two 502 retries before success over TLS")
+}
+
+func TestOIDCConfig_DisableOfflineAccessScopeInjection(t *testing.T) {
+	tests := []struct {
+		name                        string
+		disableInjection            bool
+		providerSupportsOA          bool
+		explicitlyRequestsOfflineOA bool
+		expectOfflineScope          bool
+	}{
+		{
+			name:               "flag off, provider supports offline_access",
+			providerSupportsOA: true,
+			expectOfflineScope: true,
+		},
+		{
+			name:               "flag on, provider supports offline_access",
+			disableInjection:   true,
+			providerSupportsOA: true,
+		},
+		{
+			name: "flag off, provider does not support offline_access",
+		},
+		{
+			name:                        "explicit offline_access request is preserved when injection is disabled",
+			disableInjection:            true,
+			providerSupportsOA:          true,
+			explicitlyRequestsOfflineOA: true,
+			expectOfflineScope:          true,
+		},
+		{
+			name:             "flag on, provider does not support offline_access",
+			disableInjection: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scopesSupported := []string{"openid", "profile", "email"}
+			if tt.providerSupportsOA {
+				scopesSupported = append(scopesSupported, "offline_access")
+			}
+
+			var issuerURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				discoveryDoc := map[string]any{
+					"issuer":                 issuerURL,
+					"authorization_endpoint": issuerURL + "/auth",
+					"token_endpoint":         issuerURL + "/token",
+					"jwks_uri":               issuerURL + "/jwks",
+					"scopes_supported":       scopesSupported,
+				}
+				_ = json.NewEncoder(w).Encode(discoveryDoc)
+			}))
+			defer srv.Close()
+
+			issuerURL = srv.URL
+			oidcConfigYAML := "issuer: " + issuerURL + "\n"
+
+			if tt.explicitlyRequestsOfflineOA {
+				oidcConfigYAML += "requestedScopes:\n" +
+					"  - openid\n" +
+					"  - profile\n" +
+					"  - email\n" +
+					"  - offline_access\n"
+			}
+
+			kubeClient := fake.NewClientset(
+				&corev1.ConfigMap{
+					Name:      common.ArgoCDConfigMapName,
+					Namespace: "default",
+					Labels: map[string]string{
+						"app.kubernetes.io/part-of": "argocd",
+					},
+					Data: map[string]string{
+						"oidc.config":                        oidcConfigYAML,
+						"disableOfflineAccessScopeInjection": strconv.FormatBool(tt.disableInjection),
+					},
+				},
+				&corev1.Secret{
+					Name:      "argocd-secret",
+					Namespace: "default",
+					Data: map[string][]byte{
+						"admin.password":   []byte("test"),
+						"server.secretkey": []byte("test"),
+					},
+				},
+			)
+
+			settingsManager := utilsettings.NewSettingsManager(t.Context(), kubeClient, "default")
+			settingsAPI := settingsserver.NewServer(settingsManager, nil, nil, false, false, false, false)
+
+			set, err := settingsAPI.Get(t.Context(), nil)
+			require.NoError(t, err)
+			require.NotNil(t, set)
+			require.NotNil(t, set.OIDCConfig)
+			assert.Equal(t, tt.disableInjection, set.DisableOfflineAccessScopeInjection)
+
+			c := &client{ServerAddr: srv.URL[7:], PlainText: true}
+			oauth2Conf, _, err := c.OIDCConfig(t.Context(), set)
+			require.NoError(t, err)
+
+			gotOfflineScope := slices.Contains(oauth2Conf.Scopes, "offline_access")
+			assert.Equal(t, tt.expectOfflineScope, gotOfflineScope)
+		})
+	}
+}
+
+func TestOIDCConfig_DisableOfflineAccessScopeInjection_Dex(t *testing.T) {
+	tests := []struct {
+		name               string
+		disableInjection   bool
+		expectOfflineScope bool
+	}{
+		{
+			name:               "flag off preserves automatic injection",
+			disableInjection:   false,
+			expectOfflineScope: true,
+		},
+		{
+			name:             "flag on prevents automatic injection",
+			disableInjection: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var issuerURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				discoveryDoc := map[string]any{
+					"issuer":                 issuerURL,
+					"authorization_endpoint": issuerURL + "/auth",
+					"token_endpoint":         issuerURL + "/token",
+					"jwks_uri":               issuerURL + "/jwks",
+					"scopes_supported":       []string{"openid", "profile", "email", "offline_access"},
+				}
+				_ = json.NewEncoder(w).Encode(discoveryDoc)
+			}))
+			defer srv.Close()
+
+			issuerURL = srv.URL + common.DexAPIEndpoint
+
+			set := &settingspkg.Settings{
+				URL: srv.URL,
+				DexConfig: &settingspkg.DexConfig{
+					Connectors: []*settingspkg.Connector{
+						{
+							ID:   "test",
+							Name: "Test",
+							Type: "oidc",
+						},
+					},
+				},
+				DisableOfflineAccessScopeInjection: tt.disableInjection,
+			}
+
+			c := &client{
+				ServerAddr: srv.URL[7:],
+				PlainText:  true,
+			}
+
+			oauth2Conf, _, err := c.OIDCConfig(t.Context(), set)
+			require.NoError(t, err)
+
+			gotOfflineScope := slices.Contains(oauth2Conf.Scopes, "offline_access")
+			assert.Equal(t, tt.expectOfflineScope, gotOfflineScope)
+		})
+	}
 }
