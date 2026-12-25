@@ -469,6 +469,10 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 	// 1) Call scheme defaulter functions on a clone of our k8s resource object
 	patched := kubeObj.DeepCopyObject()
 	gescheme.Scheme.Default(patched)
+	if reflect.DeepEqual(kubeObj, patched) {
+		// The defaults changed nothing. Comparing the objects is cheaper than marshaling both.
+		return []byte("{}"), nil
+	}
 
 	// 2) Compare the original object (pre-defaulter funcs) with patched object (post-default funcs),
 	// and generate a patch that can be applied against the original
@@ -492,6 +496,15 @@ func generateSchemeDefaultPatch(kubeObj runtime.Object) ([]byte, error) {
 // applyPatch executes kubernetes server side patch:
 // uses corresponding data structure, applies appropriate defaults and executes strategic merge patch
 func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, []byte, error) {
+	defaultedLiveBytes, isTyped, err := applySchemeDefaults(liveBytes, newVersionedObject)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to apply defaults to live state: %w", err)
+	}
+	// An empty patch predicts the live object as it is, so both states have the same defaults.
+	if isTyped && string(patchBytes) == "{}" {
+		return defaultedLiveBytes, defaultedLiveBytes, nil
+	}
+
 	// Construct an empty instance of the object we are applying a patch against
 	predictedLive, err := newVersionedObject()
 	if err != nil {
@@ -503,81 +516,55 @@ func applyPatch(liveBytes []byte, patchBytes []byte, newVersionedObject func() (
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to construct strategic merge patch: %w", err)
 	}
-
-	// Unmarshal predictedLiveBytes into predictedLive; note that this will discard JSON fields in predictedLiveBytes
-	// which are not in the predictedLive struct. predictedLive is thus "tainted" and we should not use it directly.
-	if err = json.Unmarshal(predictedLiveBytes, &predictedLive); err == nil {
-		// 1) Calls 'kubescheme.Scheme.Default(predictedLive)' and generates a patch containing the delta of that
-		// call, which can then be applied to predictedLiveBytes.
-		//
-		// Why do we do this? Since predictedLive is "tainted" (missing extra fields), we cannot use it to populate
-		// predictedLiveBytes, BUT we still need predictedLive itself in order to call the default scheme functions.
-		// So, we call the default scheme functions on the "tainted" struct, to generate a patch, and then
-		// apply that patch to the untainted JSON.
-		patch, err := generateSchemeDefaultPatch(predictedLive)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// 2) Apply the default-funcs patch against the original "untainted" JSON
-		// This allows us to apply the scheme default values generated above, against JSON that does not fully conform
-		// to its k8s resource type (eg the JSON may contain those invalid fields that we do not wish to discard).
-		// An empty patch (the defaults changed nothing) leaves the JSON as it is.
-		if string(patch) != "{}" {
-			predictedLiveBytes, err = strategicpatch.StrategicMergePatch(predictedLiveBytes, patch, predictedLive)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for predicted state: %w", err)
-			}
-		}
-
-		// 3) Unmarshall into a map[string]any, then back into byte[], to ensure the fields
-		// are sorted in a consistent order (we do the same below, so that they can be
-		// lexicographically compared with one another)
-		var result map[string]any
-		err = json.Unmarshal([]byte(predictedLiveBytes), &result)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to unmarshal strategic merge patch for predicted state: %w", err)
-		}
-		predictedLiveBytes, err = json.Marshal(result)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal strategic merge patch for predicted state: %w", err)
-		}
-	}
-
-	live, err := newVersionedObject()
+	predictedLiveBytes, _, err = applySchemeDefaults(predictedLiveBytes, newVersionedObject)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to apply defaults to predicted state: %w", err)
 	}
 
-	// As above, unknown JSON fields in liveBytes will be discarded in the unmarshalling to 'live'.
-	// However, this is much less likely since liveBytes is coming from a live k8s instance which
-	// has already accepted those resources. Regardless, we still treat 'live' as tainted.
-	if err = json.Unmarshal(liveBytes, live); err == nil {
-		// As above, indirectly apply the schema defaults against liveBytes
-		patch, err := generateSchemeDefaultPatch(live)
-		if err != nil {
-			return nil, nil, err
-		}
-		if string(patch) != "{}" {
-			liveBytes, err = strategicpatch.StrategicMergePatch(liveBytes, patch, live)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to construct strategic merge patch for live state: %w", err)
-			}
-		}
+	return defaultedLiveBytes, predictedLiveBytes, nil
+}
 
-		// Ensure the fields are sorted in a consistent order (as above)
-		var result map[string]any
-		err = json.Unmarshal([]byte(liveBytes), &result)
+// applySchemeDefaults applies the scheme defaults of a k8s type to the JSON of an object. If the JSON does not fit the
+// type, it returns the JSON unchanged and false.
+//
+// objBytes must come from marshaling a map, which sorts the fields. Applying a patch keeps them sorted, so two results
+// can be compared byte by byte.
+func applySchemeDefaults(objBytes []byte, newVersionedObject func() (runtime.Object, error)) ([]byte, bool, error) {
+	obj, err := newVersionedObject()
+	if err != nil {
+		return nil, false, err
+	}
+
+	// Unmarshal objBytes into obj; note that this will discard JSON fields in objBytes which are not in the obj
+	// struct. obj is thus "tainted" and we should not use it directly.
+	if err := json.Unmarshal(objBytes, obj); err != nil {
+		return objBytes, false, nil
+	}
+
+	// 1) Calls 'kubescheme.Scheme.Default(obj)' and generates a patch containing the delta of that
+	// call, which can then be applied to objBytes.
+	//
+	// Why do we do this? Since obj is "tainted" (missing extra fields), we cannot use it to populate
+	// objBytes, BUT we still need obj itself in order to call the default scheme functions.
+	// So, we call the default scheme functions on the "tainted" struct, to generate a patch, and then
+	// apply that patch to the untainted JSON.
+	patch, err := generateSchemeDefaultPatch(obj)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// 2) Apply the default-funcs patch against the original "untainted" JSON
+	// This allows us to apply the scheme default values generated above, against JSON that does not fully conform
+	// to its k8s resource type (eg the JSON may contain those invalid fields that we do not wish to discard).
+	// An empty patch (the defaults changed nothing) leaves the JSON as it is.
+	if string(patch) != "{}" {
+		objBytes, err = strategicpatch.StrategicMergePatch(objBytes, patch, obj)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to unmarshal strategic merge patch for live state: %w", err)
-		}
-		liveBytes, err = json.Marshal(result)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal strategic merge patch for live state: %w", err)
+			return nil, false, fmt.Errorf("failed to construct strategic merge patch: %w", err)
 		}
 	}
 
-	return liveBytes, predictedLiveBytes, nil
+	return objBytes, true, nil
 }
 
 // ThreeWayDiff performs a diff with the understanding of how to incorporate the

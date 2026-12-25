@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/managedfields"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2/textlogger"
 	openapiproto "k8s.io/kube-openapi/pkg/util/proto"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -490,6 +492,88 @@ func TestThreeWayDiffExample1(t *testing.T) {
 }
 
 // Test for ignoring aggregated cluster roles
+func TestApplyPatchEmptyPatch(t *testing.T) {
+	for _, file := range []string{"deployment-live.json", "wordpress-live.json", "endpoints-live.json", "spinnaker-sa-live.json", "aggr-clusterrole-live.json"} {
+		t.Run(file, func(t *testing.T) {
+			live := unmarshalFile("testdata/" + file)
+			newVersionedObject := func() (runtime.Object, error) {
+				return scheme.Scheme.New(live.GroupVersionKind())
+			}
+			liveBytes, err := json.Marshal(live.Object)
+			require.NoError(t, err)
+
+			defaultedLive, predictedLive, err := applyPatch(liveBytes, []byte("{}"), newVersionedObject)
+			require.NoError(t, err)
+
+			// Skipping the empty patch gives the same predicted state as applying it.
+			versionedObject, err := newVersionedObject()
+			require.NoError(t, err)
+			patched, err := strategicpatch.StrategicMergePatch(liveBytes, []byte("{}"), versionedObject)
+			require.NoError(t, err)
+			expected, isTyped, err := applySchemeDefaults(patched, newVersionedObject)
+			require.NoError(t, err)
+			require.True(t, isTyped)
+			assert.Equal(t, string(expected), string(predictedLive))
+			assert.Equal(t, string(expected), string(defaultedLive))
+		})
+	}
+}
+
+func TestApplySchemeDefaults(t *testing.T) {
+	newService := func() (runtime.Object, error) { return &corev1.Service{}, nil }
+
+	t.Run("missing defaults are added and fields are sorted", func(t *testing.T) {
+		in := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"a"},"spec":{"ports":[{"port":80}],"unknown":1}}`
+		out, isTyped, err := applySchemeDefaults([]byte(in), newService)
+		require.NoError(t, err)
+		assert.True(t, isTyped)
+
+		var obj map[string]any
+		require.NoError(t, json.Unmarshal(out, &obj))
+		spec := obj["spec"].(map[string]any)
+		assert.Equal(t, "ClusterIP", spec["type"])
+		assert.Equal(t, "None", spec["sessionAffinity"])
+		assert.Contains(t, spec, "unknown")
+		sorted, err := json.Marshal(obj)
+		require.NoError(t, err)
+		assert.Equal(t, string(sorted), string(out))
+
+		// Nothing is left to default, so a second pass changes nothing.
+		again, isTyped, err := applySchemeDefaults(out, newService)
+		require.NoError(t, err)
+		assert.True(t, isTyped)
+		assert.Equal(t, string(out), string(again))
+	})
+
+	t.Run("JSON that does not fit the type is returned unchanged", func(t *testing.T) {
+		in := `{"apiVersion":"v1","kind":"Service","spec":{"ports":"not-a-list"}}`
+		out, isTyped, err := applySchemeDefaults([]byte(in), newService)
+		require.NoError(t, err)
+		assert.False(t, isTyped)
+		assert.Equal(t, in, string(out))
+	})
+}
+
+func TestThreeWayDiffLargeIntegers(t *testing.T) {
+	// 2^53 and 2^53+1 are the same number when read as float64.
+	newJob := func(deadline int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "Job",
+			"metadata":   map[string]any{"name": "a", "namespace": "default"},
+			"spec":       map[string]any{"activeDeadlineSeconds": deadline},
+		}}
+	}
+
+	res := diff(t, newJob(9007199254740993), newJob(9007199254740992), diffOptionsForTest()...)
+	assert.True(t, res.Modified)
+	assert.Contains(t, string(res.PredictedLive), `"activeDeadlineSeconds":9007199254740993`)
+	assert.Contains(t, string(res.NormalizedLive), `"activeDeadlineSeconds":9007199254740992`)
+
+	res = diff(t, newJob(9007199254740993), newJob(9007199254740993), diffOptionsForTest()...)
+	assert.False(t, res.Modified)
+}
+
 func TestDiffOptionIgnoreAggregateRoles(t *testing.T) {
 	// Test case 1: Ignore option is true, the rules in the role should be ignored
 	{
