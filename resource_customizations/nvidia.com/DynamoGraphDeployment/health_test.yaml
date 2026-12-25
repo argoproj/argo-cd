@@ -1,0 +1,49 @@
+tests:
+- healthStatus:
+    status: Healthy
+    message: All resources are ready
+  inputPath: testdata/healthy.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for DynamoGraphDeployment to report status...
+  inputPath: testdata/progressing_no_status.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for DynamoGraphDeployment to report status...
+  inputPath: testdata/progressing_initializing.yaml
+- healthStatus:
+    status: Progressing
+    message: 'Resources not ready: vllm-agg-0: Waiting for PodClique vllm-agg-0-worker: 0/1 replicas ready'
+  inputPath: testdata/progressing_not_ready.yaml
+- healthStatus:
+    status: Progressing
+    message: Rolling update in progress
+  inputPath: testdata/progressing_rolling_update.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for DynamoGraphDeployment reconciliation (generation mismatch)
+  inputPath: testdata/progressing_stale_generation.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for DynamoGraphDeployment reconciliation (generation mismatch)
+  inputPath: testdata/progressing_stale_condition.yaml
+- healthStatus:
+    status: Degraded
+    message: 'Component VllmDecodeWorker is crash-looping: container main in pod vllm-agg-0-worker-abcde is in CrashLoopBackOff'
+  inputPath: testdata/degraded_crash_looping.yaml
+- healthStatus:
+    status: Healthy
+    message: All resources are ready
+  inputPath: testdata/healthy_v1alpha1.yaml
+- healthStatus:
+    status: Progressing
+    message: DynamoGraphDeployment is pending
+  inputPath: testdata/progressing_no_message.yaml
+- healthStatus:
+    status: Degraded
+    message: 'failed to reconcile Grove workloads: PodCliqueSet.grove.io "vllm-agg" is invalid: spec.template.cliques[1].spec.replicas: Invalid value: -1: must be greater than or equal to 0'
+  inputPath: testdata/degraded_reconcile_failed.yaml
+- healthStatus:
+    status: Degraded
+    message: DynamoGraphDeployment failed
+  inputPath: testdata/degraded_no_message.yaml

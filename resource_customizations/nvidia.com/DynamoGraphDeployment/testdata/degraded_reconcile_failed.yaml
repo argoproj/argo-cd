@@ -1,0 +1,39 @@
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: vllm-agg
+  namespace: dynamo
+  generation: 2
+spec:
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+  - name: VllmDecodeWorker
+    type: worker
+    replicas: 1
+status:
+  state: failed
+  observedGeneration: 1
+  components:
+    Frontend:
+      componentKind: PodClique
+      componentNames:
+      - vllm-agg-0-frontend
+      replicas: 1
+      readyReplicas: 1
+      updatedReplicas: 1
+    VllmDecodeWorker:
+      componentKind: PodClique
+      componentNames:
+      - vllm-agg-0-worker
+      replicas: 1
+      readyReplicas: 0
+      updatedReplicas: 1
+  conditions:
+  - type: Ready
+    status: "False"
+    observedGeneration: 2
+    reason: failed_to_reconcile_the_resources
+    message: 'failed to reconcile Grove workloads: PodCliqueSet.grove.io "vllm-agg" is invalid: spec.template.cliques[1].spec.replicas: Invalid value: -1: must be greater than or equal to 0'
+    lastTransitionTime: "2026-12-21T09:41:34Z"
