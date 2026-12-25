@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -26,4 +27,30 @@ func TestInMemoryCache(t *testing.T) {
 	err = cache.Get("my-key", obj)
 	require.NoError(t, err)
 	assert.Equal(t, &foo{Bar: "bar"}, obj)
+}
+
+func TestInMemoryCache_LargeEntry(t *testing.T) {
+	t.Parallel()
+	cache := NewInMemoryCache(1 * time.Hour)
+	want := &foo{Bar: strings.Repeat(`{"apiVersion":"v1","kind":"ConfigMap"}`, 1000)}
+	require.NoError(t, cache.Set(&Item{Key: "key", Object: want}))
+
+	stored, found := cache.memCache.Get("key")
+	require.True(t, found)
+	assert.Less(t, cap(stored.([]byte)), len(want.Bar)/10, "entry should be stored compressed, without spare capacity")
+
+	got := &foo{}
+	require.NoError(t, cache.Get("key", got))
+	assert.Equal(t, want, got)
+
+	items, err := cache.Items(func() any { return &foo{} })
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"key": want}, items)
+
+	same, err := cache.HasSame("key", want)
+	require.NoError(t, err)
+	assert.True(t, same)
+	same, err = cache.HasSame("key", &foo{Bar: want.Bar + "x"})
+	require.NoError(t, err)
+	assert.False(t, same)
 }
