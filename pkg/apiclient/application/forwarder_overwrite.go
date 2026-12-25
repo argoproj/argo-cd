@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"slices"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -383,44 +384,61 @@ func processApplicationListField(v any, fields map[string]any, exclude bool) (an
 	return filteredApplicationList{list: appList, specs: selectAppFields(fields, exclude)}, nil
 }
 
+// zeroTimeStampStr is the TimeStampStr the server sends for log entries that have no timestamp.
+var zeroTimeStampStr = time.Time{}.Format(time.RFC3339Nano)
+
+// downloadLogs streams log entries to the response as a plain-text file attachment.
+// When the "timestamps" query parameter is "true", each line is prefixed with the
+// entry's timestamp, matching what the UI displays when timestamps are enabled. Entries
+// without a timestamp, such as the error sent when a pod's log stream fails to start, are
+// written without a prefix.
+func downloadLogs(w gohttp.ResponseWriter, req *gohttp.Request, recv func() (proto.Message, error)) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	fileName := "log"
+	namespace := req.URL.Query().Get("namespace")
+	podName := req.URL.Query().Get("podName")
+	fromResourceName := podName == ""
+	if fromResourceName {
+		podName = req.URL.Query().Get("resourceName")
+	}
+	container := req.URL.Query().Get("container")
+	// Pod names are DNS-1123 labels, but Deployment/ReplicaSet names (passed via
+	// resourceName) are DNS-1123 subdomains, which additionally allow dots and are
+	// longer, so they need the more permissive check.
+	validName := kube.IsValidResourceName(podName)
+	if fromResourceName {
+		validName = len(validation.IsDNS1123Subdomain(podName)) == 0
+	}
+	if kube.IsValidResourceName(namespace) && validName && kube.IsValidResourceName(container) {
+		fileName = fmt.Sprintf("%s-%s-%s", namespace, podName, container)
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment;filename="%s.log"`, fileName))
+	withTimestamps := req.URL.Query().Get("timestamps") == "true"
+	for {
+		msg, err := recv()
+		if err != nil {
+			_, _ = w.Write([]byte(err.Error()))
+			return
+		}
+		if logEntry, ok := msg.(*LogEntry); ok {
+			if logEntry.GetLast() {
+				return
+			}
+			content := logEntry.GetContent()
+			if ts := logEntry.GetTimeStampStr(); withTimestamps && ts != "" && ts != zeroTimeStampStr {
+				content = ts + " " + content
+			}
+			if _, err = w.Write([]byte(content + "\n")); err != nil {
+				return
+			}
+		}
+	}
+}
+
 func init() {
 	logsForwarder := func(ctx context.Context, mux *runtime.ServeMux, marshaler runtime.Marshaler, w gohttp.ResponseWriter, req *gohttp.Request, recv func() (proto.Message, error), opts ...func(context.Context, gohttp.ResponseWriter, proto.Message) error) {
 		if req.URL.Query().Get("download") == "true" {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			fileName := "log"
-			namespace := req.URL.Query().Get("namespace")
-			podName := req.URL.Query().Get("podName")
-			fromResourceName := podName == ""
-			if fromResourceName {
-				podName = req.URL.Query().Get("resourceName")
-			}
-			container := req.URL.Query().Get("container")
-			// Pod names are DNS-1123 labels, but Deployment/ReplicaSet names (passed via
-			// resourceName) are DNS-1123 subdomains, which additionally allow dots and are
-			// longer, so they need the more permissive check.
-			validName := kube.IsValidResourceName(podName)
-			if fromResourceName {
-				validName = len(validation.IsDNS1123Subdomain(podName)) == 0
-			}
-			if kube.IsValidResourceName(namespace) && validName && kube.IsValidResourceName(container) {
-				fileName = fmt.Sprintf("%s-%s-%s", namespace, podName, container)
-			}
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment;filename="%s.log"`, fileName))
-			for {
-				msg, err := recv()
-				if err != nil {
-					_, _ = w.Write([]byte(err.Error()))
-					return
-				}
-				if logEntry, ok := msg.(*LogEntry); ok {
-					if logEntry.GetLast() {
-						return
-					}
-					if _, err = w.Write([]byte(logEntry.GetContent() + "\n")); err != nil {
-						return
-					}
-				}
-			}
+			downloadLogs(w, req, recv)
 		} else {
 			http.StreamForwarder(ctx, mux, marshaler, w, req, recv, opts...)
 		}

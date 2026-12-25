@@ -362,7 +362,7 @@ export const PodsLogsViewer = (props: PodLogsProps) => {
                             <span>
                                 <ClearLogsButton disabled={logs.length === 0} onClear={() => setLogs([])} />
                                 <CopyLogsButton logs={receivedLogs} />
-                                <DownloadLogsButton {...props} previous={previous} />
+                                <DownloadLogsButton {...props} previous={previous} viewTimestamps={viewTimestamps} />
                                 <FullscreenButton
                                     {...props}
                                     viewPodNames={viewPodNames}
