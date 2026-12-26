@@ -198,6 +198,24 @@ Example:
 $ argocd app set guestbook --sync-option ApplyOutOfSyncOnly=true
 ```
 
+## Full Sync for Automated Self-Heal
+
+When `spec.syncPolicy.automated.selfHeal: true` is enabled, Argo CD normally performs self-heal as a resource-scoped sync operation. Resource-scoped syncs do not run hooks.
+
+To opt in to full-sync behavior for self-heal (so hooks can run), set this application sync option:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+spec:
+  syncPolicy:
+    syncOptions:
+      - SelfHealFullSync=true
+```
+
+> [!NOTE]
+> This option only affects automated self-heal retries. Default behavior is unchanged when omitted.
+
 ## Resources Prune Deletion Propagation Policy
 
 By default, extraneous resources get pruned using the foreground deletion policy. The propagation policy can be controlled
