@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	gosync "sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	dynfake "k8s.io/client-go/dynamic/fake"
@@ -494,6 +496,127 @@ func TestGracefulShutdown(t *testing.T) {
 	assert.True(t, s.terminateRequested.Load())
 	assert.False(t, s.available.Load())
 	assert.True(t, shutdown)
+}
+
+func TestGracefulShutdownDrainsWebhookEvents(t *testing.T) {
+	port, err := test.GetFreePort()
+	require.NoError(t, err)
+
+	secret := test.NewFakeSecret()
+	secret.Data["webhook.gitlab.secret"] = []byte("test-webhook-secret")
+	kubeclientset := fake.NewSimpleClientset(test.NewFakeConfigMap(), secret)
+
+	app := &v1alpha1.Application{
+		Name:      "webhook-drain-app",
+		Namespace: test.FakeArgoCDNamespace,
+		Spec: v1alpha1.ApplicationSpec{
+			Source: &v1alpha1.ApplicationSource{
+				RepoURL:        "https://gitlab.com/org/repo",
+				TargetRevision: "main",
+			},
+		},
+	}
+	appClientset := apps.NewSimpleClientset(app)
+	patchStarted := make(chan struct{})
+	releasePatch := make(chan struct{})
+	var patchStartOnce gosync.Once
+	var patchCount atomic.Int64
+	appClientset.PrependReactor("patch", "applications", func(_ kubetesting.Action) (bool, runtime.Object, error) {
+		patchStartOnce.Do(func() { close(patchStarted) })
+		<-releasePatch
+		patchCount.Add(1)
+		return true, app, nil
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releasePatch:
+		default:
+			close(releasePatch)
+		}
+	})
+
+	mockRepoClient := &mocks.Clientset{RepoServerServiceClient: &mocks.RepoServerServiceClient{}}
+	redis, redisCloser := test.NewInMemoryRedis()
+	t.Cleanup(redisCloser)
+
+	s := NewServer(
+		t.Context(),
+		ArgoCDServerOpts{
+			ListenPort:            port,
+			Insecure:              true,
+			Namespace:             test.FakeArgoCDNamespace,
+			KubeClientset:         kubeclientset,
+			AppClientset:          appClientset,
+			RepoClientset:         mockRepoClient,
+			RedisClient:           redis,
+			WebhookParallelism:    2,
+			WebhookRefreshWorkers: 2,
+		},
+		ApplicationSetOpts{},
+	)
+	t.Cleanup(test.StartInformer(s.projInformer))
+	t.Cleanup(test.StartInformer(s.appInformer))
+	t.Cleanup(test.StartInformer(s.appsetInformer))
+	t.Cleanup(test.StartInformer(s.clusterInformer))
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if lns.GatewayConn != nil {
+			_ = lns.GatewayConn.Close()
+		}
+		_ = lns.Close()
+	})
+
+	runCtx, runCancel := context.WithCancel(t.Context())
+	defer runCancel()
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		s.Run(runCtx, lns)
+	}()
+
+	require.Eventually(t, s.available.Load, 5*time.Second, 10*time.Millisecond)
+
+	payload := `{"ref":"refs/heads/main","project":{"web_url":"https://gitlab.com/org/repo","default_branch":"main"},"commits":[{"added":["app.yaml"]}]}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/webhook", port), strings.NewReader(payload))
+	require.NoError(t, err)
+	req.Close = true
+	req.Header.Set("X-Gitlab-Event", "Push Hook")
+	req.Header.Set("X-Gitlab-Token", "test-webhook-secret")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	select {
+	case <-patchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for webhook refresh patch to start")
+	}
+
+	runCancel()
+
+	require.Eventually(t, func() bool {
+		return !s.available.Load()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-runDone:
+		t.Fatal("server exited before draining in-flight webhook refresh")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releasePatch)
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server shutdown after releasing webhook refresh")
+	}
+
+	assert.True(t, s.TerminateRequested())
+	assert.Equal(t, int64(1), patchCount.Load())
 }
 
 func TestOIDCRefresh(t *testing.T) {

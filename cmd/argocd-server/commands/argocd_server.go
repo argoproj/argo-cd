@@ -118,7 +118,7 @@ func NewCommand() *cobra.Command {
 		Short:             "Run the ArgoCD API server",
 		Long:              "The API server is a gRPC/REST server which exposes the API consumed by the Web UI, CLI, and CI/CD systems.  This command runs API server in the foreground.  It can be configured by following options.",
 		DisableAutoGenTag: true,
-		Run: func(c *cobra.Command, _ []string) {
+		Run: cli.WithSignalContext(func(c *cobra.Command, _ []string, _ context.CancelFunc) {
 			ctx := c.Context()
 
 			vers := common.GetVersion()
@@ -292,9 +292,10 @@ func NewCommand() *cobra.Command {
 			stats.RegisterStackDumper()
 			stats.StartStatsTicker(10 * time.Minute)
 			stats.RegisterHeapDumper("memprofile")
-			argocd := server.NewServer(ctx, argoCDOpts, appsetOpts)
-			argocd.Init(ctx)
-			for {
+			baseCtx := context.WithoutCancel(ctx)
+			argocd := server.NewServer(baseCtx, argoCDOpts, appsetOpts)
+			argocd.Init(baseCtx)
+			for ctx.Err() == nil {
 				var closer func()
 				serverCtx, cancel := context.WithCancel(ctx)
 				lns, err := argocd.Listen()
@@ -314,7 +315,7 @@ func NewCommand() *cobra.Command {
 					break
 				}
 			}
-		},
+		}),
 		Example: templates.Examples(`
 			# Start the Argo CD API server with default settings
 			$ argocd-server
