@@ -16,6 +16,5 @@ for (const theme of ['dark', 'auto']) {
         await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(16, 15, 15)');
         await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
         await expect(page.locator('body')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-        await test.info().attach('before-mount', {body: await page.screenshot(), contentType: 'image/png'});
     });
 }
