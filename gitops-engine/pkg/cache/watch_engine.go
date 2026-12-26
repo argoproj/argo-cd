@@ -158,7 +158,8 @@ func (e *watchEngine) sync() (err error) {
 		namespacedResources[api.GroupKind] = api.Meta.Namespaced
 		syncLock.Unlock()
 
-		return c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
+		watching := false
+		err := c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
 			resourceVersion, err := c.listResources(ctx, resClient, func(listPager *pager.ListPager) error {
 				// Use the WithAlloc variant: newResource may retain the object (as Resource.Resource, or via the
 				// Info returned by the OnPopulateResourceInfoHandler). Plain EachListItem yields &list.Items[i],
@@ -185,22 +186,33 @@ func (e *watchEngine) sync() (err error) {
 						}
 						keep = k
 					}
-					// if we are not allowed to list the resource, remove it from the watch list
+					// if we are not allowed to list the resource, don't watch it in this namespace
 					if !keep {
-						syncLock.Lock()
-						delete(c.apisMeta, api.GroupKind)
-						delete(namespacedResources, api.GroupKind)
-						syncLock.Unlock()
+						info.restrict(ns)
 						return nil
 					}
 				}
 				return fmt.Errorf("failed to load initial state of resource %s: %w", api.GroupKind.String(), err)
 			}
 
+			watching = true
 			go e.watchEvents(ctx, api, resClient, ns, resourceVersion, config.Host)
 
 			return nil
 		})
+		if err != nil {
+			return err
+		}
+		// Only drop the resource from the watch list if no namespace watches it: the entry holds the only
+		// means to cancel its watches.
+		if !watching && len(info.restrictedNamespaces) > 0 {
+			cancel()
+			syncLock.Lock()
+			delete(c.apisMeta, api.GroupKind)
+			delete(namespacedResources, api.GroupKind)
+			syncLock.Unlock()
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("failed to sync cluster %s: %w", c.config.Host, err)
@@ -237,8 +249,10 @@ func (e *watchEngine) startMissingWatches() error {
 		namespacedResources[api.GroupKind] = api.Meta.Namespaced
 		if _, ok := c.apisMeta[api.GroupKind]; !ok {
 			ctx, cancel := context.WithCancel(context.Background())
-			c.apisMeta[api.GroupKind] = &apiMeta{namespaced: api.Meta.Namespaced, watchCancel: cancel}
+			info := &apiMeta{namespaced: api.Meta.Namespaced, watchCancel: cancel}
+			c.apisMeta[api.GroupKind] = info
 
+			watching := false
 			err := c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
 				resourceVersion, err := e.loadInitialState(ctx, api, resClient, ns, false, nil) // don't lock here: startMissingWatches's caller holds c.lock
 				if err != nil && c.isRestrictedResource(err) {
@@ -250,18 +264,24 @@ func (e *watchEngine) startMissingWatches() error {
 						}
 						keep = k
 					}
-					// if we are not allowed to list the resource, remove it from the watch list
+					// if we are not allowed to list the resource, don't watch it in this namespace
 					if !keep {
-						delete(c.apisMeta, api.GroupKind)
-						delete(namespacedResources, api.GroupKind)
+						info.restrict(ns)
 						return nil
 					}
 				}
+				watching = true
 				go e.watchEvents(ctx, api, resClient, ns, resourceVersion, c.config.Host)
 				return nil
 			})
 			if err != nil {
 				return err
+			}
+			// as in sync, only drop the resource from the watch list if no namespace watches it
+			if !watching && len(info.restrictedNamespaces) > 0 {
+				cancel()
+				delete(c.apisMeta, api.GroupKind)
+				delete(namespacedResources, api.GroupKind)
 			}
 		}
 	}
