@@ -5,6 +5,8 @@
   // `pnpm knip` also runs a --production pass over files, which leaves out the tests: a file that
   // only its own test imports counts as used in the first pass but not in that one.
   "entry": [
+    // Started by Playwright through its webServer command.
+    "tests/browser/server.mjs!",
     // Swapped in for argo-ui's LogsViewer by a NormalModuleReplacementPlugin in webpack.config.js.
     "src/app/shims/logs-viewer.tsx",
     // Test fixtures. Only tests import them, so without the `!` (production entry) the --production pass
