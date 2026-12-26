@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	openapi_v2 "github.com/google/gnostic-models/openapiv2"
 
@@ -311,6 +313,32 @@ func TestAppStateManager_SyncAppState(t *testing.T) {
 		// then
 		assert.Equal(t, synccommon.OperationFailed, opState.Phase)
 		assert.Contains(t, opState.Message, "ConfigMap/configmap1 is part of applications fake-argocd-ns/my-app and guestbook")
+	})
+}
+
+func TestSyncWindowOverrunUsesCurrentStartTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The virtual clock starts at midnight UTC. The deny window opens one minute later.
+		project := defaultProj.DeepCopy()
+		project.Spec.SyncWindows = v1alpha1.SyncWindows{{
+			Kind: "deny", Schedule: "1 0 * * *", Duration: "1h",
+			Applications: []string{"*"}, SyncOverrun: true,
+		}}
+		app := newFakeApp()
+		beforeWindow := metav1.Now()
+		time.Sleep(2 * time.Minute)
+		insideWindow := metav1.Now()
+
+		app.Status.OperationState.StartedAt = beforeWindow
+		state := &v1alpha1.OperationState{StartedAt: insideWindow}
+		blocked, err := syncWindowPreventsSync(app, project, state)
+		require.NoError(t, err)
+		assert.True(t, blocked, "a new operation cannot inherit the previous operation's overrun")
+
+		state.StartedAt = beforeWindow
+		blocked, err = syncWindowPreventsSync(app, project, state)
+		require.NoError(t, err)
+		assert.False(t, blocked, "an operation started before the window can continue")
 	})
 }
 
