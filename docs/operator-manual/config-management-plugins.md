@@ -17,6 +17,19 @@ The following sections will describe how to create, install, and use plugins. Ch
 > CD administrators should only install plugins from trusted sources, and they should audit plugins to weigh their
 > particular risks and benefits.
 
+## Plugin naming and versioning
+
+Every example in this document uses the same plugin name, `my-plugin`, so the pieces fit together end to end. The name appears in three places, and they must agree:
+
+1. `metadata.name` in the `ConfigManagementPlugin` manifest is the plugin identity and must be unique within a given Argo CD instance.
+2. `spec.source.plugin.name` in the Application selects the plugin. If the plugin does not declare a version, use the plugin name exactly: `name: my-plugin`.
+3. If the plugin manifest declares `spec.version` (for example `version: v1.0`), the Application must reference it as `<plugin name>-<plugin version>`: `name: my-plugin-v1.0`.
+
+Versioning lets you run multiple versions of the same plugin side by side while migrating Applications (for example from `my-plugin-v1.0` to `my-plugin-v2.0`). Each version is a separate sidecar with its own `ConfigManagementPlugin` manifest; `metadata.name` stays the same and the version distinguishes them.
+
+> [!NOTE]
+> If an Application fails because the plugin is not supported or not found, check these three places first: a mismatch between `metadata.name`, `spec.version`, and `spec.source.plugin.name` is the most common cause.
+
 ## Installing a config management plugin
 
 ### Sidecar plugin
@@ -483,7 +496,7 @@ First, copy the plugin's configuration into its own YAML file. Take for example 
 ```yaml
 data:
   configManagementPlugins: |
-    - name: pluginName
+    - name: my-plugin
       init:                          # Optional command to initialize application source directory
         command: ["sample command"]
         args: ["sample args"]
@@ -493,13 +506,13 @@ data:
       lockRepo: true                 # Defaults to false. See below.
 ```
 
-The `pluginName` item would be converted to a config file like this:
+The `my-plugin` item would be converted to a config file like this:
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
 metadata:
-  name: pluginName
+  name: my-plugin
 spec:
   init:                          # Optional command to initialize application source directory
     command: ["sample command"]
@@ -521,14 +534,14 @@ If using a ConfigMap, our example would look like this:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: pluginName
+  name: my-plugin
   namespace: argocd
 data:
-  pluginName.yaml: |
+  my-plugin.yaml: |
     apiVersion: argoproj.io/v1alpha1
     kind: ConfigManagementPlugin
     metadata:
-      name: pluginName
+      name: my-plugin
     spec:
       init:                          # Optional command to initialize application source directory
         command: ["sample command"]
@@ -560,7 +573,7 @@ metadata:
 spec:
   source:
     plugin:
-      name: pluginName  # Delete this for auto-discovery (and set `plugin: {}` if `name` was the only value) or use proper sidecar plugin name
+      name: my-plugin  # Delete this for auto-discovery (and set `plugin: {}` if `name` was the only value) or use proper sidecar plugin name
 ```
 
 ### Make sure the plugin has access to the tools it needs
@@ -594,7 +607,7 @@ reasons. If you want to preserve original file mode, you can set `preserveFileMo
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
 metadata:
-  name: pluginName
+  name: my-plugin
 spec:
   init:
     command: ["sample command"]
@@ -630,7 +643,7 @@ To allow the plugin to access the reposerver git credentials, you can set `provi
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
 metadata:
-  name: pluginName
+  name: my-plugin
 spec:
   init:
     command: ["sample command"]
