@@ -215,14 +215,14 @@ export const EditNotificationSubscriptions = ({subscriptions, onAddNewSubscripti
                         }}
                         qe-id='application-edit-notification-subscription-value'
                     />
-                    <button className='button-close'>
+                    <button className='button-close' aria-label='Remove subscription' title='Remove subscription'>
                         <i className='fa fa-times' style={{cursor: 'pointer'}} onClick={() => onRemoveSubscription(idx)} />
                     </button>
                 </div>
             ))}
             {subscriptions.length === 0 && <label>No items</label>}
             <div>
-                <button className='argo-button argo-button--base argo-button--short' onClick={() => onAddNewSubscription()}>
+                <button className='argo-button argo-button--base argo-button--short' aria-label='Add subscription' title='Add subscription' onClick={() => onAddNewSubscription()}>
                     <i className='fa fa-plus' style={{cursor: 'pointer'}} />
                 </button>
             </div>
