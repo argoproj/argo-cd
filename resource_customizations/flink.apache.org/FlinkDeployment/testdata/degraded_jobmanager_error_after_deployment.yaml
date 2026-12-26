@@ -1,0 +1,15 @@
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  generation: 1
+spec:
+  job:
+    state: running
+status:
+  error: '{"type":"org.apache.flink.kubernetes.operator.exception.DeploymentFailedException","message":"back-off restarting failed container","additionalMetadata":{"reason":"CrashLoopBackOff"},"throwableList":[]}'
+  jobManagerDeploymentStatus: ERROR
+  jobStatus:
+    state: RECONCILING
+  observedGeneration: 1
+  reconciliationStatus:
+    state: DEPLOYED
