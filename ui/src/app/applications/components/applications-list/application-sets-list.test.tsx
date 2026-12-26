@@ -1,13 +1,15 @@
 import * as React from 'react';
-import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {BehaviorSubject, of} from 'rxjs';
 import type {ApplicationSet} from '../../../shared/models';
 import {services} from '../../../shared/services';
 import {VIRTUAL_THRESHOLD} from './virtual-scroll';
 
+let mockUseRealTooltip = false;
 jest.mock('argo-ui', () => {
     const actual = jest.requireActual('argo-ui');
+    const RealTooltip = actual.Tooltip;
     return {
         ...actual,
         DataLoader: ({load, children}: {load: () => any; children: (data: unknown) => React.ReactNode}) => {
@@ -21,7 +23,7 @@ jest.mock('argo-ui', () => {
             }
             return children(value);
         },
-        Tooltip: ({children}: {children?: React.ReactNode}) => <>{children}</>
+        Tooltip: (props: {children?: React.ReactNode}) => (mockUseRealTooltip ? <RealTooltip {...(props as any)} /> : <>{props.children}</>)
     };
 });
 
@@ -274,5 +276,30 @@ describe('ApplicationSetsToolbar health status bar toggle', () => {
         renderToolbar('summary');
         expect(screen.getByLabelText('Toggle regex search')).toBeInTheDocument();
         expect(screen.queryByLabelText('Toggle health status bar')).not.toBeInTheDocument();
+    });
+
+    it('keeps real tooltip interactive without aria-expanded on hover', async () => {
+        mockUseRealTooltip = true;
+        try {
+            await act(async () => {
+                renderToolbar('list');
+            });
+            const accordionButton = screen.getByRole('button', {name: 'Toggle health status bar'}) as HTMLElement & {
+                _tippy?: {props: {interactive: boolean}};
+            };
+
+            await waitFor(() => expect(accordionButton._tippy?.props.interactive).toBe(true));
+            await waitFor(() => expect(accordionButton).not.toHaveAttribute('aria-expanded'));
+
+            await act(async () => {
+                fireEvent.mouseEnter(accordionButton);
+            });
+            await waitFor(() => expect(accordionButton).not.toHaveAttribute('aria-expanded'));
+        } finally {
+            await act(async () => {
+                cleanup();
+            });
+            mockUseRealTooltip = false;
+        }
     });
 });

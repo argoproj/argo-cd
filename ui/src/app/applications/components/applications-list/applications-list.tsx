@@ -365,7 +365,6 @@ export const ApplicationsList = (props: RouteComponentProps<any>) => {
                                             return (
                                                 <React.Fragment>
                                                     <FlexTopBar
-                                                        key={`toolbar-${healthBarPrefs.showHealthStatusBar}-${pref.view}`}
                                                         toolbar={{
                                                             tools: (
                                                                 <ApplicationsToolbar
