@@ -101,17 +101,24 @@ type apiMeta struct {
 	// watchCancel stops the watch of all resources for this API. This gets called when the cache is invalidated or when
 	// the watched API ceases to exist (e.g. a CRD gets deleted).
 	watchCancel context.CancelFunc
-	// restrictedNamespaces holds the managed namespaces where we are not allowed to list the API. They have no
-	// watch, while the other namespaces do.
-	restrictedNamespaces map[string]struct{}
+	// uncachedNamespaces holds the managed namespaces whose resources can't be looked up in the cache, because we are
+	// not allowed to list them or their first list hasn't succeeded yet. It's empty if the whole cluster is managed.
+	uncachedNamespaces map[string]struct{}
 }
 
-// restrict records that we are not allowed to list the API in ns.
-func (m *apiMeta) restrict(ns string) {
-	if m.restrictedNamespaces == nil {
-		m.restrictedNamespaces = make(map[string]struct{})
+// setCached records whether resources in namespace ns can be looked up in the cache. Caller must hold the store lock.
+func (m *apiMeta) setCached(ns string, cached bool) {
+	if ns == "" {
+		return
 	}
-	m.restrictedNamespaces[ns] = struct{}{}
+	if cached {
+		delete(m.uncachedNamespaces, ns)
+		return
+	}
+	if m.uncachedNamespaces == nil {
+		m.uncachedNamespaces = make(map[string]struct{})
+	}
+	m.uncachedNamespaces[ns] = struct{}{}
 }
 
 type eventMeta struct {
@@ -1334,15 +1341,15 @@ func (c *store) IsNamespaced(gk schema.GroupKind) (bool, error) {
 	return false, apierrors.NewNotFound(schema.GroupResource{Group: gk.Group}, "")
 }
 
-// isWatched reports whether resources of gk in namespace ns are watched. Caller
-// must hold c.lock.
-func (c *store) isWatched(gk schema.GroupKind, ns string) bool {
+// isCached reports whether a resource of gk in namespace ns that is missing from
+// the cache doesn't exist. Caller must hold c.lock.
+func (c *store) isCached(gk schema.GroupKind, ns string) bool {
 	info, ok := c.apisMeta[gk]
 	if !ok {
 		return false
 	}
-	_, restricted := info.restrictedNamespaces[ns]
-	return !restricted
+	_, uncached := info.uncachedNamespaces[ns]
+	return !uncached
 }
 
 func (c *store) managesNamespace(namespace string) bool {
@@ -1358,7 +1365,7 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 	// without depending on how the cache updates a stored Resource.
 	managed := map[kube.ResourceKey]*Resource{}
 	targets := make(map[kube.ResourceKey]*Resource, len(targetObjs))
-	watched := make(map[kube.ResourceKey]bool, len(targetObjs))
+	cached := make(map[kube.ResourceKey]bool, len(targetObjs))
 	if err := func() error {
 		c.lock.RLock()
 		defer c.lock.RUnlock() // deferred: isManaged is caller code and may panic
@@ -1380,7 +1387,7 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 		}
 		for _, o := range targetObjs {
 			key := kube.GetResourceKey(o)
-			watched[key] = c.isWatched(key.GroupKind(), key.Namespace)
+			cached[key] = c.isCached(key.GroupKind(), key.Namespace)
 			if v, ok := c.resources[key]; ok {
 				r := *v
 				targets[key] = &r
@@ -1427,7 +1434,7 @@ func (c *store) GetManagedLiveObjs(targetObjs []*unstructured.Unstructured, isMa
 						return fmt.Errorf("unexpected error getting managed object: %w", err)
 					}
 				}
-			} else if !watched[key] {
+			} else if !cached[key] {
 				var err error
 				managedObj, err = c.kubectl.GetResource(context.TODO(), c.config, targetObj.GroupVersionKind(), targetObj.GetName(), targetObj.GetNamespace())
 				if err != nil {

@@ -158,7 +158,7 @@ func (e *watchEngine) sync() (err error) {
 		namespacedResources[api.GroupKind] = api.Meta.Namespaced
 		syncLock.Unlock()
 
-		watching := false
+		watching, restricted := false, false
 		err := c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
 			resourceVersion, err := c.listResources(ctx, resClient, func(listPager *pager.ListPager) error {
 				// Use the WithAlloc variant: newResource may retain the object (as Resource.Resource, or via the
@@ -188,7 +188,8 @@ func (e *watchEngine) sync() (err error) {
 					}
 					// if we are not allowed to list the resource, don't watch it in this namespace
 					if !keep {
-						info.restrict(ns)
+						restricted = true
+						info.setCached(ns, false)
 						return nil
 					}
 				}
@@ -196,7 +197,7 @@ func (e *watchEngine) sync() (err error) {
 			}
 
 			watching = true
-			go e.watchEvents(ctx, api, resClient, ns, resourceVersion, config.Host)
+			go e.watchEvents(ctx, api, info, resClient, ns, resourceVersion, config.Host)
 
 			return nil
 		})
@@ -205,7 +206,7 @@ func (e *watchEngine) sync() (err error) {
 		}
 		// Only drop the resource from the watch list if no namespace watches it: the entry holds the only
 		// means to cancel its watches.
-		if !watching && len(info.restrictedNamespaces) > 0 {
+		if restricted && !watching {
 			cancel()
 			syncLock.Lock()
 			delete(c.apisMeta, api.GroupKind)
@@ -252,9 +253,12 @@ func (e *watchEngine) startMissingWatches() error {
 			info := &apiMeta{namespaced: api.Meta.Namespaced, watchCancel: cancel}
 			c.apisMeta[api.GroupKind] = info
 
-			watching := false
+			watching, restricted := false, false
 			err := c.processApi(client, api, func(resClient dynamic.ResourceInterface, ns string) error {
 				resourceVersion, err := e.loadInitialState(ctx, api, resClient, ns, false, nil) // don't lock here: startMissingWatches's caller holds c.lock
+				if err != nil {
+					info.setCached(ns, false)
+				}
 				if err != nil && c.isRestrictedResource(err) {
 					keep := false
 					if c.respectRBAC == RespectRbacStrict {
@@ -266,19 +270,19 @@ func (e *watchEngine) startMissingWatches() error {
 					}
 					// if we are not allowed to list the resource, don't watch it in this namespace
 					if !keep {
-						info.restrict(ns)
+						restricted = true
 						return nil
 					}
 				}
 				watching = true
-				go e.watchEvents(ctx, api, resClient, ns, resourceVersion, c.config.Host)
+				go e.watchEvents(ctx, api, info, resClient, ns, resourceVersion, c.config.Host)
 				return nil
 			})
 			if err != nil {
 				return err
 			}
 			// as in sync, only drop the resource from the watch list if no namespace watches it
-			if !watching && len(info.restrictedNamespaces) > 0 {
+			if restricted && !watching {
 				cancel()
 				delete(c.apisMeta, api.GroupKind)
 				delete(namespacedResources, api.GroupKind)
@@ -381,9 +385,20 @@ func (e *watchEngine) loadInitialState(ctx context.Context, api kube.APIResource
 }
 
 // watchEvents runs without c.lock, so callers pass the host: Invalidate may replace c.config.
-func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo, resClient dynamic.ResourceInterface, ns string, resourceVersion string, host string) {
+func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo, info *apiMeta, resClient dynamic.ResourceInterface, ns string, resourceVersion string, host string) {
 	c := e.c
 	appliedRV := resourceVersion
+	// The first list has already succeeded if it returned a resource version.
+	cached := resourceVersion != ""
+	setCached := func(value bool) {
+		if cached == value {
+			return
+		}
+		cached = value
+		c.lock.Lock()
+		defer c.lock.Unlock()
+		info.setCached(ns, value)
+	}
 	kube.RetryUntilSucceed(ctx, watchResourcesRetryTimeout, fmt.Sprintf("watch %s on %s", api.GroupKind, host), c.log, func() (err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -395,8 +410,14 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 		if resourceVersion == "" {
 			resourceVersion, err = e.loadInitialState(ctx, api, resClient, ns, true, &appliedRV)
 			if err != nil {
+				// We are no longer allowed to list the resource. Other errors are expected to be temporary, so
+				// the cache keeps answering from the last list.
+				if c.isRestrictedResource(err) {
+					setCached(false)
+				}
 				return err
 			}
+			setCached(true)
 		}
 
 		w, err := watchutil.NewRetryWatcherWithContext(ctx, resourceVersion, &cache.ListWatch{
