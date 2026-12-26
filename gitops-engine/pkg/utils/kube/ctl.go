@@ -180,12 +180,12 @@ func (k *KubectlCmd) GetAPIResources(config *rest.Config, preferred bool, resour
 // GroupKind and GroupVersionResource. Unlike GetAPIResources, it inspects
 // partial ErrGroupDiscoveryFailed errors so a failed discovery for api's own
 // group returns true instead of treating the resource as deleted.
-func (k *KubectlCmd) IsAPIResourceServed(config *rest.Config, api APIResourceInfo, resourceFilter ResourceFilter) bool {
+func (k *KubectlCmd) IsAPIResourceServed(ctx context.Context, config *rest.Config, api APIResourceInfo, resourceFilter ResourceFilter) bool {
 	disco, err := discovery.NewDiscoveryClientForConfig(config)
 	if err != nil {
 		return true
 	}
-	serverResources, err := disco.ServerPreferredResources()
+	serverResources, err := disco.ServerPreferredResourcesWithContext(ctx)
 	if err != nil {
 		var groupErr *discovery.ErrGroupDiscoveryFailed
 		if !errors.As(err, &groupErr) || len(serverResources) == 0 {

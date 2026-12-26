@@ -370,13 +370,13 @@ func TestIsAPIResourceServed(t *testing.T) {
 			}
 		})
 		cmd := kubectlCmd()
-		assert.True(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+		assert.True(t, cmd.IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 
 		absentCoreAPI := APIResourceInfo{
 			GroupKind:            schema.GroupKind{Group: "", Kind: "ConfigMap"},
 			GroupVersionResource: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"},
 		}
-		assert.False(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), absentCoreAPI, allowAllResourceFilter{}))
+		assert.False(t, cmd.IsAPIResourceServed(t.Context(), mockConfig(srv.URL), absentCoreAPI, allowAllResourceFilter{}))
 	})
 
 	t.Run("served and removed", func(t *testing.T) {
@@ -408,10 +408,10 @@ func TestIsAPIResourceServed(t *testing.T) {
 			}
 		})
 		cmd := kubectlCmd()
-		assert.True(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+		assert.True(t, cmd.IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 
 		includeWidget = false
-		assert.False(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+		assert.False(t, cmd.IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 	})
 
 	t.Run("preferred version changed returns false", func(t *testing.T) {
@@ -439,7 +439,7 @@ func TestIsAPIResourceServed(t *testing.T) {
 				http.NotFound(w, r)
 			}
 		})
-		assert.False(t, kubectlCmd().IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+		assert.False(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 	})
 
 	t.Run("full discovery failure returns true", func(t *testing.T) {
@@ -447,6 +447,6 @@ func TestIsAPIResourceServed(t *testing.T) {
 		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "gateway unavailable", http.StatusNotFound)
 		})
-		assert.True(t, kubectlCmd().IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+		assert.True(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 	})
 }

@@ -271,19 +271,19 @@ func (e *watchEngine) startMissingWatches() error {
 }
 
 type apiResourceServedChecker interface {
-	IsAPIResourceServed(config *rest.Config, api kube.APIResourceInfo, resourceFilter kube.ResourceFilter) bool
+	IsAPIResourceServed(ctx context.Context, config *rest.Config, api kube.APIResourceInfo, resourceFilter kube.ResourceFilter) bool
 }
 
 // isServed reports whether discovery still lists api's GroupKind and
 // GroupVersionResource. It returns true when discovery fails so transient
 // errors do not stop the watch.
-func (e *watchEngine) isServed(api kube.APIResourceInfo) bool {
+func (e *watchEngine) isServed(ctx context.Context, api kube.APIResourceInfo) bool {
 	c := e.c
 	c.lock.RLock()
 	kubectl, config, filter := c.kubectl, c.config, c.settings.ResourcesFilter
 	c.lock.RUnlock()
 	if checker, ok := kubectl.(apiResourceServedChecker); ok {
-		return checker.IsAPIResourceServed(config, api, filter)
+		return checker.IsAPIResourceServed(ctx, config, api, filter)
 	}
 	apis, err := kubectl.GetAPIResources(config, true, filter)
 	if err != nil {
@@ -421,7 +421,7 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 				options.LabelSelector = api.LabelSelector
 				res, err := resClient.Watch(ctx, options)
-				if apierrors.IsNotFound(err) && ctx.Err() == nil && !e.isServed(api) {
+				if apierrors.IsNotFound(err) && ctx.Err() == nil && !e.isServed(ctx, api) {
 					e.stopWatchingIfCurrent(ctx, api.GroupKind, ns)
 				}
 				//nolint:wrapcheck // wrap outside the retry
