@@ -269,6 +269,26 @@ func (e *watchEngine) startMissingWatches() error {
 	return nil
 }
 
+// isServed reports whether discovery still lists api's GroupKind and
+// GroupVersionResource. It returns true when discovery fails so transient
+// errors do not stop the watch.
+func (e *watchEngine) isServed(api kube.APIResourceInfo) bool {
+	c := e.c
+	c.lock.RLock()
+	kubectl, config, filter := c.kubectl, c.config, c.settings.ResourcesFilter
+	c.lock.RUnlock()
+	apis, err := kubectl.GetAPIResources(config, true, filter)
+	if err != nil {
+		return true
+	}
+	for i := range apis {
+		if apis[i].GroupKind == api.GroupKind && apis[i].GroupVersionResource == api.GroupVersionResource {
+			return true
+		}
+	}
+	return false
+}
+
 // stopWatching stops the watch for gk in namespace ns and purges that
 // namespace's resources. It isn't on syncEngine; see the note there.
 func (e *watchEngine) stopWatching(gk schema.GroupKind, ns string) {
@@ -383,7 +403,7 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 				options.LabelSelector = api.LabelSelector
 				res, err := resClient.Watch(ctx, options)
-				if apierrors.IsNotFound(err) {
+				if apierrors.IsNotFound(err) && ctx.Err() == nil && !e.isServed(api) {
 					e.stopWatching(api.GroupKind, ns)
 				}
 				//nolint:wrapcheck // wrap outside the retry
