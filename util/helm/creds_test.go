@@ -420,3 +420,95 @@ func TestGetAccessToken_ReuseTokenIfExistingIsNotExpired(t *testing.T) {
 func resetAzureTokenCache() {
 	azureTokenCache = gocache.New(gocache.NoExpiration, 0)
 }
+
+func TestChallengeAzureContainerRegistryWhitespaceAndQuotedValues(t *testing.T) {
+	t.Parallel()
+	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v2/", r.URL.Path)
+		w.Header().Set("Www-Authenticate", `Bearer realm="https://login.microsoftonline.com/oauth2?tenant=abc", service="registry.example.com", scope="repository:app:pull,push"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer mockServer.Close()
+
+	workloadIdentityMock := &mocks.TokenProvider{}
+	creds := NewAzureWorkloadIdentityCreds(mockServer.URL[8:], "", nil, nil, true, workloadIdentityMock)
+
+	tokenParams, err := creds.challengeAzureContainerRegistry(t.Context(), creds.repoURL)
+	require.NoError(t, err)
+
+	expectedParams := map[string]string{
+		"realm":   "https://login.microsoftonline.com/oauth2?tenant=abc",
+		"service": "registry.example.com",
+		"scope":   "repository:app:pull,push",
+	}
+	assert.Equal(t, expectedParams, tokenParams)
+}
+
+func TestChallengeAzureContainerRegistryMalformedHeaders(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		header    string
+		wantError string
+	}{
+		{name: "scheme only", header: "Bearer", wantError: "realm parameter not found in challenge"},
+		{name: "trailing space", header: "Bearer ", wantError: "realm parameter not found in challenge"},
+		{name: "missing equals", header: "Bearer invalid", wantError: "realm parameter not found in challenge"},
+		{name: "trailing comma without service", header: `Bearer realm="https://login.microsoftonline.com/",`, wantError: "service parameter not found in challenge"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Www-Authenticate", tc.header)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer mockServer.Close()
+
+			workloadIdentityMock := &mocks.TokenProvider{}
+			creds := NewAzureWorkloadIdentityCreds(mockServer.URL[8:], "", nil, nil, true, workloadIdentityMock)
+
+			_, err := creds.challengeAzureContainerRegistry(t.Context(), creds.repoURL)
+			require.ErrorContains(t, err, tc.wantError)
+		})
+	}
+}
+
+func TestGetAccessTokenAfterChallenge_InvalidRealmURL(t *testing.T) {
+	t.Parallel()
+	workloadIdentityMock := &mocks.TokenProvider{}
+	workloadIdentityMock.EXPECT().GetToken("https://management.core.windows.net/.default").Return(&workloadidentity.Token{AccessToken: "accessToken"}, nil).Maybe()
+	creds := NewAzureWorkloadIdentityCreds("contoso.azurecr.io/charts", "", nil, nil, true, workloadIdentityMock)
+
+	tokenParams := map[string]string{
+		"realm":   "://invalid-url",
+		"service": "registry.example.com",
+	}
+
+	refreshToken, err := creds.getAccessTokenAfterChallenge(t.Context(), tokenParams)
+	require.ErrorContains(t, err, "invalid realm URL")
+	assert.Empty(t, refreshToken)
+}
+
+func TestChallengeAzureContainerRegistryMultipleChallenges(t *testing.T) {
+	t.Parallel()
+	mockServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v2/", r.URL.Path)
+		w.Header().Set("Www-Authenticate", `Bearer realm="https://a.example", service="a", Bearer realm="https://b.example", service="b"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer mockServer.Close()
+
+	workloadIdentityMock := &mocks.TokenProvider{}
+	creds := NewAzureWorkloadIdentityCreds(mockServer.URL[8:], "", nil, nil, true, workloadIdentityMock)
+
+	tokenParams, err := creds.challengeAzureContainerRegistry(t.Context(), creds.repoURL)
+	require.NoError(t, err)
+
+	expectedParams := map[string]string{
+		"realm":   "https://a.example",
+		"service": "a",
+	}
+	assert.Equal(t, expectedParams, tokenParams)
+}
