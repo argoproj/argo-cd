@@ -858,7 +858,7 @@ func main() {
 }
 `
 	require.NoError(t, os.WriteFile(srcPath, []byte(fakeSrc), 0o600))
-	buildCmd := osexec.Command("go", "build", "-o", binPath, srcPath)
+	buildCmd := osexec.CommandContext(t.Context(), "go", "build", "-o", binPath, srcPath)
 	out, err := buildCmd.CombinedOutput()
 	require.NoError(t, err, "failed to build fake kustomize: %s", string(out))
 
@@ -870,7 +870,7 @@ func main() {
 		require.NoError(t, os.MkdirAll(overlayB, 0o755))
 
 		// Use two different spellings of the same repoRoot to verify lock key normalization.
-		roots := []string{repoRoot, repoRoot + string(os.PathSeparator) + "."}
+		roots := []string{repoRoot, fmt.Sprintf("%s%c.", repoRoot, os.PathSeparator)}
 		overlays := []string{overlayA, overlayB}
 
 		errs := make([]error, 2)
