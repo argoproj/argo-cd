@@ -8,6 +8,12 @@
     "description": "Settings specific to PRs of type security",
     "addLabels": ["security"]
   },
+  // config:best-practices enables weekly lock file maintenance (:maintainLockFilesWeekly).
+  // Dependabot already updates dependencies and fixes vulnerable transitive ones, and a full
+  // lock file refresh pulls in new versions of every transitive package in one unreviewable PR.
+  "lockFileMaintenance": {
+    "enabled": false
+  },
   "extends": [
     "config:best-practices",
     ":gitSignOff",

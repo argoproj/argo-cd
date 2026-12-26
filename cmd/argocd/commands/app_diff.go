@@ -3,8 +3,10 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 
 	"golang.org/x/sync/errgroup"
@@ -801,7 +803,8 @@ func NewApplicationDiffCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 				return results[i].key.String() < results[j].key.String()
 			})
 			for _, result := range results {
-				printResourceDiff(result.key.Group, result.key.Kind, result.key.Namespace, result.key.Name, result.live, result.target)
+				err := printResourceDiff(result.key.Group, result.key.Kind, result.key.Namespace, result.key.Name, result.live, result.target)
+				errors.CheckError(err)
 			}
 
 			foundDiffs := len(results) > 0
@@ -837,7 +840,19 @@ func addServerSideDiffPerfFlags(command *cobra.Command, serverSideDiffConcurrenc
 }
 
 // printResourceDiff prints the diff header and calls cli.PrintDiff for a resource
-func printResourceDiff(group, kind, namespace, name string, live, target *unstructured.Unstructured) {
+func printResourceDiff(group, kind, namespace, name string, live, target *unstructured.Unstructured) error {
 	fmt.Printf("\n===== %s/%s %s/%s ======\n", group, kind, namespace, name)
-	_ = cli.PrintDiff(name, live, target)
+	return checkPrintDiffError(cli.PrintDiff(name, live, target))
+}
+
+// checkPrintDiffError ignores exit code 1 from diff tools (differences found) and returns all other errors.
+func checkPrintDiffError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if stderrors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return nil
+	}
+	return err
 }

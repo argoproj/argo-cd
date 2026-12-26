@@ -155,22 +155,19 @@ export class ApplicationsService {
                 auditTime(1000),
                 switchMap(
                     watchEvent =>
-                        this.resourceTree(name, appNamespace, objectListKind).catch(
-                            () =>
-                                ({
-                                    nodes: dropStaleGeneratedAppStatus(
-                                        (watchEvent.application.status?.resources || []).map(res => ({
-                                            ...res,
-                                            parentRefs: [] as models.ResourceRef[],
-                                            info: [] as models.InfoItem[],
-                                            resourceVersion: '',
-                                            uid: ''
-                                        }))
-                                    ),
-                                    orphanedNodes: [],
-                                    hosts: []
-                                }) as models.ApplicationTree
-                        ) as Promise<models.ApplicationTree>
+                        this.resourceTree(name, appNamespace, objectListKind).catch((): models.ApplicationTree => ({
+                            nodes: dropStaleGeneratedAppStatus(
+                                (watchEvent.application.status?.resources || []).map(res => ({
+                                    ...res,
+                                    parentRefs: [] as models.ResourceRef[],
+                                    info: [] as models.InfoItem[],
+                                    resourceVersion: '',
+                                    uid: ''
+                                }))
+                            ),
+                            orphanedNodes: [],
+                            hosts: []
+                        })) as Promise<models.ApplicationTree>
                 )
             );
         }
@@ -224,7 +221,7 @@ export class ApplicationsService {
         return requests
             .put(`${getRootPathByApp(app)}/${app.metadata.name}`)
             .query(query)
-            .send(isAnApp ? (app as models.Application) : (app as models.ApplicationSet)) // Will always be an Application as AppSet UI is not yet implemented
+            .send(app) // Will always be an Application as AppSet UI is not yet implemented
             .then(res => this.parseAppFields(res.body, isAnApp));
     }
 
@@ -239,7 +236,7 @@ export class ApplicationsService {
         }
         return requests
             .post(getRootPathByApp(app))
-            .send(isAnApp ? (app as models.Application) : (app as models.ApplicationSet)) // Will always be an Application as AppSet UI is not yet implemented
+            .send(app) // Will always be an Application as AppSet UI is not yet implemented
             .then(res => this.parseAppFields(res.body, isAnApp));
     }
 
@@ -335,7 +332,7 @@ export class ApplicationsService {
         if (prune !== undefined) {
             body.prune = !!prune;
         }
-        body.infos = message ? [{name: 'message', value: message} as models.Info] : [];
+        body.infos = message ? [{name: 'message', value: message}] : [];
         return requests
             .post(`/applications/${name}/sync`)
             .send(body)

@@ -15,9 +15,11 @@ import (
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/argoproj/argo-cd/v3/applicationset/generators"
 	appsetmetrics "github.com/argoproj/argo-cd/v3/applicationset/metrics"
+	"github.com/argoproj/argo-cd/v3/applicationset/progressivesync"
 	"github.com/argoproj/argo-cd/v3/applicationset/services/mocks"
 	argov1alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/settings"
@@ -300,4 +302,57 @@ func TestGetMinRequeueAfterDuringGracePeriod(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRollingSyncWakesUpWhenRefreshCompletes covers a RollingSync ApplicationSet whose only generator is List and which
+// has no refresh grace period. Such an ApplicationSet has no periodic requeue, so once progressive sync has added the
+// refresh annotation to an Application, the application controller removing it again (with health and sync status
+// unchanged) must still requeue the ApplicationSet, or the rollout never proceeds.
+func TestRollingSyncWakesUpWhenRefreshCompletes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, argov1alpha1.AddToScheme(scheme))
+
+	r := ApplicationSetReconciler{
+		Client:                    fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Scheme:                    scheme,
+		Recorder:                  record.NewFakeRecorder(0),
+		Generators:                map[string]generators.Generator{"List": generators.NewListGenerator()},
+		Metrics:                   appsetmetrics.NewFakeAppsetMetrics(),
+		EnableProgressiveSyncs:    true,
+		RefreshGracePeriodSeconds: 0,
+	}
+	waitingSince := metav1.NewTime(time.Now().Add(-10 * time.Second))
+	appset := &argov1alpha1.ApplicationSet{
+		Spec: argov1alpha1.ApplicationSetSpec{
+			Generators: []argov1alpha1.ApplicationSetGenerator{{List: &argov1alpha1.ListGenerator{}}},
+			Strategy: &argov1alpha1.ApplicationSetStrategy{
+				Type:        "RollingSync",
+				RollingSync: &argov1alpha1.ApplicationSetRolloutStrategy{Steps: []argov1alpha1.ApplicationSetRolloutStep{{}}},
+			},
+		},
+		Status: argov1alpha1.ApplicationSetStatus{
+			ApplicationStatus: []argov1alpha1.ApplicationSetApplicationStatus{{
+				Application:        "app1",
+				Status:             argov1alpha1.ProgressiveSyncWaiting,
+				Message:            "Application has pending changes, setting status to Waiting",
+				LastTransitionTime: &waitingSince,
+			}},
+		},
+	}
+	require.NotNil(t, progressivesync.GetLatestWaitingTransitionTimeOfAppset(appset), "rollout is waiting on a pending change")
+	require.Equal(t, generators.NoRequeueAfter, r.getMinRequeueAfter(appset), "no periodic requeue to fall back on")
+
+	status := argov1alpha1.ApplicationStatus{
+		Health: argov1alpha1.AppHealthStatus{Status: "Healthy"},
+		Sync:   argov1alpha1.SyncStatus{Status: argov1alpha1.SyncStatusCodeOutOfSync},
+	}
+	refreshing := &argov1alpha1.Application{
+		Name:        "app1",
+		Annotations: map[string]string{argov1alpha1.AnnotationKeyRefresh: string(argov1alpha1.RefreshTypeNormal)},
+		Status:      status,
+	}
+	refreshed := refreshing.DeepCopy()
+	refreshed.Annotations = nil
+
+	assert.True(t, getApplicationOwnsHandler(r.EnableProgressiveSyncs).UpdateFunc(event.UpdateEvent{ObjectOld: refreshing, ObjectNew: refreshed}))
 }

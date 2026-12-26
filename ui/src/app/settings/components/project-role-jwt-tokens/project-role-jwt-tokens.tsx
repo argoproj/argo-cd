@@ -140,7 +140,7 @@ async function createJWTToken(props: ProjectRoleJWTTokensProps, api: FormApi, ct
 async function deleteJWTToken(props: ProjectRoleJWTTokensProps, iat: number, ctx: any, id: string) {
     const confirmed = await ctx.popup.confirm('Delete JWT Token', `Are you sure you want to delete token ID '${id}' for role '${props.roleName}' in project '${props.projName}'?`);
     if (confirmed) {
-        props.deleteJWTToken({project: props.projName, role: props.roleName, iat} as DeleteJWTTokenParams);
+        props.deleteJWTToken({project: props.projName, role: props.roleName, iat});
     }
 }
 
@@ -153,7 +153,7 @@ async function deleteJWTTokens(props: ProjectRoleJWTTokensProps, ctx: any, token
         setProgress({percentage: 0, title: 'Deleting Expired Tokens'});
         let i = 0;
         const promises = tokens.map(token =>
-            props.deleteJWTToken({project: props.projName, role: props.roleName, iat: token.iat} as DeleteJWTTokenParams).then(() => {
+            props.deleteJWTToken({project: props.projName, role: props.roleName, iat: token.iat}).then(() => {
                 setProgress({percentage: Number(((i / tokens.length) * 100).toFixed(2)), title: `Deleting token ${i + 1} of ${tokens.length}(${token.id})`});
                 i++;
             })

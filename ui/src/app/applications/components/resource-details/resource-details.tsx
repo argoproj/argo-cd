@@ -98,7 +98,8 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
         execEnabled: boolean,
         execAllowed: boolean,
         logsAllowed: boolean,
-        controlledState: {summary: models.ResourceStatus; state: models.ResourceDiff} | null
+        controlledState: {summary: models.ResourceStatus; state: models.ResourceDiff} | null,
+        generatedAppTree: ApplicationTree | null
     ) => {
         if (!node || node === undefined) {
             return [];
@@ -195,13 +196,18 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
             });
         }
         if (state) {
+            // For a generated Application, the application and tree props describe its ApplicationSet. Extensions need
+            // the Application, which is the live state, and the tree loaded for it.
+            const extensionApplication = props.generatedAppNode ? (state as unknown as Application) : application;
+            const extensionTree = props.generatedAppNode ? generatedAppTree : tree;
             extensionTabs.forEach((tabExtensions, i) => {
                 tabs.push({
                     title: tabExtensions.title,
                     key: `extension-${i}`,
                     content: (
-                        <ErrorBoundary message={`Something went wrong with Extension for ${state?.kind || 'resource of unknown kind'}`}>
-                            <tabExtensions.component tree={tree} resource={state} application={application} />
+                        // The key gives each tab its own boundary, so that an error in one extension does not stay on screen in another.
+                        <ErrorBoundary key={`extension-${i}`} message={`Something went wrong with Extension for ${state?.kind || 'resource of unknown kind'}`}>
+                            <tabExtensions.component tree={extensionTree} resource={state} application={extensionApplication} />
                         </ErrorBoundary>
                     ),
                     icon: tabExtensions.icon
@@ -325,7 +331,19 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
                                     // matching the behavior of the managed-resource path.
                                     throw err;
                                 });
-                            const events = loaded.liveState ? await services.applications.events(selectedNode.name, selectedNode.namespace).catch((): Event[] => []) : [];
+                            const emptyTree: ApplicationTree = {nodes: [], orphanedNodes: [], hosts: []};
+                            const [events, generatedAppTree] = loaded.liveState
+                                ? await Promise.all([
+                                      services.applications.events(selectedNode.name, selectedNode.namespace).catch((): Event[] => []),
+                                      // Only extensions use the tree.
+                                      extensions.length > 0
+                                          ? services.applications
+                                                .resourceTree(selectedNode.name, selectedNode.namespace, 'application')
+                                                .then(res => (res as ApplicationTree) || emptyTree)
+                                                .catch(() => emptyTree)
+                                          : emptyTree
+                                  ])
+                                : [[] as Event[], emptyTree];
                             return {
                                 controlledState: null as {summary: models.ResourceStatus; state: models.ResourceDiff} | null,
                                 liveState: loaded.liveState,
@@ -337,7 +355,8 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
                                 links: null as models.LinksResponse,
                                 childResources: [] as models.ResourceNode[],
                                 resourceActionsMenuItems: [],
-                                denied: loaded.denied
+                                denied: loaded.denied,
+                                generatedAppTree
                             };
                         }
                         const managedResources = await services.applications.managedResources(application.metadata.name, application.metadata.namespace, {
@@ -393,7 +412,8 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
                             links,
                             childResources,
                             resourceActionsMenuItems,
-                            denied: false
+                            denied: false,
+                            generatedAppTree: null as ApplicationTree | null
                         };
                     }}>
                     {data => (
@@ -537,7 +557,8 @@ export const ResourceDetails = (props: ResourceDetailsProps) => {
                                         data.execEnabled,
                                         data.execAllowed,
                                         data.logsAllowed,
-                                        data.controlledState
+                                        data.controlledState,
+                                        data.generatedAppTree
                                     )}
                                     selectedTabKey={tab}
                                     onTabSelected={selected => appContext.navigation.goto('.', {tab: selected}, {replace: true})}

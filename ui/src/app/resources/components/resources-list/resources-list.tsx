@@ -189,25 +189,28 @@ export const ResourcesToolbar: React.FC<ResourcesToolbarProps> = ({pref, ctx, he
                     .*
                 </button>
             </Tooltip>
-            <Tooltip content='Toggle Health Status Bar'>
-                <button
-                    className={`resources-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
-                    style={{border: 'none'}}
-                    onClick={() => {
-                        const showHealthStatusBar = !healthBarPrefs.showHealthStatusBar;
-                        services.viewPreferences.updatePreferences({
-                            resourcesList: {
-                                ...pref,
-                                statusBarView: {
-                                    ...healthBarPrefs,
-                                    showHealthStatusBar
+            {pref.view !== ResourcesListViewKey.Summary && (
+                <Tooltip content='Toggle Health Status Bar'>
+                    <button
+                        aria-label='Toggle health status bar'
+                        className={`resources-list__accordion argo-button argo-button--base${healthBarPrefs.showHealthStatusBar ? '-o' : ''}`}
+                        style={{border: 'none'}}
+                        onClick={() => {
+                            const showHealthStatusBar = !healthBarPrefs.showHealthStatusBar;
+                            services.viewPreferences.updatePreferences({
+                                resourcesList: {
+                                    ...pref,
+                                    statusBarView: {
+                                        ...healthBarPrefs,
+                                        showHealthStatusBar
+                                    }
                                 }
-                            }
-                        });
-                    }}>
-                    <i className={`fas fa-ruler-horizontal`} />
-                </button>
-            </Tooltip>
+                            });
+                        }}>
+                        <i className={`fas fa-ruler-horizontal`} />
+                    </button>
+                </Tooltip>
+            )}
         </div>
     );
 };
@@ -290,17 +293,14 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                         {(applications: models.Application[]) => {
                                             const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
                                             const resources = applications.flatMap(app =>
-                                                (app.status.resources || []).map(
-                                                    item =>
-                                                        ({
-                                                            ...item,
-                                                            appName: app.metadata.name,
-                                                            appNamespace: app.metadata.namespace,
-                                                            clusterServer: app.spec.destination.server,
-                                                            clusterName: app.spec.destination.name,
-                                                            appProject: app.spec.project
-                                                        }) as models.Resource
-                                                )
+                                                (app.status.resources || []).map(item => ({
+                                                    ...item,
+                                                    appName: app.metadata.name,
+                                                    appNamespace: app.metadata.namespace,
+                                                    clusterServer: app.spec.destination.server,
+                                                    clusterName: app.spec.destination.name,
+                                                    appProject: app.spec.project
+                                                }))
                                             );
                                             const {filteredResources, filterResults} = filterResources(resources, pref, pref.search);
                                             // Sorting is driven by the sortable table headers (persisted in view preferences);

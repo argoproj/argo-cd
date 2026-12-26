@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -1470,4 +1471,89 @@ rules: []
 			}
 		})
 	}
+}
+
+func TestCheckPrintDiffError(t *testing.T) {
+	exitCode1Err := exec.CommandContext(t.Context(), "sh", "-c", "exit 1").Run()
+	exitCode2Err := exec.CommandContext(t.Context(), "sh", "-c", "exit 2").Run()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, exitCode1Err, &exitErr)
+	require.ErrorAs(t, exitCode2Err, &exitErr)
+
+	tests := []struct {
+		name      string
+		err       error
+		wantError bool
+	}{
+		{
+			name:      "nil error",
+			err:       nil,
+			wantError: false,
+		},
+		{
+			name:      "diff exit code 1 is ignored",
+			err:       exitCode1Err,
+			wantError: false,
+		},
+		{
+			name:      "diff exit code 2 is returned",
+			err:       exitCode2Err,
+			wantError: true,
+		},
+		{
+			name:      "exec error is returned",
+			err:       &exec.Error{Name: "diff-does-not-exist", Err: exec.ErrNotFound},
+			wantError: true,
+		},
+		{
+			name:      "generic error is returned",
+			err:       errors.New("EOF found when expecting closing quote"),
+			wantError: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkPrintDiffError(tc.err)
+			if tc.wantError {
+				assert.ErrorIs(t, err, tc.err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestPrintResourceDiff(t *testing.T) {
+	live := createTestUnstructured(&corev1.ConfigMap{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "my-config",
+		Data:       map[string]string{"key": "live"},
+	})
+	target := createTestUnstructured(&corev1.ConfigMap{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "my-config",
+		Data:       map[string]string{"key": "target"},
+	})
+
+	t.Run("missing external diff executable returns error", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff-does-not-exist")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, exec.ErrNotFound)
+	})
+
+	t.Run("malformed KUBECTL_EXTERNAL_DIFF returns error", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff 'unterminated")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		require.Error(t, err)
+	})
+
+	t.Run("default diff with differences returns nil", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		assert.NoError(t, err)
+	})
 }

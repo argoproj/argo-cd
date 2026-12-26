@@ -32,6 +32,12 @@ export default [
         }
     },
     {
+        // A cast that changes nothing today can hide a mismatch when the type under it changes.
+        files: ['src/app/**/*.{ts,tsx}'],
+        languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}},
+        rules: {'@typescript-eslint/no-unnecessary-type-assertion': 'error'}
+    },
+    {
         // New code fetches with useQuery (shared/queries.ts) instead of argo-ui's DataLoader.
         rules: {
             'no-restricted-imports': [
@@ -56,7 +62,6 @@ export default [
             'src/app/applications/components/application-node-info/application-node-info.tsx',
             'src/app/applications/components/application-parameters/application-parameters.tsx',
             'src/app/applications/components/application-parameters/source-panel.tsx',
-            'src/app/applications/components/application-pod-view/pod-view.tsx',
             'src/app/applications/components/application-status-panel/application-status-panel.tsx',
             'src/app/applications/components/application-status-panel/revision-metadata-panel.tsx',
             'src/app/applications/components/application-summary/application-summary.tsx',
@@ -64,7 +69,6 @@ export default [
             'src/app/applications/components/applications-list/applications-list.tsx',
             'src/app/applications/components/applications-list/applications-table.tsx',
             'src/app/applications/components/applications-list/applications-tiles.tsx',
-            'src/app/applications/components/pod-logs-viewer/pod-logs-viewer.tsx',
             'src/app/applications/components/resource-details/resource-details.tsx',
             'src/app/applications/components/utils.tsx',
             'src/app/resources/components/resources-list/resources-details-panel.tsx',
