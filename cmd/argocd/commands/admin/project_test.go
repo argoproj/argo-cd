@@ -63,12 +63,22 @@ func TestUpdateProjects_FindMatchingRole(t *testing.T) {
 	assert.Empty(t, proj.Spec.Roles[1].Policies)
 }
 
+func TestUpdateRolePolicyResourceHelp(t *testing.T) {
+	flag := NewUpdatePolicyRuleCommand().Flags().Lookup("resource")
+	require.NotNil(t, flag)
+	assert.Contains(t, flag.Usage, "applications, applicationsets, clusters, exec, logs, repositories")
+	assert.Contains(t, flag.Usage, "Required for set")
+	assert.Contains(t, flag.Usage, "'*'")
+}
+
 func TestUpdateProjects_MatchResourceAndAction(t *testing.T) {
 	const (
-		wildcardGet = "p, proj:proj:reader, *, get, proj/*, allow"
-		appGet      = "p, proj:proj:reader, applications, get, proj/*, allow"
-		logGet      = "p, proj:proj:reader, logs, get, proj/*, allow"
-		logDeny     = "p, proj:proj:reader, logs, get, proj/*, deny"
+		scopedWildcard = "p, proj:proj:reader, *, get, proj/private, allow"
+		appDeny        = "p, proj:proj:reader, applications, get, proj/private, deny"
+		wildcardGet    = "p, proj:proj:reader, *, get, proj/*, allow"
+		appGet         = "p, proj:proj:reader, applications, get, proj/*, allow"
+		logGet         = "p, proj:proj:reader, logs, get, proj/*, allow"
+		logDeny        = "p, proj:proj:reader, logs, get, proj/*, deny"
 	)
 	for _, tt := range []struct {
 		name      string
@@ -83,6 +93,8 @@ func TestUpdateProjects_MatchResourceAndAction(t *testing.T) {
 		{"remove absent resource", "remove", "logs", []string{appGet}, []string{appGet}},
 		{"set preserves a legacy wildcard", "set", "logs", []string{wildcardGet}, []string{wildcardGet, logGet}},
 		{"remove only the literal wildcard", "remove", "*", []string{appGet, wildcardGet}, []string{appGet}},
+		{"remove only the first wildcard", "remove", "*", []string{wildcardGet, scopedWildcard}, []string{scopedWildcard}},
+		{"wildcard cleanup preserves a scoped deny", "remove", "*", []string{wildcardGet, appDeny, appGet}, []string{appDeny, appGet}},
 		{"remove without resource removes only the first match", "remove", "", []string{appGet, logGet}, []string{logGet}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
