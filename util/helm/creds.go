@@ -188,13 +188,18 @@ func (creds AzureWorkloadIdentityCreds) getAccessTokenAfterChallenge(ctx context
 		return "", fmt.Errorf("failed to get Azure access token: %w", err)
 	}
 
-	parsedURL, _ := url.Parse(realm)
+	parsedURL, err := url.Parse(realm)
+	if err != nil {
+		return "", fmt.Errorf("invalid realm URL %q: %w", realm, err)
+	}
 	parsedURL.Path = "/oauth2/exchange"
 	refreshTokenURL := parsedURL.String()
 
+	transport := creds.azureRegistryHTTPTransport()
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   10 * time.Second,
-		Transport: creds.azureRegistryHTTPTransport(),
+		Transport: transport,
 	}
 
 	formValues := url.Values{}
@@ -252,9 +257,11 @@ func (creds AzureWorkloadIdentityCreds) azureRegistryHTTPTransport() *http.Trans
 func (creds AzureWorkloadIdentityCreds) challengeAzureContainerRegistry(ctx context.Context, azureContainerRegistry string) (map[string]string, error) {
 	requestURL := fmt.Sprintf("https://%s/v2/", azureContainerRegistry)
 
+	transport := creds.azureRegistryHTTPTransport()
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   10 * time.Second,
-		Transport: creds.azureRegistryHTTPTransport(),
+		Transport: transport,
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, http.NoBody)
@@ -273,26 +280,86 @@ func (creds AzureWorkloadIdentityCreds) challengeAzureContainerRegistry(ctx cont
 		return nil, fmt.Errorf("registry '%s' did not issue a challenge", azureContainerRegistry)
 	}
 
-	authenticate := resp.Header.Get("Www-Authenticate")
-	tokens := strings.Split(authenticate, " ")
-
-	if !strings.EqualFold(tokens[0], "bearer") {
-		return nil, fmt.Errorf("registry does not allow 'Bearer' authentication, got '%s'", tokens[0])
+	tokenParams, err := parseBearerChallenge(resp.Header.Get("Www-Authenticate"))
+	if err != nil {
+		return nil, err
 	}
 
-	tokenParams := make(map[string]string)
-
-	for token := range strings.SplitSeq(tokens[1], ",") {
-		kvPair := strings.Split(token, "=")
-		tokenParams[kvPair[0]] = strings.Trim(kvPair[1], "\"")
-	}
-
-	if _, realmExists := tokenParams["realm"]; !realmExists {
+	if tokenParams["realm"] == "" {
 		return nil, errors.New("realm parameter not found in challenge")
 	}
 
-	if _, serviceExists := tokenParams["service"]; !serviceExists {
+	if tokenParams["service"] == "" {
 		return nil, errors.New("service parameter not found in challenge")
+	}
+
+	return tokenParams, nil
+}
+
+func parseBearerChallenge(authenticate string) (map[string]string, error) {
+	authenticate = strings.TrimSpace(authenticate)
+	scheme, rest, _ := strings.Cut(authenticate, " ")
+	if !strings.EqualFold(scheme, "bearer") {
+		return nil, fmt.Errorf("registry does not allow 'Bearer' authentication, got '%s'", scheme)
+	}
+
+	tokenParams := make(map[string]string)
+	rest = strings.TrimSpace(rest)
+	for len(rest) > 0 {
+		rest = strings.TrimLeft(rest, " \t,")
+		if rest == "" {
+			break
+		}
+		sepIdx := strings.IndexAny(rest, ",=")
+		if sepIdx < 0 {
+			break
+		}
+		if rest[sepIdx] == ',' {
+			rest = rest[sepIdx+1:]
+			continue
+		}
+		key := strings.TrimSpace(rest[:sepIdx])
+		if key == "" || strings.ContainsAny(key, " \t") {
+			// Stop before merging parameters from a subsequent challenge scheme (RFC 9110).
+			break
+		}
+		rest = strings.TrimLeft(rest[sepIdx+1:], " \t")
+
+		var val string
+		if strings.HasPrefix(rest, "\"") {
+			rest = rest[1:]
+			var b strings.Builder
+			closed := false
+			for i := 0; i < len(rest); i++ {
+				if rest[i] == '\\' && i+1 < len(rest) {
+					i++
+					b.WriteByte(rest[i])
+					continue
+				}
+				if rest[i] == '"' {
+					rest = rest[i+1:]
+					closed = true
+					break
+				}
+				b.WriteByte(rest[i])
+			}
+			if !closed {
+				rest = ""
+			}
+			val = b.String()
+		} else {
+			if commaIdx := strings.IndexByte(rest, ','); commaIdx >= 0 {
+				val = strings.TrimSpace(rest[:commaIdx])
+				rest = rest[commaIdx+1:]
+			} else {
+				val = strings.TrimSpace(rest)
+				rest = ""
+			}
+		}
+
+		if key != "" {
+			tokenParams[strings.ToLower(key)] = val
+		}
 	}
 
 	return tokenParams, nil
