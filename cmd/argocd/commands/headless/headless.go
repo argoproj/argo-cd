@@ -312,7 +312,7 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	if err != nil {
 		return nil, fmt.Errorf("all retries failed: %w", err)
 	}
-	return srv.Shutdown, nil
+	return func() { go srv.Shutdown() }, nil
 }
 
 // NewClientOrDie creates a new API client from a set of config options, or fails fatally if the new client creation fails.
