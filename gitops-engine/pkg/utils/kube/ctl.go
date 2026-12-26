@@ -195,10 +195,14 @@ func (k *KubectlCmd) IsAPIResourceServed(ctx context.Context, config *rest.Confi
 			return true
 		}
 	}
+	foundCoreV1 := false
 	for _, apiResourcesList := range serverResources {
 		gv, err := schema.ParseGroupVersion(apiResourcesList.GroupVersion)
 		if err != nil {
 			continue
+		}
+		if gv.Group == "" && gv.Version == "v1" {
+			foundCoreV1 = true
 		}
 		for _, apiResource := range apiResourcesList.APIResources {
 			if resourceFilter.IsExcludedResource(gv.Group, apiResource.Kind, config.Host) {
@@ -213,6 +217,10 @@ func (k *KubectlCmd) IsAPIResourceServed(ctx context.Context, config *rest.Confi
 				return true
 			}
 		}
+	}
+	// client-go omits core v1 without an error when /api returns 404 while /apis succeeds.
+	if api.GroupKind.Group == "" && api.GroupVersionResource.Version == "v1" && !foundCoreV1 {
+		return true
 	}
 	return false
 }
