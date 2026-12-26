@@ -44,11 +44,12 @@ Plugins will be configured via a ConfigManagementPlugin manifest located inside 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
 metadata:
-  # The name of the plugin must be unique within a given Argo CD instance.
+  # The resolved plugin name must be unique within a given Argo CD instance:
+  # <metadata.name> when unversioned, or <metadata.name>-<spec.version> when versioned.
   name: my-plugin
 spec:
-  # The version of your plugin. Optional. If specified, the Application's spec.source.plugin.name field
-  # must be <plugin name>-<plugin version>.
+  # The version of your plugin. Optional. When the Application explicitly selects a versioned plugin,
+  # its spec.source.plugin.name field must be <plugin name>-<plugin version>.
   version: v1.0
   # The init command runs in the Application source directory at the beginning of each manifest generation. The init
   # command can output anything. A non-zero status code will fail manifest generation.
