@@ -56,7 +56,7 @@ export const ApplicationSyncPanelBody = ({
                                       DryRun: !!application.spec.syncPolicy.manualDefaults.dryRun,
                                       ApplyOnly: !!application.spec.syncPolicy.manualDefaults.applyOnly,
                                       Force: !!application.spec.syncPolicy.manualDefaults.force
-                                  } as SyncFlags
+                                  }
                               }
                             : {})
                     }}

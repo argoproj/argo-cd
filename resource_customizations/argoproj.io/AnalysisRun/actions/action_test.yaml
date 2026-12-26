@@ -7,6 +7,10 @@ discoveryTests:
   result:
   - name: terminate
     disabled: true
+- inputPath: testdata/noStatusAnalysisRun.yaml
+  result:
+  - name: terminate
+    disabled: false
 actionTests:
 - action: terminate
   inputPath: testdata/runningAnalysisRun.yaml

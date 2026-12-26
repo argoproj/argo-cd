@@ -461,9 +461,12 @@ func (source *ApplicationSource) GetAPIVersionsOrDefault(defaultAPIVersions []st
 }
 
 // ApplicationSourceType specifies the type of the application's source
+// +enum
 type ApplicationSourceType string
 
 const (
+	// ApplicationSourceTypeNone is set for sources that generate no manifests, such as ref-only sources
+	ApplicationSourceTypeNone      ApplicationSourceType = ""
 	ApplicationSourceTypeHelm      ApplicationSourceType = "Helm"
 	ApplicationSourceTypeKustomize ApplicationSourceType = "Kustomize"
 	ApplicationSourceTypeDirectory ApplicationSourceType = "Directory"
@@ -2101,10 +2104,13 @@ type ComponentParameter struct {
 }
 
 // SyncStatusCode is a type which represents possible comparison results
+// +enum
 type SyncStatusCode string
 
 // Possible comparison results
 const (
+	// SyncStatusCodeNone indicates that the application has not been compared yet
+	SyncStatusCodeNone SyncStatusCode = ""
 	// SyncStatusCodeUnknown indicates that the status of a sync could not be reliably determined
 	SyncStatusCodeUnknown SyncStatusCode = "Unknown"
 	// SyncStatusCodeSynced indicates that desired and live states match
@@ -4531,16 +4537,17 @@ func (c *Cluster) rawRestConfig() (*rest.Config, error) {
 
 	switch {
 	case c.Server == KubernetesInternalAPIServerAddr && env.ParseBoolFromEnv(EnvVarFakeInClusterConfig, false):
-		conf, exists := os.LookupEnv("KUBECONFIG")
-		if exists {
-			config, err = clientcmd.BuildConfigFromFlags("", conf)
-		} else {
-			var homeDir string
-			homeDir, err = os.UserHomeDir()
-			if err != nil {
-				homeDir = ""
+		// The default loading rules match kubectl: KUBECONFIG may list several files, which are merged,
+		// and ~/.kube/config is used when it is unset. Load directly rather than via the deferred loader,
+		// which silently falls back to the pod's service account when no file is found.
+		loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+		var kubeconfig *api.Config
+		kubeconfig, err = loadingRules.Load()
+		if err == nil {
+			config, err = clientcmd.NewDefaultClientConfig(*kubeconfig, &clientcmd.ConfigOverrides{}).ClientConfig()
+			if clientcmd.IsEmptyConfig(err) {
+				err = fmt.Errorf("no kubeconfig found in %v: %w", loadingRules.Precedence, err)
 			}
-			config, err = clientcmd.BuildConfigFromFlags("", filepath.Join(homeDir, ".kube", "config"))
 		}
 	case c.Server == KubernetesInternalAPIServerAddr && c.Config.Username == "" && c.Config.Password == "" && c.Config.BearerToken == "":
 		config, err = rest.InClusterConfig()

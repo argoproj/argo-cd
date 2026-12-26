@@ -2,8 +2,8 @@ import * as React from 'react';
 
 import type * as monacoEditor from 'monaco-editor';
 import {applyEditorInput, EditorInput} from './monaco-apply-input';
-import {services} from '../services';
-import {getTheme, createSystemThemeListener} from '../utils';
+import {useViewPreferences} from '../hooks/use-view-preferences';
+import {useTheme} from '../utils';
 
 export type {EditorInput};
 
@@ -30,33 +30,13 @@ const MonacoEditorLazy = React.lazy(() =>
     import('monaco-editor/esm/vs/editor/editor.api').then(monaco => {
         const Component = (props: MonacoProps) => {
             const [height, setHeight] = React.useState(0);
-            const [theme, setTheme] = React.useState('dark');
+            const [theme] = useTheme({theme: useViewPreferences(pref => pref.theme)});
             const editorApiRef = React.useRef<monacoEditor.editor.IStandaloneCodeEditor | null>(null);
             const containerRef = React.useRef<HTMLElement | null>(null);
 
             React.useEffect(() => {
-                const destroySystemThemeListener = createSystemThemeListener(systemTheme => {
-                    if (theme === 'auto') {
-                        monaco.editor.setTheme(systemTheme === 'dark' ? 'vs-dark' : 'vs');
-                    }
-                });
-
-                return () => {
-                    destroySystemThemeListener();
-                };
+                monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs');
             }, [theme]);
-
-            React.useEffect(() => {
-                const subscription = services.viewPreferences.getPreferences().subscribe(preferences => {
-                    setTheme(preferences.theme);
-
-                    monaco.editor.setTheme(getTheme(preferences.theme) === 'dark' ? 'vs-dark' : 'vs');
-                });
-
-                return () => {
-                    subscription.unsubscribe();
-                };
-            }, []);
 
             React.useEffect(() => {
                 const onResize = () => {

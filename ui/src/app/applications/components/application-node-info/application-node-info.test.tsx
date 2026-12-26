@@ -1,19 +1,21 @@
 import * as React from 'react';
-import {act, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen} from '@testing-library/react';
+import '@testing-library/jest-dom';
 import * as models from '../../../shared/models';
+import {services} from '../../../shared/services';
 import {ApplicationNodeInfo} from './application-node-info';
 
-jest.mock('../../../shared/services', () => ({
-    services: {
-        viewPreferences: {
-            getPreferences: jest.fn(() => Promise.resolve({appDetails: {resourceView: 'manifest'}})),
-            updatePreferences: jest.fn()
-        }
-    }
-}));
+jest.mock('../../../shared/services', () => {
+    const {ViewPreferencesService} = jest.requireActual('../../../shared/services/view-preferences-service');
+    return {services: {viewPreferences: new ViewPreferencesService()}};
+});
 
 jest.mock('../../../shared/components/yaml-editor/yaml-editor', () => ({
-    YamlEditor: () => null
+    YamlEditor: (props: {enableWordWrap?: boolean; input?: unknown}) => (
+        <div data-testid='yaml-editor' data-word-wrap={String(Boolean(props.enableWordWrap))}>
+            {JSON.stringify(props.input)}
+        </div>
+    )
 }));
 
 const application = {
@@ -31,6 +33,70 @@ const node = {kind: 'ConfigMap', name: 'extra-cm', namespace: 'default', version
 const summary = {kind: 'ConfigMap', name: 'extra-cm', namespace: 'default', version: 'v1', group: '', status: 'OutOfSync', requiresPruning: true} as models.ResourceStatus;
 
 describe('ApplicationNodeInfo', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        services.viewPreferences.init();
+        services.viewPreferences.updatePreferences({
+            appDetails: {
+                ...services.viewPreferences.getCurrentPreferences().appDetails,
+                resourceView: 'manifest',
+                hideManagedFields: false,
+                enableWordWrap: false
+            }
+        });
+    });
+
+    it('updates managed-fields visibility and word wrap from view preferences in Live Manifest', () => {
+        const live = {
+            apiVersion: 'v1',
+            kind: 'ConfigMap',
+            metadata: {
+                name: 'extra-cm',
+                namespace: 'default',
+                managedFields: [{manager: 'kubectl'}]
+            }
+        } as unknown as models.State;
+
+        render(<ApplicationNodeInfo application={application} node={node} live={live} links={null} controlled={null} />);
+
+        const editor = screen.getByTestId('yaml-editor');
+        expect(editor).toHaveTextContent('managedFields');
+        expect(editor).toHaveAttribute('data-word-wrap', 'false');
+
+        fireEvent.click(screen.getByLabelText('Hide Managed Fields'));
+        expect(screen.getByTestId('yaml-editor')).not.toHaveTextContent('managedFields');
+        expect(services.viewPreferences.getCurrentPreferences().appDetails.hideManagedFields).toBe(true);
+
+        fireEvent.click(screen.getByLabelText('Enable Word Wrap'));
+        expect(screen.getByTestId('yaml-editor')).toHaveAttribute('data-word-wrap', 'true');
+        expect(services.viewPreferences.getCurrentPreferences().appDetails.enableWordWrap).toBe(true);
+    });
+
+    it('persists selected resourceView tab and syncs word wrap on Desired Manifest', () => {
+        const live = {
+            apiVersion: 'v1',
+            kind: 'ConfigMap',
+            metadata: {name: 'extra-cm', namespace: 'default'}
+        } as unknown as models.State;
+        const controlled = {
+            summary,
+            state: {
+                targetState: {apiVersion: 'v1', kind: 'ConfigMap', metadata: {name: 'desired-cm'}},
+                normalizedLiveState: live
+            } as unknown as models.ResourceDiff
+        };
+
+        render(<ApplicationNodeInfo application={application} node={node} live={live} links={null} controlled={controlled} />);
+
+        fireEvent.click(screen.getByText('Desired Manifest'));
+        expect(services.viewPreferences.getCurrentPreferences().appDetails.resourceView).toBe('desiredManifest');
+        expect(screen.getByTestId('yaml-editor')).toHaveTextContent('desired-cm');
+        expect(screen.getByTestId('yaml-editor')).toHaveAttribute('data-word-wrap', 'false');
+
+        fireEvent.click(screen.getByLabelText('Enable Word Wrap'));
+        expect(screen.getByTestId('yaml-editor')).toHaveAttribute('data-word-wrap', 'true');
+        expect(services.viewPreferences.getCurrentPreferences().appDetails.enableWordWrap).toBe(true);
+    });
     it('shows "Resource not found" when the resource is gone and has no desired state', async () => {
         // A resource that is not in Git (targetState is null) and has been deleted from the cluster.
         const controlled = {
