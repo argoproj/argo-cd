@@ -19,7 +19,7 @@ The following sections will describe how to create, install, and use plugins. Ch
 
 ## Plugin naming and versioning
 
-Every example in this document uses the same plugin name, `my-plugin`, so the pieces fit together end to end. The name appears in three places, and they must agree:
+The examples in this document use the same plugin name, `my-plugin`, but they show both versioned and unversioned alternatives, so check which form each example uses before combining them: the sidecar manifest below declares `version: v1.0`, so an Application using that plugin must select `my-plugin-v1.0`, while the unversioned examples are selected as plain `my-plugin`. The name appears in three places, and they must agree:
 
 1. `metadata.name` in the `ConfigManagementPlugin` manifest, combined with the optional `spec.version`, forms the plugin identity. The resolved name (`metadata.name`, or `<metadata.name>-<spec.version>` when a version is declared) must be unique within a given Argo CD instance.
 2. `spec.source.plugin.name` in the Application selects the plugin. If the plugin does not declare a version, use the plugin name exactly: `name: my-plugin`.
