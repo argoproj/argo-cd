@@ -36,7 +36,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -147,7 +146,21 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	// Every status change this reconciliation makes is recorded on statusWriter and written once,
+	// on the way out.
+	statusWriter := &applicationsetWriter{}
 	observedGeneration := applicationSetInfo.Generation
+
+	defer func() {
+		if flushErr := statusWriter.Flush(ctx, r.Client, &applicationSetInfo); flushErr != nil {
+			logCtx.Errorf("unable to write application set status: %v", flushErr)
+			if err == nil {
+				// Surface the failure so the request is retried
+				err = flushErr
+				result = ctrl.Result{}
+			}
+		}
+	}()
 
 	defer func() {
 		r.Metrics.ObserveReconcile(&applicationSetInfo, time.Since(startTime))
@@ -185,10 +198,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
-	if err := r.migrateStatus(ctx, &applicationSetInfo); err != nil {
-		logCtx.Errorf("failed to migrate status subresource %v", err)
-		return ctrl.Result{}, err
-	}
+	r.migrateStatus(&applicationSetInfo, statusWriter)
 
 	// ensure finalizer exists if deletionOrder is set as Reverse
 	if r.EnableProgressiveSyncs && progressivesync.IsDeletionOrderReversed(&applicationSetInfo) {
@@ -209,8 +219,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	generatedApplications, applicationSetReason, err := template.GenerateApplications(logCtx, applicationSetInfo, r.Generators, r.Renderer, r.Client)
 	if err != nil {
 		logCtx.Errorf("unable to generate applications: %v", err)
-		_ = r.setApplicationSetStatusCondition(
-			ctx,
+		r.setApplicationSetStatusCondition(
 			&applicationSetInfo,
 			[]argov1alpha1.ApplicationSetCondition{
 				{
@@ -220,7 +229,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 					Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 				},
 			}, parametersGenerated,
-			observedGeneration,
+			observedGeneration, statusWriter,
 		)
 		// In order for the controller SDK to respect RequeueAfter, the error must be nil
 		return ctrl.Result{RequeueAfter: ReconcileRequeueOnValidationError}, nil
@@ -239,8 +248,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		// the RequeueAfter time.
 		logCtx.Errorf("error occurred during application validation: %s", err.Error())
 
-		_ = r.setApplicationSetStatusCondition(
-			ctx,
+		r.setApplicationSetStatusCondition(
 			&applicationSetInfo,
 			[]argov1alpha1.ApplicationSetCondition{
 				{
@@ -250,7 +258,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 					Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 				},
 			}, parametersGenerated,
-			observedGeneration,
+			observedGeneration, statusWriter,
 		)
 		return ctrl.Result{RequeueAfter: ReconcileRequeueOnValidationError}, nil
 	}
@@ -268,14 +276,11 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			// If an appset was previously syncing with a `RollingSync` strategy but it has switched to the default strategy, clean up the progressive sync application statuses
 			logCtx.Infof("Removing %v unnecessary AppStatus entries from ApplicationSet %v", len(applicationSetInfo.Status.ApplicationStatus), applicationSetInfo.Name)
 
-			err := r.SetAppSetApplicationStatus(ctx, logCtx, &applicationSetInfo, []argov1alpha1.ApplicationSetApplicationStatus{})
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("failed to clear previous AppSet application statuses for %v: %w", applicationSetInfo.Name, err)
-			}
+			r.SetAppSetApplicationStatus(logCtx, &applicationSetInfo, []argov1alpha1.ApplicationSetApplicationStatus{}, statusWriter)
 		} else if progressivesync.IsRollingSyncStrategy(&applicationSetInfo) {
 			// before starting progressive sync, checks if steps
 			if progressivesync.IsStepsEmpty(&applicationSetInfo) {
-				_ = r.setApplicationSetStatusCondition(ctx,
+				r.setApplicationSetStatusCondition(
 					&applicationSetInfo,
 					[]argov1alpha1.ApplicationSetCondition{
 						{
@@ -284,13 +289,13 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 							Reason:  argov1alpha1.ApplicationSetReasonApplicationSetRolloutError,
 							Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 						},
-					}, parametersGenerated, observedGeneration,
+					}, parametersGenerated, observedGeneration, statusWriter,
 				)
 				return ctrl.Result{RequeueAfter: ReconcileRequeueOnValidationError}, nil
 			}
 
 			timeBeforePerformProgressiveSync = time.Now()
-			appSyncMap, err = r.ProgressiveSyncManager.PerformProgressiveSyncs(ctx, logCtx, applicationSetInfo, currentApplications, generatedApplications, r.RefreshGracePeriodSeconds, observedGeneration)
+			appSyncMap, err = r.ProgressiveSyncManager.PerformProgressiveSyncs(logCtx, applicationSetInfo, currentApplications, generatedApplications, r.RefreshGracePeriodSeconds, observedGeneration, statusWriter)
 			if err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed to perform progressive sync reconciliation for application set: %w", err)
 			}
@@ -300,10 +305,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if len(applicationSetInfo.Status.ApplicationStatus) > 0 {
 			logCtx.Infof("Progressive Sync disabled, removing %v AppStatus entries from ApplicationSet %v", len(applicationSetInfo.Status.ApplicationStatus), applicationSetInfo.Name)
 
-			err := r.SetAppSetApplicationStatus(ctx, logCtx, &applicationSetInfo, []argov1alpha1.ApplicationSetApplicationStatus{})
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("failed to clear AppSet application statuses when Progressive Sync is disabled for %v: %w", applicationSetInfo.Name, err)
-			}
+			r.SetAppSetApplicationStatus(logCtx, &applicationSetInfo, []argov1alpha1.ApplicationSetApplicationStatus{}, statusWriter)
 		}
 	}
 
@@ -323,8 +325,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			// Only the last message gets added to the appset status, to keep the size reasonable.
 			message = fmt.Sprintf("%s (and %d more)", message, len(validateErrors)-1)
 		}
-		_ = r.setApplicationSetStatusCondition(
-			ctx,
+		r.setApplicationSetStatusCondition(
 			&applicationSetInfo,
 			[]argov1alpha1.ApplicationSetCondition{
 				{
@@ -333,7 +334,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 					Reason:  argov1alpha1.ApplicationSetReasonApplicationValidationError,
 					Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 				},
-			}, parametersGenerated, observedGeneration,
+			}, parametersGenerated, observedGeneration, statusWriter,
 		)
 	}
 
@@ -350,6 +351,13 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if len(appSyncMap) > 0 {
 				r.Metrics.ObserveTimeToStartSyncAfterDetection(&applicationSetInfo, time.Since(timeBeforePerformProgressiveSync))
 			}
+			// The rollout state recorded above is the progressive sync state machine's memory of
+			// which Applications it is about to sync. Persist it before the syncs are triggered:
+			// if the controller stops between the two, the next reconciliation must see that this
+			// step was already started rather than starting it again.
+			if err := statusWriter.Flush(ctx, r.Client, &applicationSetInfo); err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to write progressive sync status before syncing applications: %w", err)
+			}
 			validApps = r.ProgressiveSyncManager.SyncDesiredApplications(logCtx, &applicationSetInfo, appSyncMap, validApps)
 		}
 	}
@@ -362,8 +370,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if utils.DefaultPolicy(applicationSetInfo.Spec.SyncPolicy, r.Policy, r.EnablePolicyOverride).AllowUpdate() {
 		err = r.createOrUpdateInCluster(ctx, logCtx, applicationSetInfo, validApps)
 		if err != nil {
-			_ = r.setApplicationSetStatusCondition(
-				ctx,
+			r.setApplicationSetStatusCondition(
 				&applicationSetInfo,
 				[]argov1alpha1.ApplicationSetCondition{
 					{
@@ -372,15 +379,14 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 						Reason:  argov1alpha1.ApplicationSetReasonUpdateApplicationError,
 						Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 					},
-				}, parametersGenerated, observedGeneration,
+				}, parametersGenerated, observedGeneration, statusWriter,
 			)
 			return ctrl.Result{}, err
 		}
 	} else {
 		err = r.createInCluster(ctx, logCtx, applicationSetInfo, validApps)
 		if err != nil {
-			_ = r.setApplicationSetStatusCondition(
-				ctx,
+			r.setApplicationSetStatusCondition(
 				&applicationSetInfo,
 				[]argov1alpha1.ApplicationSetCondition{
 					{
@@ -389,7 +395,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 						Reason:  argov1alpha1.ApplicationSetReasonCreateApplicationError,
 						Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 					},
-				}, parametersGenerated, observedGeneration,
+				}, parametersGenerated, observedGeneration, statusWriter,
 			)
 			return ctrl.Result{}, err
 		}
@@ -399,8 +405,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		// Delete the generatedApplications instead of the validApps because we want to be able to delete applications in error/invalid state
 		err = r.deleteInCluster(ctx, logCtx, applicationSetInfo, generatedApplications)
 		if err != nil {
-			_ = r.setApplicationSetStatusCondition(
-				ctx,
+			r.setApplicationSetStatusCondition(
 				&applicationSetInfo,
 				[]argov1alpha1.ApplicationSetCondition{
 					{
@@ -409,7 +414,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 						Reason:  argov1alpha1.ApplicationSetReasonDeleteApplicationError,
 						Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 					},
-				}, parametersGenerated, observedGeneration,
+				}, parametersGenerated, observedGeneration, statusWriter,
 			)
 			return ctrl.Result{}, err
 		}
@@ -420,10 +425,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get current applications for application set: %w", err)
 	}
-	err = r.updateResourcesStatus(ctx, logCtx, &applicationSetInfo, currentApplications)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to update resources status for application set: %w", err)
-	}
+	r.updateResourcesStatus(logCtx, &applicationSetInfo, currentApplications, statusWriter)
 
 	if applicationSetInfo.RefreshRequired() {
 		// Patch only the annotation: a full Update re-serializes the spec through the Go types, which
@@ -435,8 +437,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		err := r.Patch(ctx, &applicationSetInfo, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			logCtx.Warnf("error occurred while updating ApplicationSet: %v", err)
-			_ = r.setApplicationSetStatusCondition(
-				ctx,
+			r.setApplicationSetStatusCondition(
 				&applicationSetInfo,
 				[]argov1alpha1.ApplicationSetCondition{
 					{
@@ -445,7 +446,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 						Reason:  argov1alpha1.ApplicationSetReasonRefreshApplicationError,
 						Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 					},
-				}, parametersGenerated, observedGeneration,
+				}, parametersGenerated, observedGeneration, statusWriter,
 			)
 			return ctrl.Result{}, err
 		}
@@ -454,8 +455,7 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	requeueAfter := r.getMinRequeueAfter(&applicationSetInfo)
 
 	if len(validateErrors) == 0 {
-		if err := r.setApplicationSetStatusCondition(
-			ctx,
+		r.setApplicationSetStatusCondition(
 			&applicationSetInfo,
 			[]argov1alpha1.ApplicationSetCondition{
 				{
@@ -464,10 +464,8 @@ func (r *ApplicationSetReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 					Reason:  argov1alpha1.ApplicationSetReasonApplicationSetUpToDate,
 					Status:  argov1alpha1.ApplicationSetConditionStatusTrue,
 				},
-			}, parametersGenerated, observedGeneration,
-		); err != nil {
-			return ctrl.Result{}, err
-		}
+			}, parametersGenerated, observedGeneration, statusWriter,
+		)
 	} else if requeueAfter == time.Duration(0) {
 		// Ensure that the request is requeued if there are validation errors.
 		requeueAfter = ReconcileRequeueOnValidationError
@@ -500,7 +498,7 @@ func getParametersGeneratedCondition(parametersGenerated bool, message string) a
 	return parametersGeneratedCondition
 }
 
-func (r *ApplicationSetReconciler) setApplicationSetStatusCondition(ctx context.Context, applicationSet *argov1alpha1.ApplicationSet, conditions []argov1alpha1.ApplicationSetCondition, parametersGenerated bool, observedGeneration int64) error {
+func (r *ApplicationSetReconciler) setApplicationSetStatusCondition(applicationSet *argov1alpha1.ApplicationSet, conditions []argov1alpha1.ApplicationSetCondition, parametersGenerated bool, observedGeneration int64, w progressivesync.ApplicationSetWriter) {
 	// Initialize the default condition types that this method evaluates
 	evaluatedTypes := map[argov1alpha1.ApplicationSetConditionType]bool{
 		argov1alpha1.ApplicationSetConditionParametersGenerated:  true,
@@ -574,55 +572,12 @@ func (r *ApplicationSetReconciler) setApplicationSetStatusCondition(ctx context.
 		newConditions[i].ObservedGeneration = observedGeneration
 	}
 
-	// Update the applicationSet conditions
-	previousConditions := applicationSet.Status.Conditions
-
-	applicationSet.Status.SetConditions(newConditions, evaluatedTypes)
-
-	// Try to not call get/update if nothing has changed
-	needToUpdateConditions := len(applicationSet.Status.Conditions) != len(previousConditions)
-	if !needToUpdateConditions {
-		for i, c := range applicationSet.Status.Conditions {
-			previous := previousConditions[i]
-			if c.Type != previous.Type ||
-				c.Reason != previous.Reason ||
-				c.Status != previous.Status ||
-				c.Message != previous.Message ||
-				c.ObservedGeneration != previous.ObservedGeneration {
-				needToUpdateConditions = true
-				break
-			}
-		}
-	}
-
-	if !needToUpdateConditions {
-		return nil
-	}
-	// DefaultRetry will retry 5 times with a backoff factor of 1, jitter of 0.1 and a duration of 10ms
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		updatedAppset := &argov1alpha1.ApplicationSet{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: applicationSet.Namespace, Name: applicationSet.Name}, updatedAppset); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("error fetching updated application set: %w", err)
-		}
-
-		updatedAppset.Status.SetConditions(newConditions, evaluatedTypes)
-
-		// Update the newly fetched object with new set of conditions
-		err := r.Client.Status().Update(ctx, updatedAppset)
-		if err != nil {
-			return err
-		}
-		updatedAppset.DeepCopyInto(applicationSet)
-		return nil
+	// SetConditions merges newConditions into whichever ApplicationSet it is given, so it is safe
+	// to replay against the object the reconciliation finally writes. The writer's flush skips the
+	// API call when the replay leaves the status unchanged, so no check for changes is needed here.
+	w.Apply(applicationSet, func(target *argov1alpha1.ApplicationSet) {
+		target.Status.SetConditions(newConditions, evaluatedTypes)
 	})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("unable to set application set condition: %w", err)
-	}
-
-	return nil
 }
 
 // validateGeneratedApplications uses the Argo CD validation functions to verify the correctness of the
@@ -1098,49 +1053,31 @@ func (r *ApplicationSetReconciler) removeOwnerReferencesOnDeleteAppSet(ctx conte
 	return nil
 }
 
-// migrateStatus run migrations on the status subresource of ApplicationSet early during the run of ApplicationSetReconciler.Reconcile
-// this handles any defaulting of values - which would otherwise cause the references to r.Client.Status().Update to fail given missing required fields.
-func (r *ApplicationSetReconciler) migrateStatus(ctx context.Context, appset *argov1alpha1.ApplicationSet) error {
+// migrateStatus runs migrations on the status subresource of ApplicationSet early during the run of
+// ApplicationSetReconciler.Reconcile. This handles any defaulting of values - which would otherwise
+// cause the status write at the end of the reconciliation to fail given missing required fields.
+func (r *ApplicationSetReconciler) migrateStatus(appset *argov1alpha1.ApplicationSet, w *applicationsetWriter) {
 	update := false
-	if statusList := appset.Status.ApplicationStatus; statusList != nil {
-		for idx := range statusList {
-			if statusList[idx].TargetRevisions == nil {
-				statusList[idx].TargetRevisions = []string{}
-				update = true
-			}
+	for idx := range appset.Status.ApplicationStatus {
+		if appset.Status.ApplicationStatus[idx].TargetRevisions == nil {
+			update = true
+			break
 		}
 	}
-
-	if update {
-		// DefaultRetry will retry 5 times with a backoff factor of 1, jitter of 0.1 and a duration of 10ms
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			namespacedName := types.NamespacedName{Namespace: appset.Namespace, Name: appset.Name}
-			updatedAppset := &argov1alpha1.ApplicationSet{}
-			if err := r.Get(ctx, namespacedName, updatedAppset); err != nil {
-				if apierrors.IsNotFound(err) {
-					return nil
-				}
-				return fmt.Errorf("error fetching updated application set: %w", err)
-			}
-
-			updatedAppset.Status.ApplicationStatus = appset.Status.ApplicationStatus
-
-			// Update the newly fetched object with new set of ApplicationStatus
-			err := r.Client.Status().Update(ctx, updatedAppset)
-			if err != nil {
-				return err
-			}
-			updatedAppset.DeepCopyInto(appset)
-			return nil
-		})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("unable to set application set condition: %w", err)
-		}
+	if !update {
+		return
 	}
-	return nil
+
+	w.Apply(appset, func(target *argov1alpha1.ApplicationSet) {
+		for idx := range target.Status.ApplicationStatus {
+			if target.Status.ApplicationStatus[idx].TargetRevisions == nil {
+				target.Status.ApplicationStatus[idx].TargetRevisions = []string{}
+			}
+		}
+	})
 }
 
-func (r *ApplicationSetReconciler) updateResourcesStatus(ctx context.Context, logCtx *log.Entry, appset *argov1alpha1.ApplicationSet, apps []argov1alpha1.Application) error {
+func (r *ApplicationSetReconciler) updateResourcesStatus(logCtx *log.Entry, appset *argov1alpha1.ApplicationSet, apps []argov1alpha1.Application, w *applicationsetWriter) {
 	statusMap := status.GetResourceStatusMap(appset)
 	statusMap = status.BuildResourceStatus(statusMap, apps)
 
@@ -1156,40 +1093,16 @@ func (r *ApplicationSetReconciler) updateResourcesStatus(ctx context.Context, lo
 		logCtx.Warnf("Truncating ApplicationSet %s resource status from %d to max allowed %d entries", appset.Name, len(statuses), r.MaxResourcesStatusCount)
 		statuses = statuses[:r.MaxResourcesStatusCount]
 	}
-	appset.Status.Resources = statuses
-	appset.Status.ResourcesCount = resourcesCount
-	// DefaultRetry will retry 5 times with a backoff factor of 1, jitter of 0.1 and a duration of 10ms
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		namespacedName := types.NamespacedName{Namespace: appset.Namespace, Name: appset.Name}
-		updatedAppset := &argov1alpha1.ApplicationSet{}
-		if err := r.Get(ctx, namespacedName, updatedAppset); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("error fetching updated application set: %w", err)
-		}
 
-		updatedAppset.Status.Resources = appset.Status.Resources
-		updatedAppset.Status.ResourcesCount = resourcesCount
-
-		// Update the newly fetched object with new status resources
-		err := r.Client.Status().Update(ctx, updatedAppset)
-		if err != nil {
-			return err
-		}
-		updatedAppset.DeepCopyInto(appset)
-		return nil
+	w.Apply(appset, func(target *argov1alpha1.ApplicationSet) {
+		target.Status.Resources = statuses
+		target.Status.ResourcesCount = resourcesCount
 	})
-	if err != nil {
-		logCtx.Errorf("unable to set application set status: %v", err)
-		return fmt.Errorf("unable to set application set status: %w", err)
-	}
-	return nil
 }
 
-// setAppSetApplicationStatus updates the ApplicationSet's status field
-// with any new/changed Application statuses.
-func (r *ApplicationSetReconciler) setAppSetApplicationStatus(ctx context.Context, logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, applicationStatuses []argov1alpha1.ApplicationSetApplicationStatus) error {
+// setAppSetApplicationStatus records any new/changed Application statuses on the ApplicationSet's
+// status field. The change is written to the API server at the end of reconciliation using ApplicationSetWriter
+func (r *ApplicationSetReconciler) setAppSetApplicationStatus(logCtx *log.Entry, applicationSet *argov1alpha1.ApplicationSet, applicationStatuses []argov1alpha1.ApplicationSetApplicationStatus, w progressivesync.ApplicationSetWriter) {
 	needToUpdateStatus := false
 
 	if len(applicationStatuses) != len(applicationSet.Status.ApplicationStatus) {
@@ -1236,41 +1149,18 @@ func (r *ApplicationSetReconciler) setAppSetApplicationStatus(ctx context.Contex
 
 	if needToUpdateStatus {
 		// sort to make sure the array is always in the same order
-		applicationSet.Status.ApplicationStatus = make([]argov1alpha1.ApplicationSetApplicationStatus, len(applicationStatuses))
-		copy(applicationSet.Status.ApplicationStatus, applicationStatuses)
-		sort.Slice(applicationSet.Status.ApplicationStatus, func(i, j int) bool {
-			return applicationSet.Status.ApplicationStatus[i].Application < applicationSet.Status.ApplicationStatus[j].Application
+		sortedAppSetStatuses := make([]argov1alpha1.ApplicationSetApplicationStatus, len(applicationStatuses))
+		copy(sortedAppSetStatuses, applicationStatuses)
+		sort.Slice(sortedAppSetStatuses, func(i, j int) bool {
+			return sortedAppSetStatuses[i].Application < sortedAppSetStatuses[j].Application
 		})
 
-		// DefaultRetry will retry 5 times with a backoff factor of 1, jitter of 0.1 and a duration of 10ms
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			updatedAppset := &argov1alpha1.ApplicationSet{}
-			if err := r.Get(ctx, types.NamespacedName{Namespace: applicationSet.Namespace, Name: applicationSet.Name}, updatedAppset); err != nil {
-				if apierrors.IsNotFound(err) {
-					return nil
-				}
-				return fmt.Errorf("error fetching updated application set: %w", err)
-			}
-
-			updatedAppset.Status.ApplicationStatus = applicationSet.Status.ApplicationStatus
-
-			// Update the newly fetched object with new set of ApplicationStatus
-			err := r.Client.Status().Update(ctx, updatedAppset)
-			if err != nil {
-				return err
-			}
-			updatedAppset.DeepCopyInto(applicationSet)
-			return nil
+		w.Apply(applicationSet, func(target *argov1alpha1.ApplicationSet) {
+			target.Status.ApplicationStatus = sortedAppSetStatuses
 		})
-		if err != nil {
-			logCtx.Errorf("unable to set application set status: %v", err)
-			return fmt.Errorf("unable to set application set status: %w", err)
-		}
 	}
 
 	r.Metrics.SetProgressiveSyncAppStatus(applicationSet)
-
-	return nil
 }
 
 func getApplicationOwnsHandler(enableProgressiveSyncs bool) predicate.Funcs {

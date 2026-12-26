@@ -2192,7 +2192,7 @@ func TestRequeueGeneratorFails(t *testing.T) {
 			}},
 		},
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appSet).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appSet).WithStatusSubresource(&appSet).Build()
 
 	generator := v1alpha1.ApplicationSetGenerator{
 		PullRequest: &v1alpha1.PullRequestGenerator{},
@@ -2801,7 +2801,14 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 					},
 					Template: v1alpha1.ApplicationSetTemplate{},
 				},
+				// Health has to match what CalculateHealth derives from these conditions. The status
+				// is only unchanged if every field is, and the single status write now notices a
+				// health-only difference that the old per-field checks silently ignored.
 				Status: v1alpha1.ApplicationSetStatus{
+					Health: v1alpha1.HealthStatus{
+						Status:  health.HealthStatusUnknown,
+						Message: "Waiting for health status to be determined",
+					},
 					Conditions: []v1alpha1.ApplicationSetCondition{
 						{
 							Type:               v1alpha1.ApplicationSetConditionErrorOccurred,
@@ -3087,8 +3094,9 @@ func TestSetApplicationSetStatusCondition(t *testing.T) {
 				Metrics:       metrics,
 			}
 
-			err = r.setApplicationSetStatusCondition(t.Context(), &c.appset, c.condition, c.parametersGenerated, c.appset.Generation)
-			require.NoError(t, err)
+			w := &applicationsetWriter{}
+			r.setApplicationSetStatusCondition(&c.appset, c.condition, c.parametersGenerated, c.appset.Generation, w)
+			require.NoError(t, w.Flush(t.Context(), client, &c.appset))
 
 			c.testfunc(t, c.appset.Status.Conditions)
 		})
@@ -3164,15 +3172,16 @@ func TestSetApplicationSetStatusConditionObservedGeneration(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appset).WithStatusSubresource(&appset).Build()
 		r := newReconciler(client)
 
-		err := r.setApplicationSetStatusCondition(t.Context(), &appset, []v1alpha1.ApplicationSetCondition{
+		w := &applicationsetWriter{}
+		r.setApplicationSetStatusCondition(&appset, []v1alpha1.ApplicationSetCondition{
 			{
 				Type:    v1alpha1.ApplicationSetConditionErrorOccurred,
 				Message: "unable to generate applications",
 				Reason:  v1alpha1.ApplicationSetReasonApplicationValidationError,
 				Status:  v1alpha1.ApplicationSetConditionStatusTrue,
 			},
-		}, true, appset.Generation)
-		require.NoError(t, err)
+		}, true, appset.Generation, w)
+		require.NoError(t, w.Flush(t.Context(), client, &appset))
 
 		errorOccurred := findAppSetCondition(appset.Status.Conditions, v1alpha1.ApplicationSetConditionErrorOccurred)
 		require.NotNil(t, errorOccurred)
@@ -4105,8 +4114,9 @@ func TestSetApplicationSetApplicationStatus(t *testing.T) {
 				Metrics:       metrics,
 			}
 
-			err = r.setAppSetApplicationStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.appStatuses)
-			require.NoError(t, err)
+			w := &applicationsetWriter{}
+			r.setAppSetApplicationStatus(log.NewEntry(log.StandardLogger()), &cc.appSet, cc.appStatuses, w)
+			require.NoError(t, w.Flush(t.Context(), client, &cc.appSet))
 
 			assert.Equal(t, cc.expectedAppStatuses, cc.appSet.Status.ApplicationStatus)
 		})
@@ -4137,7 +4147,7 @@ func TestUpdateResourceStatus(t *testing.T) {
 				},
 			},
 			apps:              []v1alpha1.Application{},
-			expectedResources: nil,
+			expectedResources: []v1alpha1.ResourceStatus{},
 		},
 		{
 			name: "adds status if no existing statuses",
@@ -4364,9 +4374,9 @@ func TestUpdateResourceStatus(t *testing.T) {
 				MaxResourcesStatusCount: cc.maxResourcesStatusCount,
 			}
 
-			err := r.updateResourcesStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps)
-
-			require.NoError(t, err, "expected no errors, but errors occurred")
+			w := &applicationsetWriter{}
+			r.updateResourcesStatus(log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps, w)
+			require.NoError(t, w.Flush(t.Context(), client, &cc.appSet), "expected no errors, but errors occurred")
 			assert.Equal(t, cc.expectedResources, cc.appSet.Status.Resources, "expected resources did not match actual")
 		})
 	}
@@ -4452,14 +4462,12 @@ func TestResourceStatusAreOrdered(t *testing.T) {
 				Metrics:       metrics,
 			}
 
-			err := r.updateResourcesStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps)
-			require.NoError(t, err, "expected no errors, but errors occurred")
-
-			err = r.updateResourcesStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps)
-			require.NoError(t, err, "expected no errors, but errors occurred")
-
-			err = r.updateResourcesStatus(t.Context(), log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps)
-			require.NoError(t, err, "expected no errors, but errors occurred")
+			// Three passes: the status must converge rather than accumulate entries.
+			for range 3 {
+				w := &applicationsetWriter{}
+				r.updateResourcesStatus(log.NewEntry(log.StandardLogger()), &cc.appSet, cc.apps, w)
+				require.NoError(t, w.Flush(t.Context(), client, &cc.appSet), "expected no errors, but errors occurred")
+			}
 
 			assert.Equal(t, cc.expectedResources, cc.appSet.Status.Resources, "expected resources did not match actual")
 		})
@@ -4827,8 +4835,9 @@ func TestMigrateStatus(t *testing.T) {
 				Client: client,
 			}
 
-			err := r.migrateStatus(t.Context(), &tc.appset)
-			require.NoError(t, err)
+			w := &applicationsetWriter{}
+			r.migrateStatus(&tc.appset, w)
+			require.NoError(t, w.Flush(t.Context(), client, &tc.appset))
 			assert.Equal(t, tc.expectedStatus, tc.appset.Status)
 		})
 	}
@@ -5925,17 +5934,19 @@ func TestPerformProgressiveSyncsWithReconciliationCheck(t *testing.T) {
 			}
 			manager := progressivesync.NewManager(client, client, appClientSet, &r)
 
+			w := &applicationsetWriter{}
 			syncMap, err := manager.PerformProgressiveSyncs(
-				t.Context(),
 				log.NewEntry(log.StandardLogger()),
 				tt.appset,
 				tt.applications,
 				tt.desiredApplications,
 				0,
 				tt.appset.Generation,
+				w,
 			)
 
 			require.NoError(t, err)
+			require.NoError(t, w.Flush(t.Context(), client, &tt.appset))
 			assert.Equal(t, tt.expectedSyncMap, syncMap)
 
 			var persisted v1alpha1.ApplicationSet
@@ -6056,15 +6067,16 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 	logCtx := log.NewEntry(log.StandardLogger())
 
 	writers := []struct {
-		name string
-		call func(r *ApplicationSetReconciler) error
+		name   string
+		appset func() *v1alpha1.ApplicationSet
+		record func(r *ApplicationSetReconciler, appset *v1alpha1.ApplicationSet, w *applicationsetWriter)
 	}{
 		{
-			name: "setApplicationSetStatusCondition",
-			call: func(r *ApplicationSetReconciler) error {
-				return r.setApplicationSetStatusCondition(
-					t.Context(),
-					newAppSet(),
+			name:   "setApplicationSetStatusCondition",
+			appset: newAppSet,
+			record: func(r *ApplicationSetReconciler, appset *v1alpha1.ApplicationSet, w *applicationsetWriter) {
+				r.setApplicationSetStatusCondition(
+					appset,
 					[]v1alpha1.ApplicationSetCondition{{
 						Type:    v1alpha1.ApplicationSetConditionErrorOccurred,
 						Status:  v1alpha1.ApplicationSetConditionStatusTrue,
@@ -6072,45 +6084,51 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 						Message: "test message",
 					}},
 					false,
-					1,
+					appset.Generation,
+					w,
 				)
 			},
 		},
 		{
 			name: "migrateStatus",
-			call: func(r *ApplicationSetReconciler) error {
+			appset: func() *v1alpha1.ApplicationSet {
 				appset := newAppSet()
 				appset.Status.ApplicationStatus = []v1alpha1.ApplicationSetApplicationStatus{{
 					Application:     "app1",
 					TargetRevisions: nil,
 				}}
-				return r.migrateStatus(t.Context(), appset)
+				return appset
+			},
+			record: func(r *ApplicationSetReconciler, appset *v1alpha1.ApplicationSet, w *applicationsetWriter) {
+				r.migrateStatus(appset, w)
 			},
 		},
 		{
-			name: "updateResourcesStatus",
-			call: func(r *ApplicationSetReconciler) error {
-				return r.updateResourcesStatus(t.Context(), logCtx, newAppSet(), nil)
+			name:   "updateResourcesStatus",
+			appset: newAppSet,
+			record: func(r *ApplicationSetReconciler, appset *v1alpha1.ApplicationSet, w *applicationsetWriter) {
+				r.updateResourcesStatus(logCtx, appset, nil, w)
 			},
 		},
 		{
-			name: "setAppSetApplicationStatus",
-			call: func(r *ApplicationSetReconciler) error {
-				return r.setAppSetApplicationStatus(
-					t.Context(),
+			name:   "setAppSetApplicationStatus",
+			appset: newAppSet,
+			record: func(r *ApplicationSetReconciler, appset *v1alpha1.ApplicationSet, w *applicationsetWriter) {
+				r.setAppSetApplicationStatus(
 					logCtx,
-					newAppSet(),
+					appset,
 					[]v1alpha1.ApplicationSetApplicationStatus{{
 						Application: "app1",
 						Status:      v1alpha1.ProgressiveSyncWaiting,
 					}},
+					w,
 				)
 			},
 		},
 	}
 
-	for _, w := range writers {
-		t.Run(w.name+" ignores NotFound", func(t *testing.T) {
+	for _, tc := range writers {
+		t.Run(tc.name+" ignores NotFound", func(t *testing.T) {
 			gets := 0
 			r := newReconciler(interceptor.Funcs{
 				Get: func(ctx context.Context, c crtclient.WithWatch, key crtclient.ObjectKey, obj crtclient.Object, opts ...crtclient.GetOption) error {
@@ -6118,13 +6136,19 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 					return c.Get(ctx, key, obj, opts...)
 				},
 			})
-			require.NoError(t, w.call(r))
+			appset := tc.appset()
+			w := &applicationsetWriter{}
+			tc.record(r, appset, w)
+			require.NoError(t, w.Flush(t.Context(), r.Client, appset))
 			require.Equal(t, 1, gets)
 		})
 
-		t.Run(w.name+" returns non-NotFound error", func(t *testing.T) {
+		t.Run(tc.name+" returns non-NotFound error", func(t *testing.T) {
 			r := newReconciler(failGet)
-			require.ErrorIs(t, w.call(r), errGet)
+			appset := tc.appset()
+			w := &applicationsetWriter{}
+			tc.record(r, appset, w)
+			require.ErrorIs(t, w.Flush(t.Context(), r.Client, appset), errGet)
 		})
 	}
 }
