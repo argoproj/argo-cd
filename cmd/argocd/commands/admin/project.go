@@ -4,8 +4,10 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	cmdutil "github.com/argoproj/argo-cd/v3/cmd/util"
@@ -112,6 +114,9 @@ func getModification(modification string, resource string, scope string, permiss
 			return resource, fmt.Sprintf("%s, %s, %s/%s, %s", resource, action, proj, scope, permission)
 		}, nil
 	case "remove":
+		if resource != "" && resource != "*" && !rbac.ProjectScoped[resource] {
+			return nil, fmt.Errorf("--resource must be a project-scoped resource or '*', got %q", resource)
+		}
 		return func(_ string, _ string) (string, string) {
 			return resource, ""
 		}, nil
@@ -195,7 +200,8 @@ func NewUpdatePolicyRuleCommand() *cobra.Command {
 			errors.CheckError(err)
 		},
 	}
-	command.Flags().StringVar(&resource, "resource", "", "Resource e.g. 'applications'")
+	resources := strings.Join(slices.Sorted(maps.Keys(rbac.ProjectScoped)), ", ")
+	command.Flags().StringVar(&resource, "resource", "", fmt.Sprintf("Project-scoped resource (%s). Required for set. For remove, omit to match the first policy for the action or use '*' to match a literal wildcard", resources))
 	command.Flags().StringVar(&scope, "scope", "", "Resource scope e.g. '*'")
 	command.Flags().StringVar(&rolePattern, "role", "*", "Role name pattern e.g. '*deployer*'")
 	command.Flags().StringVar(&permission, "permission", "", "Action permission")

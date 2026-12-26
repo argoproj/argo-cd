@@ -65,9 +65,10 @@ func TestUpdateProjects_FindMatchingRole(t *testing.T) {
 
 func TestUpdateProjects_MatchResourceAndAction(t *testing.T) {
 	const (
-		appGet  = "p, proj:proj:reader, applications, get, proj/*, allow"
-		logGet  = "p, proj:proj:reader, logs, get, proj/*, allow"
-		logDeny = "p, proj:proj:reader, logs, get, proj/*, deny"
+		wildcardGet = "p, proj:proj:reader, *, get, proj/*, allow"
+		appGet      = "p, proj:proj:reader, applications, get, proj/*, allow"
+		logGet      = "p, proj:proj:reader, logs, get, proj/*, allow"
+		logDeny     = "p, proj:proj:reader, logs, get, proj/*, deny"
 	)
 	for _, tt := range []struct {
 		name      string
@@ -80,7 +81,9 @@ func TestUpdateProjects_MatchResourceAndAction(t *testing.T) {
 		{"update only logs", "set", "logs", []string{appGet, logDeny}, []string{appGet, logGet}},
 		{"remove only logs", "remove", "logs", []string{appGet, logGet}, []string{appGet}},
 		{"remove absent resource", "remove", "logs", []string{appGet}, []string{appGet}},
-		{"remove without resource keeps action matching", "remove", "", []string{appGet}, []string{}},
+		{"set preserves a legacy wildcard", "set", "logs", []string{wildcardGet}, []string{wildcardGet, logGet}},
+		{"remove only the literal wildcard", "remove", "*", []string{appGet, wildcardGet}, []string{appGet}},
+		{"remove without resource removes only the first match", "remove", "", []string{appGet, logGet}, []string{logGet}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			proj := newProj("proj", "reader")
@@ -97,9 +100,21 @@ func TestUpdateProjects_MatchResourceAndAction(t *testing.T) {
 	}
 }
 
-func TestGetModification_RejectWildcardResource(t *testing.T) {
-	_, err := getModification("set", "*", "*", "allow")
-	require.ErrorContains(t, err, "--resource")
+func TestGetModification_RejectInvalidResource(t *testing.T) {
+	for _, tt := range []struct {
+		operation string
+		resource  string
+	}{
+		{"set", ""},
+		{"set", "*"},
+		{"set", "logz"},
+		{"remove", "logz"},
+	} {
+		t.Run(tt.operation+"/"+tt.resource, func(t *testing.T) {
+			_, err := getModification(tt.operation, tt.resource, "*", "allow")
+			require.ErrorContains(t, err, "--resource")
+		})
+	}
 }
 
 func TestGetModification_SetPolicy(t *testing.T) {
