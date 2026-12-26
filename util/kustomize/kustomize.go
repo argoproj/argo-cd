@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/Masterminds/semver/v3"
+	keysync "github.com/argoproj/pkg/v2/sync"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/util/io"
@@ -411,7 +412,22 @@ func (k *kustomize) Build(opts *v1alpha1.ApplicationSourceKustomize, kustomizeOp
 	}
 	cmd.Dir = k.repoRoot
 	commands = append(commands, executil.GetCommandArgsToLog(cmd))
-	out, err := executil.Run(cmd)
+	var out string
+	if kustomizeOptions != nil && isHelmEnabled(kustomizeOptions.BuildOptions) {
+		// Serialize kustomize builds with --enable-helm per checkout so overlays
+		// sharing a base do not pull into the same charts/ directory at once (#8008).
+		lockKey := filepath.Clean(k.repoRoot)
+		if absRoot, absErr := filepath.Abs(lockKey); absErr == nil {
+			lockKey = absRoot
+		}
+		func() {
+			helmBuildLock.Lock(lockKey)
+			defer helmBuildLock.Unlock(lockKey)
+			out, err = executil.Run(cmd)
+		}()
+	} else {
+		out, err = executil.Run(cmd)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -456,6 +472,8 @@ const semVerRegex string = `v?([0-9]+)(\.[0-9]+)?(\.[0-9]+)?` +
 	`(\+([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?`
 
 var (
+	helmBuildLock = keysync.NewKeyLock()
+
 	unknownVersion = semver.MustParse("v99.99.99")
 	semverRegex    = regexp.MustCompile(semVerRegex)
 	semVer         *semver.Version

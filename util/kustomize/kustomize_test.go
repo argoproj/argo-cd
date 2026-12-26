@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	osexec "os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -792,6 +795,122 @@ data:
 	objs, _, _, err := k.Build(nil, &v1alpha1.KustomizeOptions{BuildOptions: "--enable-helm"}, nil, &BuildOpts{})
 	require.NoError(t, err)
 	assert.Len(t, objs, 1)
+}
+
+// Regression for #8008: concurrent kustomize builds with --enable-helm in the
+// same checkout must be serialized so overlays sharing a base do not pull the
+// same Helm chart into the same directory at once.
+func TestKustomizeBuildEnableHelm_SerializedPerCheckout(t *testing.T) {
+	binDir := t.TempDir()
+	srcPath := filepath.Join(binDir, "fake_kustomize.go")
+	binPath := filepath.Join(binDir, "kustomize")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+
+	fakeSrc := `package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println("v5.8.3")
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if os.Getenv("FAKE_MODE") == "parallel" {
+		name := filepath.Base(os.Args[2])
+		other := "a"
+		if name == "a" {
+			other = "b"
+		}
+		_ = os.WriteFile(filepath.Join(cwd, "started-"+name), []byte("ok"), 0o600)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(cwd, "started-"+other)); err == nil {
+				fmt.Println("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		fmt.Fprintln(os.Stderr, "expected non-helm builds to run concurrently")
+		os.Exit(1)
+	}
+	marker := filepath.Join(cwd, "helm-build.lock")
+	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "concurrent --enable-helm build in %s: %v\n", cwd, err)
+		os.Exit(1)
+	}
+	_ = f.Close()
+	defer func() { _ = os.Remove(marker) }()
+	time.Sleep(200 * time.Millisecond)
+	fmt.Println("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok")
+}
+`
+	require.NoError(t, os.WriteFile(srcPath, []byte(fakeSrc), 0o600))
+	buildCmd := osexec.Command("go", "build", "-o", binPath, srcPath)
+	out, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, "failed to build fake kustomize: %s", string(out))
+
+	t.Run("serializes --enable-helm builds across equivalent repoRoot paths", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		overlayA := filepath.Join(repoRoot, "overlays", "a")
+		overlayB := filepath.Join(repoRoot, "overlays", "b")
+		require.NoError(t, os.MkdirAll(overlayA, 0o755))
+		require.NoError(t, os.MkdirAll(overlayB, 0o755))
+
+		// Use two different spellings of the same repoRoot to verify lock key normalization.
+		roots := []string{repoRoot, repoRoot + string(os.PathSeparator) + "."}
+		overlays := []string{overlayA, overlayB}
+
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				k := NewKustomizeApp(roots[idx], overlays[idx], git.NopCreds{}, "", binPath, "", "")
+				_, _, _, errs[idx] = k.Build(nil, &v1alpha1.KustomizeOptions{BuildOptions: "--enable-helm"}, nil, &BuildOpts{})
+			}(i)
+		}
+		wg.Wait()
+		require.NoError(t, errs[0])
+		require.NoError(t, errs[1])
+	})
+
+	t.Run("keeps non-helm builds concurrent", func(t *testing.T) {
+		t.Setenv("FAKE_MODE", "parallel")
+		repoRoot := t.TempDir()
+		overlayA := filepath.Join(repoRoot, "overlays", "a")
+		overlayB := filepath.Join(repoRoot, "overlays", "b")
+		require.NoError(t, os.MkdirAll(overlayA, 0o755))
+		require.NoError(t, os.MkdirAll(overlayB, 0o755))
+
+		overlays := []string{overlayA, overlayB}
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				k := NewKustomizeApp(repoRoot, overlays[idx], git.NopCreds{}, "", binPath, "", "")
+				_, _, _, errs[idx] = k.Build(nil, nil, nil, &BuildOpts{})
+			}(i)
+		}
+		wg.Wait()
+		require.NoError(t, errs[0])
+		require.NoError(t, errs[1])
+	})
 }
 
 func Test_getImageParameters_sorted(t *testing.T) {
