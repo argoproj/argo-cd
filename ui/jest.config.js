@@ -3,7 +3,7 @@ module.exports = {
   testEnvironment: 'jsdom',
   reporters: ['default', 'jest-junit'],
   collectCoverage: true,
-  testPathIgnorePatterns: ['/node_modules/', '/.yalc/'],
+  testPathIgnorePatterns: ['/node_modules/', '/.yalc/', '/tests/browser/'],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   transformIgnorePatterns: ['node_modules/(?!(argo-ui|.*\\.pnpm.*argo-ui.*)/)'],
   transform: {

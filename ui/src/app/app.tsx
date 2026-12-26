@@ -16,7 +16,7 @@ import {AuthSettingsCtx, Provider} from './shared/context';
 import {newQueryClient} from './shared/query-client';
 import {services} from './shared/services';
 import requests from './shared/services/requests';
-import {hashCode, isSSOConfigured} from './shared/utils';
+import {applyDocumentTheme, hashCode, isSSOConfigured, useTheme} from './shared/utils';
 import {resumeAutoLoginForSession} from './shared/sso-auto-login';
 import {Banner} from './ui-banner/ui-banner';
 import {AuthSettings, UserInfo} from './shared/models';
@@ -102,6 +102,17 @@ const navItems: NavItem[] = [
         iconClassName: 'argo-icon argo-icon-docs'
     }
 ];
+
+const DocumentTheme = (): null => {
+    const prefTheme = useViewPreferences(pref => pref.theme);
+    const [theme] = useTheme({theme: prefTheme});
+    React.useLayoutEffect(() => {
+        if (theme) {
+            applyDocumentTheme(theme);
+        }
+    }, [theme]);
+    return null;
+};
 
 const AppPopup = (props: {popupProps: PopupProps}) => {
     const theme = useViewPreferences(pref => pref.theme);
@@ -283,6 +294,7 @@ export class App extends React.Component<
 
             return (
                 <React.Fragment>
+                    <DocumentTheme />
                     <p>Something went wrong!</p>
                     <p>
                         Consider <a href={url}>submitting an issue</a>.
@@ -297,6 +309,7 @@ export class App extends React.Component<
         if (!this.state.sessionResolved) {
             return (
                 <React.Fragment>
+                    <DocumentTheme />
                     <Helmet>
                         <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
                         <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />
@@ -353,6 +366,7 @@ export class App extends React.Component<
 
         return (
             <React.Fragment>
+                <DocumentTheme />
                 <Helmet>
                     <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-32x32.png`} sizes='32x32' />
                     <link rel='icon' type='image/png' href={`${base}assets/favicon/favicon-16x16.png`} sizes='16x16' />

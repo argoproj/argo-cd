@@ -6,6 +6,22 @@
     <title>Argo CD</title>
     <base href="/">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <script>
+        (function () {
+            var theme = 'auto';
+            try {
+                var pref = JSON.parse(localStorage.getItem('view_preferences'));
+                if (pref && pref.version >= 5 && (pref.theme === 'dark' || pref.theme === 'light' || pref.theme === 'auto')) {
+                    theme = pref.theme;
+                }
+            } catch (e) {}
+            if (theme === 'dark' || (theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+                document.documentElement.dataset.theme = 'dark';
+                document.documentElement.style.backgroundColor = '#100f0f';
+                document.documentElement.style.colorScheme = 'dark';
+            }
+        })();
+    </script>
     <link rel='icon' type='image/png' href='assets/favicon/favicon-32x32.png' sizes='32x32'/>
     <link rel='icon' type='image/png' href='assets/favicon/favicon-16x16.png' sizes='16x16'/>
     <link href="assets/fonts.css" rel="stylesheet">
