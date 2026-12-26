@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -2263,6 +2264,210 @@ func TestStopWatching_RemovesNamespacedResourcesEntry(t *testing.T) {
 	_, err = cluster.IsNamespaced(gk)
 	assert.True(t, apierrors.IsNotFound(err), "got %v", err)
 	assert.Contains(t, before, gk, "the published map must be replaced, not edited in place")
+}
+
+// countingWatch reports to active how many watches are open.
+type countingWatch struct {
+	*watch.FakeWatcher
+	active *atomic.Int32
+	once   sync.Once
+}
+
+func (w *countingWatch) Stop() {
+	w.once.Do(func() {
+		w.active.Add(-1)
+		w.FakeWatcher.Stop()
+	})
+}
+
+// newRestrictedCluster returns a cache of the given namespaces that respects RBAC and may not list anything in the
+// restricted ones, with a counter of its open watches.
+func newRestrictedCluster(t *testing.T, namespaces []string, restricted ...string) (*clusterCache, *atomic.Int32) {
+	t.Helper()
+	cluster := newClusterWithOptions(t, []UpdateSettingsFunc{SetNamespaces(namespaces), SetRespectRBAC(RespectRbacNormal)})
+	client := cluster.kubectl.(*kubetest.MockKubectlCmd).DynamicClient.(*fake.FakeDynamicClient)
+	client.PrependReactor("list", "*", func(action testcore.Action) (bool, runtime.Object, error) {
+		if slices.Contains(restricted, action.GetNamespace()) {
+			return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", errors.New("not allowed"))
+		}
+		return false, nil, nil
+	})
+	active := &atomic.Int32{}
+	client.PrependWatchReactor("*", func(testcore.Action) (bool, watch.Interface, error) {
+		active.Add(1)
+		return true, &countingWatch{FakeWatcher: watch.NewFake(), active: active}, nil
+	})
+	t.Cleanup(func() { cluster.Invalidate() })
+	return cluster, active
+}
+
+func requireOpenWatches(t *testing.T, active *atomic.Int32, expected int) {
+	t.Helper()
+	require.Eventually(t, func() bool { return int(active.Load()) == expected }, 5*time.Second, 10*time.Millisecond,
+		"expected %d open watches", expected)
+	// Watches that were never cancelled, or that start late, keep the count from settling.
+	require.Never(t, func() bool { return int(active.Load()) != expected }, 200*time.Millisecond, 10*time.Millisecond,
+		"expected %d open watches", expected)
+}
+
+// A resource that can't be listed in one namespace is still watched in the others. Every resync must cancel those
+// watches, or they pile up until the controller restarts.
+func TestPartiallyRestrictedResource_WatchesAreCancelled(t *testing.T) {
+	for name, namespaces := range map[string][]string{
+		"RestrictedNamespaceFirst": {"restricted", "allowed", "also-allowed"},
+		"RestrictedNamespaceLast":  {"allowed", "also-allowed", "restricted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster, active := newRestrictedCluster(t, namespaces, "restricted")
+			kinds := len(cluster.kubectl.(*kubetest.MockKubectlCmd).APIResources)
+
+			for range 3 {
+				require.NoError(t, cluster.EnsureSynced())
+				requireOpenWatches(t, active, 2*kinds)
+
+				// as a CRD event does
+				require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+				requireOpenWatches(t, active, 2*kinds)
+
+				// expire the cache, as the resync timeout does
+				cluster.syncStatus.lock.Lock()
+				cluster.syncStatus.syncTime = nil
+				cluster.syncStatus.lock.Unlock()
+			}
+
+			cluster.Invalidate()
+			requireOpenWatches(t, active, 0)
+		})
+	}
+}
+
+func TestPartiallyRestrictedResource_IsKnown(t *testing.T) {
+	cluster, _ := newRestrictedCluster(t, []string{"allowed", "restricted"}, "restricted")
+	require.NoError(t, cluster.EnsureSynced())
+
+	assert.Equal(t, len(cluster.kubectl.(*kubetest.MockKubectlCmd).APIResources), cluster.GetClusterInfo().APIsCount)
+	namespaced, err := cluster.IsNamespaced(schema.GroupKind{Kind: "Pod"})
+	require.NoError(t, err)
+	assert.True(t, namespaced)
+}
+
+// startMissingWatches starts the watches itself when discovery returns a new resource.
+func TestStartMissingWatches_PartiallyRestrictedResource(t *testing.T) {
+	cluster, active := newRestrictedCluster(t, []string{"allowed", "restricted"}, "restricted")
+	kubectl := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	all := kubectl.APIResources
+	kubectl.APIResources = all[1:]
+	require.NoError(t, cluster.EnsureSynced())
+	requireOpenWatches(t, active, len(all)-1)
+
+	kubectl.APIResources = all
+	for range 3 {
+		require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+		requireOpenWatches(t, active, len(all))
+	}
+
+	cluster.Invalidate()
+	requireOpenWatches(t, active, 0)
+}
+
+func TestFullyRestrictedResource_IsNotWatched(t *testing.T) {
+	for name, namespaces := range map[string][]string{
+		"AllNamespacesRestricted": {"restricted", "also-restricted"},
+		"WholeCluster":            nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster, active := newRestrictedCluster(t, namespaces, "restricted", "also-restricted", metav1.NamespaceAll)
+			require.NoError(t, cluster.EnsureSynced())
+			require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+
+			requireOpenWatches(t, active, 0)
+			assert.Zero(t, cluster.GetClusterInfo().APIsCount)
+			_, err := cluster.IsNamespaced(schema.GroupKind{Kind: "Pod"})
+			assert.True(t, apierrors.IsNotFound(err), "got %v", err)
+		})
+	}
+}
+
+// The cache can't tell whether an object exists in a namespace it doesn't watch, so it must ask the cluster.
+func TestGetManagedLiveObjs_PartiallyRestrictedResource(t *testing.T) {
+	cluster, _ := newRestrictedCluster(t, []string{"allowed", "restricted"}, "restricted")
+	require.NoError(t, cluster.EnsureSynced())
+	var fetched []string
+	var fetchedLock sync.Mutex
+	kubectl := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	kubectl.WithGetResourceFunc(func(_ context.Context, _ *rest.Config, _ schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error) {
+		fetchedLock.Lock()
+		defer fetchedLock.Unlock()
+		fetched = append(fetched, namespace)
+		return newPod(name, namespace), nil
+	})
+
+	liveObjs, err := cluster.GetManagedLiveObjs([]*unstructured.Unstructured{newPod("pod", "allowed"), newPod("pod", "restricted")}, func(*Resource) bool {
+		return true
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"restricted"}, fetched)
+	assert.Contains(t, liveObjs, kube.NewResourceKey("", "Pod", "restricted", "pod"))
+	assert.NotContains(t, liveObjs, kube.NewResourceKey("", "Pod", "allowed", "pod"))
+}
+
+// While a namespace can't be loaded, the cache can't tell whether an object exists in it either.
+func TestGetManagedLiveObjs_NamespaceNotLoaded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err error
+		// afterSync makes the listing fail after the first sync, instead of when a CRD event starts the watches.
+		afterSync bool
+	}{
+		"ForbiddenAfterSync": {err: apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("not allowed")), afterSync: true},
+		"FirstListFails":     {err: apierrors.NewInternalError(errors.New("try again"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster, _ := newRestrictedCluster(t, []string{"allowed", "restricted"}, "restricted")
+			cluster.watchResyncTimeout = 10 * time.Millisecond
+			var failing atomic.Bool
+			var fetches atomic.Int32
+			kubectl := cluster.kubectl.(*kubetest.MockKubectlCmd)
+			kubectl.DynamicClient.(*fake.FakeDynamicClient).PrependReactor("list", "pods", func(action testcore.Action) (bool, runtime.Object, error) {
+				return failing.Load() && action.GetNamespace() == "allowed", nil, tc.err
+			})
+			kubectl.WithGetResourceFunc(func(_ context.Context, _ *rest.Config, _ schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error) {
+				fetches.Add(1)
+				return newPod(name, namespace), nil
+			})
+			fetchesPod := func() bool {
+				before := fetches.Load()
+				_, err := cluster.GetManagedLiveObjs([]*unstructured.Unstructured{newPod("pod", "allowed")}, func(*Resource) bool { return true })
+				require.NoError(t, err)
+				return fetches.Load() > before
+			}
+
+			if tc.afterSync {
+				require.NoError(t, cluster.EnsureSynced())
+				assert.False(t, fetchesPod())
+				failing.Store(true)
+				require.Eventually(t, fetchesPod, 10*time.Second, 50*time.Millisecond)
+			} else {
+				all := kubectl.APIResources
+				kubectl.APIResources = all[1:]
+				require.NoError(t, cluster.EnsureSynced())
+				kubectl.APIResources = all
+				failing.Store(true)
+				require.NoError(t, runSynced(&cluster.lock, cluster.startMissingWatches))
+				assert.True(t, fetchesPod())
+			}
+
+			failing.Store(false)
+			require.Eventually(t, func() bool { return !fetchesPod() }, 10*time.Second, 50*time.Millisecond)
+		})
+	}
+}
+
+func newPod(name, namespace string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+	}}
 }
 
 // Regression: sync filled the published namespacedResources map in place while
