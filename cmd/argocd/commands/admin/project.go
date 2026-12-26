@@ -4,8 +4,10 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	cmdutil "github.com/argoproj/argo-cd/v3/cmd/util"
@@ -15,6 +17,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/cli"
 	"github.com/argoproj/argo-cd/v3/util/errors"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
+	"github.com/argoproj/argo-cd/v3/util/rbac"
 	"github.com/argoproj/argo-cd/v3/util/templates"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
@@ -93,7 +96,9 @@ func globMatch(pattern string, val string) bool {
 	return false
 }
 
-func getModification(modification string, resource string, scope string, permission string) (func(string, string) string, error) {
+type policyModification func(project, action string) (resource, policy string)
+
+func getModification(modification string, resource string, scope string, permission string) (policyModification, error) {
 	switch modification {
 	case "set":
 		if scope == "" {
@@ -102,12 +107,18 @@ func getModification(modification string, resource string, scope string, permiss
 		if permission == "" {
 			return nil, stderrors.New("flag --permission cannot be empty if permission should be set in role")
 		}
-		return func(proj string, action string) string {
-			return fmt.Sprintf("%s, %s, %s/%s, %s", resource, action, proj, scope, permission)
+		if !rbac.ProjectScoped[resource] {
+			return nil, fmt.Errorf("--resource must be a project-scoped resource, got %q", resource)
+		}
+		return func(proj string, action string) (string, string) {
+			return resource, fmt.Sprintf("%s, %s, %s/%s, %s", resource, action, proj, scope, permission)
 		}, nil
 	case "remove":
-		return func(_ string, _ string) string {
-			return ""
+		if resource != "" && resource != "*" && !rbac.ProjectScoped[resource] {
+			return nil, fmt.Errorf("--resource must be a project-scoped resource or '*', got %q", resource)
+		}
+		return func(_ string, _ string) (string, string) {
+			return resource, ""
 		}, nil
 	}
 	return nil, fmt.Errorf("modification %s is not supported", modification)
@@ -189,7 +200,8 @@ func NewUpdatePolicyRuleCommand() *cobra.Command {
 			errors.CheckError(err)
 		},
 	}
-	command.Flags().StringVar(&resource, "resource", "", "Resource e.g. 'applications'")
+	resources := strings.Join(slices.Sorted(maps.Keys(rbac.ProjectScoped)), ", ")
+	command.Flags().StringVar(&resource, "resource", "", fmt.Sprintf("Project-scoped resource (%s). Required for set. For remove, omit to match the first policy for the action or use '*' to match a literal wildcard", resources))
 	command.Flags().StringVar(&scope, "scope", "", "Resource scope e.g. '*'")
 	command.Flags().StringVar(&rolePattern, "role", "*", "Role name pattern e.g. '*deployer*'")
 	command.Flags().StringVar(&permission, "permission", "", "Action permission")
@@ -198,7 +210,7 @@ func NewUpdatePolicyRuleCommand() *cobra.Command {
 	return command
 }
 
-func updateProjects(ctx context.Context, projIf appclient.AppProjectInterface, projectGlob string, rolePattern string, action string, modification func(string, string) string, dryRun bool) error {
+func updateProjects(ctx context.Context, projIf appclient.AppProjectInterface, projectGlob string, rolePattern string, action string, modification policyModification, dryRun bool) error {
 	projects, err := projIf.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("error listing the projects: %w", err)
@@ -213,16 +225,17 @@ func updateProjects(ctx context.Context, projIf appclient.AppProjectInterface, p
 			if !globMatch(rolePattern, role.Name) {
 				continue
 			}
+			resource, policyPermission := modification(proj.Name, action)
 			actionPolicyIndex := -1
 			for i := range role.Policies {
 				parts := split(role.Policies[i], ",")
-				if len(parts) != 6 || parts[3] != action {
+				// Removing without --resource historically matches the first policy for the action.
+				if len(parts) != 6 || parts[3] != action || (resource != "" && parts[2] != resource) {
 					continue
 				}
 				actionPolicyIndex = i
 				break
 			}
-			policyPermission := modification(proj.Name, action)
 			switch {
 			case actionPolicyIndex == -1 && policyPermission != "":
 				updated = true
