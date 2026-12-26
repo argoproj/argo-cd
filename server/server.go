@@ -126,6 +126,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/io/files"
 	jwtutil "github.com/argoproj/argo-cd/v3/util/jwt"
 	kubeutil "github.com/argoproj/argo-cd/v3/util/kube"
+	utilnet "github.com/argoproj/argo-cd/v3/util/net"
 	service "github.com/argoproj/argo-cd/v3/util/notification/argocd"
 	"github.com/argoproj/argo-cd/v3/util/notification/k8s"
 	settings_notif "github.com/argoproj/argo-cd/v3/util/notification/settings"
@@ -533,7 +534,7 @@ func startListener(host string, port int) (net.Listener, error) {
 	var realErr error
 	lc := net.ListenConfig{}
 	_ = wait.ExponentialBackoff(backoff, func() (bool, error) {
-		conn, realErr = lc.Listen(context.Background(), "tcp", fmt.Sprintf("%s:%d", host, port))
+		conn, realErr = lc.Listen(context.Background(), "tcp", utilnet.JoinHostPort(host, port))
 		if realErr != nil {
 			return false, nil
 		}
@@ -547,7 +548,7 @@ func (server *ArgoCDServer) Listen() (*Listeners, error) {
 	if err != nil {
 		return nil, err
 	}
-	metricsLn, err := startListener(server.ListenHost, server.MetricsPort)
+	metricsLn, err := startListener(server.MetricsHost, server.MetricsPort)
 	if err != nil {
 		utilio.Close(mainLn)
 		return nil, err
