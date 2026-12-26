@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -173,6 +174,47 @@ func (k *KubectlCmd) GetAPIResources(config *rest.Config, preferred bool, resour
 		return nil, err
 	}
 	return apiResIfs, err
+}
+
+// IsAPIResourceServed reports whether preferred discovery still serves api's
+// GroupKind and GroupVersionResource. Unlike GetAPIResources, it inspects
+// partial ErrGroupDiscoveryFailed errors so a failed discovery for api's own
+// group returns true instead of treating the resource as deleted.
+func (k *KubectlCmd) IsAPIResourceServed(config *rest.Config, api APIResourceInfo, resourceFilter ResourceFilter) bool {
+	disco, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return true
+	}
+	serverResources, err := disco.ServerPreferredResources()
+	if err != nil {
+		var groupErr *discovery.ErrGroupDiscoveryFailed
+		if !errors.As(err, &groupErr) || len(serverResources) == 0 {
+			return true
+		}
+		if _, failed := groupErr.Groups[api.GroupVersionResource.GroupVersion()]; failed {
+			return true
+		}
+	}
+	for _, apiResourcesList := range serverResources {
+		gv, err := schema.ParseGroupVersion(apiResourcesList.GroupVersion)
+		if err != nil {
+			continue
+		}
+		for _, apiResource := range apiResourcesList.APIResources {
+			if resourceFilter.IsExcludedResource(gv.Group, apiResource.Kind, config.Host) {
+				continue
+			}
+			if !isSupportedVerb(&apiResource, listVerb) || !isSupportedVerb(&apiResource, watchVerb) {
+				continue
+			}
+			if gv.Group == api.GroupKind.Group &&
+				apiResource.Kind == api.GroupKind.Kind &&
+				ToGroupVersionResource(apiResourcesList.GroupVersion, &apiResource) == api.GroupVersionResource {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GetResource returns resource

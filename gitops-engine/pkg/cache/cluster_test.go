@@ -3803,3 +3803,61 @@ func TestWatchNotFound_UsesDiscoveryBeforeStopping(t *testing.T) {
 		})
 	}
 }
+
+// Regression for review feedback on #31985: a cancelled watch whose discovery
+// call finishes after Invalidate + EnsureSynced must not stop the replacement watch.
+func TestWatchNotFound_DoesNotStopReplacementWatch(t *testing.T) {
+	t.Parallel()
+
+	pod := testPod1()
+	podGK := schema.GroupKind{Kind: kube.PodKind}
+	podAPI := kube.APIResourceInfo{
+		GroupKind:            podGK,
+		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+
+	cluster := newCluster(t, pod)
+	mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+	mock.APIResources = []kube.APIResourceInfo{podAPI}
+
+	inDiscovery := make(chan struct{})
+	releaseDiscovery := make(chan struct{})
+	var watchCalls atomic.Int32
+	var blockedOnce atomic.Bool
+
+	client := mock.DynamicClient.(*fake.FakeDynamicClient)
+	client.PrependWatchReactor("pods", func(_ testcore.Action) (bool, watch.Interface, error) {
+		if watchCalls.Add(1) == 1 {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "")
+		}
+		return true, watch.NewFake(), nil
+	})
+
+	mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+		if watchCalls.Load() >= 1 && !blockedOnce.Swap(true) {
+			close(inDiscovery)
+			<-releaseDiscovery
+			return nil, nil
+		}
+		return []kube.APIResourceInfo{podAPI}, nil
+	})
+
+	require.NoError(t, cluster.EnsureSynced())
+	<-inDiscovery
+
+	// Cancel the first watch and install a replacement watch for the same GroupKind.
+	cluster.Invalidate()
+	require.NoError(t, cluster.EnsureSynced())
+
+	// Release the stale discovery call that reports the resource missing.
+	close(releaseDiscovery)
+	time.Sleep(100 * time.Millisecond)
+
+	_, err := cluster.IsNamespaced(podGK)
+	assert.NoError(t, err, "stale cancelled watch must not stop the replacement watch")
+	cluster.lock.RLock()
+	_, cached := cluster.resources[kube.NewResourceKey("", kube.PodKind, pod.Namespace, pod.Name)]
+	cluster.lock.RUnlock()
+	assert.True(t, cached, "replacement watch cache entry must remain intact")
+}

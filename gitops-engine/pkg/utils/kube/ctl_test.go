@@ -12,6 +12,7 @@ import (
 
 	openapi_v2 "github.com/google/gnostic-models/openapiv2"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/rest"
@@ -308,5 +309,144 @@ func TestLoadOpenAPISchema_DoesNotRetainDocument(t *testing.T) {
 		assert.Nil(t, client.doc.Value())
 		runtime.KeepAlive(resources)
 		runtime.KeepAlive(gvkParser)
+	})
+}
+
+type allowAllResourceFilter struct{}
+
+func (allowAllResourceFilter) IsExcludedResource(string, string, string) bool { return false }
+func (allowAllResourceFilter) GetLabelSelector(string, string, string) string { return "" }
+
+func TestIsAPIResourceServed(t *testing.T) {
+	t.Parallel()
+
+	widgetAPI := APIResourceInfo{
+		GroupKind:            schema.GroupKind{Group: "example.com", Kind: "Widget"},
+		GroupVersionResource: schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"},
+	}
+
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+
+	newDiscoveryServer := func(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("partial failure for target group returns true", func(t *testing.T) {
+		t.Parallel()
+		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api":
+				writeJSON(w, metav1.APIVersions{Versions: []string{"v1"}})
+			case "/api/v1":
+				writeJSON(w, metav1.APIResourceList{
+					GroupVersion: "v1",
+					APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true, Verbs: []string{"list", "watch"}}},
+				})
+			case "/apis":
+				writeJSON(w, metav1.APIGroupList{
+					Groups: []metav1.APIGroup{{
+						Name:             "example.com",
+						Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "example.com/v1", Version: "v1"}},
+						PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v1", Version: "v1"},
+					}},
+				})
+			case "/apis/example.com/v1":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(metav1.Status{
+					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+					Status:   metav1.StatusFailure,
+					Reason:   metav1.StatusReasonServiceUnavailable,
+					Code:     http.StatusServiceUnavailable,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		cmd := kubectlCmd()
+		assert.True(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+
+		absentCoreAPI := APIResourceInfo{
+			GroupKind:            schema.GroupKind{Group: "", Kind: "ConfigMap"},
+			GroupVersionResource: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"},
+		}
+		assert.False(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), absentCoreAPI, allowAllResourceFilter{}))
+	})
+
+	t.Run("served and removed", func(t *testing.T) {
+		t.Parallel()
+		includeWidget := true
+		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api":
+				writeJSON(w, metav1.APIVersions{Versions: []string{"v1"}})
+			case "/api/v1":
+				writeJSON(w, metav1.APIResourceList{GroupVersion: "v1"})
+			case "/apis":
+				groups := []metav1.APIGroup{}
+				if includeWidget {
+					groups = append(groups, metav1.APIGroup{
+						Name:             "example.com",
+						Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "example.com/v1", Version: "v1"}},
+						PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v1", Version: "v1"},
+					})
+				}
+				writeJSON(w, metav1.APIGroupList{Groups: groups})
+			case "/apis/example.com/v1":
+				writeJSON(w, metav1.APIResourceList{
+					GroupVersion: "example.com/v1",
+					APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: []string{"list", "watch"}}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		cmd := kubectlCmd()
+		assert.True(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+
+		includeWidget = false
+		assert.False(t, cmd.IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+	})
+
+	t.Run("preferred version changed returns false", func(t *testing.T) {
+		t.Parallel()
+		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api":
+				writeJSON(w, metav1.APIVersions{Versions: []string{"v1"}})
+			case "/api/v1":
+				writeJSON(w, metav1.APIResourceList{GroupVersion: "v1"})
+			case "/apis":
+				writeJSON(w, metav1.APIGroupList{
+					Groups: []metav1.APIGroup{{
+						Name:             "example.com",
+						Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "example.com/v2", Version: "v2"}},
+						PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v2", Version: "v2"},
+					}},
+				})
+			case "/apis/example.com/v2":
+				writeJSON(w, metav1.APIResourceList{
+					GroupVersion: "example.com/v2",
+					APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: []string{"list", "watch"}}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		assert.False(t, kubectlCmd().IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+	})
+
+	t.Run("full discovery failure returns true", func(t *testing.T) {
+		t.Parallel()
+		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "gateway unavailable", http.StatusNotFound)
+		})
+		assert.True(t, kubectlCmd().IsAPIResourceServed(mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 	})
 }
