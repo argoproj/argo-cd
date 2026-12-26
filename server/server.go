@@ -707,6 +707,9 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 	go func() { server.checkServeErr("tcpm", tcpm.Serve()) }()
 	go func() { server.checkServeErr("metrics", metricsServ.Serve(listeners.Metrics)) }()
 	if !cache.WaitForCacheSync(ctx.Done(), server.projInformer.HasSynced, server.appInformer.HasSynced, server.clusterInformer.HasSynced) {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Fatal("Timed out waiting for project cache to sync")
 	}
 
@@ -760,11 +763,7 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 			tcpm.Close()
 		})
 
-		// Wait for acknowledged webhook events. The handler only drains once ctx is cancelled, so on a
-		// graceful restart it keeps going in the background after Run returns.
-		if ctx.Err() != nil {
-			wg.Go(webhookHandler.Wait)
-		}
+		wg.Go(webhookHandler.Shutdown)
 
 		c := make(chan struct{})
 		// This goroutine will wait for all servers to conclude the shutdown
@@ -960,6 +959,9 @@ func (server *ArgoCDServer) rbacPolicyLoader(ctx context.Context) {
 		server.policyEnforcer.SetScopes(scopes)
 		return nil
 	})
+	if err != nil && ctx.Err() != nil {
+		return
+	}
 	errorsutil.CheckError(err)
 }
 

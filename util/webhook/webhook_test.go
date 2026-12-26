@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"text/template"
@@ -2046,10 +2047,10 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 		cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
 		// created outside the bubble: go-cache starts a janitor goroutine that never exits
 		synctest.Test(t, func(t *testing.T) {
-			var patched bool
+			var patched atomic.Bool
 			reaction := func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
 				if action.GetVerb() == "patch" {
-					patched = true
+					patched.Store(true)
 				}
 				return true, nil, nil
 			}
@@ -2087,18 +2088,14 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 				hydrateType:  nil,
 			}
 
-			startTime := time.Now()
 			h.refreshAfter(req, 500*time.Millisecond)
-
-			// Wait for processing
-			time.Sleep(800 * time.Millisecond)
+			time.Sleep(499 * time.Millisecond)
+			synctest.Wait()
+			assert.False(t, patched.Load(), "refresh should not run before the delay")
+			time.Sleep(2 * time.Millisecond)
+			synctest.Wait()
+			assert.True(t, patched.Load())
 			h.Shutdown()
-
-			elapsed := time.Since(startTime)
-			// Verify delay was applied
-			assert.GreaterOrEqual(t, elapsed.Milliseconds(), int64(500))
-			// Verify app was actually patched (refresh processed)
-			assert.True(t, patched, "app should be patched after jitter delay")
 		})
 	})
 
