@@ -1342,6 +1342,10 @@ func isObjRequiresDeletionConfirmation(obj *unstructured.Unstructured, app *v1al
 	if obj == nil {
 		return false
 	}
+	// helm.sh/resource-policy: keep means the object is never pruned or deleted, so there is nothing to confirm
+	if resourceutil.HasAnnotationOption(obj, helm.ResourcePolicyAnnotation, helm.ResourcePolicyKeep) {
+		return false
+	}
 	deleteOption := resourceutil.GetAnnotationOptionValue(obj, synccommon.AnnotationSyncOptions, synccommon.SyncOptionDelete)
 	if deleteOption == nil && app.Spec.SyncPolicy != nil {
 		deleteOption = app.Spec.SyncPolicy.SyncOptions.GetOptionValue(synccommon.SyncOptionDelete)

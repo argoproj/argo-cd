@@ -2850,6 +2850,7 @@ func Test_isObjRequiresDeletionConfirmation(t *testing.T) {
 		name                string
 		resourceSyncOptions []string
 		appSyncOptions      []string
+		helmResourcePolicy  string
 		expected            bool
 	}{
 		{
@@ -2901,10 +2902,32 @@ func Test_isObjRequiresDeletionConfirmation(t *testing.T) {
 			resourceSyncOptions: []string{"Delete=foo"},
 			expected:            true,
 		},
+		{
+			name:                "helm keep overrides resource prune and delete confirm",
+			resourceSyncOptions: []string{"Prune=confirm", "Delete=confirm"},
+			helmResourcePolicy:  helm.ResourcePolicyKeep,
+			expected:            false,
+		},
+		{
+			name:               "helm keep overrides app prune and delete confirm",
+			appSyncOptions:     []string{"Prune=confirm", "Delete=confirm"},
+			helmResourcePolicy: helm.ResourcePolicyKeep,
+			expected:           false,
+		},
+		{
+			name:                "other helm resource policy does not override prune confirm",
+			resourceSyncOptions: []string{"Prune=confirm"},
+			helmResourcePolicy:  "delete",
+			expected:            true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			obj := NewPod()
-			obj.SetAnnotations(map[string]string{"argocd.argoproj.io/sync-options": strings.Join(tt.resourceSyncOptions, ",")})
+			annotations := map[string]string{"argocd.argoproj.io/sync-options": strings.Join(tt.resourceSyncOptions, ",")}
+			if tt.helmResourcePolicy != "" {
+				annotations[helm.ResourcePolicyAnnotation] = tt.helmResourcePolicy
+			}
+			obj.SetAnnotations(annotations)
 
 			app := newFakeApp()
 			app.Spec.SyncPolicy.SyncOptions = tt.appSyncOptions

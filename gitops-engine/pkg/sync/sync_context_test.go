@@ -1335,6 +1335,40 @@ func TestDoNotPruneHelmResourcePolicyKeep(t *testing.T) {
 	}
 }
 
+func TestDoNotPruneHelmResourcePolicyKeepResourceLevel(t *testing.T) {
+	// Check that helm.sh/resource-policy: keep also wins over a Prune sync option on the resource itself
+	for _, pruneOption := range []string{"Prune=true", "Prune=confirm"} {
+		t.Run(pruneOption, func(t *testing.T) {
+			syncCtx := newTestSyncCtx(nil, WithOperationSettings(false, true, false, false))
+			// any delete call for the pod fails the sync, so a skipped prune proves nothing was deleted
+			syncCtx.kubectl = &kubetest.MockKubectlCmd{
+				Commands: map[string]kubetest.KubectlOutput{
+					"my-pod": {Err: errors.New("pod must not be deleted")},
+				},
+			}
+			pod := testingutils.NewPod()
+			pod.SetAnnotations(map[string]string{
+				synccommon.AnnotationHelmResourcePolicy: synccommon.HelmResourcePolicyKeep,
+				synccommon.AnnotationSyncOptions:        pruneOption,
+			})
+			pod.SetNamespace(testingutils.FakeArgoCDNamespace)
+			syncCtx.resources = groupResources(ReconciliationResult{
+				Live:   []*unstructured.Unstructured{pod},
+				Target: []*unstructured.Unstructured{nil},
+			})
+
+			syncCtx.Sync(context.Background())
+			phase, _, resources := syncCtx.GetState()
+
+			// Prune=confirm without keep would leave the operation running, waiting for confirmation
+			assert.Equal(t, synccommon.OperationSucceeded, phase)
+			require.Len(t, resources, 1)
+			assert.Equal(t, synccommon.ResultCodePruneSkipped, resources[0].Status)
+			assert.Equal(t, "ignored (no prune)", resources[0].Message)
+		})
+	}
+}
+
 func TestPruneWithoutHelmResourcePolicyKeep(t *testing.T) {
 	// Check that other helm.sh/resource-policy values do not prevent pruning
 	for _, annotations := range []map[string]string{nil, {synccommon.AnnotationHelmResourcePolicy: "delete"}} {
