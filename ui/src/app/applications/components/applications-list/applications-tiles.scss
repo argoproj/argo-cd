@@ -125,6 +125,14 @@
             white-space: normal;
             text-overflow: clip;
         }
+
+        .columns.applications-tiles__item {
+            padding-right: 0.9375rem;
+        }
+
+        .columns.applications-tiles__field-value {
+            padding-right: 0;
+        }
     }
     &__selected {
         box-shadow: 0 0 0 1px $argo-color-teal-5;
