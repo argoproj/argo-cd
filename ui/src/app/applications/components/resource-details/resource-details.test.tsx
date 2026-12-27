@@ -35,6 +35,22 @@ jest.mock('../../../shared/services', () => ({
 jest.mock('../application-resources-diff/application-resources-diff', () => ({
     ApplicationResourcesDiff: ({states}: {states: models.ResourceDiff[]}) => <div>diff states: {states.map(state => state.name).join(',')}</div>
 }));
+jest.mock('../pod-logs-viewer/pod-logs-viewer', () => ({
+    PodsLogsViewer: ({
+        containerGroups,
+        onClickContainer
+    }: {
+        containerGroups?: Array<{offset: number; containers: Array<{name: string}>}>;
+        onClickContainer?: (group: any, i: number, tab: string) => void;
+    }) => (
+        <div>
+            <div>{containerGroups ? 'logs-container-selector:visible' : 'logs-container-selector:hidden'}</div>
+            <button type='button' onClick={() => onClickContainer?.({offset: 0}, 1, 'logs')}>
+                select-container
+            </button>
+        </div>
+    )
+}));
 jest.mock('lodash-es', () => ({omit: jest.fn(), cloneDeep: jest.fn()}));
 
 const applications = services.applications as jest.Mocked<typeof services.applications>;
@@ -310,6 +326,73 @@ describe('managed resource details', () => {
         expect(await screen.findByText('pod-a')).toBeInTheDocument();
         expect(applications.managedResources).toHaveBeenCalledTimes(2);
     });
+
+    test('disables container selection while retained placeholder node data is shown', async () => {
+        const {client} = createTestClient();
+        const app = makeApplication();
+        const podA = makePodNode('pod-a', 'uid-a', '1');
+        const podB = makePodNode('pod-b', 'uid-b', '2');
+        const tree = {nodes: [podA, podB], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const goto = jest.fn();
+        const history = createMemoryHistory({initialEntries: ['/?tab=logs&node=/Pod/default/pod-a/0']});
+        const ctx = {history, navigation: {goto}, baseHref: '/'} as any;
+
+        let resolvePodBManaged!: (value: models.ResourceDiff[]) => void;
+        applications.managedResources
+            .mockResolvedValueOnce([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any])
+            .mockImplementationOnce(
+                () =>
+                    new Promise(resolve => {
+                        resolvePodBManaged = resolve;
+                    })
+            );
+        applications.getResource.mockImplementation((_appName, _ns, node) =>
+            Promise.resolve({
+                kind: 'Pod',
+                apiVersion: 'v1',
+                metadata: {name: node.name, namespace: 'default', uid: node.uid},
+                spec: {
+                    containers: [
+                        {name: 'app', image: 'nginx:latest'},
+                        {name: 'sidecar', image: 'busybox:latest'}
+                    ]
+                }
+            } as any)
+        );
+        applications.resourceEvents.mockResolvedValue([]);
+
+        const view = render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podA} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('logs-container-selector:visible')).toBeInTheDocument();
+        fireEvent.click(screen.getByText('select-container'));
+        expect(goto).toHaveBeenCalledWith('.', {node: '/Pod/default/pod-a/1', tab: 'logs'}, {replace: true});
+
+        goto.mockClear();
+        history.replace('/?tab=logs&node=/Pod/default/pod-b/0');
+        view.rerender(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podB} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(screen.getByText('pod-a')).toBeInTheDocument();
+        expect(screen.getByText('logs-container-selector:hidden')).toBeInTheDocument();
+        fireEvent.click(screen.getByText('select-container'));
+        expect(goto).not.toHaveBeenCalled();
+
+        resolvePodBManaged([{group: '', kind: 'Pod', name: 'pod-b', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
+
+        expect(await screen.findByText('pod-b')).toBeInTheDocument();
+        expect(await screen.findByText('logs-container-selector:visible')).toBeInTheDocument();
+    });
 });
 
 describe('application DIFF tab', () => {
@@ -351,5 +434,50 @@ describe('application DIFF tab', () => {
 
         expect(await screen.findByText('diff states: guestbook-ui')).toBeInTheDocument();
         expect(applications.managedResources).toHaveBeenCalledTimes(2);
+    });
+
+    test('hides cached diff when a refetch is refused and does not re-expose it while retrying', async () => {
+        const {client, show} = createTestClient();
+        const app = makeApplication('OutOfSync');
+        const ctx = {history: createMemoryHistory({initialEntries: ['/?tab=event']}), navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        let resolveRetry!: (value: models.ResourceDiff[]) => void;
+        applications.managedResources
+            .mockResolvedValueOnce([{group: 'apps', kind: 'Deployment', namespace: 'default', name: 'guestbook-ui'} as any])
+            .mockRejectedValueOnce({status: 403})
+            .mockImplementationOnce(
+                () =>
+                    new Promise(resolve => {
+                        resolveRetry = resolve;
+                    })
+            );
+
+        render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={null} updateApp={jest.fn()} application={app} isAppSelected={true} tree={treeOf()} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('EVENTS')).toBeInTheDocument();
+        fireEvent.click(screen.getByText('DIFF'));
+        expect(await screen.findByText('diff states: guestbook-ui')).toBeInTheDocument();
+
+        // Unmount DIFF tab, then reopen when managedResources refuses the refetch.
+        fireEvent.click(screen.getByText('EVENTS'));
+        fireEvent.click(screen.getByText('DIFF'));
+
+        const retry = await screen.findByText('try again');
+        expect(screen.queryByText('diff states: guestbook-ui')).not.toBeInTheDocument();
+        expect(show).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(retry);
+
+        expect(await screen.findByText('Loading...')).toBeInTheDocument();
+        expect(screen.queryByText('diff states: guestbook-ui')).not.toBeInTheDocument();
+
+        resolveRetry([{group: 'apps', kind: 'Deployment', namespace: 'default', name: 'guestbook-ui'} as any]);
+        expect(await screen.findByText('diff states: guestbook-ui')).toBeInTheDocument();
     });
 });

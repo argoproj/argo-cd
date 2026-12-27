@@ -62,15 +62,13 @@ interface ResourceNodeDetailsData {
 
 const ApplicationDiffTab = ({name, namespace}: {name: string; namespace: string}) => {
     const managedResources = useQuery(applicationQueries.managedResourcesDiff(name, namespace));
-    if (!managedResources.data) {
-        return managedResources.isFetching || !managedResources.isError ? loading : loadFailed(managedResources.refetch);
+    if (managedResources.isError) {
+        return managedResources.isFetching ? loading : loadFailed(managedResources.refetch);
     }
-    return (
-        <>
-            {managedResources.isRefetchError && !managedResources.isFetching && loadFailed(managedResources.refetch)}
-            <ApplicationResourcesDiff states={managedResources.data} />
-        </>
-    );
+    if (!managedResources.data) {
+        return loading;
+    }
+    return <ApplicationResourcesDiff states={managedResources.data} />;
 };
 
 interface ResourceNodeDetailsViewProps {
@@ -87,8 +85,7 @@ interface ResourceNodeDetailsViewProps {
     setActiveContainer: (index: number | null) => void;
     extensions: ResourceTabExtension[];
     data: ResourceNodeDetailsData;
-    refreshFailed: boolean;
-    onRetry: () => void;
+    isPlaceholderData?: boolean;
 }
 
 const ResourceNodeDetailsView = ({
@@ -105,8 +102,7 @@ const ResourceNodeDetailsView = ({
     setActiveContainer,
     extensions,
     data,
-    refreshFailed,
-    onRetry
+    isPlaceholderData
 }: ResourceNodeDetailsViewProps) => {
     const getResourceTabs = (tabs: Tab[]) => {
         if (!selectedNode) {
@@ -143,6 +139,9 @@ const ResourceNodeDetailsView = ({
             }
 
             const onClickContainer = (group: any, i: number, activeTab: string) => {
+                if (isPlaceholderData) {
+                    return;
+                }
                 const newIndex = group.offset + i;
                 setActiveContainer(newIndex);
                 SelectNode(selectedNodeKey, newIndex, activeTab, appContext);
@@ -165,7 +164,7 @@ const ResourceNodeDetailsView = ({
                                     applicationName={application.metadata.name}
                                     applicationNamespace={application.metadata.namespace}
                                     containerName={AppUtils.getContainerName(data.podState, activeContainer)}
-                                    containerGroups={containerGroups}
+                                    containerGroups={isPlaceholderData ? undefined : containerGroups}
                                     onClickContainer={onClickContainer}
                                 />
                             </div>
@@ -227,7 +226,6 @@ const ResourceNodeDetailsView = ({
 
     return (
         <>
-            {refreshFailed && loadFailed(onRetry)}
             <div className='resource-details__header'>
                 <div style={{display: 'flex', flexDirection: 'column', marginRight: '15px', alignItems: 'center', fontSize: '12px'}}>
                     <ResourceIcon group={selectedNode.group} kind={selectedNode.kind} />
@@ -384,8 +382,11 @@ const GeneratedAppNodeDetails = (props: NodeDetailsContainerProps) => {
         placeholderData: keepPreviousData
     });
 
+    if (query.isError) {
+        return query.isFetching ? loading : loadFailed(query.refetch);
+    }
     if (!query.data) {
-        return query.isFetching || !query.isError ? loading : loadFailed(query.refetch);
+        return loading;
     }
 
     const displayNode = query.isPlaceholderData ? query.data.node : props.selectedNode;
@@ -395,8 +396,7 @@ const GeneratedAppNodeDetails = (props: NodeDetailsContainerProps) => {
             {...props}
             selectedNode={displayNode}
             generatedAppNode={true}
-            refreshFailed={query.isRefetchError && !query.isFetching}
-            onRetry={query.refetch}
+            isPlaceholderData={query.isPlaceholderData}
             data={{
                 controlledState: null,
                 liveState: query.data.liveState,
@@ -444,11 +444,14 @@ const ManagedResourceNodeDetails = (props: NodeDetailsContainerProps) => {
         }
     };
 
+    const anyError = resource.isError || settings.isError || logsAllowed.isError || (execEnabled && execAllowed.isError);
+    const anyFetching = resource.isFetching || settings.isFetching || logsAllowed.isFetching || (execEnabled && execAllowed.isFetching);
+    if (anyError) {
+        return anyFetching ? loading : loadFailed(retryFailed);
+    }
     const ready = resource.data !== undefined && settings.data !== undefined && logsAllowed.data !== undefined && (!execEnabled || execAllowed.data !== undefined);
     if (!ready) {
-        const anyFetching = resource.isFetching || settings.isFetching || logsAllowed.isFetching || (execEnabled && execAllowed.isFetching);
-        const anyError = resource.isError || settings.isError || logsAllowed.isError || (execEnabled && execAllowed.isError);
-        return anyFetching || !anyError ? loading : loadFailed(retryFailed);
+        return loading;
     }
 
     const displayNode = resource.isPlaceholderData ? resource.data.node : selectedNode;
@@ -457,19 +460,13 @@ const ManagedResourceNodeDetails = (props: NodeDetailsContainerProps) => {
     const controlledState: ControlledState = resource.data.controlled && summary ? {summary, state: resource.data.controlled} : null;
     const childResources = displayNode.kind === 'Pod' ? [] : AppUtils.findChildResources(displayNode, tree);
     const resourceActionsMenuItems = AppUtils.buildResourceActionsMenuItems(resource.data.actions, displayNode, application.metadata, appContext);
-    const refreshFailed =
-        (resource.isRefetchError && !resource.isFetching) ||
-        (settings.isRefetchError && !settings.isFetching) ||
-        (logsAllowed.isRefetchError && !logsAllowed.isFetching) ||
-        (execEnabled && execAllowed.isRefetchError && !execAllowed.isFetching);
 
     return (
         <ResourceNodeDetailsView
             {...props}
             selectedNode={displayNode}
             extensions={displayExtensions}
-            refreshFailed={refreshFailed}
-            onRetry={retryFailed}
+            isPlaceholderData={resource.isPlaceholderData}
             data={{
                 controlledState,
                 liveState: resource.data.liveState,
