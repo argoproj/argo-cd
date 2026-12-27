@@ -1,6 +1,7 @@
 package kustomize
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/url"
@@ -833,4 +834,41 @@ func Test_getImageParameters_sorted(t *testing.T) {
 	}
 	params := getImageParameters(apps)
 	assert.Equal(t, []string{"nginx:1.15.5", "nginx:1.15.6"}, params)
+}
+
+func TestKustomizeVersionIsCachedPerBinary(t *testing.T) {
+	dir := t.TempDir()
+	newFakeBinary := func(name, version string) string {
+		p := filepath.Join(dir, name)
+		script := fmt.Sprintf("#!/bin/sh\necho '{kustomize/%s 2024-01-01T00:00:00Z }'\n", version)
+		require.NoError(t, os.WriteFile(p, []byte(script), 0o755))
+		return p
+	}
+	v5 := newFakeBinary("kustomize-v5", "v5.8.1")
+	v4 := newFakeBinary("kustomize-v4", "v4.5.7")
+	ctx := context.Background()
+
+	assert.Equal(t, "5.8.1", getSemverSafe(ctx, &kustomize{binaryPath: v5}).String())
+	assert.Equal(t, "4.5.7", getSemverSafe(ctx, &kustomize{binaryPath: v4}).String())
+}
+
+func TestMapToEditAddArgsUsesSelectedBinary(t *testing.T) {
+	dir := t.TempDir()
+	newFakeBinary := func(name, version string) string {
+		p := filepath.Join(dir, name)
+		script := fmt.Sprintf("#!/bin/sh\necho '{kustomize/%s 2024-01-01T00:00:00Z }'\n", version)
+		require.NoError(t, os.WriteFile(p, []byte(script), 0o755))
+		return p
+	}
+	ctx := context.Background()
+	labels := map[string]string{"a": "x", "b": "y"}
+
+	// Before v3.8.5 edit add takes one comma-separated argument.
+	oldArgs := mapToEditAddArgs(ctx, &kustomize{binaryPath: newFakeBinary("kustomize-v3", "v3.7.0")}, labels)
+	require.Len(t, oldArgs, 1)
+	assert.Contains(t, oldArgs[0], ",")
+
+	// From v3.8.5 on each label is its own argument.
+	newArgs := mapToEditAddArgs(ctx, &kustomize{binaryPath: newFakeBinary("kustomize-v5b", "v5.8.1")}, labels)
+	require.Len(t, newArgs, 2)
 }
