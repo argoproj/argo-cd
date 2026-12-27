@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -462,12 +463,17 @@ func parseKustomizeBuildOptions(ctx context.Context, k *kustomize, buildOptions 
 
 func isHelmEnabled(buildOptions string) bool {
 	enabled := false
-	for _, field := range strings.Fields(buildOptions) {
-		switch field {
-		case "--enable-helm", "--enable-helm=true":
+	for field := range strings.FieldsSeq(buildOptions) {
+		flag, val, hasValue := strings.Cut(field, "=")
+		if flag != "--enable-helm" {
+			continue
+		}
+		if !hasValue {
 			enabled = true
-		case "--enable-helm=false":
-			enabled = false
+			continue
+		}
+		if parsed, err := strconv.ParseBool(val); err == nil {
+			enabled = parsed
 		}
 	}
 	return enabled

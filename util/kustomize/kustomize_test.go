@@ -919,9 +919,14 @@ func TestIsHelmEnabled(t *testing.T) {
 	assert.False(t, isHelmEnabled("--load-restrictor LoadRestrictionsNone"))
 	assert.True(t, isHelmEnabled("--enable-helm"))
 	assert.True(t, isHelmEnabled("--enable-helm=true"))
+	assert.True(t, isHelmEnabled("--enable-helm=TRUE"))
+	assert.True(t, isHelmEnabled("--enable-helm=1"))
 	assert.False(t, isHelmEnabled("--enable-helm=false"))
+	assert.False(t, isHelmEnabled("--enable-helm=0"))
 	assert.False(t, isHelmEnabled("--enable-helm --enable-helm=false"))
 	assert.True(t, isHelmEnabled("--enable-helm=false --enable-helm"))
+	assert.True(t, isHelmEnabled("--enable-helm=0 --enable-helm=1"))
+	assert.False(t, isHelmEnabled("--enable-helm=true --enable-helm=FALSE"))
 }
 
 func Test_getImageParameters_sorted(t *testing.T) {
