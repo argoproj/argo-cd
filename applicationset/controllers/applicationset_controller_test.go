@@ -5668,6 +5668,12 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			syncedRevision: "next",
 		},
 		{
+			name:           "operation started after the Pending transition",
+			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
+			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
+			syncedRevision: "next",
+		},
+		{
 			name:           "application not reconciled since the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(time.Second)),
 			reconciledAt:   metav1.NewTime(pendingAt.Add(-time.Minute)),

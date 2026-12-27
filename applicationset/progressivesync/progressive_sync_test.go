@@ -1822,12 +1822,6 @@ func TestGetAppsWithSyncStarted(t *testing.T) {
 			expected:     map[string]bool{},
 		},
 		{
-			name:         "returns a pending application whose operation started after the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), "next"),
-			expected:     map[string]bool{"app1": true},
-		},
-		{
 			name:         "returns a pending application whose operation started after the transition, whatever it synced",
 			status:       v1alpha1.ProgressiveSyncPending,
 			applications: withOperation(pendingAt.Add(time.Second), "previous"),
