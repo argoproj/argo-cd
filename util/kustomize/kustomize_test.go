@@ -880,7 +880,7 @@ func main() {
 			go func(idx int) {
 				defer wg.Done()
 				k := NewKustomizeApp(roots[idx], overlays[idx], git.NopCreds{}, "", binPath, "", "")
-				_, _, _, errs[idx] = k.Build(nil, &v1alpha1.KustomizeOptions{BuildOptions: "--enable-helm"}, nil, &BuildOpts{})
+				_, _, _, errs[idx] = k.Build(nil, &v1alpha1.KustomizeOptions{BuildOptions: "--enable-helm"}, nil, nil)
 			}(i)
 		}
 		wg.Wait()
@@ -904,13 +904,24 @@ func main() {
 			go func(idx int) {
 				defer wg.Done()
 				k := NewKustomizeApp(repoRoot, overlays[idx], git.NopCreds{}, "", binPath, "", "")
-				_, _, _, errs[idx] = k.Build(nil, nil, nil, &BuildOpts{})
+				_, _, _, errs[idx] = k.Build(nil, nil, nil, nil)
 			}(i)
 		}
 		wg.Wait()
 		require.NoError(t, errs[0])
 		require.NoError(t, errs[1])
 	})
+}
+
+func TestIsHelmEnabled(t *testing.T) {
+	t.Parallel()
+	assert.False(t, isHelmEnabled(""))
+	assert.False(t, isHelmEnabled("--load-restrictor LoadRestrictionsNone"))
+	assert.True(t, isHelmEnabled("--enable-helm"))
+	assert.True(t, isHelmEnabled("--enable-helm=true"))
+	assert.False(t, isHelmEnabled("--enable-helm=false"))
+	assert.False(t, isHelmEnabled("--enable-helm --enable-helm=false"))
+	assert.True(t, isHelmEnabled("--enable-helm=false --enable-helm"))
 }
 
 func Test_getImageParameters_sorted(t *testing.T) {

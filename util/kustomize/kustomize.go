@@ -461,7 +461,16 @@ func parseKustomizeBuildOptions(ctx context.Context, k *kustomize, buildOptions 
 }
 
 func isHelmEnabled(buildOptions string) bool {
-	return strings.Contains(buildOptions, "--enable-helm")
+	enabled := false
+	for _, field := range strings.Fields(buildOptions) {
+		switch field {
+		case "--enable-helm", "--enable-helm=true":
+			enabled = true
+		case "--enable-helm=false":
+			enabled = false
+		}
+	}
+	return enabled
 }
 
 // semver/v3 doesn't export the regexp anymore, so shamelessly copied it over to
