@@ -6258,6 +6258,20 @@ func schema_pkg_apis_application_v1alpha1_PullRequestGeneratorFilter(ref common.
 							Format: "",
 						},
 					},
+					"createdWithin": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreatedWithin matches pull requests created within this duration, e.g. \"168h\".",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"updatedWithin": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UpdatedWithin matches pull requests updated within this duration, e.g. \"72h\".",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
