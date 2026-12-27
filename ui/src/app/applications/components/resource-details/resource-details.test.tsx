@@ -1,8 +1,10 @@
 import * as React from 'react';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {QueryClientProvider} from '@tanstack/react-query';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {createMemoryHistory} from 'history';
 import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
+import {newQueryClient} from '../../../shared/query-client';
 import {services} from '../../../shared/services';
 import {ResourceDetails} from './resource-details';
 
@@ -15,13 +17,29 @@ const mockGeneratedApp = {
 
 jest.mock('../../../shared/services', () => ({
     services: {
-        applications: {get: jest.fn(), events: jest.fn(), resourceTree: jest.fn()},
+        applications: {
+            get: jest.fn(),
+            events: jest.fn(),
+            resourceTree: jest.fn(),
+            managedResources: jest.fn(),
+            getResource: jest.fn(),
+            resourceEvents: jest.fn(),
+            getResourceLinks: jest.fn(),
+            getResourceActions: jest.fn()
+        },
+        authService: {settings: jest.fn()},
+        accounts: {canI: jest.fn()},
         extensions: {getResourceTabs: jest.fn()}
     }
+}));
+jest.mock('../application-resources-diff/application-resources-diff', () => ({
+    ApplicationResourcesDiff: ({states}: {states: models.ResourceDiff[]}) => <div>diff states: {states.map(state => state.name).join(',')}</div>
 }));
 jest.mock('lodash-es', () => ({omit: jest.fn(), cloneDeep: jest.fn()}));
 
 const applications = services.applications as jest.Mocked<typeof services.applications>;
+const authService = services.authService as jest.Mocked<typeof services.authService>;
+const accounts = services.accounts as jest.Mocked<typeof services.accounts>;
 const getResourceTabs = services.extensions.getResourceTabs as jest.Mock;
 
 const Extension = ({application, tree}: {application: models.Application; tree: models.ApplicationTree}) => (
@@ -33,27 +51,69 @@ const Extension = ({application, tree}: {application: models.Application; tree: 
 
 const treeOf = (...names: string[]) => ({nodes: names.map(name => ({name})), orphanedNodes: [], hosts: []}) as unknown as models.ApplicationTree;
 
-const renderGeneratedApp = () => {
+const createTestClient = () => {
+    const show = jest.fn();
+    return {client: newQueryClient({show} as any), show};
+};
+
+const renderGeneratedApp = (client = createTestClient().client) => {
     const appSet = {kind: 'ApplicationSet', metadata: {name: 'guestbooks', namespace: 'argocd'}, spec: {}} as unknown as models.Application;
     const node = {group: 'argoproj.io', version: 'v1alpha1', kind: 'Application', name: 'guestbook', namespace: 'argocd'} as models.ResourceNode;
-    render(
-        <Context.Provider value={{history: createMemoryHistory({initialEntries: ['/?tab=extension-0']}), navigation: {goto: jest.fn()}} as any}>
-            <ResourceDetails
-                selectedNode={node}
-                updateApp={jest.fn()}
-                application={appSet}
-                isAppSelected={false}
-                tree={treeOf('guestbook')}
-                appCxt={{} as any}
-                generatedAppNode={true}
-            />
-        </Context.Provider>
+    return render(
+        <QueryClientProvider client={client}>
+            <Context.Provider value={{history: createMemoryHistory({initialEntries: ['/?tab=extension-0']}), navigation: {goto: jest.fn()}} as any}>
+                <ResourceDetails
+                    selectedNode={node}
+                    updateApp={jest.fn()}
+                    application={appSet}
+                    isAppSelected={false}
+                    tree={treeOf('guestbook')}
+                    appCxt={{} as any}
+                    generatedAppNode={true}
+                />
+            </Context.Provider>
+        </QueryClientProvider>
     );
 };
 
+const makeApplication = (syncStatus: models.SyncStatusCode = 'OutOfSync') =>
+    ({
+        kind: 'Application',
+        metadata: {name: 'guestbook', namespace: 'argocd'},
+        spec: {project: 'default', destination: {server: 'https://kubernetes.default.svc', namespace: 'default'}},
+        status: {
+            sync: {status: syncStatus},
+            health: {status: 'Healthy'},
+            resources: [
+                {group: '', kind: 'Pod', version: 'v1', namespace: 'default', name: 'pod-a', status: 'Synced'},
+                {group: '', kind: 'Pod', version: 'v1', namespace: 'default', name: 'pod-b', status: 'OutOfSync'}
+            ]
+        }
+    }) as unknown as models.Application;
+
+const makePodNode = (name: string, uid: string, resourceVersion = '1') =>
+    ({
+        group: '',
+        version: 'v1',
+        kind: 'Pod',
+        name,
+        namespace: 'default',
+        uid,
+        resourceVersion,
+        parentRefs: [],
+        info: []
+    }) as models.ResourceNode;
+
+const makePodState = (name: string, uid: string) => ({
+    kind: 'Pod',
+    apiVersion: 'v1',
+    metadata: {name, namespace: 'default', uid},
+    spec: {containers: [{name: 'app', image: 'nginx:latest'}]}
+});
+
 describe('a generated application of an application set', () => {
     beforeEach(() => {
-        jest.clearAllMocks();
+        jest.resetAllMocks();
         applications.get.mockResolvedValue(mockGeneratedApp as any);
         applications.events.mockResolvedValue([]);
         applications.resourceTree.mockResolvedValue(treeOf('guestbook-ui'));
@@ -100,5 +160,196 @@ describe('a generated application of an application set', () => {
         expect(screen.getByText('tree: guestbook-ui')).toBeInTheDocument();
         expect(screen.queryByText('Something went wrong with Extension for Application')).not.toBeInTheDocument();
         consoleError.mockRestore();
+    });
+
+    test.each([403, 404])('shows permission message without notifying or retrying on %s', async status => {
+        const {client, show} = createTestClient();
+        applications.get.mockRejectedValue({status});
+
+        renderGeneratedApp(client);
+
+        expect(await screen.findByText('You do not have permission to view this Application.')).toBeInTheDocument();
+        expect(screen.queryByText('try again')).not.toBeInTheDocument();
+        expect(show).not.toHaveBeenCalled();
+    });
+
+    test('shows retry UI and notifies once on 504, then recovers on retry', async () => {
+        const {client, show} = createTestClient();
+        applications.get.mockRejectedValueOnce({status: 504}).mockResolvedValueOnce(mockGeneratedApp as any);
+
+        renderGeneratedApp(client);
+
+        const retry = await screen.findByText('try again');
+        expect(show).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(retry);
+
+        expect(await screen.findByText('destination: https://generated.example.com')).toBeInTheDocument();
+        expect(applications.get).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('managed resource details', () => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+        getResourceTabs.mockReturnValue([]);
+        authService.settings.mockResolvedValue({execEnabled: true} as any);
+        accounts.canI.mockResolvedValue(true);
+        applications.getResourceLinks.mockResolvedValue({items: []} as any);
+        applications.getResourceActions.mockResolvedValue([]);
+    });
+
+    test('loads pod details, keeps previous node while switching, and reuses cached canI checks', async () => {
+        const {client} = createTestClient();
+        const app = makeApplication();
+        const podA = makePodNode('pod-a', 'uid-a', '1');
+        const podB = makePodNode('pod-b', 'uid-b', '2');
+        const tree = {nodes: [podA, podB], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const ctx = {history: createMemoryHistory({initialEntries: ['/?tab=events']}), navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        let resolvePodBManaged!: (value: models.ResourceDiff[]) => void;
+        applications.managedResources
+            .mockResolvedValueOnce([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any])
+            .mockImplementationOnce(
+                () =>
+                    new Promise(resolve => {
+                        resolvePodBManaged = resolve;
+                    })
+            );
+        applications.getResource.mockImplementation((_appName, _ns, node) => Promise.resolve(makePodState(node.name, node.uid) as any));
+        applications.resourceEvents.mockResolvedValue([
+            {
+                metadata: {uid: 'evt-a'},
+                type: 'Normal',
+                reason: 'Started',
+                message: 'Started pod-a',
+                count: 1,
+                firstTimestamp: '2026-12-27T00:00:00Z',
+                lastTimestamp: '2026-12-27T00:00:00Z'
+            } as any
+        ]);
+
+        const view = render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podA} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('pod-a')).toBeInTheDocument();
+        expect(screen.getByText('EVENTS')).toBeInTheDocument();
+        expect(screen.getByText('LOGS')).toBeInTheDocument();
+        expect(screen.getByText('Terminal')).toBeInTheDocument();
+        expect(applications.managedResources).toHaveBeenCalledTimes(1);
+        expect(applications.getResource).toHaveBeenCalledTimes(1);
+        expect(applications.resourceEvents).toHaveBeenCalledWith('guestbook', 'argocd', {name: 'pod-a', namespace: 'default', uid: 'uid-a'});
+        expect(authService.settings).toHaveBeenCalledTimes(1);
+        expect(accounts.canI).toHaveBeenCalledWith('logs', 'get', 'default/argocd/guestbook');
+        expect(accounts.canI).toHaveBeenCalledWith('exec', 'create', 'default/argocd/guestbook');
+        expect(applications.getResourceLinks).toHaveBeenCalledTimes(1);
+        expect(applications.getResourceActions).toHaveBeenCalledTimes(1);
+
+        applications.resourceEvents.mockResolvedValue([
+            {
+                metadata: {uid: 'evt-b'},
+                type: 'Normal',
+                reason: 'Started',
+                message: 'Started pod-b',
+                count: 1,
+                firstTimestamp: '2026-12-27T00:01:00Z',
+                lastTimestamp: '2026-12-27T00:01:00Z'
+            } as any
+        ]);
+        view.rerender(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podB} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        // Previous node remains visible without flashing Loading... while pod-b is pending.
+        expect(screen.getByText('pod-a')).toBeInTheDocument();
+        expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+        expect(accounts.canI).toHaveBeenCalledTimes(2);
+
+        resolvePodBManaged([{group: '', kind: 'Pod', name: 'pod-b', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
+
+        expect(await screen.findByText('pod-b')).toBeInTheDocument();
+        await waitFor(() => expect(applications.resourceEvents).toHaveBeenCalledWith('guestbook', 'argocd', {name: 'pod-b', namespace: 'default', uid: 'uid-b'}));
+        expect(accounts.canI).toHaveBeenCalledTimes(2);
+    });
+
+    test('shows retry UI and notifies once when initial managed resource load fails', async () => {
+        const {client, show} = createTestClient();
+        const app = makeApplication();
+        const podA = makePodNode('pod-a', 'uid-a', '1');
+        const tree = {nodes: [podA], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const ctx = {history: createMemoryHistory({initialEntries: ['/?tab=events']}), navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        applications.managedResources
+            .mockRejectedValueOnce(new Error('backend down'))
+            .mockResolvedValueOnce([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
+        applications.getResource.mockResolvedValue(makePodState('pod-a', 'uid-a') as any);
+        applications.resourceEvents.mockResolvedValue([]);
+
+        render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podA} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        const retry = await screen.findByText('try again');
+        expect(show).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(retry);
+
+        expect(await screen.findByText('pod-a')).toBeInTheDocument();
+        expect(applications.managedResources).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('application DIFF tab', () => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+        getResourceTabs.mockReturnValue([]);
+        applications.events.mockResolvedValue([]);
+    });
+
+    test('loads managedResources lazily when DIFF tab opens and retries on failure', async () => {
+        const {client, show} = createTestClient();
+        const app = makeApplication('OutOfSync');
+        const ctx = {history: createMemoryHistory({initialEntries: ['/?tab=event']}), navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        applications.managedResources
+            .mockRejectedValueOnce(new Error('diff unavailable'))
+            .mockResolvedValueOnce([{group: 'apps', kind: 'Deployment', namespace: 'default', name: 'guestbook-ui'} as any]);
+
+        render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={null} updateApp={jest.fn()} application={app} isAppSelected={true} tree={treeOf()} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('EVENTS')).toBeInTheDocument();
+        expect(applications.managedResources).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByText('DIFF'));
+
+        const retry = await screen.findByText('try again');
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(applications.managedResources).toHaveBeenCalledWith('guestbook', 'argocd', {
+            fields: ['items.normalizedLiveState', 'items.predictedLiveState', 'items.group', 'items.kind', 'items.namespace', 'items.name']
+        });
+
+        fireEvent.click(retry);
+
+        expect(await screen.findByText('diff states: guestbook-ui')).toBeInTheDocument();
+        expect(applications.managedResources).toHaveBeenCalledTimes(2);
     });
 });

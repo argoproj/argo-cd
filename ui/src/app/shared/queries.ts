@@ -5,6 +5,13 @@ import {services} from './services';
 
 // Keys are hierarchical so invalidating a prefix (e.g. projectQueries.byName) refreshes everything under it.
 // Per-item keys sit under 'detail' so an item named "list" can't share a prefix with the list query.
+const nodeIdKey = (node: models.ResourceID) => [node.group, node.kind, node.namespace, node.name].join('/');
+
+const parseApiVersion = (apiVersion: string) => {
+    const parts = apiVersion.split('/');
+    return parts.length > 1 ? parts[1] : parts[0];
+};
+
 export const projectQueries = {
     list: () => queryOptions({queryKey: ['projects', 'list'], queryFn: () => services.projects.list()}),
     names: () =>
@@ -38,6 +45,98 @@ export const applicationQueries = {
         queryOptions({
             queryKey: ['applications', 'appset', namespace, name],
             queryFn: () => services.applications.getApplicationSet(name, namespace).catch((): models.ApplicationSet => null)
+        }),
+    managedResourcesDiff: (name: string, namespace: string) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', namespace, name, 'managed-resources-diff'],
+            queryFn: () =>
+                services.applications.managedResources(name, namespace, {
+                    fields: ['items.normalizedLiveState', 'items.predictedLiveState', 'items.group', 'items.kind', 'items.namespace', 'items.name']
+                })
+        }),
+    generatedAppDetails: (node: models.ResourceNode, includeTree: boolean) =>
+        queryOptions({
+            queryKey: ['applications', 'detail', node.namespace, node.name, 'generated-node', node.resourceVersion || '', includeTree],
+            queryFn: async () => {
+                // Read-only view of a generated Application node: load the live manifest from the
+                // Application itself (the parent object is an ApplicationSet, not an Application).
+                const loaded = await services.applications
+                    .get(node.name, node.namespace, 'application')
+                    .then(app => ({liveState: app as unknown as models.State, denied: false}))
+                    .catch((err): {liveState: models.State; denied: boolean} => {
+                        // Treat 403/404 as a lack of permission (the API hides existence on RBAC denial).
+                        if (err?.status === 403 || err?.status === 404) {
+                            return {liveState: null, denied: true};
+                        }
+                        // Re-throw other errors (e.g. 504) so React Query shows the error UI,
+                        // matching the behavior of the managed-resource path.
+                        throw err;
+                    });
+                const emptyTree: models.ApplicationTree = {nodes: [], orphanedNodes: [], hosts: []};
+                const [events, generatedAppTree] = loaded.liveState
+                    ? await Promise.all([
+                          services.applications.events(node.name, node.namespace).catch((): models.Event[] => []),
+                          // Only extensions use the tree.
+                          includeTree
+                              ? services.applications
+                                    .resourceTree(node.name, node.namespace, 'application')
+                                    .then(res => (res as models.ApplicationTree) || emptyTree)
+                                    .catch(() => emptyTree)
+                              : emptyTree
+                      ])
+                    : [[] as models.Event[], emptyTree];
+                return {node, liveState: loaded.liveState, events, denied: loaded.denied, generatedAppTree};
+            }
+        }),
+    resourceDetails: (appName: string, appNamespace: string, node: models.ResourceNode, childPod?: models.ResourceNode) =>
+        queryOptions({
+            // Include the node's stable identity so switching between nodes (notably nodes sharing
+            // an empty resourceVersion) triggers a reload, while refreshing on resourceVersion/uid changes.
+            queryKey: [
+                'applications',
+                'detail',
+                appNamespace,
+                appName,
+                'resource-details',
+                nodeIdKey(node),
+                node.resourceVersion || '',
+                node.uid || '',
+                childPod ? `${nodeIdKey(childPod)}|${childPod.resourceVersion || ''}` : ''
+            ],
+            queryFn: async () => {
+                const managedResources = await services.applications.managedResources(appName, appNamespace, {
+                    id: {
+                        name: node.name,
+                        namespace: node.namespace,
+                        kind: node.kind,
+                        group: node.group
+                    }
+                });
+                const controlled = managedResources.find(item => nodeIdKey(node) === nodeIdKey(item)) || null;
+                const resQuery = {...node};
+                if (controlled?.targetState) {
+                    resQuery.version = parseApiVersion(controlled.targetState.apiVersion);
+                }
+                const liveState = await services.applications.getResource(appName, appNamespace, resQuery).catch((): null => null);
+                const [events, childPodState, links, actions] = await Promise.all([
+                    liveState
+                        ? services.applications.resourceEvents(appName, appNamespace, {
+                              name: liveState.metadata.name,
+                              namespace: liveState.metadata.namespace,
+                              uid: liveState.metadata.uid
+                          })
+                        : Promise.resolve<models.Event[]>([]),
+                    node.kind !== 'Pod' && childPod
+                        ? services.applications.getResource(appName, appNamespace, childPod).catch((): null => null)
+                        : Promise.resolve<models.State>(undefined),
+                    services.applications.getResourceLinks(appName, appNamespace, node).catch((): null => null),
+                    node.uid
+                        ? services.applications.getResourceActions(appName, appNamespace, node).catch((): models.ResourceAction[] => [])
+                        : Promise.resolve<models.ResourceAction[]>([])
+                ]);
+                const podState = node.kind === 'Pod' ? liveState : childPodState;
+                return {node, controlled, liveState, events, podState, links, actions};
+            }
         })
 };
 

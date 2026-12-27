@@ -585,6 +585,67 @@ export const ResourceActionConfirmation = ({actionLabel, resource}: {actionLabel
     </div>
 );
 
+export function buildResourceActionsMenuItems(actions: appModels.ResourceAction[], resource: ResourceTreeNode, metadata: models.ObjectMeta, apis: ContextApis): ActionMenuItem[] {
+    return actions.map(action => ({
+        title: action.displayName ?? action.name,
+        disabled: !!action.disabled,
+        iconClassName: action.iconClass,
+        action: async () => {
+            const confirmed = false;
+            const actionLabel = action.displayName ?? action.name;
+            const title = action.params ? `Enter input parameters for action: ${actionLabel}` : `Perform ${actionLabel} action?`;
+            await apis.popup.prompt(
+                title,
+                api => (
+                    <div>
+                        {!action.params && (
+                            <div className='argo-form-row'>
+                                <ResourceActionConfirmation actionLabel={actionLabel} resource={resource} />
+                            </div>
+                        )}
+                        {action.params &&
+                            action.params.map((param, index) => (
+                                <div className='argo-form-row' key={index}>
+                                    <FormField label={param.name} field={param.name} formApi={api} component={Text} />
+                                </div>
+                            ))}
+                    </div>
+                ),
+                {
+                    submit: async (vals, _, close) => {
+                        try {
+                            const resourceActionParameters = action.params
+                                ? action.params.map(param => ({
+                                      name: param.name,
+                                      value: vals[param.name] || param.default,
+                                      type: param.type,
+                                      default: param.default
+                                  }))
+                                : [];
+                            await services.applications.runResourceAction(metadata.name, metadata.namespace, resource, action.name, resourceActionParameters);
+                            close();
+                        } catch (e) {
+                            apis.notifications.show({
+                                content: <ErrorNotification title='Unable to execute resource action' e={e} />,
+                                type: NotificationType.Error
+                            });
+                        }
+                    }
+                },
+                null,
+                null,
+                action.params
+                    ? action.params.reduce((acc, res) => {
+                          acc[res.name] = res.default;
+                          return acc;
+                      }, {} as any)
+                    : {}
+            );
+            return confirmed;
+        }
+    }));
+}
+
 export async function getResourceActionsMenuItems(resource: ResourceTreeNode, metadata: models.ObjectMeta, apis: ContextApis): Promise<ActionMenuItem[]> {
     // Don't call API for missing resources
     if (!resource.uid) {
@@ -593,66 +654,7 @@ export async function getResourceActionsMenuItems(resource: ResourceTreeNode, me
 
     return services.applications
         .getResourceActions(metadata.name, metadata.namespace, resource)
-        .then(actions => {
-            return actions.map(action => ({
-                title: action.displayName ?? action.name,
-                disabled: !!action.disabled,
-                iconClassName: action.iconClass,
-                action: async () => {
-                    const confirmed = false;
-                    const actionLabel = action.displayName ?? action.name;
-                    const title = action.params ? `Enter input parameters for action: ${actionLabel}` : `Perform ${actionLabel} action?`;
-                    await apis.popup.prompt(
-                        title,
-                        api => (
-                            <div>
-                                {!action.params && (
-                                    <div className='argo-form-row'>
-                                        <ResourceActionConfirmation actionLabel={actionLabel} resource={resource} />
-                                    </div>
-                                )}
-                                {action.params &&
-                                    action.params.map((param, index) => (
-                                        <div className='argo-form-row' key={index}>
-                                            <FormField label={param.name} field={param.name} formApi={api} component={Text} />
-                                        </div>
-                                    ))}
-                            </div>
-                        ),
-                        {
-                            submit: async (vals, _, close) => {
-                                try {
-                                    const resourceActionParameters = action.params
-                                        ? action.params.map(param => ({
-                                              name: param.name,
-                                              value: vals[param.name] || param.default,
-                                              type: param.type,
-                                              default: param.default
-                                          }))
-                                        : [];
-                                    await services.applications.runResourceAction(metadata.name, metadata.namespace, resource, action.name, resourceActionParameters);
-                                    close();
-                                } catch (e) {
-                                    apis.notifications.show({
-                                        content: <ErrorNotification title='Unable to execute resource action' e={e} />,
-                                        type: NotificationType.Error
-                                    });
-                                }
-                            }
-                        },
-                        null,
-                        null,
-                        action.params
-                            ? action.params.reduce((acc, res) => {
-                                  acc[res.name] = res.default;
-                                  return acc;
-                              }, {} as any)
-                            : {}
-                    );
-                    return confirmed;
-                }
-            }));
-        })
+        .then(actions => buildResourceActionsMenuItems(actions, resource, metadata, apis))
         .catch(() => [] as ActionMenuItem[]);
 }
 

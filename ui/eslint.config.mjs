@@ -67,7 +67,6 @@ export default [
             'src/app/applications/components/application-summary/application-summary.tsx',
             'src/app/applications/components/applications-list/application-sets-list.tsx',
             'src/app/applications/components/applications-list/applications-list.tsx',
-            'src/app/applications/components/resource-details/resource-details.tsx',
             'src/app/applications/components/utils.tsx',
             'src/app/resources/components/resources-list/resources-details-panel.tsx',
             'src/app/resources/components/resources-list/resources-list.tsx',
