@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	timeutil "github.com/argoproj/pkg/v2/time"
-
 	log "github.com/sirupsen/logrus"
 )
 
@@ -127,13 +125,13 @@ func ParseDurationFromEnv(env string, defaultValue, minimum, maximum time.Durati
 	}
 	dur, err := time.ParseDuration(str)
 	if err != nil {
-		// provides backwards compatibility for durations defined in days, see: https://github.com/argoproj/argo-cd/issues/24740
-		durPtr, err2 := timeutil.ParseDuration(str)
-		if err2 != nil {
+		// Provides backwards compatibility for durations defined in days, see: https://github.com/argoproj/argo-cd/issues/24740
+		days, ok := parseDaysDuration(str)
+		if !ok {
 			log.Warnf("Could not parse '%s' as a duration from environment %s", str, env)
 			return defaultValue
 		}
-		dur = *durPtr
+		dur = days
 	}
 
 	if dur < minimum {
@@ -145,6 +143,26 @@ func ParseDurationFromEnv(env string, defaultValue, minimum, maximum time.Durati
 		return defaultValue
 	}
 	return dur
+}
+
+// parseDaysDuration parses a non-negative whole number of days, for example "12d".
+// time.ParseDuration does not support days; the previous fallback overflowed on
+// large values and called log.Fatal on unparseable numbers.
+func parseDaysDuration(s string) (time.Duration, bool) {
+	if len(s) < 2 || s[len(s)-1] != 'd' {
+		return 0, false
+	}
+	daysStr := s[:len(s)-1]
+	for i := range len(daysStr) {
+		if daysStr[i] < '0' || daysStr[i] > '9' {
+			return 0, false
+		}
+	}
+	days, err := strconv.ParseInt(daysStr, 10, 64)
+	if err != nil || days > math.MaxInt64/int64(24*time.Hour) {
+		return 0, false
+	}
+	return time.Duration(days) * 24 * time.Hour, true
 }
 
 type StringFromEnvOpts struct {
