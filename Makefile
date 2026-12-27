@@ -428,9 +428,24 @@ lint: test-tools-image
 # Run linter on the code (local version)
 .PHONY: lint-local
 lint-local: actionlint-local
-	golangci-lint custom
-	./dist/custom-gcl --version
-	./dist/custom-gcl run --fix --verbose
+	golangci-lint --version
+	golangci-lint run --fix --verbose
+	$(MAKE) gohawk-local
+
+# Number of packages gohawk analyzes at once. Each one is a separate process, so this bounds the memory used.
+GOHAWK_PARALLELISM ?= 4
+
+# Run the gohawk lock, goroutine and resource lifetime checks
+.PHONY: gohawk
+gohawk: test-tools-image
+	$(call run-in-test-client,make gohawk-local)
+
+# Run the gohawk lock, goroutine and resource lifetime checks (local version)
+# This goes through go vet, which frees each package after analyzing it. As a golangci-lint plugin, gohawk
+# keeps the SSA form of every dependency in memory at the same time.
+.PHONY: gohawk-local
+gohawk-local:
+	go vet -p $(GOHAWK_PARALLELISM) -vettool="$$(command -v gohawk)" ./...
 
 # Run actionlint on the GitHub Actions workflows
 .PHONY: actionlint
@@ -734,6 +749,7 @@ codegen-go-tools-local:
 install-go-tools-local: codegen-go-tools-local
 	./hack/install.sh lint-tools
 	./hack/install.sh actionlint
+	./hack/install.sh gohawk
 	./hack/install.sh kubeconform
 
 .PHONY: dep-ui

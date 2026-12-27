@@ -711,7 +711,6 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 		log.Fatal("Timed out waiting for project cache to sync")
 	}
 
-	//nolint:gohawk // the wg.Wait goroutine is abandoned on shutdown timeout; the process exits
 	shutdownFunc := func() {
 		log.Info("API Server shutdown initiated. Shutting down servers...")
 		server.available.Store(false)
@@ -765,6 +764,7 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 		c := make(chan struct{})
 		// This goroutine will wait for all servers to conclude the shutdown
 		// process
+		//gohawk:ignore goroutineownership abandoned on shutdown timeout, when the process exits
 		go func() {
 			defer close(c)
 			wg.Wait()

@@ -76,6 +76,7 @@ RUN ./install.sh helm && \
     ./install.sh codegen-go-tools && \
     ./install.sh lint-tools && \
     ./install.sh actionlint && \
+    ./install.sh gohawk && \
     ./install.sh kubeconform && \
     ./install.sh gotestsum && \
     ./install.sh git-lfs && \

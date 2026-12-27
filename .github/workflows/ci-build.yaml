@@ -218,6 +218,12 @@ jobs:
           # renovate: datasource=go packageName=github.com/golangci/golangci-lint/v2 versioning=regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)?$
           version: v2.16.0
           args: --verbose
+      - name: Install gohawk
+        run: |
+          ./hack/install.sh gohawk
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run gohawk
+        run: make gohawk-local
 
   lint-actions:
     permissions:
