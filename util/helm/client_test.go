@@ -1220,7 +1220,7 @@ func Test_checkChartArchive(t *testing.T) {
 	longNamePath := filepath.Join(t.TempDir(), "long-name.tgz")
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
-	gz.Header.Name = strings.Repeat("n", 600)
+	gz.Name = strings.Repeat("n", 600)
 	tw := tar.NewWriter(gz)
 	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "test-chart/Chart.yaml", Size: 2, Mode: 0o644}))
 	_, err := tw.Write([]byte("ok"))
