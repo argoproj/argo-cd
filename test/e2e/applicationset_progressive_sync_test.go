@@ -634,7 +634,8 @@ func TestProgressiveSyncRefreshAnnotationOnRevisionChange(t *testing.T) {
 		When().
 		AddAppAnnotation("refresh-dev-app1", common.AnnotationKeyAppSkipReconcile, "false").
 		And(func() {
-			now := metav1.Now()
+			// Transition times are stored with second precision
+			now := metav1.Now().Rfc3339Copy()
 			changeTime = &now
 		}).
 		Then().

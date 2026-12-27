@@ -5659,6 +5659,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 		startedAt      metav1.Time
 		reconciledAt   metav1.Time
 		syncedRevision string
+		dryRun         bool
 		expectSync     bool
 	}{
 		{
@@ -5685,6 +5686,21 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      pendingAt,
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "previous",
+			expectSync:     true,
+		},
+		{
+			name:           "someone synced another revision after the Pending transition",
+			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
+			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
+			syncedRevision: "previous",
+			expectSync:     true,
+		},
+		{
+			name:           "dry run started after the Pending transition",
+			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
+			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
+			syncedRevision: "next",
+			dryRun:         true,
 			expectSync:     true,
 		},
 	} {
@@ -5736,7 +5752,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 				},
 			}
 			syncStatus := v1alpha1.SyncStatusCodeSynced
-			if cc.syncedRevision != "next" {
+			if cc.expectSync {
 				syncStatus = v1alpha1.SyncStatusCodeOutOfSync
 			}
 			app := v1alpha1.Application{
@@ -5749,7 +5765,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 					Health:       v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
 					Sync:         v1alpha1.SyncStatus{Status: syncStatus, Revision: "next"},
 					OperationState: &v1alpha1.OperationState{
-						Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: cc.syncedRevision}},
+						Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: cc.syncedRevision, DryRun: cc.dryRun}},
 						Phase:      common.OperationSucceeded,
 						StartedAt:  cc.startedAt,
 						FinishedAt: &finishedAt,

@@ -152,17 +152,20 @@ func ApplicationsDoNotExist(expectedApps []v1alpha1.Application) Expectation {
 	}
 }
 
-// ApplicationsTransitionInOrder sorts the application in appset's ApplicationSetApplicationStatus by LastTransitionTime and compares it to be in expectedOrder
+// ApplicationsTransitionInOrder expects no application to have a LastTransitionTime before the application that precedes it in expectedOrderApps.
+// Times are stored with second precision, so applications that transitioned in the same second are in order.
 func ApplicationsTransitionInOrder(expectedOrderApps []string) Expectation {
 	return func(c *Consequences) (state, string) {
-		foundAppsetStatus := c.applicationSet(c.context.GetName()).Status.ApplicationStatus
-		slices.SortFunc(foundAppsetStatus, func(a, b v1alpha1.ApplicationSetApplicationStatus) int {
-			return a.LastTransitionTime.Compare(b.LastTransitionTime.Time)
-		})
-		for i, expectedappName := range expectedOrderApps {
-			appName := foundAppsetStatus[i].Application
-			if appName != expectedappName {
-				return failed, fmt.Sprintf("app %v transitioned before app %v", appName, expectedappName)
+		transitionTimes := map[string]*metav1.Time{}
+		for _, appStatus := range c.applicationSet(c.context.GetName()).Status.ApplicationStatus {
+			transitionTimes[appStatus.Application] = appStatus.LastTransitionTime
+		}
+		for i, appName := range expectedOrderApps {
+			if transitionTimes[appName] == nil {
+				return failed, fmt.Sprintf("app %v has no lastTransitionTime", appName)
+			}
+			if i > 0 && transitionTimes[appName].Before(transitionTimes[expectedOrderApps[i-1]]) {
+				return failed, fmt.Sprintf("app %v transitioned before app %v", appName, expectedOrderApps[i-1])
 			}
 		}
 		return succeeded, "all apps lastTransitionTime is in expected order"
@@ -201,15 +204,20 @@ func CheckApplicationsNotReconciledAfter(appNames []string, changeTime *metav1.T
 	}
 }
 
-// ApplicationSyncedTimes expects the application's history to have exactly count successful syncs, with no operation in progress
+// ApplicationSyncedTimes expects the application's history to have exactly count successful syncs, with no operation in progress.
+// The history has no failed syncs, so the last operation must have succeeded too.
 func ApplicationSyncedTimes(appName string, count int) Expectation {
 	return func(c *Consequences) (state, string) {
 		foundApp := c.app(appName)
 		if foundApp == nil {
 			return pending, fmt.Sprintf("application '%s' not found", appName)
 		}
-		if foundApp.Operation != nil || (foundApp.Status.OperationState != nil && !foundApp.Status.OperationState.Phase.Completed()) {
+		opState := foundApp.Status.OperationState
+		if foundApp.Operation != nil || (opState != nil && !opState.Phase.Completed()) {
 			return pending, fmt.Sprintf("application '%s' has an operation in progress", appName)
+		}
+		if opState != nil && !opState.Phase.Successful() {
+			return failed, fmt.Sprintf("last operation of application '%s' ended with phase %s: %s", appName, opState.Phase, opState.Message)
 		}
 		synced := len(foundApp.Status.History)
 		if synced > count {
