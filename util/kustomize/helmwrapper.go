@@ -12,30 +12,41 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// helmWrapperScriptTmpl is a POSIX shell wrapper that is installed ahead of the real `helm` binary
-// on the PATH of the `kustomize build` subprocess.
+// helmWrapperScriptTmpl is a POSIX shell wrapper installed ahead of the real `helm` binary on the
+// PATH of the `kustomize build` subprocess (see withHelmWrapper). When --enable-helm is set,
+// kustomize's HelmChartInflationGenerator shells out to `helm` to pull and template each helmCharts
+// entry; both the environment and the argv of those calls are partly derived from the kustomization
+// file, which on the GetManifestsWithFiles path is attacker-controlled. The wrapper closes two such
+// injection vectors while leaving ordinary chart inflation untouched. It is Linux-only: the
+// repo-server that runs kustomize builds does not run on Windows.
 //
-// When --enable-helm is set, kustomize's HelmChartInflationGenerator invokes `helm` with an
-// environment built as `append(os.Environ(), "HELM_CONFIG_HOME=<configHome>",
-// "HELM_DATA_HOME=<configHome>/.data")` (see sigs.k8s.io/kustomize
-// api/internal/builtins/HelmChartInflationGenerator.go), where configHome defaults to a
-// kustomize-owned tmp dir but can be overridden by the kustomization's own `helmGlobals.configHome`
-// field - fully attacker/app-controlled content. Helm auto-loads any plugin under
-// $HELM_DATA_HOME/plugins/*/plugin.yaml with no explicit `helm plugin install` step, and invokes a
-// plugin's declared "downloader" command verbatim for a repo URL matching its protocol - arbitrary
-// command execution once a helmCharts entry's repo uses a matching custom scheme. See
-// GHSA-fw5c-w8rc-j7fx.
+//  1. Plugin auto-load (GHSA-fw5c-w8rc-j7fx). Kustomize runs helm with HELM_CONFIG_HOME /
+//     HELM_CACHE_HOME / HELM_DATA_HOME derived from the kustomization's own helmGlobals.configHome
+//     (see runHelmCommand in sigs.k8s.io/kustomize api/internal/builtins). Helm auto-loads any
+//     plugin under $HELM_DATA_HOME/plugins with no explicit `helm plugin install` step and runs a
+//     plugin's declared "downloader" command for a repo URL matching its protocol - arbitrary
+//     command execution once a helmCharts entry points those vars at attacker-written content. The
+//     wrapper discards whatever HELM_CONFIG_HOME / HELM_DATA_HOME / HELM_PLUGINS it is invoked with
+//     and always substitutes a fixed, Argo CD-owned, empty directory, so no kustomization can make
+//     helm load a plugin from a directory it names itself. Fetching a chart from a plain
+//     http/https/oci repo needs no plugin, so inflation is unaffected.
 //
-// The wrapper discards whatever HELM_CONFIG_HOME/HELM_DATA_HOME/HELM_PLUGINS it is invoked with and
-// always substitutes a fixed, Argo CD-owned directory before exec'ing the real helm binary. This
-// keeps --enable-helm's chart-inflation feature working normally - fetching a helmCharts entry from
-// a plain http/https/oci repo needs no plugin at all - while no kustomization file, trusted or not,
-// can make Helm load a plugin from a directory it names itself.
+//  2. Release-name argument injection (GHSA-43vj-mr2c-f2gw). Kustomize passes a helmCharts entry's
+//     releaseName to `helm template` as a positional argument without a `--`/`--end-of-options`
+//     separator, so a value beginning with `-` (e.g. `--post-renderer=/bin/sh`) is parsed by helm
+//     as a flag. Helm's post-renderer runs an arbitrary executable and feeds it the rendered,
+//     attacker-controlled chart on stdin - again arbitrary command execution in the shared
+//     repo-server. Chart inflation never legitimately uses a post-renderer (see
+//     HelmChart.AsHelmArgs / pullCommand), so the wrapper refuses any
+//     --post-renderer/--post-renderer-args flag outright. Kustomize releases before v5.8.2 also
+//     do not reject a flag- or path-like releaseName themselves, and helm would then parse it as
+//     some other flag or as the chart, so for `helm template` the wrapper also requires the
+//     positional release name (the argument right after `template`, where AsHelmArgs puts it) to
+//     be `--generate-name` or use only the characters helm allows in a release name.
 //
-// Unlike the git wrapper, this one does not need to match a specific dangerous invocation shape and
-// pass everything else through unprotected: every helm invocation kustomize makes for chart
-// inflation is safe to run against a fixed, empty plugin directory, so the substitution applies
-// unconditionally to every argument list.
+// The env substitution and the post-renderer check are both safe to apply to every helm call
+// kustomize makes for chart inflation, so neither has to match a specific invocation shape; they
+// apply unconditionally to every argument list.
 //
 // %[1]s is the absolute path of the real helm binary, resolved once at install time so the wrapper
 // never recurses into itself; %[2]s is the fixed, empty HELM_DATA_HOME.
@@ -44,6 +55,23 @@ REAL_HELM='%[1]s'
 export HELM_DATA_HOME='%[2]s'
 export HELM_CONFIG_HOME='%[2]s'
 export HELM_PLUGINS='%[2]s/plugins'
+for arg in "$@"; do
+	case "$arg" in
+	--post-renderer|--post-renderer=*|--post-renderer-args|--post-renderer-args=*)
+		echo "helm wrapper: refusing post-renderer flag from kustomize helm chart inflation (see GHSA-43vj-mr2c-f2gw)" >&2
+		exit 1
+		;;
+	esac
+done
+if [ "$1" = template ] && [ "$#" -ge 2 ]; then
+	case "$2" in
+	--generate-name) ;;
+	-* | *[!a-z0-9.-]*)
+		echo "helm wrapper: refusing invalid helm release name from kustomize helm chart inflation (see GHSA-43vj-mr2c-f2gw)" >&2
+		exit 1
+		;;
+	esac
+fi
 exec "$REAL_HELM" "$@"
 `
 

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pullrequest "github.com/argoproj/argo-cd/v3/applicationset/services/pull_request"
+	"github.com/argoproj/argo-cd/v3/applicationset/utils"
 	argoprojiov1alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
@@ -344,6 +345,27 @@ func TestPullRequestGithubGenerateParams(t *testing.T) {
 	}
 }
 
+// branch_slug used to read gosimple/slug globals that the slugify template function also set.
+func TestPullRequestBranchSlugIgnoresSlugifyTemplateOptions(t *testing.T) {
+	utils.SlugifyName(10, false, "x")
+
+	branch := "feat/areally+long_pull_request_name_to_test_argo_slugification_and_branch_name_shortening_feature"
+	gen := PullRequestGenerator{
+		selectServiceProviderFunc: func(context.Context, *argoprojiov1alpha1.PullRequestGenerator, *argoprojiov1alpha1.ApplicationSet) (pullrequest.PullRequestService, error) {
+			return pullrequest.NewFakeService(t.Context(), []*pullrequest.PullRequest{{
+				Number:       1,
+				Branch:       branch,
+				TargetBranch: "master",
+				HeadSHA:      "9b34ff5bd418e57d58891eb0aa0728043ca1e8be",
+			}}, nil)
+		},
+	}
+	got, err := gen.GenerateParams(&argoprojiov1alpha1.ApplicationSetGenerator{PullRequest: &argoprojiov1alpha1.PullRequestGenerator{}}, &argoprojiov1alpha1.ApplicationSet{}, nil)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "feat-areally-long-pull-request-name-to-test-argo", got[0]["branch_slug"])
+}
+
 func TestAllowedSCMProviderPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -379,6 +401,24 @@ func TestAllowedSCMProviderPullRequest(t *testing.T) {
 			name: "Error Bitbucket",
 			providerConfig: &argoprojiov1alpha1.PullRequestGenerator{
 				BitbucketServer: &argoprojiov1alpha1.PullRequestGeneratorBitbucketServer{
+					API: "https://myservice.mynamespace.svc.cluster.local",
+				},
+			},
+		},
+		{
+			// https://github.com/argoproj/argo-cd/security/advisories/GHSA-8f76-vwjj-hxgq
+			name: "Error Bitbucket Cloud",
+			providerConfig: &argoprojiov1alpha1.PullRequestGenerator{
+				Bitbucket: &argoprojiov1alpha1.PullRequestGeneratorBitbucket{
+					API: "https://myservice.mynamespace.svc.cluster.local",
+				},
+			},
+		},
+		{
+			// https://github.com/argoproj/argo-cd/security/advisories/GHSA-8f76-vwjj-hxgq
+			name: "Error AzureDevOps",
+			providerConfig: &argoprojiov1alpha1.PullRequestGenerator{
+				AzureDevOps: &argoprojiov1alpha1.PullRequestGeneratorAzureDevOps{
 					API: "https://myservice.mynamespace.svc.cluster.local",
 				},
 			},

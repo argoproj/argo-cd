@@ -321,3 +321,25 @@ func TestCliLoginPersistsClientCert(t *testing.T) {
 	require.NoError(t, err, "output: %s", output)
 	assert.Contains(t, NormalizeOutput(output), "Logged In: true")
 }
+
+// TestCliLoginRejectsServerAddressWithScheme checks that `argocd login` rejects a
+// server address that starts with a URL scheme before it dials the server
+// (https://github.com/argoproj/argo-cd/issues/10884). It runs without
+// --skip-test-tls, so the check has to come before the TLS probe: without it,
+// login fails inside the dialer with "too many colons in address" instead.
+func TestCliLoginRejectsServerAddressWithScheme(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config")
+	server := "https://" + GetApiServerAddress()
+
+	output, err := Run("", "../../dist/argocd",
+		"login", server,
+		"--username", "admin",
+		"--password", AdminPassword,
+		"--config", configPath,
+	)
+	require.Error(t, err, "login with a scheme in the server address should fail: %s", output)
+	require.ErrorContains(t, err, "invalid server address")
+	require.ErrorContains(t, err, "remove the")
+	assert.NotContains(t, err.Error(), "too many colons")
+	assert.NoFileExists(t, configPath)
+}

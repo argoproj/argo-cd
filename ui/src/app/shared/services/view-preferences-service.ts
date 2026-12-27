@@ -1,4 +1,4 @@
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import {BehaviorSubject, Observable} from 'rxjs';
 
 import {PodGroupType} from '../../applications/components/application-pod-view/pod-view';
@@ -211,7 +211,7 @@ const DEFAULT_PREFERENCES: ViewPreferences = {
         userHelpTipMsgs: []
     },
     appList: {
-        view: 'tiles' as AppsListViewType,
+        view: 'tiles',
         labelsFilter: new Array<string>(),
         annotationsFilter: new Array<string>(),
         projectsFilter: new Array<string>(),
@@ -241,7 +241,7 @@ const DEFAULT_PREFERENCES: ViewPreferences = {
         kindFilter: new Array<string>(),
         apiGroupFilter: new Array<string>(),
         hideFilters: false,
-        view: 'list' as ResourcesListViewType,
+        view: 'list',
         searchRegex: false,
         statusBarView: {
             showHealthStatusBar: true
@@ -269,6 +269,10 @@ export class ViewPreferencesService {
 
     public getPreferences(): Observable<ViewPreferences> {
         return this.preferencesSubj;
+    }
+
+    public getCurrentPreferences(): ViewPreferences {
+        return this.preferencesSubj.getValue();
     }
 
     public updatePreferences(change: Partial<ViewPreferences>) {

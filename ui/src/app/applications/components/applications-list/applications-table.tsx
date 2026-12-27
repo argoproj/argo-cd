@@ -100,7 +100,7 @@ export const ApplicationsTable = (props: {
                             isApp(app) ? (
                                 <ApplicationTableRow
                                     key={AppUtils.appInstanceName(app)}
-                                    app={app as models.Application}
+                                    app={app}
                                     selected={selectedApp === i}
                                     pref={pref}
                                     ctx={ctx}
@@ -109,7 +109,7 @@ export const ApplicationsTable = (props: {
                                     deleteApplication={props.deleteApplication}
                                 />
                             ) : (
-                                <AppSetTableRow key={AppUtils.appInstanceName(app)} appSet={app as models.ApplicationSet} selected={selectedApp === i} pref={pref} ctx={ctx} />
+                                <AppSetTableRow key={AppUtils.appInstanceName(app)} appSet={app} selected={selectedApp === i} pref={pref} ctx={ctx} />
                             );
 
                         if (shouldVirtualize) {

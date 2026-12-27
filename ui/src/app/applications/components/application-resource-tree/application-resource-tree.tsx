@@ -3,12 +3,12 @@ import classNames from 'classnames';
 import * as dagre from 'dagre';
 import * as React from 'react';
 import Moment from 'react-moment';
-import * as moment from 'moment';
+import moment from 'moment';
 
 import * as models from '../../../shared/models';
 import {isValidManagedByURL, MANAGED_BY_URL_INVALID_TEXT, MANAGED_BY_URL_INVALID_COLOR} from '../../../shared/utils';
 
-import {EmptyState} from '../../../shared/components';
+import {EmptyState, formatTimestamp} from '../../../shared/components';
 import {AppContext, Consumer} from '../../../shared/context';
 import {ApplicationURLs} from '../application-urls';
 import {ResourceIcon} from '../resource-icon';
@@ -40,6 +40,29 @@ import {ArrowConnector} from './arrow-connector';
 
 function treeNodeKey(node: NodeId & {uid?: string}) {
     return node.uid || nodeKey(node);
+}
+
+// When pods are grouped into their parent's pod group (compact view), a grouped Pod is not
+// rendered as its own node. Resources owned by such a Pod (e.g. LeaderWorkerSet worker
+// StatefulSets, which are owned by the leader Pod) would otherwise be unreachable, so attach
+// them to the nearest ancestor that is rendered. isGroupedPod must match the rule the tree
+// uses to fold a Pod into its parent's pod group.
+export function getEffectiveParentKey(parent: ResourceTreeNode, nodeByKey: Map<string, ResourceTreeNode>, isGroupedPod: (node: ResourceTreeNode) => boolean): string {
+    let current = parent;
+    const seen = new Set<string>();
+    while (current && isGroupedPod(current)) {
+        const key = treeNodeKey(current);
+        if (seen.has(key)) {
+            break;
+        }
+        seen.add(key);
+        const grandParent = nodeByKey.get(treeNodeKey(current.parentRefs[0]));
+        if (!grandParent) {
+            break;
+        }
+        current = grandParent;
+    }
+    return treeNodeKey(current);
 }
 
 export function nodeIdMatchesResourceKey(nodeId: string, targetKey: string, nodes: ResourceTreeNode[]): boolean {
@@ -319,11 +342,13 @@ function renderGroupedNodes(props: ApplicationResourceTreeProps, node: {count: n
                     <div className='application-resource-tree__node-kind'>{ResourceLabel({kind: node.kind})}</div>
                 </div>
                 <div
-                    className='application-resource-tree__node-title application-resource-tree__direction-center-left'
+                    className='application-resource-tree__node-title application-resource-tree__direction-center-left application-resource-tree__grouped-node-title'
                     onClick={() => props.onGroupdNodeClick && props.onGroupdNodeClick(node.groupedNodeIds)}
                     title={`Click to see details of ${node.count} collapsed ${node.kind} and doesn't contains any active pods`}>
-                    {node.count} {node.kind.endsWith('s') ? node.kind : `${node.kind}s`}
-                    <span style={{paddingLeft: '.5em', fontSize: 'small'}}>
+                    <span className='application-resource-tree__grouped-node-title-text'>
+                        {node.count} {node.kind.endsWith('s') ? node.kind : `${node.kind}s`}
+                    </span>
+                    <span className='application-resource-tree__grouped-node-title-icon'>
                         {node.kind === 'ReplicaSet' ? (
                             <i
                                 className='fa-solid fa-cart-flatbed icon-background'
@@ -412,7 +437,7 @@ function processPodGroup(targetPodGroup: ResourceTreeNode, child: ResourceTreeNo
             metadata: {name: child.name},
             spec: {nodeName: 'Unknown'},
             health: child.health ? child.health.status : 'Unknown'
-        } as models.Pod;
+        };
 
         // Get node name for Pod
         child.info?.forEach(i => {
@@ -459,7 +484,7 @@ function renderPodGroup(
     }
     const appNode = isAppNode(node);
     const rootNode = !node.root;
-    const extLinks: string[] = isApp(props.app) ? (props.app as models.Application).status.summary.externalURLs : [];
+    const extLinks: string[] = isApp(props.app) ? props.app.status.summary.externalURLs : [];
     const podGroupChildren = childMap.get(treeNodeKey(node));
     const nonPodChildren = podGroupChildren?.reduce((acc, child) => {
         if (child.kind !== 'Pod') {
@@ -704,7 +729,7 @@ function renderPodGroupByStatus(props: ApplicationResourceTreeProps, node: any, 
                                                         <Moment fromNow={true} ago={true}>
                                                             {pod.createdAt}
                                                         </Moment>
-                                                        <span> ago ({<Moment local={true}>{pod.createdAt}</Moment>})</span>
+                                                        <span> ago ({formatTimestamp(pod.createdAt)})</span>
                                                     </span>
                                                 )}
                                             </div>
@@ -827,7 +852,7 @@ function renderResourceNode(
     }
     const appNode = isAppNode(node);
     const rootNode = !node.root;
-    const extLinks: string[] = isApp(props.app) ? (props.app as models.Application).status.summary.externalURLs : [];
+    const extLinks: string[] = isApp(props.app) ? props.app.status.summary.externalURLs : [];
     const childCount = nodesHavingChildren.get(node.uid);
     const isParentNode = !!appParentRef && node.kind === appParentRef.kind && node.namespace === appParentRef.namespace && node.name === appParentRef.name;
     const isManagedAppSet = isAppSetNode(node) && !isParentNode && !rootNode;
@@ -1052,8 +1077,8 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
         version: '',
         // @ts-expect-error its not any
         children: [],
-        status: isApp(props.app) ? (props.app as models.Application).status.sync.status : null,
-        health: isApp(props.app) ? (props.app as models.Application).status.health : {status: getAppSetHealthStatus(props.app as models.ApplicationSet), message: ''},
+        status: isApp(props.app) ? props.app.status.sync.status : null,
+        health: isApp(props.app) ? props.app.status.health : {status: getAppSetHealthStatus(props.app), message: ''},
         uid: props.app.kind + '-' + props.app.metadata.namespace + '-' + props.app.metadata.name,
         info:
             overridesCount > 0
@@ -1086,7 +1111,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
 
     const statusByKey = new Map<string, models.ResourceStatus>();
     if (isApp(props.app)) {
-        (props.app as models.Application).status.resources.forEach(res => statusByKey.set(nodeKey(res), res));
+        props.app.status.resources.forEach(res => statusByKey.set(nodeKey(res), res));
     }
     const nodeByKey = new Map<string, ResourceTreeNode>();
     props.tree.nodes
@@ -1118,7 +1143,9 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
     const podCount = nodes.filter(node => node.kind === 'Pod').length;
     const showPodGroupByStatus = props.tree.nodes.filter((rNode: ResourceTreeNode) => rNode.kind === 'Pod').length >= props.podGroupCount;
 
-    React.useEffect(() => {
+    // Show the pod grouping help tip (or switch to compact nodes) only when the pod count changes. The callbacks
+    // are recreated on every render and update view preferences, so they must not re-trigger the effect.
+    const onPodCountChange = React.useEffectEvent(() => {
         if (podCount > podGroupCount) {
             const userMsg = getUsrMsgKeyToDisplay(appNode.name, 'groupNodes', userMsgs);
             updateUsrHelpTipMsgs(userMsg);
@@ -1126,6 +1153,10 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                 setShowCompactNodes(true);
             }
         }
+    });
+
+    React.useEffect(() => {
+        onPodCountChange();
     }, [podCount]);
 
     function filterGraph(
@@ -1283,11 +1314,14 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
     } else {
         // Tree view
         const managedKeys = isApp(props.app)
-            ? new Set((props.app as models.Application).status.resources.map(nodeKey))
-            : (props.app as models.ApplicationSet).status?.resources
-              ? new Set((props.app as models.ApplicationSet).status.resources.map(nodeKey))
+            ? new Set(props.app.status.resources.map(nodeKey))
+            : props.app.status?.resources
+              ? new Set(props.app.status.resources.map(nodeKey))
               : new Set<string>();
         const orphanedKeys = isApp(props.app) ? new Set(props.tree.orphanedNodes?.map(nodeKey)) : new Set<string>();
+        // A Pod is folded into its parent's pod group only in compact view, when it has a parent and
+        // is not a managed (root) resource. Such Pods are not rendered as their own nodes.
+        const isGroupedPod = (n: ResourceTreeNode) => props.showCompactNodes && n.kind === 'Pod' && (n.parentRefs || []).length > 0 && !managedKeys.has(nodeKey(n));
         const orphans: ResourceTreeNode[] = [];
         let allChildNodes: ResourceTreeNode[] = [];
         nodesHavingChildren.set(appNode.uid, 1);
@@ -1301,7 +1335,8 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                         orphans.push(node);
                     }
                     node.parentRefs.forEach(parent => {
-                        const parentId = treeNodeKey(parent);
+                        const parentNode = nodeByKey.get(treeNodeKey(parent));
+                        const parentId = parentNode && node.kind !== 'Pod' ? getEffectiveParentKey(parentNode, nodeByKey, isGroupedPod) : treeNodeKey(parent);
                         const children = childrenByParentKey.get(parentId) || [];
                         if (nodesHavingChildren.has(parentId)) {
                             nodesHavingChildren.set(parentId, nodesHavingChildren.get(parentId) + children.length);
@@ -1309,7 +1344,7 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                             nodesHavingChildren.set(parentId, 1);
                         }
                         allChildNodes.push(node);
-                        if (node.kind !== 'Pod' || !props.showCompactNodes) {
+                        if (!isGroupedPod(node)) {
                             if (props.getNodeExpansion(parentId)) {
                                 children.push(node);
                                 childrenByParentKey.set(parentId, children);

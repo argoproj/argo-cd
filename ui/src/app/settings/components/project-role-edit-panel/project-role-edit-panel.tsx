@@ -81,7 +81,7 @@ export const ProjectRoleEditPanel = (props: ProjectRoleEditPanelProps) => {
                 <ProjectRoleJWTTokens
                     projName={props.defaultParams.projName}
                     roleName={props.defaultParams.role.name}
-                    tokens={props.defaultParams.jwtTokens as models.JwtToken[]}
+                    tokens={props.defaultParams.jwtTokens}
                     token={props.token}
                     createJWTToken={props.createJWTToken}
                     deleteJWTToken={props.deleteJWTToken}
