@@ -4,6 +4,7 @@ go 1.27.0
 
 tool (
 	github.com/go-swagger/go-swagger/cmd/swagger
+	github.com/kojah/gohawk
 	github.com/vektra/mockery/v3
 	sigs.k8s.io/controller-tools/cmd/controller-gen
 )
@@ -71,6 +72,7 @@ require (
 	github.com/knadh/koanf/providers/posflag v1.0.1 // indirect
 	github.com/knadh/koanf/providers/structs v1.0.0 // indirect
 	github.com/knadh/koanf/v2 v2.3.2 // indirect
+	github.com/kojah/gohawk v0.8.1 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect

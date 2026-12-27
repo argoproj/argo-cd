@@ -445,7 +445,8 @@ gohawk: test-tools-image
 # keeps the SSA form of every dependency in memory at the same time.
 .PHONY: gohawk-local
 gohawk-local:
-	go vet -p $(GOHAWK_PARALLELISM) -vettool="$$(command -v gohawk)" ./...
+	go build -C hack/tools -o "$(CURRENT_DIR)/dist/gohawk" github.com/kojah/gohawk
+	go vet -p $(GOHAWK_PARALLELISM) -vettool="$(CURRENT_DIR)/dist/gohawk" ./...
 
 # Run actionlint on the GitHub Actions workflows
 .PHONY: actionlint
@@ -749,7 +750,6 @@ codegen-go-tools-local:
 install-go-tools-local: codegen-go-tools-local
 	./hack/install.sh lint-tools
 	./hack/install.sh actionlint
-	./hack/install.sh gohawk
 	./hack/install.sh kubeconform
 
 .PHONY: dep-ui
