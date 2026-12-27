@@ -1190,6 +1190,10 @@ func Test_checkChartArchive(t *testing.T) {
 	// Over the validation budget is inconclusive, not corruption, so a valid
 	// chart larger than the extracted-size limit is never evicted for it.
 	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), validPath, 1))
+	// A budget one byte short of a tar header must stay inconclusive: the
+	// header read fills its buffer, which can discard the budget error.
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), validPath, 511))
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), filepath.Join(t.TempDir(), "missing.tgz"), 0))
 	require.Equal(t, chartArchiveInvalid, checkChartArchive(t.Context(), corruptPath, math.MaxInt64))
 
 	cancelled, cancel := context.WithCancel(t.Context())

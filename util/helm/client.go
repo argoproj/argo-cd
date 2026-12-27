@@ -293,32 +293,41 @@ const (
 var errChartArchiveValidationBudget = errors.New("chart archive validation budget exceeded")
 
 // boundedArchiveReader stops validation when ctx is cancelled or more than
-// the budgeted number of decompressed bytes would be read. A negative
-// budget means no size bound (the extracted-size limit is disabled), but
-// ctx is still honoured.
+// the budgeted number of decompressed bytes would be read. When limited is
+// false there is no size bound (the extracted-size limit is disabled), but
+// ctx is still honoured. Exceeding the budget is sticky: tar readers may
+// discard the error from a read that filled their buffer (io.ReadFull does),
+// so callers must also check exceeded, and later reads keep failing instead
+// of silently becoming unlimited.
 type boundedArchiveReader struct {
-	ctx    context.Context
-	r      io.Reader
-	budget int64
+	ctx      context.Context
+	r        io.Reader
+	budget   int64
+	limited  bool
+	exceeded bool
 }
 
 func (b *boundedArchiveReader) Read(p []byte) (int, error) {
 	if err := b.ctx.Err(); err != nil {
 		return 0, err
 	}
-	if b.budget >= 0 {
+	if b.exceeded {
+		return 0, errChartArchiveValidationBudget
+	}
+	if b.limited && b.budget < int64(len(p)) {
 		// Read one byte past the budget so an archive that ends exactly at
-		// the budget still validates conclusively.
-		if b.budget+1 < int64(len(p)) {
-			p = p[:b.budget+1]
-		}
+		// the budget still validates conclusively. Comparing before adding
+		// keeps a math.MaxInt64 budget from overflowing.
+		p = p[:b.budget+1]
 	}
 	n, err := b.r.Read(p)
-	if b.budget >= 0 {
-		b.budget -= int64(n)
-		if b.budget < 0 {
+	if b.limited {
+		if int64(n) > b.budget {
+			b.exceeded = true
+			b.budget = 0
 			return n, errChartArchiveValidationBudget
 		}
+		b.budget -= int64(n)
 	}
 	return n, err
 }
@@ -326,7 +335,10 @@ func (b *boundedArchiveReader) Read(p []byte) (int, error) {
 func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize int64) chartArchiveValidity {
 	archive, err := os.Open(archivePath)
 	if err != nil {
-		return chartArchiveInvalid
+		// A local failure to open the file (descriptor exhaustion, a
+		// permission change, ...) says nothing about the archive contents,
+		// so it must not be treated as corruption and evict a valid chart.
+		return chartArchiveInconclusive
 	}
 	defer func() { _ = archive.Close() }()
 
@@ -336,13 +348,9 @@ func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize
 	}
 	defer func() { _ = gzReader.Close() }()
 
-	budget := int64(-1)
-	if maxExtractedSize > 0 {
-		budget = maxExtractedSize
-	}
-	bounded := &boundedArchiveReader{ctx: ctx, r: gzReader, budget: budget}
+	bounded := &boundedArchiveReader{ctx: ctx, r: gzReader, budget: maxExtractedSize, limited: maxExtractedSize > 0}
 	classify := func(err error) chartArchiveValidity {
-		if errors.Is(err, errChartArchiveValidationBudget) || ctx.Err() != nil {
+		if bounded.exceeded || errors.Is(err, errChartArchiveValidationBudget) || ctx.Err() != nil {
 			return chartArchiveInconclusive
 		}
 		return chartArchiveInvalid
@@ -364,6 +372,9 @@ func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize
 	// after the last tar entry is still caught.
 	if _, err := io.Copy(io.Discard, bounded); err != nil {
 		return classify(err)
+	}
+	if bounded.exceeded {
+		return chartArchiveInconclusive
 	}
 	return chartArchiveValid
 }
@@ -493,6 +504,10 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 
 		chartFilePath := filepath.Join(tempDest, chartFiles[0])
 		cacheDownloadedChart := func() error {
+			// Drop any stale provenance before replacing the archive, so a
+			// failure part-way through cannot leave the new archive beside
+			// the previous chart's provenance.
+			_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
 			if err := os.Rename(chartFilePath, cachedChartPath); err != nil {
 				return fmt.Errorf("error renaming file from %s to %s: %w", chartFilePath, cachedChartPath, err)
 			}
