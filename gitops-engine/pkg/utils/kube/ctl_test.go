@@ -480,4 +480,37 @@ func TestIsAPIResourceServed(t *testing.T) {
 		assert.True(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), podAPI, allowAllResourceFilter{}))
 		assert.False(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
 	})
+
+	t.Run("empty core v1 when /api/v1 returns 404 returns true", func(t *testing.T) {
+		t.Parallel()
+		srv := newDiscoveryServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api":
+				writeJSON(w, metav1.APIVersions{Versions: []string{"v1"}})
+			case "/api/v1":
+				http.NotFound(w, r)
+			case "/apis":
+				writeJSON(w, metav1.APIGroupList{
+					Groups: []metav1.APIGroup{{
+						Name:             "apps",
+						Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "apps/v1", Version: "v1"}},
+						PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "apps/v1", Version: "v1"},
+					}},
+				})
+			case "/apis/apps/v1":
+				writeJSON(w, metav1.APIResourceList{
+					GroupVersion: "apps/v1",
+					APIResources: []metav1.APIResource{{Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: []string{"list", "watch"}}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		podAPI := APIResourceInfo{
+			GroupKind:            schema.GroupKind{Group: "", Kind: "Pod"},
+			GroupVersionResource: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"},
+		}
+		assert.True(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), podAPI, allowAllResourceFilter{}))
+		assert.False(t, kubectlCmd().IsAPIResourceServed(t.Context(), mockConfig(srv.URL), widgetAPI, allowAllResourceFilter{}))
+	})
 }

@@ -201,7 +201,7 @@ func (k *KubectlCmd) IsAPIResourceServed(ctx context.Context, config *rest.Confi
 		if err != nil {
 			continue
 		}
-		if gv.Group == "" && gv.Version == "v1" {
+		if gv.Group == "" && gv.Version == "v1" && len(apiResourcesList.APIResources) > 0 {
 			foundCoreV1 = true
 		}
 		for _, apiResource := range apiResourcesList.APIResources {
