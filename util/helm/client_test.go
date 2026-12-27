@@ -1179,6 +1179,24 @@ entries:
 	require.Equal(t, 2, chartRequests)
 }
 
+func Test_checkChartArchive(t *testing.T) {
+	validPath := filepath.Join(t.TempDir(), "valid.tgz")
+	require.NoError(t, os.WriteFile(validPath, testHelmChartArchive(t, "test-chart", "1.0.0", strings.Repeat("x", 4096)), 0o644))
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.tgz")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not gzip"), 0o644))
+
+	require.Equal(t, chartArchiveValid, checkChartArchive(t.Context(), validPath, math.MaxInt64))
+	require.Equal(t, chartArchiveValid, checkChartArchive(t.Context(), validPath, 0))
+	// Over the validation budget is inconclusive, not corruption, so a valid
+	// chart larger than the extracted-size limit is never evicted for it.
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), validPath, 1))
+	require.Equal(t, chartArchiveInvalid, checkChartArchive(t.Context(), corruptPath, math.MaxInt64))
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(cancelled, validPath, 0))
+}
+
 // observingKeyLock wraps a sync.KeyLock so that tests can observe when a key lock is acquired
 // or merely attempted, without polling or sleeping.
 type observingKeyLock struct {

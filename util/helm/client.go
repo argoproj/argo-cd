@@ -263,42 +263,109 @@ func untarChart(ctx context.Context, tempDir string, archivePath string, manifes
 	return files.Untgz(tempDir, reader, manifestMaxExtractedSize, false)
 }
 
-// validChartArchive reports whether the file at archivePath is a readable
+// chartArchiveValidity is the outcome of checkChartArchive. The
+// inconclusive outcome matters: validation that was interrupted (cancelled
+// context) or stopped by its size budget says nothing about whether the
+// archive is corrupt, so it must not be treated as corruption.
+type chartArchiveValidity int
+
+const (
+	chartArchiveValid chartArchiveValidity = iota
+	chartArchiveInvalid
+	chartArchiveInconclusive
+)
+
+// checkChartArchive reports whether the file at archivePath is a readable
 // gzip-compressed tar archive. It only reads the archive; it does not extract
-// it, so a failure here means the archive itself is corrupt (empty, not gzip,
-// truncated, ...), as opposed to an extraction failure caused by something
-// external such as a transient write error, the extracted-size limit or a
-// cancelled context. It works the same for the GNU tar extraction path, whose
-// errors do not distinguish those cases.
-func validChartArchive(archivePath string) bool {
+// it, so a conclusive failure means the archive itself is corrupt (empty, not
+// gzip, truncated, ...), as opposed to an extraction failure caused by
+// something external such as a transient write error, the extracted-size
+// limit or a cancelled context. It works the same for the GNU tar extraction
+// path, whose errors do not distinguish those cases.
+//
+// Validation is bounded so that checking an archive extraction already
+// rejected cannot decompress without limit: ctx cancellation stops it, and
+// when maxExtractedSize is positive at most that many decompressed bytes are
+// read (the same budget extraction was given; a non-positive value means the
+// size limit is disabled, as it is for extraction). Exceeding the budget is
+// inconclusive, not corruption: a valid chart larger than the limit is
+// exactly the case that must not be evicted from the cache.
+var errChartArchiveValidationBudget = errors.New("chart archive validation budget exceeded")
+
+// boundedArchiveReader stops validation when ctx is cancelled or more than
+// the budgeted number of decompressed bytes would be read. A negative
+// budget means no size bound (the extracted-size limit is disabled), but
+// ctx is still honoured.
+type boundedArchiveReader struct {
+	ctx    context.Context
+	r      io.Reader
+	budget int64
+}
+
+func (b *boundedArchiveReader) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if b.budget >= 0 {
+		// Read one byte past the budget so an archive that ends exactly at
+		// the budget still validates conclusively.
+		if b.budget+1 < int64(len(p)) {
+			p = p[:b.budget+1]
+		}
+	}
+	n, err := b.r.Read(p)
+	if b.budget >= 0 {
+		b.budget -= int64(n)
+		if b.budget < 0 {
+			return n, errChartArchiveValidationBudget
+		}
+	}
+	return n, err
+}
+
+func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize int64) chartArchiveValidity {
 	archive, err := os.Open(archivePath)
 	if err != nil {
-		return false
+		return chartArchiveInvalid
 	}
 	defer func() { _ = archive.Close() }()
 
 	gzReader, err := gzip.NewReader(archive)
 	if err != nil {
-		return false
+		return chartArchiveInvalid
 	}
 	defer func() { _ = gzReader.Close() }()
 
-	tarReader := tar.NewReader(gzReader)
+	budget := int64(-1)
+	if maxExtractedSize > 0 {
+		budget = maxExtractedSize
+	}
+	bounded := &boundedArchiveReader{ctx: ctx, r: gzReader, budget: budget}
+	classify := func(err error) chartArchiveValidity {
+		if errors.Is(err, errChartArchiveValidationBudget) || ctx.Err() != nil {
+			return chartArchiveInconclusive
+		}
+		return chartArchiveInvalid
+	}
+
+	tarReader := tar.NewReader(bounded)
 	for {
 		if _, err := tarReader.Next(); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return false
+			return classify(err)
 		}
 		if _, err := io.Copy(io.Discard, tarReader); err != nil {
-			return false
+			return classify(err)
 		}
 	}
 	// Read the gzip trailer as well so a bad checksum or a truncated stream
 	// after the last tar entry is still caught.
-	_, err = io.Copy(io.Discard, gzReader)
-	return err == nil
+	if _, err := io.Copy(io.Discard, bounded); err != nil {
+		return classify(err)
+	}
+	return chartArchiveValid
 }
 
 func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, version string, passCredentials bool, manifestMaxExtractedSize int64, disableManifestMaxExtractedSize bool) (string, utilio.Closer, error) {
@@ -446,7 +513,11 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 		// would keep failing on it until the cache expires even after the
 		// repository recovers.
 		if err := untarChart(ctx, tempDir, chartFilePath, manifestMaxExtractedSize, disableManifestMaxExtractedSize); err != nil {
-			if validChartArchive(chartFilePath) {
+			validationBudget := manifestMaxExtractedSize
+			if disableManifestMaxExtractedSize {
+				validationBudget = 0
+			}
+			if checkChartArchive(ctx, chartFilePath, validationBudget) == chartArchiveValid {
 				// The archive itself is fine; extraction failed for an external
 				// reason (extracted-size limit, transient write error, cancelled
 				// context). Cache it anyway so the chart is not downloaded again
@@ -479,7 +550,11 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 		// Extraction can also fail for external reasons -- a transient write
 		// error, the extracted-size limit, a cancelled context, including on
 		// the GNU tar path -- and a valid cached chart must survive those.
-		if ctx.Err() == nil && !validChartArchive(cachedChartPath) {
+		validationBudget := manifestMaxExtractedSize
+		if disableManifestMaxExtractedSize {
+			validationBudget = 0
+		}
+		if checkChartArchive(ctx, cachedChartPath, validationBudget) == chartArchiveInvalid {
 			log.WithFields(log.Fields{
 				"chart":   chart,
 				"version": version,
