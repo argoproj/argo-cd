@@ -96,6 +96,8 @@ func Test_MatchList(t *testing.T) {
 		{"Empty regexp entry does not match everything", "test", []string{"//"}, REGEXP, false},
 		{"match everything but specified word: fail", "disallowed", []string{"/^((?!disallowed).)*$/"}, REGEXP, false},
 		{"match everything but specified word: pass", "allowed", []string{"/^((?!disallowed).)*$/"}, REGEXP, true},
+		{"regexp mismatch does not fall through to glob", "/^((?!disallowed).)disallowed$/", []string{"/^((?!disallowed).)*$/"}, REGEXP, false},
+		{"regexp mismatch with matching glob does not fall through", "/foo123bar/", []string{"/foo*bar/"}, REGEXP, false},
 	}
 
 	for _, tt := range tests {
