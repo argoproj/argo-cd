@@ -18,6 +18,7 @@ export interface PodTerminalViewerProps {
     podState: models.State;
     containerName: string;
     onClickContainer?: (group: any, i: number, tab: string) => any;
+    disableContainerSelection?: boolean;
 }
 export interface ShellFrame {
     operation: string;
@@ -55,7 +56,8 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
     projectName,
     podState,
     containerName,
-    onClickContainer
+    onClickContainer,
+    disableContainerSelection
 }) => {
     const terminalRef = React.useRef(null);
     const appContext = React.useContext(Context); // used to show toast
@@ -292,12 +294,13 @@ export const PodTerminalViewer: React.FC<PodTerminalViewerProps> = ({
                         {group.containers.length > 0 && <p>{group.title}</p>}
                         {group.containers.map((container: any, i: number) => {
                             const running = isContainerRunning(container);
+                            const selectable = running && !disableContainerSelection;
                             return (
                                 <TooltipWrapper key={container.name} content={!running ? 'Container is not running' : ''} disabled={running}>
                                     <div
-                                        className={`application-details__container pod-terminal-viewer__tab ${!running ? 'pod-terminal-viewer__tab--disabled' : ''}`}
+                                        className={`application-details__container pod-terminal-viewer__tab ${!selectable ? 'pod-terminal-viewer__tab--disabled' : ''}`}
                                         onClick={() => {
-                                            if (!running) {
+                                            if (!selectable) {
                                                 return;
                                             }
                                             if (container.name !== containerName) {

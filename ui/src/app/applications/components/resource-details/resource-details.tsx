@@ -156,7 +156,7 @@ const ResourceNodeDetailsView = ({
                         content: (
                             <div className='application-details__tab-content-full-height'>
                                 <PodsLogsViewer
-                                    podName={(data.liveState.kind === 'Pod' && data.liveState.metadata.name) || ''}
+                                    podName={(data.liveState?.kind === 'Pod' && data.liveState.metadata.name) || ''}
                                     group={selectedNode.group}
                                     kind={selectedNode.kind}
                                     name={selectedNode.name}
@@ -187,6 +187,7 @@ const ResourceNodeDetailsView = ({
                                 selectedNode={selectedNode}
                                 containerName={AppUtils.getContainerName(data.podState, activeContainer)}
                                 onClickContainer={onClickContainer}
+                                disableContainerSelection={isPlaceholderData}
                             />
                         )
                     }

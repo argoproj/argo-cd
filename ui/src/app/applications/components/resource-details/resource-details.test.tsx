@@ -37,18 +37,26 @@ jest.mock('../application-resources-diff/application-resources-diff', () => ({
 }));
 jest.mock('../pod-logs-viewer/pod-logs-viewer', () => ({
     PodsLogsViewer: ({
+        podName,
         containerGroups,
         onClickContainer
     }: {
+        podName: string;
         containerGroups?: Array<{offset: number; containers: Array<{name: string}>}>;
         onClickContainer?: (group: any, i: number, tab: string) => void;
     }) => (
         <div>
+            <div>logs-pod-name:{podName}</div>
             <div>{containerGroups ? 'logs-container-selector:visible' : 'logs-container-selector:hidden'}</div>
             <button type='button' onClick={() => onClickContainer?.({offset: 0}, 1, 'logs')}>
                 select-container
             </button>
         </div>
+    )
+}));
+jest.mock('../pod-terminal-viewer/pod-terminal-viewer', () => ({
+    PodTerminalViewer: ({disableContainerSelection}: {disableContainerSelection?: boolean}) => (
+        <div>{disableContainerSelection ? 'terminal-container-selector:disabled' : 'terminal-container-selector:enabled'}</div>
     )
 }));
 jest.mock('lodash-es', () => ({omit: jest.fn(), cloneDeep: jest.fn()}));
@@ -392,6 +400,96 @@ describe('managed resource details', () => {
 
         expect(await screen.findByText('pod-b')).toBeInTheDocument();
         expect(await screen.findByText('logs-container-selector:visible')).toBeInTheDocument();
+        goto.mockClear();
+        fireEvent.click(screen.getByText('select-container'));
+        expect(goto).toHaveBeenCalledWith('.', {node: '/Pod/default/pod-b/1', tab: 'logs'}, {replace: true});
+    });
+
+    test('passes disableContainerSelection to PodTerminalViewer while retained placeholder node data is shown', async () => {
+        const {client} = createTestClient();
+        const app = makeApplication();
+        const podA = makePodNode('pod-a', 'uid-a', '1');
+        const podB = makePodNode('pod-b', 'uid-b', '2');
+        const tree = {nodes: [podA, podB], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const history = createMemoryHistory({initialEntries: ['/?tab=exec&node=/Pod/default/pod-a/0']});
+        const ctx = {history, navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        let resolvePodBManaged!: (value: models.ResourceDiff[]) => void;
+        applications.managedResources
+            .mockResolvedValueOnce([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any])
+            .mockImplementationOnce(
+                () =>
+                    new Promise(resolve => {
+                        resolvePodBManaged = resolve;
+                    })
+            );
+        applications.getResource.mockImplementation((_appName, _ns, node) => Promise.resolve(makePodState(node.name, node.uid) as any));
+        applications.resourceEvents.mockResolvedValue([]);
+
+        const view = render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podA} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+
+        history.replace('/?tab=exec&node=/Pod/default/pod-b/0');
+        view.rerender(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podB} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(screen.getByText('pod-a')).toBeInTheDocument();
+        expect(screen.getByText('terminal-container-selector:disabled')).toBeInTheDocument();
+
+        resolvePodBManaged([{group: '', kind: 'Pod', name: 'pod-b', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
+
+        expect(await screen.findByText('pod-b')).toBeInTheDocument();
+        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+    });
+
+    test('renders LOGS tab with empty podName when liveState is null and a child pod loads', async () => {
+        const {client} = createTestClient();
+        const app = makeApplication();
+        const deployment = {
+            group: 'apps',
+            version: 'v1',
+            kind: 'Deployment',
+            name: 'web',
+            namespace: 'default',
+            uid: 'uid-deploy',
+            resourceVersion: '1',
+            parentRefs: [],
+            info: []
+        } as models.ResourceNode;
+        const childPod = {
+            ...makePodNode('web-pod', 'uid-pod', '1'),
+            parentRefs: [{group: 'apps', kind: 'Deployment', name: 'web', namespace: 'default', uid: 'uid-deploy'}]
+        } as models.ResourceNode;
+        const tree = {nodes: [deployment, childPod], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const ctx = {history: createMemoryHistory({initialEntries: ['/?tab=logs']}), navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        applications.managedResources.mockResolvedValue([{group: 'apps', kind: 'Deployment', name: 'web', namespace: 'default', targetState: {apiVersion: 'apps/v1'}} as any]);
+        applications.getResource.mockImplementation((_appName, _ns, node) =>
+            node.kind === 'Pod' ? Promise.resolve(makePodState(node.name, node.uid) as any) : Promise.reject(new Error('not found'))
+        );
+
+        render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={deployment} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('logs-pod-name:')).toBeInTheDocument();
+        expect(screen.getByText('web')).toBeInTheDocument();
     });
 });
 

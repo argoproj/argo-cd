@@ -120,7 +120,7 @@ const showNotification = jest.fn();
 const stdout = (data: string) => JSON.stringify({operation: 'stdout', data});
 const tokenRefresh = JSON.stringify({Code: 1});
 
-const Viewer = ({containerName, onClickContainer}: Pick<PodTerminalViewerProps, 'containerName' | 'onClickContainer'>) => (
+const Viewer = ({containerName, onClickContainer, disableContainerSelection}: Pick<PodTerminalViewerProps, 'containerName' | 'onClickContainer' | 'disableContainerSelection'>) => (
     <Provider value={{notifications: {show: showNotification}, popup: {}, navigation: {}, baseHref: '/', history: {}} as any}>
         <PodTerminalViewer
             applicationName='demo'
@@ -130,6 +130,7 @@ const Viewer = ({containerName, onClickContainer}: Pick<PodTerminalViewerProps, 
             podState={podState}
             containerName={containerName}
             onClickContainer={onClickContainer}
+            disableContainerSelection={disableContainerSelection}
         />
     </Provider>
 );
@@ -396,5 +397,29 @@ describe('PodTerminalViewer', () => {
         expect(showNotification).toHaveBeenCalledTimes(1);
         expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
         expect(socket.closeCalls).toBe(1);
+    });
+
+    it('keeps the terminal connected when container selection is disabled', () => {
+        const onClickContainer = jest.fn();
+        const {rerender} = render(<Viewer containerName='apache' onClickContainer={onClickContainer} disableContainerSelection={true} />);
+        const [apache] = FakeWebSocket.instances;
+        act(() => apache.simulateOpen());
+
+        expect(screen.getByTitle('php')).toHaveClass('pod-terminal-viewer__tab--disabled');
+        fireEvent.click(screen.getByText('php'));
+
+        expect(onClickContainer).not.toHaveBeenCalled();
+        expect(apache.readyState).toBe(FakeWebSocket.OPEN);
+        expect(apache.closeCalls).toBe(0);
+        expect(mockTerminals[0].disposed).toBe(false);
+
+        rerender(<Viewer containerName='apache' onClickContainer={onClickContainer} disableContainerSelection={false} />);
+        expect(screen.getByTitle('php')).not.toHaveClass('pod-terminal-viewer__tab--disabled');
+        fireEvent.click(screen.getByText('php'));
+        act(() => FakeWebSocket.flush());
+
+        expect(onClickContainer).toHaveBeenCalledTimes(1);
+        expect(apache.readyState).toBe(FakeWebSocket.CLOSED);
+        expect(apache.closeCalls).toBe(1);
     });
 });
