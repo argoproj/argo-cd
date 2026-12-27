@@ -4,7 +4,7 @@ package cache
 // and the read paths live on store; an engine reaches them through its *store
 // and never references clusterCache.
 //
-// legacyEngine is the only implementation. EnsureSynced hands its locked path
+// watchEngine is the only implementation. EnsureSynced hands its locked path
 // to ensureSynced, so an engine that releases c.lock during sync, as #27998
 // does around WaitForCacheSync, needn't rework EnsureSynced's locking.
 type syncEngine interface {

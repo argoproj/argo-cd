@@ -1,0 +1,132 @@
+# Values for rendering the grafana chart (grafana-community/helm-charts) in hack/helm-rendering/generate.sh.
+# Each block exercises an area of Helm rendering that is known to be sensitive to Helm upgrades.
+# Keep the values deterministic: nothing here may make the chart generate random data.
+
+# Must be set, otherwise the chart generates a random password.
+adminPassword: rendering-check
+
+replicas: 2
+
+# PodDisruptionBudget whose chart default is an empty map, with keys explicitly set to null.
+# Helm 4 keeps null user values when the chart default is an empty map (helm/helm#31644).
+podDisruptionBudget:
+  maxUnavailable: 1
+
+# Labels with values that look like numbers or YAML 1.1 booleans.
+labels:
+  team: "0755"
+  tier: "yes"
+podAnnotations:
+  example.com/empty: ""
+
+# Environment variables rendered from a map.
+env:
+  GF_LOG_LEVEL: debug
+  GF_FEATURE_TOGGLES_ENABLE: "true"
+  GF_SERVER_PORT_STRING: "3000"
+
+# Datasources are rendered with toYaml and passed through tpl. The chart default is an empty map, and the
+# nested maps contain null, empty and typed values.
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        url: "http://{{ .Release.Name }}-prometheus:9090"
+        access: proxy
+        isDefault: true
+        jsonData:
+          timeInterval: 30s
+          httpMethod: POST
+          tlsSkipVerify: null
+          manageAlerts: false
+          queryTimeout: 60
+        secureJsonData: {}
+      - name: Loki
+        type: loki
+        url: http://loki:3100
+        jsonData:
+          maxLines: 1000
+          derivedFields: []
+          timeout: null
+
+# Dashboard providers and an inline dashboard: multi-line JSON and numbers.
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: default
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/default
+dashboards:
+  default:
+    rendering-check:
+      json: |
+        {
+          "title": "Rendering check – déployé",
+          "uid": "rendering-check",
+          "schemaVersion": 39,
+          "refresh": "30s",
+          "panels": []
+        }
+
+# Alerting provisioning rendered with toYaml, including a nested null.
+alerting:
+  contactpoints.yaml:
+    apiVersion: 1
+    contactPoints:
+      - orgId: 1
+        name: rendering-check
+        receivers:
+          - uid: rendering-check
+            type: webhook
+            settings:
+              url: https://example.com/hook
+              httpMethod: POST
+              maxAlerts: null
+
+# grafana.ini is converted to INI by the chart: nested sections, top-level keys, tpl and typed values.
+grafana.ini:
+  instance_name: "{{ .Release.Name }}"
+  server:
+    root_url: https://grafana.example.com
+    serve_from_sub_path: false
+  analytics:
+    check_for_updates: false
+    reporting_enabled: false
+  log:
+    mode: console
+    level: info
+  database:
+    max_open_conn: 0
+    conn_max_lifetime: 14400
+
+# ServiceMonitor, only rendered when monitoring.coreos.com/v1 is in .Capabilities.APIVersions.
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  labels:
+    release: monitoring
+
+# Extra objects passed through tpl, as a map and as a string.
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: "{{ .Release.Name }}-rendering-check"
+    data:
+      null-value: null
+      int-as-string: "8080"
+  - |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: {{ .Release.Name }}-rendering-check-string
+    data:
+      kube-version: {{ .Capabilities.KubeVersion.Version | quote }}

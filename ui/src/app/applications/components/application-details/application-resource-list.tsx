@@ -4,7 +4,7 @@ import classNames from 'classnames';
 import * as models from '../../../shared/models';
 import {ResourceIcon} from '../resource-icon';
 import {ResourceLabel} from '../resource-label';
-import {ActionMenuButton, EditablePanel} from '../../../shared/components';
+import {ActionMenuButton, EditablePanel, formatDate} from '../../../shared/components';
 import {
     ComparisonStatusIcon,
     HealthStatusIcon,
@@ -19,7 +19,6 @@ import {
 import {AppDetailsPreferences} from '../../../shared/services';
 import {Consumer} from '../../../shared/context';
 import Moment from 'react-moment';
-import {format} from 'date-fns';
 import {ResourceNode} from '../../../shared/models';
 import {isValidManagedByURL} from '../../../shared/utils';
 import {ApplicationResourceSortKey} from './application-resource-sort';
@@ -46,8 +45,8 @@ export const ApplicationResourceParentRef = (props: ApplicationResourceParentRef
     const nodeByKey = new Map<string, models.ResourceNode>();
     props.tree?.nodes?.forEach(res => nodeByKey.set(nodeKey(res), res));
 
-    const firstParentNode = props.resources.length > 0 && (nodeByKey.get(nodeKey(props.resources[0])) as ResourceNode)?.parentRefs?.[0];
-    const isSameParent = firstParentNode && props.resources?.every(x => (nodeByKey.get(nodeKey(x)) as ResourceNode)?.parentRefs?.every(p => isSameNode(p, firstParentNode)));
+    const firstParentNode = props.resources.length > 0 && nodeByKey.get(nodeKey(props.resources[0]))?.parentRefs?.[0];
+    const isSameParent = firstParentNode && props.resources?.every(x => nodeByKey.get(nodeKey(x))?.parentRefs?.every(p => isSameNode(p, firstParentNode)));
 
     if (!isSameParent) {
         return null;
@@ -199,7 +198,7 @@ export const ApplicationResourceList = (props: ApplicationResourceListProps) => 
                                     </Tooltip>
                                     {isSameKind &&
                                         res.kind === 'ReplicaSet' &&
-                                        (((nodeByKey.get(nodeKey(res)) as ResourceNode | undefined)?.info || (res as unknown as ResourceNode).info || []) as models.InfoItem[])
+                                        (nodeByKey.get(nodeKey(res))?.info || (res as unknown as ResourceNode).info || [])
                                             .filter(tag => !tag.name.includes('Node'))
                                             .slice(0, 4)
                                             .map((tag, i) => {
@@ -216,7 +215,7 @@ export const ApplicationResourceList = (props: ApplicationResourceListProps) => 
                                                     <Moment fromNow={true} ago={true}>
                                                         {res.createdAt}
                                                     </Moment>
-                                                    &nbsp;ago &nbsp; {format(new Date(res.createdAt), 'MM/dd/yy')}
+                                                    &nbsp;ago &nbsp; {formatDate(res.createdAt)}
                                                 </span>
                                             )}
                                         </div>

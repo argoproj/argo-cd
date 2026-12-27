@@ -4,21 +4,24 @@ import {MemoryRouter} from 'react-router-dom';
 import {of} from 'rxjs';
 
 import {ARGO_WARNING_COLOR} from '../../../shared/components/colors';
+import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
+import {services} from '../../../shared/services';
 import {PodsLogsViewer} from './pod-logs-viewer';
 
 const getContainerLogs = jest.fn();
 
-jest.mock('../../../shared/services', () => ({
-    services: {
-        applications: {
-            getContainerLogs: (...args: unknown[]) => getContainerLogs(...args)
-        },
-        viewPreferences: {
-            getPreferences: () => require('rxjs').of({appDetails: {darkMode: false, wrapLines: false}})
+jest.mock('../../../shared/services', () => {
+    const {ViewPreferencesService} = jest.requireActual('../../../shared/services/view-preferences-service');
+    return {
+        services: {
+            applications: {
+                getContainerLogs: (...args: unknown[]) => getContainerLogs(...args)
+            },
+            viewPreferences: new ViewPreferencesService()
         }
-    }
-}));
+    };
+});
 
 // @tippy.js/react logs a React 19 ref deprecation the moment it renders, and tooltips have nothing
 // to do with what is under test here, so draw them as a plain pass-through.
@@ -37,10 +40,13 @@ const logEntry = (podName: string, lineNum: number): models.LogEntry => ({
 
 const streamLogsFrom = (podNames: string[]) => getContainerLogs.mockReturnValue(of(...podNames.map(logEntry)));
 
+// The app always provides a Context; the toolbar's copy button reads notifications from it.
 const viewer = (containerName: string) => (
-    <MemoryRouter>
-        <PodsLogsViewer applicationName='app' applicationNamespace='argocd' namespace='argocd' containerName={containerName} kind='Pod' name='pod-a' podName='pod-a' />
-    </MemoryRouter>
+    <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        <MemoryRouter>
+            <PodsLogsViewer applicationName='app' applicationNamespace='argocd' namespace='argocd' containerName={containerName} kind='Pod' name='pod-a' podName='pod-a' />
+        </MemoryRouter>
+    </Context.Provider>
 );
 
 const renderViewer = (podNames: string[]) => {
@@ -53,7 +59,15 @@ const highlightButton = (container: HTMLElement) => container.querySelector('.fa
 
 const waitForHighlightButton = (container: HTMLElement) => waitFor(() => expect(highlightButton(container)).toBeInTheDocument());
 
-beforeEach(() => getContainerLogs.mockReset());
+beforeEach(() => {
+    getContainerLogs.mockReset();
+    window.localStorage.clear();
+    services.viewPreferences.init();
+    // init() keeps the in-memory preferences after the first test, so reset log viewer flags explicitly.
+    services.viewPreferences.updatePreferences({
+        appDetails: {...services.viewPreferences.getCurrentPreferences().appDetails, darkMode: false, wrapLines: false}
+    });
+});
 
 test('offers the pod highlight button when the logs come from several pods', async () => {
     const {container} = renderViewer(['pod-a', 'pod-b']);

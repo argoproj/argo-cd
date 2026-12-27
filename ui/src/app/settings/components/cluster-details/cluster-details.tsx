@@ -1,5 +1,5 @@
 import classNames from 'classnames';
-import * as moment from 'moment';
+import moment from 'moment';
 import {useQuery} from '@tanstack/react-query';
 import * as React from 'react';
 import {FieldApi, FormFieldHOC as ReactFormField, Text} from 'argo-ui';

@@ -27,6 +27,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/util/git"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/rbac"
+	"github.com/argoproj/argo-cd/v3/util/security"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 )
 
@@ -60,7 +61,7 @@ func NewServer(
 		repoClientset:   repoClientset,
 		enf:             enf,
 		cache:           cache,
-		appLister:       appLister,
+		appLister:       argo.NewDeepCopyApplicationLister(appLister),
 		projLister:      projLister,
 		namespace:       namespace,
 		settings:        settings,
@@ -82,6 +83,25 @@ func (s *Server) getWriteRepo(ctx context.Context, url, project string) (*v1alph
 		return nil, common.PermissionDeniedAPIError
 	}
 	return repo, nil
+}
+
+// normalizeSparsePaths rejects sparse paths git would refuse, so a bad value
+// fails here instead of on every manifest generation.
+func normalizeSparsePaths(repo *v1alpha1.Repository) error {
+	if len(repo.SparsePaths) == 0 {
+		// Stored repos read back nil, so [] must become nil to pass CreateRepository's DeepEqual.
+		repo.SparsePaths = nil
+		return nil
+	}
+	if repo.EnableLFS {
+		return status.Error(codes.InvalidArgument, "sparse paths cannot be used with Git LFS")
+	}
+	paths, err := git.NormalizeSparsePaths(repo.SparsePaths)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	repo.SparsePaths = paths
+	return nil
 }
 
 func createRBACObject(project string, repo string) string {
@@ -344,10 +364,12 @@ func (s *Server) GetAppDetails(ctx context.Context, q *repositorypkg.RepoAppDeta
 	}
 	appName, appNs := argo.ParseFromQualifiedName(q.AppName, s.settings.GetNamespace())
 	app, err := s.appLister.Applications(appNs).Get(appName)
-	appRBACObj := createRBACObject(q.AppProject, q.AppName)
-	// ensure caller has read privileges to app
+	appRBACObj := security.RBACName(s.settings.GetNamespace(), q.AppProject, appNs, appName)
 	if err := s.enf.EnforceErr(claims, rbac.ResourceApplications, rbac.ActionGet, appRBACObj); err != nil {
 		return nil, err
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("error getting application: %w", err)
 	}
 	if apierrors.IsNotFound(err) {
 		// app doesn't exist since it still is being formulated. verify they can create the app
@@ -356,8 +378,7 @@ func (s *Server) GetAppDetails(ctx context.Context, q *repositorypkg.RepoAppDeta
 			return nil, err
 		}
 	} else {
-		// if we get here we are returning repo details of an existing app
-		if q.AppProject != app.Spec.Project {
+		if q.AppProject != app.Spec.GetProject() {
 			return nil, common.PermissionDeniedAPIError
 		}
 		// verify caller is not making a request with arbitrary source values which were not in our history
@@ -403,7 +424,7 @@ func (s *Server) GetAppDetails(ctx context.Context, q *repositorypkg.RepoAppDeta
 		Repos:            helmRepos,
 		KustomizeOptions: kustomizeSettings,
 		HelmOptions:      helmOptions,
-		AppName:          q.AppName,
+		AppName:          argo.AppInstanceName(appName, appNs, s.settings.GetNamespace()),
 		RefSources:       refSources,
 	})
 }
@@ -441,6 +462,9 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 
 	var repo *v1alpha1.Repository
 	var err error
@@ -475,12 +499,18 @@ func (s *Server) CreateRepository(ctx context.Context, q *repositorypkg.RepoCrea
 		existing.Type = text.FirstNonEmpty(existing.Type, "git")
 		// repository ConnectionState may differ, so make consistent before testing
 		existing.ConnectionState = r.ConnectionState
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, r):
 			repo, err = existing, nil
 		case q.Upsert:
 			r.Project = q.Repo.Project
-			return s.db.UpdateRepository(ctx, r)
+			// Go through the update handler so upsert needs the same
+			// `repositories, update` permission as a direct update.
+			return s.UpdateRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: r})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("repository", existing, r))
 		}
@@ -504,6 +534,9 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionCreate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 
 	if !q.Repo.HasCredentials() {
 		return nil, status.Errorf(codes.InvalidArgument, "missing credentials in request")
@@ -521,11 +554,17 @@ func (s *Server) CreateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 		if getErr != nil {
 			return nil, status.Errorf(codes.Internal, "unable to check existing repository details: %v", getErr)
 		}
+		// Declarative secrets skip API normalization; compare in the same form as the request.
+		if paths, err := git.NormalizeSparsePaths(existing.SparsePaths); err == nil {
+			existing.SparsePaths = paths
+		}
 		switch {
 		case reflect.DeepEqual(existing, q.Repo):
 			repo, err = existing, nil
 		case q.Upsert:
-			return s.db.UpdateWriteRepository(ctx, q.Repo)
+			// Go through the update handler so upsert needs the same
+			// `write-repositories, update` permission as a direct update.
+			return s.UpdateWriteRepository(ctx, &repositorypkg.RepoUpdateRequest{Repo: q.Repo})
 		default:
 			return nil, status.Error(codes.InvalidArgument, argo.GenerateSpecIsDifferentErrorMessage("write repository", existing, q.Repo))
 		}
@@ -562,6 +601,9 @@ func (s *Server) UpdateRepository(ctx context.Context, q *repositorypkg.RepoUpda
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
 		return nil, err
 	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
+		return nil, err
+	}
 	_, err = s.db.UpdateRepository(ctx, q.Repo)
 	return &v1alpha1.Repository{Repo: q.Repo.Repo, Type: q.Repo.Type, Name: q.Repo.Name}, err
 }
@@ -587,6 +629,9 @@ func (s *Server) UpdateWriteRepository(ctx context.Context, q *repositorypkg.Rep
 	}
 	// verify that user can do update inside project where repository will be located
 	if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceWriteRepositories, rbac.ActionUpdate, createRBACObject(q.Repo.Project, q.Repo.Repo)); err != nil {
+		return nil, err
+	}
+	if err := normalizeSparsePaths(q.Repo); err != nil {
 		return nil, err
 	}
 	_, err = s.db.UpdateWriteRepository(ctx, q.Repo)
@@ -833,11 +878,12 @@ func isSourceInHistory(app *v1alpha1.Application, source v1alpha1.ApplicationSou
 		// multi source revision
 		if len(h.Sources) > 0 {
 			if h.ID == int64(versionId) {
-				if h.Revisions == nil {
+				if index < 0 || int(index) >= len(h.Sources) || int(index) >= len(h.Revisions) {
 					continue
 				}
-				h.Sources[index].TargetRevision = h.Revisions[index]
-				if source.Equals(&h.Sources[index]) {
+				historySource := h.Sources[index]
+				historySource.TargetRevision = h.Revisions[index]
+				if source.Equals(&historySource) {
 					return true
 				}
 			}

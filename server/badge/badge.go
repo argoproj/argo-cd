@@ -2,6 +2,7 @@ package badge
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -71,7 +72,10 @@ const (
 	textPositionWidthPerChar  = 62
 )
 
+// replaceFirstGroupSubMatch replaces the first capture group of each match with repl,
+// XML-escaped since it is inserted as SVG text content.
 func replaceFirstGroupSubMatch(re *regexp.Regexp, str string, repl string) string {
+	repl = html.EscapeString(repl)
 	var result strings.Builder
 	lastIndex := 0
 

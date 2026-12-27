@@ -82,8 +82,8 @@ export function getRepoFilterResults(repos: UnifiedRepo[], pref: ReposListPrefer
         ...repo,
         filterResult: {
             type: pref.typeFilter.length === 0 || pref.typeFilter.includes(getRepoType(repo)),
-            project: pref.projectFilter.length === 0 || (getRepoProject(repo) && pref.projectFilter.includes(getRepoProject(repo)!)),
-            status: pref.statusFilter.length === 0 || (getConnectionState(repo) && pref.statusFilter.includes(getConnectionState(repo)!.status)),
+            project: pref.projectFilter.length === 0 || (getRepoProject(repo) && pref.projectFilter.includes(getRepoProject(repo))),
+            status: pref.statusFilter.length === 0 || (getConnectionState(repo) && pref.statusFilter.includes(getConnectionState(repo).status)),
             credentialType: pref.credentialTypeFilter.length === 0 || pref.credentialTypeFilter.includes(isWrite(repo) ? 'write' : 'read'),
             template: pref.templateFilter.length === 0 || pref.templateFilter.includes(isTemplate(repo) ? 'template' : 'repository')
         }

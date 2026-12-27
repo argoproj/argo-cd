@@ -7,7 +7,7 @@ import {RouteComponentProps} from 'react-router';
 import {BehaviorSubject, combineLatest, from, merge, Observable} from 'rxjs';
 import {filter, map, mergeMap, repeat, retry} from 'rxjs/operators';
 
-import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp} from '../../../shared/components';
+import {DataLoader, EmptyState, ErrorNotification, ObservableQuery, Page, Paginate, Revision, Timestamp, ValidatedLink} from '../../../shared/components';
 import {AppContext, AuthSettingsCtx, Context, ContextApis} from '../../../shared/context';
 import * as appModels from '../../../shared/models';
 import {AppDetailsPreferences, AppsDetailsViewKey, AppsDetailsViewType, services} from '../../../shared/services';
@@ -20,6 +20,7 @@ import {PodGroupType, PodView} from '../application-pod-view/pod-view';
 import {ApplicationResourceTree, type ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
 import {ApplicationStatusPanel} from '../application-status-panel/application-status-panel';
 import {StatusPanelToggle} from './status-panel-toggle';
+import {terminateOperationMenuItems} from './terminate-operation-action';
 import {ApplicationSetStatusPanel} from '../application-status-panel/appset-status-panel';
 import {ApplicationSyncPanel} from '../application-sync-panel/application-sync-panel';
 import {isApp} from '../utils';
@@ -33,6 +34,7 @@ import {Filters, FiltersProps, getEffectiveResourceFilter} from './application-r
 import {getAppDefaultSource, getAppCurrentVersion, urlPattern, getApplicationDetailsContainerClass} from '../utils';
 import {ChartDetails, OCIMetadata} from '../../../shared/models';
 import {ApplicationsDetailsAppDropdown} from './application-details-app-dropdown';
+import {getRollbackConfirmation} from './rollback-confirmation';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
 
 import './application-details.scss';
@@ -283,7 +285,10 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     app.metadata.annotations = {};
                 }
                 app.metadata.annotations[appModels.AppDeletionConfirmedAnnotation] = new Date().toISOString();
-                await services.applications.update(app);
+                // Only the annotation needs to be persisted. Validating the spec here would require
+                // regenerating manifests, which fails when the source directory no longer exists
+                // (e.g. after the ApplicationSet stopped generating the Application).
+                await services.applications.update(app, {validate: false});
             }
         },
         [appContext]
@@ -292,14 +297,9 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
     const rollbackApplication = useCallback(
         async (revisionHistory: appModels.RevisionHistory, application: appModels.Application) => {
             try {
-                const needDisableRollback = application.spec.syncPolicy && application.spec.syncPolicy.automated && application.spec.syncPolicy.automated.enabled !== false;
-                let confirmationMessage = `Are you sure you want to rollback application '${props.match.params.name}'?`;
-                if (needDisableRollback) {
-                    confirmationMessage = `Auto-Sync needs to be disabled in order for rollback to occur.
-Are you sure you want to disable auto-sync and rollback application '${props.match.params.name}'?`;
-                }
+                const {needDisableRollback, message} = getRollbackConfirmation(application, props.match.params.name, authSettings?.rollbackAwareAutoSyncEnabled);
 
-                const confirmed = await appContext.popup.confirm('Rollback application', confirmationMessage);
+                const confirmed = await appContext.popup.confirm('Rollback application', message);
                 if (confirmed) {
                     if (needDisableRollback) {
                         const update = JSON.parse(JSON.stringify(application)) as appModels.Application;
@@ -317,7 +317,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                 });
             }
         },
-        [props.match.params.name, getAppNamespace, appContext, objectListKind, appChanged, setRollbackPanelVisible]
+        [props.match.params.name, getAppNamespace, appContext, authSettings, objectListKind, appChanged, setRollbackPanelVisible]
     );
 
     const getPageTitle = useCallback(
@@ -465,14 +465,16 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         <div className='columns small-9'>
                                             {aSource.chart}&nbsp;
                                             {m.home && (
-                                                <a
+                                                <ValidatedLink
+                                                    url={m.home}
+                                                    target='_blank'
+                                                    rel='noopener noreferrer'
                                                     title={m.home}
                                                     onClick={e => {
                                                         e.stopPropagation();
-                                                        window.open(m.home);
                                                     }}>
                                                     <i className='fa fa-external-link-alt' />
-                                                </a>
+                                                </ValidatedLink>
                                             )}
                                         </div>
                                     </div>
@@ -651,7 +653,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             .filter(item => !!item);
                                     }
                                     if (params.get('view') != null) {
-                                        pref.view = params.get('view') as AppsDetailsViewType;
+                                        pref.view = params.get('view');
                                     } else {
                                         const appDefaultView = (application.metadata &&
                                             application.metadata.annotations &&
@@ -689,7 +691,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                             };
                             const clearFilter = () => setFilter([]);
                             const refreshing = application.metadata.annotations && application.metadata.annotations[appModels.AnnotationRefreshKey];
-                            const appNodesByName = isApplication ? groupAppNodesByKey(application as appModels.Application, tree) : new Map();
+                            const appNodesByName = isApplication ? groupAppNodesByKey(application, tree) : new Map();
                             // For ApplicationSets, add the appset itself to the map
                             if (!isApplication) {
                                 const appSetKey = AppUtils.nodeKey({
@@ -705,20 +707,19 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                             const selectedItem = (selectedNodeKey && appNodesByName.get(selectedNodeKey)) || null;
                             const isAppSelected = selectedItem === application;
                             const selectedNode = !isAppSelected && (selectedItem as appModels.ResourceNode);
-                            const operationState = isApplication ? (application as appModels.Application).status.operationState : undefined;
-                            const hydrateOperationState = isApplication ? (application as appModels.Application).status.sourceHydrator?.currentOperation : undefined;
+                            const operationState = isApplication ? application.status.operationState : undefined;
+                            const hydrateOperationState = isApplication ? application.status.sourceHydrator?.currentOperation : undefined;
                             const conditions = application.status?.conditions || [];
                             const syncResourceKey = new URLSearchParams(props.history.location.search).get('deploy');
-                            const source = isApplication ? getAppDefaultSource(application as appModels.Application) : undefined;
+                            const source = isApplication ? getAppDefaultSource(application) : undefined;
                             const showToolTip = pref?.userHelpTipMsgs.find(usrMsg => usrMsg.appName === application.metadata.name);
                             const resourceNodes = (): any[] => {
                                 if (!isApplication) {
                                     // For ApplicationSets, use tree nodes directly
                                     return tree.nodes.map(node => ({...node, orphaned: false}));
                                 }
-                                const app = application as appModels.Application;
                                 const statusByKey = new Map<string, models.ResourceStatus>();
-                                app.status.resources.forEach(res => statusByKey.set(AppUtils.nodeKey(res), res));
+                                application.status.resources.forEach(res => statusByKey.set(AppUtils.nodeKey(res), res));
                                 const resources = new Map<string, any>();
                                 tree.nodes
                                     .map(node => ({...node, orphaned: false}))
@@ -788,7 +789,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                 // app-of-apps parent Application), navigate to its page instead of selecting
                                                 // it as a resource. The parent namespace may be unset (parent in the
                                                 // control-plane namespace), so build the URL from the ref via getAppUrl.
-                                                const parentRef = AppUtils.getApplicationParentRef(application as appModels.Application, appLabelKey, trackingMethod);
+                                                const parentRef = AppUtils.getApplicationParentRef(application, appLabelKey, trackingMethod);
                                                 if (parentRef && parentRef.kind === kind && parentRef.name === name && (parentRef.namespace || '') === namespace) {
                                                     appContext.navigation.goto(
                                                         '/' +
@@ -803,10 +804,8 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             selectNode(fullName);
                                         },
                                         nodeMenu: (node: ResourceTreeNode) =>
-                                            AppUtils.renderResourceMenu(node, application as appModels.Application, tree, appContext, appChanged, () =>
-                                                getApplicationActionMenu(application as appModels.Application, false, true)
-                                            ),
-                                        app: application as appModels.Application,
+                                            AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () => getApplicationActionMenu(application, false, true)),
+                                        app: application,
                                         showOrphanedResources: pref.orphanedResources,
                                         showAppParent: pref.showAppParent,
                                         appLabelKey,
@@ -882,7 +881,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                     });
                                     setState(prevState => ({...prevState, collapsedNodes: collapsedNodesList}));
                                 } else {
-                                    const managedKeys = isApplication ? new Set((application as appModels.Application).status.resources.map(AppUtils.nodeKey)) : new Set<string>();
+                                    const managedKeys = isApplication ? new Set(application.status.resources.map(AppUtils.nodeKey)) : new Set<string>();
                                     nodes.forEach(node => {
                                         if (!((node.parentRefs || []).length === 0 || managedKeys.has(AppUtils.nodeKey(node)))) {
                                             node.parentRefs.forEach(parent => {
@@ -909,7 +908,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
 
                             if (isApplication && state.extensionsMap[pref.view] != null) {
                                 const extension = state.extensionsMap[pref.view];
-                                if (!extension.shouldDisplay(application as appModels.Application)) {
+                                if (!extension.shouldDisplay(application)) {
                                     appContext.navigation.goto('.', {view: Tree});
                                 }
                             }
@@ -926,15 +925,23 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                     title: isApplication ? 'Applications' : 'ApplicationSets',
                                                     path: isApplication ? '/applications' : '/applicationsets'
                                                 },
-                                                {title: <ApplicationsDetailsAppDropdown appName={props.match.params.name} objectListKind={objectListKind} />}
+                                                {
+                                                    title: (
+                                                        <ApplicationsDetailsAppDropdown
+                                                            appName={props.match.params.name}
+                                                            objectListKind={objectListKind}
+                                                            application={isApplication ? application : undefined}
+                                                        />
+                                                    )
+                                                }
                                             ],
                                             actionMenu: {
                                                 items: isApplication
                                                     ? [
-                                                          ...getApplicationActionMenu(application as appModels.Application, true),
+                                                          ...getApplicationActionMenu(application, true),
                                                           ...(state.topBarActionMenuExts
-                                                              ?.filter(ext => ext.shouldDisplay?.(application as appModels.Application))
-                                                              .map(ext => renderActionMenuItem(ext, tree, application as appModels.Application, setExtensionPanelVisible)) || [])
+                                                              ?.filter(ext => ext.shouldDisplay?.(application))
+                                                              .map(ext => renderActionMenuItem(ext, tree, application, setExtensionPanelVisible)) || [])
                                                       ]
                                                     : [
                                                           {
@@ -991,7 +998,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                         {isApplication &&
                                                             state.extensions &&
                                                             (state.extensions || [])
-                                                                .filter(ext => ext.shouldDisplay(application as appModels.Application))
+                                                                .filter(ext => ext.shouldDisplay(application))
                                                                 .map(ext => (
                                                                     <i
                                                                         key={ext.title}
@@ -1011,7 +1018,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             <div className='application-details__status-panel'>
                                                 {isApplication ? (
                                                     <ApplicationStatusPanel
-                                                        application={application as appModels.Application}
+                                                        application={application}
                                                         collapsed={pref.hideStatusPanel}
                                                         showDiff={() => selectNode(appFullName, 0, 'diff')}
                                                         showOperation={() => setOperationStatusVisible(true)}
@@ -1022,7 +1029,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                     />
                                                 ) : (
                                                     <ApplicationSetStatusPanel
-                                                        appSet={application as appModels.ApplicationSet}
+                                                        appSet={application}
                                                         collapsed={pref.hideStatusPanel}
                                                         showConditions={() => setConditionsStatusVisible(true)}
                                                     />
@@ -1128,20 +1135,18 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                     (isApplication && pref.view === 'pods' && (
                                                         <PodView
                                                             tree={tree}
-                                                            app={application as appModels.Application}
+                                                            app={application}
                                                             onItemClick={fullName => selectNode(fullName)}
                                                             nodeMenu={node =>
-                                                                AppUtils.renderResourceMenu(node, application as appModels.Application, tree, appContext, appChanged, () =>
-                                                                    getApplicationActionMenu(application as appModels.Application, false, true)
+                                                                AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
+                                                                    getApplicationActionMenu(application, false, true)
                                                                 )
                                                             }
-                                                            quickStarts={node =>
-                                                                AppUtils.renderResourceButtons(node, application as appModels.Application, tree, appContext, appChanged)
-                                                            }
+                                                            quickStarts={node => AppUtils.renderResourceButtons(node, application, tree, appContext, appChanged)}
                                                         />
                                                     )) ||
                                                     (isApplication && state.extensionsMap[pref.view] != null && (
-                                                        <ExtensionView extension={state.extensionsMap[pref.view]} application={application as appModels.Application} tree={tree} />
+                                                        <ExtensionView extension={state.extensionsMap[pref.view]} application={application} tree={tree} />
                                                     )) || (
                                                         <div>
                                                             <DataLoader load={() => services.viewPreferences.getPreferences()}>
@@ -1178,13 +1183,8 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                                             nodeMenu={
                                                                                 isApplication
                                                                                     ? node =>
-                                                                                          AppUtils.renderResourceMenu(
-                                                                                              node,
-                                                                                              application as appModels.Application,
-                                                                                              tree,
-                                                                                              appContext,
-                                                                                              appChanged,
-                                                                                              () => getApplicationActionMenu(application as appModels.Application, false, true)
+                                                                                          AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
+                                                                                              getApplicationActionMenu(application, false, true)
                                                                                           )
                                                                                     : undefined
                                                                             }
@@ -1225,13 +1225,8 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                             nodeMenu={
                                                                 isApplication
                                                                     ? node =>
-                                                                          AppUtils.renderResourceMenu(
-                                                                              node,
-                                                                              application as appModels.Application,
-                                                                              tree,
-                                                                              appContext,
-                                                                              appChanged,
-                                                                              () => getApplicationActionMenu(application as appModels.Application, false, true)
+                                                                          AppUtils.renderResourceMenu(node, application, tree, appContext, appChanged, () =>
+                                                                              getApplicationActionMenu(application, false, true)
                                                                           )
                                                                     : undefined
                                                             }
@@ -1245,7 +1240,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             <SlidingPanel isShown={selectedNode != null || isAppSelected} onClose={() => selectNode('')}>
                                                 <ResourceDetails
                                                     tree={tree}
-                                                    application={application as appModels.Application}
+                                                    application={application}
                                                     isAppSelected={isAppSelected}
                                                     updateApp={(app: models.Application, query: {validate?: boolean}) => updateApp(app, query)}
                                                     selectedNode={selectedNode}
@@ -1256,7 +1251,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         )}
                                         {!isApplication && (
                                             <SlidingPanel isShown={selectedNode != null || isAppSelected} onClose={() => selectNode('')}>
-                                                {isAppSelected && <AppSetResourceDetails appSet={application as appModels.ApplicationSet} />}
+                                                {isAppSelected && <AppSetResourceDetails appSet={application} />}
                                                 {!isAppSelected && selectedNode && (
                                                     <ResourceDetails
                                                         tree={tree}
@@ -1273,7 +1268,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         )}
                                         {isApplication && (
                                             <ApplicationSyncPanel
-                                                application={application as appModels.Application}
+                                                application={application}
                                                 hide={() => AppUtils.showDeploy(null, null, appContext)}
                                                 selectedResource={syncResourceKey}
                                             />
@@ -1282,8 +1277,8 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             <SlidingPanel isShown={selectedRollbackDeploymentIndex > -1} onClose={() => setRollbackPanelVisible(-1)}>
                                                 {selectedRollbackDeploymentIndex > -1 && (
                                                     <ApplicationDeploymentHistory
-                                                        app={application as appModels.Application}
-                                                        rollbackApp={info => rollbackApplication(info, application as appModels.Application)}
+                                                        app={application}
+                                                        rollbackApp={info => rollbackApplication(info, application)}
                                                         selectDeployment={i => setRollbackPanelVisible(i)}
                                                     />
                                                 )}
@@ -1291,7 +1286,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                         )}
                                         {isApplication && (
                                             <SlidingPanel isShown={showOperationState && !!operationState} onClose={() => setOperationStatusVisible(false)}>
-                                                {operationState && <ApplicationOperationState application={application as appModels.Application} operationState={operationState} />}
+                                                {operationState && <ApplicationOperationState application={application} operationState={operationState} />}
                                             </SlidingPanel>
                                         )}
                                         {isApplication && (
@@ -1313,21 +1308,15 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                 isMiddle={true}
                                                 onClose={() => setState(prevState => ({...prevState, revision: null}))}>
                                                 {state.revision === 'SYNC_STATUS_REVISION' &&
-                                                    ((application as appModels.Application).status.sync.revisions || (application as appModels.Application).status.sync.revision) &&
-                                                    getContent(
-                                                        application as appModels.Application,
-                                                        source,
-                                                        (application as appModels.Application).status.sync.revisions,
-                                                        (application as appModels.Application).status.sync.revision
-                                                    )}
+                                                    (application.status.sync.revisions || application.status.sync.revision) &&
+                                                    getContent(application, source, application.status.sync.revisions, application.status.sync.revision)}
                                                 {state.revision === 'OPERATION_STATE_REVISION' &&
-                                                    ((application as appModels.Application).status.operationState.syncResult.revisions ||
-                                                        (application as appModels.Application).status.operationState.syncResult.revision) &&
+                                                    (application.status.operationState.syncResult.revisions || application.status.operationState.syncResult.revision) &&
                                                     getContent(
-                                                        application as appModels.Application,
+                                                        application,
                                                         source,
-                                                        (application as appModels.Application).status.operationState.syncResult.revisions,
-                                                        (application as appModels.Application).status.operationState.syncResult.revision
+                                                        application.status.operationState.syncResult.revisions,
+                                                        application.status.operationState.syncResult.revision
                                                     )}
                                             </SlidingPanel>
                                         )}
@@ -1335,9 +1324,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                             <SlidingPanel
                                                 isShown={selectedExtension !== '' && activeStatusExt != null && activeStatusExt.flyout != null}
                                                 onClose={() => setExtensionPanelVisible('')}>
-                                                {selectedExtension !== '' && activeStatusExt?.flyout && (
-                                                    <activeStatusExt.flyout application={application as appModels.Application} tree={tree} />
-                                                )}
+                                                {selectedExtension !== '' && activeStatusExt?.flyout && <activeStatusExt.flyout application={application} tree={tree} />}
                                             </SlidingPanel>
                                         )}
                                         {isApplication && (
@@ -1346,7 +1333,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                                 isShown={selectedExtension !== '' && activeTopBarActionMenuExt != null && activeTopBarActionMenuExt.flyout != null}
                                                 onClose={() => setExtensionPanelVisible('')}>
                                                 {selectedExtension !== '' && activeTopBarActionMenuExt?.flyout && (
-                                                    <activeTopBarActionMenuExt.flyout application={application as appModels.Application} tree={tree} />
+                                                    <activeTopBarActionMenuExt.flyout application={application} tree={tree} />
                                                 )}
                                             </SlidingPanel>
                                         )}
@@ -1445,6 +1432,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                           }
                       ]
                     : []),
+                ...terminateOperationMenuItems(app, appContext, <ActionMenuItem actionLabel='Terminate' />),
                 {
                     iconClassName: 'fa fa-info-circle',
                     title: <ActionMenuItem actionLabel='Sync Status' />,
@@ -1543,7 +1531,7 @@ Are you sure you want to disable auto-sync and rollback application '${props.mat
                                 })) || [],
                             orphanedNodes: [] as appModels.ResourceNode[],
                             hosts: [] as appModels.Node[]
-                        } as appModels.ApplicationTree;
+                        };
                         return combineLatest(
                             merge(
                                 from([app]),

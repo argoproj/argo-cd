@@ -12,6 +12,11 @@ other than what Argo CD bundles. Some reasons to do this might be:
 As the Argo CD repo-server is the single service responsible for generating Kubernetes manifests, it
 can be customized to use alternative toolchain required by your environment.
 
+> [!WARNING]
+> Argo CD relies on security controls in the Git version and Git system configuration shipped in its image.
+> If you replace the `git` binary or `/etc/gitconfig`, read [Git Configuration](git_configuration.md) first:
+> an older Git or a missing setting can silently remove those controls.
+
 ## Adding Tools Via Volume Mounts
 
 The first technique is to use an `init` container and a `volumeMount` to copy a different version of
