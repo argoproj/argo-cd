@@ -484,15 +484,24 @@ func getSemverSafe(ctx context.Context, k *kustomize) *semver.Version {
 	binaryPath := k.getBinaryPath()
 
 	semVerLock.Lock()
-	defer semVerLock.Unlock()
-
 	if ver, ok := semVers[binaryPath]; ok {
+		semVerLock.Unlock()
 		return ver
 	}
+	semVerLock.Unlock()
+
+	// Run the binary without holding the lock so a slow kustomize does not
+	// block version lookups for other binaries.
 	ver, err := getSemver(ctx, k)
 	if err != nil {
 		ver = unknownVersion
 		log.Warnf("Failed to parse kustomize version: %v", err)
+	}
+
+	semVerLock.Lock()
+	defer semVerLock.Unlock()
+	if existing, ok := semVers[binaryPath]; ok {
+		return existing
 	}
 	semVers[binaryPath] = ver
 	return ver
