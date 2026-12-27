@@ -269,7 +269,7 @@ func (p *AWSCodeCommitProvider) listRepoNames(ctx context.Context) ([]string, er
 				log.Debugf("discovered codecommit repo with arn %s", repoArn)
 				repoName, extractErr := getCodeCommitRepoName(repoArn)
 				if extractErr != nil {
-					log.Warnf("discovered codecommit repoArn %s cannot be parsed due to %v", repoArn, err)
+					log.Warnf("discovered codecommit repoArn %s cannot be parsed due to %v", repoArn, extractErr)
 					continue
 				}
 				repoNames = append(repoNames, repoName)

@@ -749,6 +749,25 @@ func TestFailedAttemptsExpiry(t *testing.T) {
 	})
 }
 
+func TestExceededFailedLoginAttemptsWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv(envLoginMaxFailCount, "3")
+		t.Setenv(envLoginFailureWindowSeconds, "10")
+		mgr := &SessionManager{}
+		attempt := LoginAttempts{FailCount: 3, LastFailed: time.Now()}
+
+		time.Sleep(9 * time.Second)
+		assert.True(t, mgr.exceededFailedLoginAttempts(attempt), "still inside the failure window")
+		assert.False(t, mgr.exceededFailedLoginAttempts(LoginAttempts{FailCount: 2, LastFailed: attempt.LastFailed}), "below the failure limit")
+
+		time.Sleep(2 * time.Second)
+		assert.False(t, mgr.exceededFailedLoginAttempts(attempt), "failure window has passed")
+
+		t.Setenv(envLoginFailureWindowSeconds, "0")
+		assert.True(t, mgr.exceededFailedLoginAttempts(attempt), "a zero window never expires")
+	})
+}
+
 func getKubeClientWithConfig(config map[string]string, secretConfig map[string][]byte) *fake.Clientset {
 	mergedSecretConfig := map[string][]byte{
 		"server.secretkey": []byte("Hello, world!"),

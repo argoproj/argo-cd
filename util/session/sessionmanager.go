@@ -133,9 +133,9 @@ func getMaxLoginFailures() int {
 	return env.ParseNumFromEnv(envLoginMaxFailCount, defaultMaxLoginFailures, 1, math.MaxInt32)
 }
 
-// Returns the number of maximum seconds the login is allowed to delay for
+// Returns the time window in which failed logins count towards the login delay. Zero means no expiry.
 func getLoginFailureWindow() time.Duration {
-	return time.Duration(env.ParseNumFromEnv(envLoginFailureWindowSeconds, defaultFailureWindow, 0, math.MaxInt32))
+	return time.Duration(env.ParseNumFromEnv(envLoginFailureWindowSeconds, defaultFailureWindow, 0, math.MaxInt32)) * time.Second
 }
 
 // NewSessionManager creates a new session manager from Argo CD settings
@@ -354,7 +354,7 @@ func (mgr *SessionManager) GetLoginFailures() map[string]LoginAttempts {
 func expireOldFailedAttempts(maxAge time.Duration, failures map[string]LoginAttempts) int {
 	expiredCount := 0
 	for key, attempt := range failures {
-		if time.Since(attempt.LastFailed) > maxAge*time.Second {
+		if time.Since(attempt.LastFailed) > maxAge {
 			expiredCount++
 			delete(failures, key)
 		}
@@ -448,7 +448,7 @@ func (mgr *SessionManager) exceededFailedLoginAttempts(attempt LoginAttempts) bo
 
 	// Whether we are in the failure window for given attempt
 	inWindow := func() bool {
-		if failureWindow == 0 || time.Since(attempt.LastFailed).Seconds() <= float64(failureWindow) {
+		if failureWindow == 0 || time.Since(attempt.LastFailed) <= failureWindow {
 			return true
 		}
 		return false
