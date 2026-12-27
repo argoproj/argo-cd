@@ -1199,6 +1199,36 @@ func Test_checkChartArchive(t *testing.T) {
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.Equal(t, chartArchiveInconclusive, checkChartArchive(cancelled, validPath, 0))
+
+	// An archive extraction rejects for an escaping symlink must not
+	// validate as cacheable, or the rejection is served from cache after
+	// the repository replaces it with a fixed archive.
+	unsafePath := filepath.Join(t.TempDir(), "unsafe.tgz")
+	var unsafeBuf bytes.Buffer
+	unsafeGz := gzip.NewWriter(&unsafeBuf)
+	unsafeTw := tar.NewWriter(unsafeGz)
+	require.NoError(t, unsafeTw.WriteHeader(&tar.Header{
+		Name: "test-chart/escape", Typeflag: tar.TypeSymlink, Linkname: "../../outside",
+	}))
+	require.NoError(t, unsafeTw.Close())
+	require.NoError(t, unsafeGz.Close())
+	require.NoError(t, os.WriteFile(unsafePath, unsafeBuf.Bytes(), 0o644))
+	require.Equal(t, chartArchiveInvalid, checkChartArchive(t.Context(), unsafePath, 0))
+
+	// Go rejects a gzip FNAME of 512 bytes or more that GNU tar accepts;
+	// that is not conclusive corruption, so the archive is not evicted.
+	longNamePath := filepath.Join(t.TempDir(), "long-name.tgz")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	gz.Header.Name = strings.Repeat("n", 600)
+	tw := tar.NewWriter(gz)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "test-chart/Chart.yaml", Size: 2, Mode: 0o644}))
+	_, err := tw.Write([]byte("ok"))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	require.NoError(t, os.WriteFile(longNamePath, buf.Bytes(), 0o644))
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), longNamePath, 0))
 }
 
 // observingKeyLock wraps a sync.KeyLock so that tests can observe when a key lock is acquired

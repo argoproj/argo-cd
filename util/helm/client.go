@@ -332,6 +332,27 @@ func (b *boundedArchiveReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// unsafeChartEntry reports whether a tar entry would be rejected by the
+// extractor for escaping the destination: an absolute or parent-escaping
+// entry name, or a symlink/hardlink target that is absolute or resolves
+// outside the archive root.
+func unsafeChartEntry(header *tar.Header) bool {
+	escapes := func(name string) bool {
+		cleaned := path.Clean(name)
+		return path.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../")
+	}
+	if escapes(header.Name) {
+		return true
+	}
+	if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
+		if path.IsAbs(header.Linkname) {
+			return true
+		}
+		return escapes(path.Join(path.Dir(header.Name), header.Linkname))
+	}
+	return false
+}
+
 func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize int64) chartArchiveValidity {
 	archive, err := os.Open(archivePath)
 	if err != nil {
@@ -344,28 +365,84 @@ func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize
 
 	gzReader, err := gzip.NewReader(archive)
 	if err != nil {
+		var pathErr *fs.PathError
+		if ctx.Err() != nil || errors.As(err, &pathErr) {
+			// Cancellation or a local read failure says nothing about the
+			// archive contents.
+			return chartArchiveInconclusive
+		}
+		if errors.Is(err, gzip.ErrHeader) {
+			// Go rejects a gzip FNAME of 512 bytes or more that GNU tar
+			// accepts, so a header error on a file that at least carries
+			// the gzip magic may be a usable archive the configured
+			// extractor handles; do not evict it on this evidence. A
+			// non-gzip body (an HTML error page, say) has no magic and
+			// stays conclusively invalid below.
+			if _, seekErr := archive.Seek(0, io.SeekStart); seekErr == nil {
+				magic := make([]byte, 2)
+				if _, readErr := io.ReadFull(archive, magic); readErr == nil &&
+					magic[0] == 0x1f && magic[1] == 0x8b {
+					return chartArchiveInconclusive
+				}
+			}
+		}
 		return chartArchiveInvalid
 	}
 	defer func() { _ = gzReader.Close() }()
 
 	bounded := &boundedArchiveReader{ctx: ctx, r: gzReader, budget: maxExtractedSize, limited: maxExtractedSize > 0}
 	classify := func(err error) chartArchiveValidity {
-		if bounded.exceeded || errors.Is(err, errChartArchiveValidationBudget) || ctx.Err() != nil {
+		var pathErr *fs.PathError
+		if bounded.exceeded || errors.Is(err, errChartArchiveValidationBudget) ||
+			ctx.Err() != nil || errors.As(err, &pathErr) {
+			// A local read failure (EIO, descriptor exhaustion, ...) is
+			// returned unchanged through gzip and tar; it is not evidence
+			// the archive is corrupt. Malformed data has no *fs.PathError.
 			return chartArchiveInconclusive
 		}
 		return chartArchiveInvalid
 	}
 
 	tarReader := tar.NewReader(bounded)
+	// Logical entry sizes are budgeted separately from the decompressed
+	// stream above: tar.Reader generates sparse-file holes above the
+	// bounded reader, so draining an entry can do work proportional to
+	// its logical size without touching that reader. Checking the header
+	// size up front and draining in chunks keeps both the budget and
+	// cancellation effective.
+	logicalRemaining := maxExtractedSize
+	drain := make([]byte, 32*1024)
 	for {
-		if _, err := tarReader.Next(); err != nil {
+		header, err := tarReader.Next()
+		if err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			return classify(err)
 		}
-		if _, err := io.Copy(io.Discard, tarReader); err != nil {
-			return classify(err)
+		if unsafeChartEntry(header) {
+			// Extraction rejects escaping names and links, so an archive
+			// carrying one can never be used; caching it would keep
+			// serving the rejection after the repository fixes it.
+			return chartArchiveInvalid
+		}
+		if maxExtractedSize > 0 {
+			if header.Size > logicalRemaining {
+				return chartArchiveInconclusive
+			}
+			logicalRemaining -= header.Size
+		}
+		for {
+			if ctx.Err() != nil {
+				return chartArchiveInconclusive
+			}
+			_, err := tarReader.Read(drain)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return classify(err)
+			}
 		}
 	}
 	// Read the gzip trailer as well so a bad checksum or a truncated stream
