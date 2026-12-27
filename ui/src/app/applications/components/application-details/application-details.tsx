@@ -21,6 +21,7 @@ import {ApplicationResourceTree, type ResourceTreeNode} from '../application-res
 import {ApplicationStatusPanel} from '../application-status-panel/application-status-panel';
 import {StatusPanelToggle} from './status-panel-toggle';
 import {terminateOperationMenuItems} from './terminate-operation-action';
+import {confirmDeletion} from './confirm-deletion-action';
 import {ApplicationSetStatusPanel} from '../application-status-panel/appset-status-panel';
 import {ApplicationSyncPanel} from '../application-sync-panel/application-sync-panel';
 import {isApp} from '../utils';
@@ -276,23 +277,6 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
     const deleteApplication = useCallback(async () => {
         await AppUtils.deleteApplication(props.match.params.name, getAppNamespace(), appContext);
     }, [props.match.params.name, getAppNamespace, appContext]);
-
-    const confirmDeletion = useCallback(
-        async (app: appModels.Application, title: string, message: string) => {
-            const confirmed = await appContext.popup.confirm(title, message);
-            if (confirmed) {
-                if (!app.metadata.annotations) {
-                    app.metadata.annotations = {};
-                }
-                app.metadata.annotations[appModels.AppDeletionConfirmedAnnotation] = new Date().toISOString();
-                // Only the annotation needs to be persisted. Validating the spec here would require
-                // regenerating manifests, which fails when the source directory no longer exists
-                // (e.g. after the ApplicationSet stopped generating the Application).
-                await services.applications.update(app, {validate: false});
-            }
-        },
-        [appContext]
-    );
 
     const rollbackApplication = useCallback(
         async (revisionHistory: appModels.RevisionHistory, application: appModels.Application) => {
@@ -1428,7 +1412,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                           {
                               iconClassName: 'fa fa-check',
                               title: <ActionMenuItem actionLabel='Confirm Pruning' />,
-                              action: () => confirmDeletion(app, 'Confirm Prunning', 'Are you sure you want to confirm resources pruning?')
+                              action: () => confirmDeletion(app, 'Confirm Pruning', 'Are you sure you want to confirm resources pruning?', appContext)
                           }
                       ]
                     : []),
@@ -1453,7 +1437,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                     ? {
                           iconClassName: 'fa fa-check',
                           title: <ActionMenuItem actionLabel='Confirm Deletion' />,
-                          action: () => confirmDeletion(app, 'Confirm Deletion', 'Are you sure you want to delete this application?')
+                          action: () => confirmDeletion(app, 'Confirm Deletion', 'Are you sure you want to delete this application?', appContext)
                       }
                     : {
                           iconClassName: 'fa fa-times-circle',
@@ -1481,7 +1465,7 @@ export const ApplicationDetails: FC<RouteComponentProps<{appnamespace: string; n
                 } as SplitButtonAction
             ];
         },
-        [selectNode, appContext, confirmDeletion, setOperationStatusVisible, setRollbackPanelVisible, deleteApplication, objectListKind, appChanged]
+        [selectNode, appContext, setOperationStatusVisible, setRollbackPanelVisible, deleteApplication, objectListKind, appChanged]
     );
 
     const filterTreeNode = useCallback(

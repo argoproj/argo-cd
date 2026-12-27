@@ -410,9 +410,8 @@ export const deleteSourceAction = (app: appModels.Application, source: appModels
         {
             submit: async (vals, _, close) => {
                 try {
-                    const i = app.spec.sources.indexOf(source);
-                    app.spec.sources.splice(i, 1);
-                    await services.applications.update(app);
+                    // Leave the cached app unchanged so that a failed update can be retried.
+                    await services.applications.update({...app, spec: {...app.spec, sources: app.spec.sources.filter(s => s !== source)}});
                     close();
                 } catch (e) {
                     appContext.apis.notifications.show({
