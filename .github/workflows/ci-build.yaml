@@ -236,13 +236,13 @@ jobs:
       # Results for dependencies only change with the key, so saving once per key is enough. Pull requests don't save,
       # because their caches can't be shared and would use up the repository's cache quota.
       - name: Collect gohawk results
-        if: github.ref == 'refs/heads/master' && steps.gohawk-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.gohawk-cache.outputs.cache-hit != 'true'
         run: |
           cd "$(go env GOCACHE)"
           find . -mindepth 2 -type f | sort | comm -13 "$RUNNER_TEMP/gocache-before" - > "$RUNNER_TEMP/gohawk-files"
           xargs -d '\n' cp -l --parents -t ~/.cache/gohawk < "$RUNNER_TEMP/gohawk-files"
       - name: Save gohawk results
-        if: github.ref == 'refs/heads/master' && steps.gohawk-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.gohawk-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/gohawk
