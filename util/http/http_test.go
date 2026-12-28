@@ -323,9 +323,8 @@ func TestRetryTransport(t *testing.T) {
 
 		readErr := errors.New("read failed")
 		body := &trackingReadCloser{readErr: readErr}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", body)
 		require.NoError(t, err)
-		req.Body = body
 
 		called := false
 		inner := roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
@@ -344,8 +343,10 @@ func TestRetryTransport(t *testing.T) {
 	t.Run("preserves nil body without mutating caller request", func(t *testing.T) {
 		t.Parallel()
 
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/test", nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/test", http.NoBody)
 		require.NoError(t, err)
+		// Explicitly test nil req.Body.
+		req.Body = nil
 		require.Nil(t, req.Body)
 
 		var receivedReqs []*http.Request
@@ -378,9 +379,8 @@ func TestRetryTransport(t *testing.T) {
 		t.Parallel()
 
 		originalBody := &trackingReadCloser{reader: strings.NewReader("hello world")}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", originalBody)
 		require.NoError(t, err)
-		req.Body = originalBody
 
 		var receivedReqs []*http.Request
 		var attemptBodies []string
