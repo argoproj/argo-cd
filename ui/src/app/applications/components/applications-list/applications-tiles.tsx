@@ -156,16 +156,27 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
         action: () => navApp(-1 * verticalNavStep)
     });
 
-    registerKeybinding({
-        keys: Key.ENTER,
-        action: () => {
-            if (selectedApp > -1) {
-                ctxh.navigation.goto(`/${AppUtils.getAppUrl(applications[selectedApp])}`);
-                return true;
-            }
-            return false;
+    const selectedApplication = applications[selectedApp];
+    React.useEffect(() => {
+        if (!selectedApplication) {
+            return;
         }
-    });
+        const navigate = (event: KeyboardEvent) => {
+            // Match the provider's body-only shortcuts and document bubbling phase.
+            if (event.keyCode !== Key.ENTER || event.target !== document.body) {
+                return;
+            }
+            const {href, path} = AppUtils.getAppListLink(ctxh, selectedApplication);
+            if (event.ctrlKey || event.metaKey) {
+                window.open(href, '_blank');
+            } else {
+                ctxh.navigation.goto(path);
+            }
+            event.preventDefault();
+        };
+        document.addEventListener('keydown', navigate);
+        return () => document.removeEventListener('keydown', navigate);
+    }, [ctxh, selectedApplication]);
 
     registerKeybinding({
         keys: Key.ESCAPE,
