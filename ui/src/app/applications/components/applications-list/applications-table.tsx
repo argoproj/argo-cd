@@ -4,7 +4,7 @@ import AutoSizer from 'react-virtualized/dist/commonjs/AutoSizer';
 import List from 'react-virtualized/dist/commonjs/List';
 import WindowScroller from 'react-virtualized/dist/commonjs/WindowScroller';
 import type {ListRowProps} from 'react-virtualized';
-import {Consumer, Context} from '../../../shared/context';
+import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import * as AppUtils from '../utils';
 import {isApp} from '../utils';
@@ -34,7 +34,7 @@ export const ApplicationsTable = (props: {
 }) => {
     const [selectedApp, navApp, reset] = useNav(props.applications.length);
     const pref = useViewPreferences();
-    const ctxh = React.useContext(Context);
+    const ctx = React.useContext(Context);
     const listRef = React.useRef<List>(null);
     const windowScrollerRef = React.useRef<WindowScroller>(null);
     const shouldVirtualize = shouldUseVirtualScroll(props.useVirtualScrolling, props.applications.length);
@@ -54,7 +54,7 @@ export const ApplicationsTable = (props: {
         keys: Key.ENTER,
         action: () => {
             if (selectedApp > -1) {
-                ctxh.navigation.goto(`/${AppUtils.getAppUrl(props.applications[selectedApp])}`);
+                ctx.navigation.goto(`/${AppUtils.getAppUrl(props.applications[selectedApp])}`);
                 return true;
             }
             return false;
@@ -91,68 +91,62 @@ export const ApplicationsTable = (props: {
         }
     }, [shouldVirtualize, layoutKey]);
 
-    return (
-        <Consumer>
-            {ctx => {
-                const renderRow = (app: models.AbstractApplication, i: number) =>
-                    isApp(app) ? (
-                        <ApplicationTableRow
-                            key={AppUtils.appInstanceName(app)}
-                            app={app}
-                            selected={selectedApp === i}
-                            pref={pref}
-                            ctx={ctx}
-                            syncApplication={props.syncApplication}
-                            refreshApplication={props.refreshApplication}
-                            deleteApplication={props.deleteApplication}
-                        />
-                    ) : (
-                        <AppSetTableRow key={AppUtils.appInstanceName(app)} appSet={app} selected={selectedApp === i} pref={pref} ctx={ctx} />
-                    );
+    const renderRow = (app: models.AbstractApplication, i: number) =>
+        isApp(app) ? (
+            <ApplicationTableRow
+                key={AppUtils.appInstanceName(app)}
+                app={app}
+                selected={selectedApp === i}
+                pref={pref}
+                ctx={ctx}
+                syncApplication={props.syncApplication}
+                refreshApplication={props.refreshApplication}
+                deleteApplication={props.deleteApplication}
+            />
+        ) : (
+            <AppSetTableRow key={AppUtils.appInstanceName(app)} appSet={app} selected={selectedApp === i} pref={pref} ctx={ctx} />
+        );
 
-                if (shouldVirtualize) {
-                    const rowRenderer = ({index, key, style}: ListRowProps) => {
-                        const app = props.applications[index];
-                        if (!app) {
-                            return null;
-                        }
-                        return (
-                            <div key={key} style={style} className='applications-table__virtual-row'>
-                                {renderRow(app, index)}
-                            </div>
-                        );
-                    };
+    if (shouldVirtualize) {
+        const rowRenderer = ({index, key, style}: ListRowProps) => {
+            const app = props.applications[index];
+            if (!app) {
+                return null;
+            }
+            return (
+                <div key={key} style={style} className='applications-table__virtual-row'>
+                    {renderRow(app, index)}
+                </div>
+            );
+        };
 
-                    return (
-                        <div className='applications-table argo-table-list argo-table-list--clickable'>
-                            <WindowScroller ref={windowScrollerRef} updateScrollTopOnUpdatePosition={true}>
-                                {({height, isScrolling, onChildScroll, scrollTop}) => (
-                                    <AutoSizer disableHeight={true}>
-                                        {({width}) => (
-                                            <List
-                                                ref={listRef}
-                                                autoHeight={true}
-                                                height={height}
-                                                width={width}
-                                                isScrolling={isScrolling}
-                                                onScroll={onChildScroll}
-                                                scrollTop={scrollTop}
-                                                rowCount={props.applications.length}
-                                                rowHeight={getRowHeight}
-                                                rowRenderer={rowRenderer}
-                                                overscanRowCount={computeOverscanRowCount(height, TABLE_ROW_HEIGHT, TABLE_OVERSCAN_ROW_COUNT)}
-                                                overscanIndicesGetter={bidirectionalOverscanIndicesGetter}
-                                            />
-                                        )}
-                                    </AutoSizer>
-                                )}
-                            </WindowScroller>
-                        </div>
-                    );
-                }
+        return (
+            <div className='applications-table argo-table-list argo-table-list--clickable'>
+                <WindowScroller ref={windowScrollerRef} updateScrollTopOnUpdatePosition={true}>
+                    {({height, isScrolling, onChildScroll, scrollTop}) => (
+                        <AutoSizer disableHeight={true}>
+                            {({width}) => (
+                                <List
+                                    ref={listRef}
+                                    autoHeight={true}
+                                    height={height}
+                                    width={width}
+                                    isScrolling={isScrolling}
+                                    onScroll={onChildScroll}
+                                    scrollTop={scrollTop}
+                                    rowCount={props.applications.length}
+                                    rowHeight={getRowHeight}
+                                    rowRenderer={rowRenderer}
+                                    overscanRowCount={computeOverscanRowCount(height, TABLE_ROW_HEIGHT, TABLE_OVERSCAN_ROW_COUNT)}
+                                    overscanIndicesGetter={bidirectionalOverscanIndicesGetter}
+                                />
+                            )}
+                        </AutoSizer>
+                    )}
+                </WindowScroller>
+            </div>
+        );
+    }
 
-                return <div className='applications-table argo-table-list argo-table-list--clickable'>{props.applications.map((app, i) => renderRow(app, i))}</div>;
-            }}
-        </Consumer>
-    );
+    return <div className='applications-table argo-table-list argo-table-list--clickable'>{props.applications.map((app, i) => renderRow(app, i))}</div>;
 };
