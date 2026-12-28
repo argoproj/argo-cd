@@ -247,11 +247,18 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	backoff := t.backoff
 	var bodyBytes []byte
 	if req.Body != nil {
-		bodyBytes, _ = io.ReadAll(req.Body)
+		bodyBytes, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read request body: %w", err)
+		}
 	}
 	for i := 0; i <= int(t.maxRetries); i++ {
-		req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-		resp, err = t.inner.RoundTrip(req)
+		clonedReq := req.Clone(req.Context())
+		if req.Body != nil {
+			clonedReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		}
+		resp, err = t.inner.RoundTrip(clonedReq)
 		if i < int(t.maxRetries) && (err != nil || isRetriable(resp)) {
 			if resp != nil && resp.Body != nil {
 				drainBody(resp.Body)

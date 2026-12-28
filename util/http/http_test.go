@@ -1,7 +1,9 @@
 package http
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -293,4 +295,121 @@ func TestWithServerSideTimeoutDisabledReturnsInnerTransport(t *testing.T) {
 
 	inner := &TestRoundTripper{}
 	assert.Same(t, inner, WithServerSideTimeout(0)(inner))
+}
+
+type trackingReadCloser struct {
+	reader  io.Reader
+	readErr error
+	closed  bool
+}
+
+func (r *trackingReadCloser) Read(p []byte) (int, error) {
+	if r.readErr != nil {
+		return 0, r.readErr
+	}
+	return r.reader.Read(p)
+}
+
+func (r *trackingReadCloser) Close() error {
+	r.closed = true
+	return nil
+}
+
+func TestRetryTransport(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns read error and closes body without calling inner transport", func(t *testing.T) {
+		t.Parallel()
+
+		readErr := errors.New("read failed")
+		body := &trackingReadCloser{readErr: readErr}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", nil)
+		require.NoError(t, err)
+		req.Body = body
+
+		called := false
+		inner := roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+			called = true
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(2, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.ErrorIs(t, err, readErr)
+		assert.Nil(t, resp)
+		assert.False(t, called)
+		assert.True(t, body.closed)
+	})
+
+	t.Run("preserves nil body without mutating caller request", func(t *testing.T) {
+		t.Parallel()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/test", nil)
+		require.NoError(t, err)
+		require.Nil(t, req.Body)
+
+		var receivedReqs []*http.Request
+		var receivedBodies []io.ReadCloser
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			receivedReqs = append(receivedReqs, r)
+			receivedBodies = append(receivedBodies, r.Body)
+			if len(receivedReqs) == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(1, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		require.Len(t, receivedReqs, 2)
+		assert.Nil(t, receivedBodies[0])
+		assert.Nil(t, receivedBodies[1])
+		assert.Nil(t, req.Body, "caller request body must remain nil")
+		assert.NotSame(t, req, receivedReqs[0])
+		assert.NotSame(t, req, receivedReqs[1])
+	})
+
+	t.Run("clones request, closes original body, and replays body across retries", func(t *testing.T) {
+		t.Parallel()
+
+		originalBody := &trackingReadCloser{reader: strings.NewReader("hello world")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", nil)
+		require.NoError(t, err)
+		req.Body = originalBody
+
+		var receivedReqs []*http.Request
+		var attemptBodies []string
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			receivedReqs = append(receivedReqs, r)
+			require.NotNil(t, r.Body)
+			b, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			attemptBodies = append(attemptBodies, string(b))
+			if len(receivedReqs) < 3 {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(2, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		assert.True(t, originalBody.closed, "original request body must be closed")
+		assert.Same(t, originalBody, req.Body, "caller request body must not be mutated")
+		assert.Equal(t, []string{"hello world", "hello world", "hello world"}, attemptBodies)
+		require.Len(t, receivedReqs, 3)
+		assert.NotSame(t, req, receivedReqs[0])
+		assert.NotSame(t, req, receivedReqs[1])
+		assert.NotSame(t, req, receivedReqs[2])
+		assert.NotSame(t, receivedReqs[0], receivedReqs[1])
+	})
 }
