@@ -64,6 +64,9 @@ When Helm hook annotations are mapped onto Argo CD hooks, delete-policy evaluati
 ### PreDelete Hooks
 
 PreDelete hooks execute before an Application and its resources are deleted. They run only during Application deletion (e.g., `kubectl delete application` or `argocd app delete`), not during normal sync operations, even when pruning is enabled.
+
+The order below assumes a cascading deletion. A non-cascading deletion still runs the hooks, but leaves the Application's resources in place: see [Delete hooks and Application finalizers](#delete-hooks-and-application-finalizers).
+
 **Behavior:**
 
 1. When an Application is deleted, Argo CD checks for PreDelete hooks defined in the Application's manifests
@@ -86,6 +89,8 @@ If a PreDelete hook fails (e.g., a Job fails or a Pod crashes), the Application 
 
 PostDelete hooks execute after all Application resources have been deleted. They are useful for cleanup operations, notifications, or removing external resources.
 
+The order below assumes a cascading deletion. With a non-cascading deletion the hooks run while the Application's resources are still there: see [Delete hooks and Application finalizers](#delete-hooks-and-application-finalizers).
+
 **Behavior:**
 
 1. Application resources are deleted first
@@ -101,6 +106,30 @@ If a PostDelete hook fails:
 - The user can fix the failing hook by updating its manifest in the git repository
 - After fixing the hook, Argo CD will automatically retry on the next reconciliation
 - Alternatively, the user can manually delete the failing hook resource to complete the Application deletion
+
+### Delete hooks and Application finalizers
+
+Argo CD tracks delete hooks with finalizers on the Application itself:
+
+- `pre-delete-finalizer.argocd.argoproj.io`
+- `post-delete-finalizer.argocd.argoproj.io`
+
+Each of them also has a `/cleanup` variant (`pre-delete-finalizer.argocd.argoproj.io/cleanup` and
+`post-delete-finalizer.argocd.argoproj.io/cleanup`), which covers cleaning up the hook resources after they run.
+
+The controller manages these finalizers. After comparing the Application against the rendered manifests, it sets
+the PreDelete finalizers when the manifests contain a `PreDelete` hook and the PostDelete finalizers when they
+contain a `PostDelete` hook, and removes each pair once the manifests no longer contain a hook of that type, so a
+`PreDelete` hook going away does not disturb the PostDelete finalizers. Helm `pre-delete` and
+`post-delete` hooks count as delete hooks. Because the finalizers are derived from the manifests, removing one by
+hand does not stop the hook from running: the next comparison that renders a delete hook sets it again, as long as
+the Application has no deletion timestamp yet. Once the Application is being deleted the controller stops writing
+these finalizers, so one removed before the delete request is not restored.
+
+Delete hooks run whether or not the deletion is cascading. When an Application is deleted, the controller runs
+PreDelete hooks before it checks whether the Application is being deleted with cascade, and runs PostDelete hooks
+after that check. A non-cascading delete therefore leaves the Application's resources running, but still runs both
+hooks. See [App Deletion](app_deletion.md) for the finalizers that control cascading deletion.
 
 ## How sync waves work?
 
