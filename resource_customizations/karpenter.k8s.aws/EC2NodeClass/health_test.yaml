@@ -4,6 +4,34 @@ tests:
       message: 'EC2NodeClass is not ready'
     inputPath: testdata/degraded.yaml
   - healthStatus:
+      status: Degraded
+      message: 'EC2NodeClass is not ready'
+    inputPath: testdata/degraded_current_generation.yaml
+  - healthStatus:
       status: Healthy
       message: 'EC2NodeClass is ready'
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Healthy
+      message: 'EC2NodeClass is ready'
+    inputPath: testdata/healthy_current_generation.yaml
+  - healthStatus:
+      status: Healthy
+      message: 'EC2NodeClass is ready'
+    inputPath: testdata/healthy_missing_observed_generation.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for EC2NodeClass to be ready'
+    inputPath: testdata/progressing_no_status.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for EC2NodeClass to be ready'
+    inputPath: testdata/progressing_ready_unknown.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for EC2NodeClass status to reflect latest generation'
+    inputPath: testdata/progressing_stale_ready_false.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for EC2NodeClass status to reflect latest generation'
+    inputPath: testdata/progressing_stale_ready_true.yaml
