@@ -31,6 +31,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 	nowMinus5 := metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
 	// Stored times have second precision, so a sync started right after the transition can have the same time.
 	sameSecond := metav1.Time{Time: time.Now().Add(-1 * time.Minute).Truncate(time.Second)}
+	startedByAppSet := v1alpha1.OperationInitiator{Username: "applicationset-controller"}
 	scheme := runtime.NewScheme()
 	err := v1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
@@ -508,7 +509,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 			}),
 			apps: []v1alpha1.Application{
 				newApp("app1", health.HealthStatusHealthy, v1alpha1.SyncStatusCodeOutOfSync, "next", &v1alpha1.OperationState{
-					Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}},
+					Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}, InitiatedBy: startedByAppSet},
 					Phase:     common.OperationRunning,
 					StartedAt: sameSecond,
 				}),
@@ -547,7 +548,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 							Status: health.HealthStatusHealthy,
 						},
 						OperationState: &v1alpha1.OperationState{
-							Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}},
+							Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}, InitiatedBy: startedByAppSet},
 							Phase:      common.OperationSucceeded,
 							StartedAt:  sameSecond,
 							FinishedAt: &sameSecond,
@@ -574,6 +575,38 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 			},
 		},
 		{
+			name: "does not move a pending application to progressing when someone else started a sync in the same second as the transition",
+			appSet: newDefaultAppSet(2, []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:        "app1",
+					Message:            "",
+					Status:             v1alpha1.ProgressiveSyncPending,
+					Step:               "1",
+					TargetRevisions:    []string{"next"},
+					LastTransitionTime: &sameSecond,
+				},
+			}),
+			apps: []v1alpha1.Application{
+				newApp("app1", health.HealthStatusHealthy, v1alpha1.SyncStatusCodeOutOfSync, "next", &v1alpha1.OperationState{
+					Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}, InitiatedBy: v1alpha1.OperationInitiator{Username: "admin"}},
+					Phase:     common.OperationRunning,
+					StartedAt: sameSecond,
+				}),
+			},
+			appStepMap: map[string]int{
+				"app1": 0,
+			},
+			expectedAppStatus: []v1alpha1.ApplicationSetApplicationStatus{
+				{
+					Application:     "app1",
+					Message:         "",
+					Status:          v1alpha1.ProgressiveSyncPending,
+					Step:            "1",
+					TargetRevisions: []string{"next"},
+				},
+			},
+		},
+		{
 			name: "does not move a pending application to progressing when a sync from the same second as the transition synced another revision",
 			appSet: newDefaultAppSet(2, []v1alpha1.ApplicationSetApplicationStatus{
 				{
@@ -587,7 +620,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 			}),
 			apps: []v1alpha1.Application{
 				newApp("app1", health.HealthStatusHealthy, v1alpha1.SyncStatusCodeOutOfSync, "next", &v1alpha1.OperationState{
-					Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "previous"}},
+					Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "previous"}, InitiatedBy: startedByAppSet},
 					Phase:      common.OperationSucceeded,
 					StartedAt:  sameSecond,
 					FinishedAt: &sameSecond,
@@ -628,7 +661,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 							Status: health.HealthStatusHealthy,
 						},
 						OperationState: &v1alpha1.OperationState{
-							Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}},
+							Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: "next"}, InitiatedBy: startedByAppSet},
 							Phase:     common.OperationRunning,
 							StartedAt: sameSecond,
 						},

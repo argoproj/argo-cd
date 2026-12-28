@@ -816,9 +816,8 @@ func getAppsToSync(applicationSet argov1alpha1.ApplicationSet, appDependencyList
 	return appSyncMap
 }
 
-// getAppsWithSyncStarted returns the Pending applications whose sync already started. A sync of other revisions only
-// counts if the ApplicationSet started it, since a retry with refresh syncs the latest revisions. If someone else
-// started it, the step still has to be synced.
+// getAppsWithSyncStarted returns the Pending applications whose sync the ApplicationSet already started. A sync that
+// someone else started doesn't count, since it can use other revisions or skip the hooks.
 func getAppsWithSyncStarted(applicationSet *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application) map[string]bool {
 	appsWithSyncStarted := map[string]bool{}
 	for _, app := range applications {
@@ -827,10 +826,7 @@ func getAppsWithSyncStarted(applicationSet *argov1alpha1.ApplicationSet, applica
 			continue
 		}
 		appStatus := applicationSet.Status.ApplicationStatus[idx]
-		if appStatus.Status != argov1alpha1.ProgressiveSyncPending || !syncStartedSincePending(app, appStatus) {
-			continue
-		}
-		if app.Status.OperationState.Operation.InitiatedBy.Username == operationInitiator || operationSyncsTargets(app, appStatus.TargetRevisions) {
+		if appStatus.Status == argov1alpha1.ProgressiveSyncPending && syncStartedSincePending(app, appStatus) && startedByApplicationSet(app) {
 			appsWithSyncStarted[app.Name] = true
 		}
 	}
@@ -900,20 +896,21 @@ func hasPendingChanges(appStatus argov1alpha1.ApplicationSetApplicationStatus) b
 
 // syncStartedSincePending returns true if the Application's operation started since appStatus became Pending.
 // Both times are stored with second precision, so an operation from the same second may have started before the
-// transition. It only counts if it syncs the target revisions, which the ApplicationSet pins its syncs to.
-// A dry run, or a sync of selected resources or local manifests, never counts, because it does not sync the whole
-// Application from its sources.
+// transition. It only counts if the ApplicationSet started it to sync the target revisions.
 func syncStartedSincePending(app argov1alpha1.Application, appStatus argov1alpha1.ApplicationSetApplicationStatus) bool {
 	if appStatus.LastTransitionTime == nil || app.Status.OperationState == nil {
 		return false
 	}
-	syncOp := app.Status.OperationState.Operation.Sync
-	if syncOp != nil && (syncOp.DryRun || len(syncOp.Resources) > 0 || len(syncOp.Manifests) > 0) {
-		return false
-	}
 	startedAt := app.Status.OperationState.StartedAt
 	return startedAt.After(appStatus.LastTransitionTime.Time) ||
-		(startedAt.Equal(appStatus.LastTransitionTime) && operationSyncsTargets(app, appStatus.TargetRevisions))
+		(startedAt.Equal(appStatus.LastTransitionTime) && startedByApplicationSet(app) && operationSyncsTargets(app, appStatus.TargetRevisions))
+}
+
+// startedByApplicationSet returns true if the ApplicationSet started the Application's operation. It also returns true
+// if the operation is not recorded, because the application controller drops it if the status is too large.
+func startedByApplicationSet(app argov1alpha1.Application) bool {
+	operation := app.Status.OperationState.Operation
+	return operation.Sync == nil || operation.InitiatedBy.Username == operationInitiator
 }
 
 // operationSyncsTargets returns true if the Application's operation syncs the target revisions with the Application's

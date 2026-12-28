@@ -1777,15 +1777,18 @@ func TestGetAppsWithSyncStarted(t *testing.T) {
 	// Times are stored with second precision.
 	pendingAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
 	source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/argoproj/argocd-example-apps", Path: "guestbook"}
-	withOperation := func(startedAt time.Time, syncOp v1alpha1.SyncOperation) []v1alpha1.Application {
+	withOperation := func(startedAt time.Time, startedBy, revision string) []v1alpha1.Application {
 		return []v1alpha1.Application{{
 			Name: "app1",
 			Spec: v1alpha1.ApplicationSpec{Source: source.DeepCopy()},
 			Status: v1alpha1.ApplicationStatus{
 				OperationState: &v1alpha1.OperationState{
-					Operation:  v1alpha1.Operation{Sync: &syncOp},
+					Operation: v1alpha1.Operation{
+						Sync:        &v1alpha1.SyncOperation{Revision: revision},
+						InitiatedBy: v1alpha1.OperationInitiator{Username: startedBy},
+					},
 					StartedAt:  metav1.NewTime(startedAt),
-					SyncResult: &v1alpha1.SyncOperationResult{Revision: syncOp.Revision, Source: source},
+					SyncResult: &v1alpha1.SyncOperationResult{Revision: revision, Source: source},
 				},
 			},
 		}}
@@ -1806,78 +1809,66 @@ func TestGetAppsWithSyncStarted(t *testing.T) {
 		{
 			name:         "does not return a pending application whose last operation started before the transition",
 			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(-time.Minute), v1alpha1.SyncOperation{Revision: "next"}),
+			applications: withOperation(pendingAt.Add(-time.Minute), operationInitiator, "next"),
 			expected:     map[string]bool{},
 		},
 		{
 			name:         "returns a pending application whose operation started in the same second as the transition",
 			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Time, v1alpha1.SyncOperation{Revision: "next"}),
+			applications: withOperation(pendingAt.Time, operationInitiator, "next"),
 			expected:     map[string]bool{"app1": true},
 		},
 		{
 			name:         "does not return a pending application whose operation from the same second as the transition synced another revision",
 			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Time, v1alpha1.SyncOperation{Revision: "previous"}),
+			applications: withOperation(pendingAt.Time, operationInitiator, "previous"),
 			expected:     map[string]bool{},
 		},
 		{
 			name:         "returns a pending application whose operation started after the transition",
 			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "next"}),
+			applications: withOperation(pendingAt.Add(time.Second), operationInitiator, "next"),
 			expected:     map[string]bool{"app1": true},
 		},
 		{
 			name:         "does not return a pending application that someone else synced to another revision after the transition",
 			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "previous"}),
+			applications: withOperation(pendingAt.Add(time.Second), "admin", "previous"),
+			expected:     map[string]bool{},
+		},
+		{
+			name:         "does not return a pending application that someone else synced to the target revision after the transition",
+			status:       v1alpha1.ProgressiveSyncPending,
+			applications: withOperation(pendingAt.Add(time.Second), "admin", "next"),
+			expected:     map[string]bool{},
+		},
+		{
+			name:         "does not return a pending application that someone else synced to the target revision in the same second as the transition",
+			status:       v1alpha1.ProgressiveSyncPending,
+			applications: withOperation(pendingAt.Time, "admin", "next"),
 			expected:     map[string]bool{},
 		},
 		{
 			// A retry with refresh syncs the latest revision instead of the target revision
-			name:   "returns a pending application that the ApplicationSet synced to another revision after the transition",
+			name:         "returns a pending application that the ApplicationSet synced to another revision after the transition",
+			status:       v1alpha1.ProgressiveSyncPending,
+			applications: withOperation(pendingAt.Add(time.Second), operationInitiator, "latest"),
+			expected:     map[string]bool{"app1": true},
+		},
+		{
+			// The application controller drops the operation and its result if the status is too large
+			name:   "returns a pending application whose status does not record the operation started after the transition",
 			status: v1alpha1.ProgressiveSyncPending,
-			applications: func() []v1alpha1.Application {
-				apps := withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "latest"})
-				apps[0].Status.OperationState.Operation.InitiatedBy.Username = operationInitiator
-				return apps
-			}(),
+			applications: []v1alpha1.Application{{
+				Name:   "app1",
+				Status: v1alpha1.ApplicationStatus{OperationState: &v1alpha1.OperationState{StartedAt: metav1.NewTime(pendingAt.Add(time.Second))}},
+			}},
 			expected: map[string]bool{"app1": true},
-		},
-		{
-			name:         "does not return a pending application with a sync of local manifests started after the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "next", Manifests: []string{"{}"}}),
-			expected:     map[string]bool{},
-		},
-		{
-			name:         "does not return a pending application with a dry run started in the same second as the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Time, v1alpha1.SyncOperation{Revision: "next", DryRun: true}),
-			expected:     map[string]bool{},
-		},
-		{
-			name:         "does not return a pending application with a dry run started after the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "next", DryRun: true}),
-			expected:     map[string]bool{},
-		},
-		{
-			name:         "does not return a pending application with a sync of selected resources started in the same second as the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Time, v1alpha1.SyncOperation{Revision: "next", Resources: []v1alpha1.SyncOperationResource{{Kind: "ConfigMap", Name: "config"}}}),
-			expected:     map[string]bool{},
-		},
-		{
-			name:         "does not return a pending application with a sync of selected resources started after the transition",
-			status:       v1alpha1.ProgressiveSyncPending,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "next", Resources: []v1alpha1.SyncOperationResource{{Kind: "ConfigMap", Name: "config"}}}),
-			expected:     map[string]bool{},
 		},
 		{
 			name:         "does not return an application that is not pending",
 			status:       v1alpha1.ProgressiveSyncProgressing,
-			applications: withOperation(pendingAt.Add(time.Second), v1alpha1.SyncOperation{Revision: "next"}),
+			applications: withOperation(pendingAt.Add(time.Second), operationInitiator, "next"),
 			expected:     map[string]bool{},
 		},
 		{

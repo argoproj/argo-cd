@@ -5659,7 +5659,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 		startedAt      metav1.Time
 		reconciledAt   metav1.Time
 		syncedRevision string
-		dryRun         bool
+		startedBy      string
 		expectSync     bool
 	}{
 		{
@@ -5667,18 +5667,21 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      pendingAt,
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
+			startedBy:      "applicationset-controller",
 		},
 		{
 			name:           "operation started after the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
+			startedBy:      "applicationset-controller",
 		},
 		{
 			name:           "application not reconciled since the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(time.Second)),
 			reconciledAt:   metav1.NewTime(pendingAt.Add(-time.Minute)),
 			syncedRevision: "next",
+			startedBy:      "applicationset-controller",
 		},
 		{
 			// The operation may have started before the transition, so it is not the sync for this step
@@ -5686,6 +5689,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      pendingAt,
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "previous",
+			startedBy:      "applicationset-controller",
 			expectSync:     true,
 		},
 		{
@@ -5693,14 +5697,16 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "previous",
+			startedBy:      "admin",
 			expectSync:     true,
 		},
 		{
-			name:           "dry run started after the Pending transition",
+			// It may have failed or skipped the hooks, so the step still needs its own sync
+			name:           "someone synced the target revision after the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
-			dryRun:         true,
+			startedBy:      "admin",
 			expectSync:     true,
 		},
 	} {
@@ -5765,7 +5771,10 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 					Health:       v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
 					Sync:         v1alpha1.SyncStatus{Status: syncStatus, Revision: "next"},
 					OperationState: &v1alpha1.OperationState{
-						Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{Revision: cc.syncedRevision, DryRun: cc.dryRun}},
+						Operation: v1alpha1.Operation{
+							Sync:        &v1alpha1.SyncOperation{Revision: cc.syncedRevision},
+							InitiatedBy: v1alpha1.OperationInitiator{Username: cc.startedBy},
+						},
 						Phase:      common.OperationSucceeded,
 						StartedAt:  cc.startedAt,
 						FinishedAt: &finishedAt,
