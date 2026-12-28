@@ -350,6 +350,8 @@ jobs:
       - name: Run all unit tests
         run: make test-local
       - name: Generate test results artifacts
+        # Also upload when tests fail, so the upload-test-results job can report the failures to Codecov.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results
@@ -636,16 +638,6 @@ jobs:
           fail_ci_if_error: true
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-      - name: Upload test results to Codecov
-        # Codecov uploads test results to Codecov.io on upstream master branch.
-        if: github.repository == 'argoproj/argo-cd' && github.ref == 'refs/heads/master' && github.event_name == 'push'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          version: v11.2.8 # https://github.com/getsentry/prevent-cli/releases/tag/v11.2.8
-          files: test-results/junit.xml
-          fail_ci_if_error: true
-          token: ${{ secrets.CODECOV_TOKEN }}
-          report_type: test_results
       - name: Perform static code analysis using SonarCloud
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -695,6 +687,72 @@ jobs:
           fail_ci_if_error: true
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+  upload-test-results:
+    name: Upload test results to Codecov
+    # Kept apart from the analyze job, which only runs when every test job succeeded: Codecov's
+    # test analytics are most useful for the runs where tests fail or flake.
+    # Codecov uploads test results to Codecov.io on upstream master branch.
+    if: >-
+      ${{ !cancelled()
+          && github.repository == 'argoproj/argo-cd'
+          && github.ref == 'refs/heads/master'
+          && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    needs:
+      - test-go
+      - test-e2e
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: ${{ vars.disable_harden_runner != 'true' }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get unit test results
+        if: ${{ needs.test-go.result == 'success' || needs.test-go.result == 'failure' }}
+        # The artifact is missing if test-go failed before its upload step.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-results
+          path: test-results
+      - name: Get e2e test results
+        if: ${{ needs.test-e2e.result == 'success' || needs.test-e2e.result == 'failure' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-test-timings-shard*
+          path: e2e-test-results
+      - name: Upload unit test results to Codecov
+        if: ${{ hashFiles('test-results/junit.xml') != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          version: v11.2.8 # https://github.com/getsentry/prevent-cli/releases/tag/v11.2.8
+          files: test-results/junit.xml
+          flags: unit-tests
+          disable_search: true
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+      - name: List e2e test results
+        id: e2e-results
+        run: |
+          files=$(find e2e-test-results -name junit.xml 2>/dev/null | sort | paste -sd, -)
+          echo "files=${files}" >> "$GITHUB_OUTPUT"
+      - name: Upload e2e test results to Codecov
+        if: ${{ steps.e2e-results.outputs.files != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          version: v11.2.8 # https://github.com/getsentry/prevent-cli/releases/tag/v11.2.8
+          files: ${{ steps.e2e-results.outputs.files }}
+          flags: e2e
+          disable_search: true
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+
   test-e2e:
     # Without an explicit name GitHub builds one from every matrix value, which leaks
     # the meaningless `latest` boolean into all 16 check names, e.g. "(v1.34.11, false, 1)".
@@ -878,14 +936,17 @@ jobs:
           path: /tmp/coverage
         if: ${{ matrix.k3s.latest }}
       - name: Upload e2e test timings
-        # Feeds the shard coverage check in the composite job below and the e2e-shard-weights.yaml
-        # workflow; keep the artifact name in sync with both and hack/e2e-shard-weights-download.sh.
+        # Feeds the shard coverage check in the composite job below, the e2e-shard-weights.yaml
+        # workflow and the upload-test-results job; keep the artifact name in sync with all three
+        # and hack/e2e-shard-weights-download.sh.
         # Only the "latest" k3s version is needed: one full pass over the suite.
+        # Also uploaded when the shard fails so failing tests reach Codecov. The composite check
+        # only reads these on success, and the shard weights only come from successful runs.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-timings-shard${{ matrix.shard }}
           path: test-results/junit.xml
-        if: ${{ matrix.k3s.latest }}
+        if: ${{ !cancelled() && matrix.k3s.latest }}
       - name: Upload e2e-server logs
         # Also kept when a test only failed on its first attempt: without this the logs
         # for a retried-then-passed flake are discarded and it cannot be diagnosed.
