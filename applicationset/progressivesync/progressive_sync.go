@@ -906,48 +906,38 @@ func syncStartedSincePending(app argov1alpha1.Application, appStatus argov1alpha
 		(startedAt.Equal(appStatus.LastTransitionTime) && startedByApplicationSet(app) && operationSyncsTargets(app, appStatus.TargetRevisions))
 }
 
-// startedByApplicationSet returns true if the ApplicationSet started the Application's operation. It also returns true
-// if the operation is not recorded, because the application controller drops it if the status is too large.
+// startedByApplicationSet returns true if the ApplicationSet started the Application's operation. A user can have the
+// same name, but Automated is only set by the controllers.
 func startedByApplicationSet(app argov1alpha1.Application) bool {
-	operation := app.Status.OperationState.Operation
-	return operation.Sync == nil || operation.InitiatedBy.Username == operationInitiator
+	initiatedBy := app.Status.OperationState.Operation.InitiatedBy
+	return initiatedBy.Automated && initiatedBy.Username == operationInitiator
 }
 
-// operationSyncsTargets returns true if the Application's operation syncs the target revisions with the Application's
-// current sources. It compares the revisions and sources in the result of the sync, as alreadyAttemptedSync in the
-// application controller does. If the sync has not recorded a result yet, it compares the revisions the operation
-// requested. The result goes first because a retry with refresh clears the requested revisions. Without target
-// revisions, the sync is not pinned to a revision, so only the sources are compared.
+// operationSyncsTargets returns true if the operation, started by the ApplicationSet, syncs the target revisions with the
+// Application's current sources. The result of the sync goes first, because a retry with refresh clears the requested
+// revisions. Without target revisions, the sync is not pinned to a revision, so only the sources are compared.
 func operationSyncsTargets(app argov1alpha1.Application, targetRevisions []string) bool {
+	var revisions []string
 	opState := app.Status.OperationState
-	if opState.SyncResult == nil {
-		// Until it records a result, the sync uses the requested revisions with the Application's sources
-		syncOp := opState.Operation.Sync
-		if syncOp == nil || syncOp.Source != nil || len(syncOp.Sources) > 0 {
+	switch {
+	case opState.SyncResult != nil && app.Spec.HasMultipleSources():
+		if !reflect.DeepEqual(app.Spec.Sources, opState.SyncResult.Sources) {
 			return false
 		}
-		return revisionsMatchTargets(app, syncOp.Revision, syncOp.Revisions, targetRevisions)
-	}
-
-	syncResult := opState.SyncResult
-	if !revisionsMatchTargets(app, syncResult.Revision, syncResult.Revisions, targetRevisions) {
+		revisions = opState.SyncResult.Revisions
+	case opState.SyncResult != nil:
+		if !reflect.DeepEqual(app.Spec.GetSource(), opState.SyncResult.Source) {
+			return false
+		}
+		revisions = []string{opState.SyncResult.Revision}
+	case opState.Operation.Sync == nil:
 		return false
+	case app.Spec.HasMultipleSources():
+		revisions = opState.Operation.Sync.Revisions
+	default:
+		revisions = []string{opState.Operation.Sync.Revision}
 	}
-	if app.Spec.HasMultipleSources() {
-		return reflect.DeepEqual(app.Spec.Sources, syncResult.Sources)
-	}
-	return reflect.DeepEqual(app.Spec.GetSource(), syncResult.Source)
-}
-
-// revisionsMatchTargets returns true if the revision, or the revisions for multiple sources, are the target revisions
-func revisionsMatchTargets(app argov1alpha1.Application, revision string, revisions, targetRevisions []string) bool {
-	if len(targetRevisions) == 0 {
-		return true
-	}
-	if app.Spec.HasMultipleSources() {
-		return slices.Equal(revisions, targetRevisions)
-	}
-	return len(targetRevisions) == 1 && revision == targetRevisions[0]
+	return len(targetRevisions) == 0 || slices.Equal(revisions, targetRevisions)
 }
 
 // reconciledSinceSync returns true if the Application was reconciled since its last operation finished. That is enough

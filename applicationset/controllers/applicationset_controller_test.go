@@ -5659,7 +5659,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 		startedAt      metav1.Time
 		reconciledAt   metav1.Time
 		syncedRevision string
-		startedBy      string
+		startedBy      v1alpha1.OperationInitiator
 		expectSync     bool
 	}{
 		{
@@ -5667,21 +5667,21 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      pendingAt,
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
-			startedBy:      "applicationset-controller",
+			startedBy:      v1alpha1.OperationInitiator{Username: "applicationset-controller", Automated: true},
 		},
 		{
 			name:           "operation started after the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
-			startedBy:      "applicationset-controller",
+			startedBy:      v1alpha1.OperationInitiator{Username: "applicationset-controller", Automated: true},
 		},
 		{
 			name:           "application not reconciled since the Pending transition",
 			startedAt:      metav1.NewTime(pendingAt.Add(time.Second)),
 			reconciledAt:   metav1.NewTime(pendingAt.Add(-time.Minute)),
 			syncedRevision: "next",
-			startedBy:      "applicationset-controller",
+			startedBy:      v1alpha1.OperationInitiator{Username: "applicationset-controller", Automated: true},
 		},
 		{
 			// The operation may have started before the transition, so it is not the sync for this step
@@ -5689,7 +5689,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      pendingAt,
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "previous",
-			startedBy:      "applicationset-controller",
+			startedBy:      v1alpha1.OperationInitiator{Username: "applicationset-controller", Automated: true},
 			expectSync:     true,
 		},
 		{
@@ -5697,7 +5697,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "previous",
-			startedBy:      "admin",
+			startedBy:      v1alpha1.OperationInitiator{Username: "admin"},
 			expectSync:     true,
 		},
 		{
@@ -5706,7 +5706,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 			startedAt:      metav1.NewTime(pendingAt.Add(10 * time.Second)),
 			reconciledAt:   metav1.NewTime(finishedAt.Add(time.Second)),
 			syncedRevision: "next",
-			startedBy:      "admin",
+			startedBy:      v1alpha1.OperationInitiator{Username: "admin"},
 			expectSync:     true,
 		},
 	} {
@@ -5773,7 +5773,7 @@ func TestReconcileRollingSyncTriggersEachStepSyncOnce(t *testing.T) {
 					OperationState: &v1alpha1.OperationState{
 						Operation: v1alpha1.Operation{
 							Sync:        &v1alpha1.SyncOperation{Revision: cc.syncedRevision},
-							InitiatedBy: v1alpha1.OperationInitiator{Username: cc.startedBy},
+							InitiatedBy: cc.startedBy,
 						},
 						Phase:      common.OperationSucceeded,
 						StartedAt:  cc.startedAt,

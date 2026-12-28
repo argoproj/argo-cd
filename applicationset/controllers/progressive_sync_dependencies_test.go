@@ -31,7 +31,7 @@ func TestUpdateApplicationSetApplicationStatus(t *testing.T) {
 	nowMinus5 := metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
 	// Stored times have second precision, so a sync started right after the transition can have the same time.
 	sameSecond := metav1.Time{Time: time.Now().Add(-1 * time.Minute).Truncate(time.Second)}
-	startedByAppSet := v1alpha1.OperationInitiator{Username: "applicationset-controller"}
+	startedByAppSet := v1alpha1.OperationInitiator{Username: "applicationset-controller", Automated: true}
 	scheme := runtime.NewScheme()
 	err := v1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
