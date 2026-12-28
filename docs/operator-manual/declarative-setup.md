@@ -113,7 +113,7 @@ It is defined by the following key pieces of information:
 > **Projects which can deploy to the Argo CD namespace grant admin access**
 >
 > If a Project's `destinations` configuration allows deploying to the namespace in which Argo CD is installed, then
-> Applications under that project have admin-level access. [RBAC access](https://argo-cd.readthedocs.io/en/stable/operator-manual/rbac/)
+> Applications under that project have admin-level access. [RBAC access](rbac.md)
 > to admin-level Projects should be carefully restricted, and push access to allowed `sourceRepos` should be limited
 > to only admins.
 
