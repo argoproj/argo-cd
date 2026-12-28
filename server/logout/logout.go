@@ -2,6 +2,7 @@ package logout
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -61,6 +62,10 @@ func constructEndSessionURL(endSessionEndpoint, token, logoutRedirectURL string)
 	u, err := url.Parse(endSessionEndpoint)
 	if err != nil {
 		return "", err
+	}
+	// A relative URL would send the user to a path on Argo CD instead of the provider.
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", errors.New("not an absolute http(s) URL")
 	}
 	q := u.Query()
 	q.Set("id_token_hint", token)

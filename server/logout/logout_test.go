@@ -852,6 +852,27 @@ func TestHandlerLogoutDiscovery(t *testing.T) {
 			expectedURL: baseURL,
 		},
 		{
+			name:               "discovery enabled, endpoint is a relative URL",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "/oauth2/v1/end_session",
+			expectedURL:        baseURL,
+		},
+		{
+			name:               "discovery enabled, endpoint without scheme",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "//dev-5695098.okta.com/oauth2/v1/end_session",
+			expectedURL:        baseURL,
+		},
+		{
+			name:               "discovery enabled, endpoint is not http(s)",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "ftp://dev-5695098.okta.com/oauth2/v1/end_session",
+			expectedURL:        baseURL,
+		},
+		{
 			name:         "discovery enabled, discovery fails",
 			oidcConfig:   issuer + "enableLogoutDiscovery: true",
 			issuer:       "okta",

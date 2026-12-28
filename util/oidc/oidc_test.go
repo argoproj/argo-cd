@@ -2191,3 +2191,31 @@ clientSecret: test-client-secret`, issuerURL),
 		require.Error(t, err)
 	})
 }
+
+func TestProvider_DiscoveryTimeout(t *testing.T) {
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Stall in the middle of the body, after the client has received the headers.
+		_, err := w.Write([]byte(`{"issuer":`))
+		assert.NoError(t, err)
+		assert.NoError(t, http.NewResponseController(w).Flush())
+		<-release
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(release) })
+
+	provider := &providerImpl{issuerURL: ts.URL, client: ts.Client(), discoveryTimeout: 100 * time.Millisecond}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := provider.ParseConfig()
+		errCh <- err
+	}()
+
+	select {
+	case err := <-errCh:
+		// go-oidc does not wrap the error, so ErrorIs cannot be used.
+		require.ErrorContains(t, err, context.DeadlineExceeded.Error())
+	case <-time.After(10 * time.Second):
+		t.Fatal("discovery did not time out")
+	}
+}

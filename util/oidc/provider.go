@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -34,10 +35,16 @@ type Provider interface {
 	Verify(ctx context.Context, tokenString string, argoSettings *settings.ArgoCDSettings) (*gooidc.IDToken, error)
 }
 
+// discoveryTimeout limits how long a provider that does not answer can hold up the login and
+// logout requests that trigger discovery. It is shorter than common.TokenRevocationClientTimeout,
+// so that the CLI still gets an answer on logout.
+const discoveryTimeout = 10 * time.Second
+
 type providerImpl struct {
-	issuerURL      string
-	client         *http.Client
-	goOIDCProvider *gooidc.Provider
+	issuerURL        string
+	client           *http.Client
+	discoveryTimeout time.Duration
+	goOIDCProvider   *gooidc.Provider
 }
 
 var _ Provider = &providerImpl{}
@@ -45,8 +52,9 @@ var _ Provider = &providerImpl{}
 // NewOIDCProvider initializes an OIDC provider
 func NewOIDCProvider(issuerURL string, client *http.Client) Provider {
 	return &providerImpl{
-		issuerURL: issuerURL,
-		client:    client,
+		issuerURL:        issuerURL,
+		client:           client,
+		discoveryTimeout: discoveryTimeout,
 	}
 }
 
@@ -67,7 +75,8 @@ func (p *providerImpl) provider() (*gooidc.Provider, error) {
 // configuration path (http://example-argocd.com/api/dex/.well-known/openid-configuration)
 func (p *providerImpl) newGoOIDCProvider() (*gooidc.Provider, error) {
 	log.Infof("Initializing OIDC provider (issuer: %s)", p.issuerURL)
-	ctx := gooidc.ClientContext(context.Background(), p.client)
+	ctx, cancel := context.WithTimeout(gooidc.ClientContext(context.Background(), p.client), p.discoveryTimeout)
+	defer cancel()
 	prov, err := gooidc.NewProvider(ctx, p.issuerURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query provider %q: %w", p.issuerURL, err)
