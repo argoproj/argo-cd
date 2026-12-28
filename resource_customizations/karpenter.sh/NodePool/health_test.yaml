@@ -4,6 +4,34 @@ tests:
       message: 'NodePool is not ready'
     inputPath: testdata/degraded.yaml
   - healthStatus:
+      status: Degraded
+      message: 'NodePool is not ready'
+    inputPath: testdata/degraded_current_generation.yaml
+  - healthStatus:
       status: Healthy
       message: 'NodePool is ready'
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Healthy
+      message: 'NodePool is ready'
+    inputPath: testdata/healthy_current_generation.yaml
+  - healthStatus:
+      status: Healthy
+      message: 'NodePool is ready'
+    inputPath: testdata/healthy_missing_observed_generation.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for NodePool to be ready'
+    inputPath: testdata/progressing_no_status.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for NodePool to be ready'
+    inputPath: testdata/progressing_ready_unknown.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for NodePool status to reflect latest generation'
+    inputPath: testdata/progressing_stale_ready_false.yaml
+  - healthStatus:
+      status: Progressing
+      message: 'Waiting for NodePool status to reflect latest generation'
+    inputPath: testdata/progressing_stale_ready_true.yaml
