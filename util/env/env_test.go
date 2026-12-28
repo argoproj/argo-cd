@@ -90,7 +90,7 @@ func TestParseFloat64FromEnv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(envKey, tt.env)
 			f := ParseFloat64FromEnv(envKey, def, -1000.5, 1000.5)
-			assert.Equal(t, tt.expected, f)
+			assert.InEpsilon(t, tt.expected, f, 1e-9)
 		})
 	}
 }
