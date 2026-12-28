@@ -40,6 +40,12 @@ describe('EditNotificationSubscriptions', () => {
         expect(services.notification.listServices).not.toHaveBeenCalled();
     });
 
+    it('provides accessible names for add and remove subscription buttons', async () => {
+        renderEditor([subscription]);
+        expect(await screen.findByRole('button', {name: 'Remove subscription'})).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Add subscription'})).toBeInTheDocument();
+    });
+
     it('loads suggestions once for multiple rows and preserves subscription values when editing', async () => {
         jest.mocked(services.notification.listTriggers).mockResolvedValue([{name: 'on-sync-running'}] as any);
         jest.mocked(services.notification.listServices).mockResolvedValue([{name: 'email'}] as any);

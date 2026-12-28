@@ -45,8 +45,8 @@ export const ApplicationResourceParentRef = (props: ApplicationResourceParentRef
     const nodeByKey = new Map<string, models.ResourceNode>();
     props.tree?.nodes?.forEach(res => nodeByKey.set(nodeKey(res), res));
 
-    const firstParentNode = props.resources.length > 0 && (nodeByKey.get(nodeKey(props.resources[0])) as ResourceNode)?.parentRefs?.[0];
-    const isSameParent = firstParentNode && props.resources?.every(x => (nodeByKey.get(nodeKey(x)) as ResourceNode)?.parentRefs?.every(p => isSameNode(p, firstParentNode)));
+    const firstParentNode = props.resources.length > 0 && nodeByKey.get(nodeKey(props.resources[0]))?.parentRefs?.[0];
+    const isSameParent = firstParentNode && props.resources?.every(x => nodeByKey.get(nodeKey(x))?.parentRefs?.every(p => isSameNode(p, firstParentNode)));
 
     if (!isSameParent) {
         return null;
@@ -198,7 +198,7 @@ export const ApplicationResourceList = (props: ApplicationResourceListProps) => 
                                     </Tooltip>
                                     {isSameKind &&
                                         res.kind === 'ReplicaSet' &&
-                                        (((nodeByKey.get(nodeKey(res)) as ResourceNode | undefined)?.info || (res as unknown as ResourceNode).info || []) as models.InfoItem[])
+                                        (nodeByKey.get(nodeKey(res))?.info || (res as unknown as ResourceNode).info || [])
                                             .filter(tag => !tag.name.includes('Node'))
                                             .slice(0, 4)
                                             .map((tag, i) => {

@@ -42,6 +42,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/pkg/ratelimiter"
 	applog "github.com/argoproj/argo-cd/v3/util/app/log"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	testutil "github.com/argoproj/argo-cd/v3/util/test"
@@ -456,7 +457,7 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 			},
 		},
 		{
-			name: "Ensure that argocd notifications state and refresh annotation is preserved from an existing app",
+			name: "Ensure that argocd notifications state and refresh annotations are preserved from an existing app",
 			appSet: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "name",
@@ -479,9 +480,10 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 					ResourceVersion: "2",
 					Labels:          map[string]string{"label-key": "label-value"},
 					Annotations: map[string]string{
-						"annot-key":                   "annot-value",
-						NotifiedAnnotationKey:         `{"b620d4600c771a6f4cxxxxxxx:on-deployed:[0].y7b5sbwa2Q329JYHxxxxxx-fBs:slack:slack-test":1617144614}`,
-						v1alpha1.AnnotationKeyRefresh: string(v1alpha1.RefreshTypeNormal),
+						"annot-key":                            "annot-value",
+						NotifiedAnnotationKey:                  `{"b620d4600c771a6f4cxxxxxxx:on-deployed:[0].y7b5sbwa2Q329JYHxxxxxx-fBs:slack:slack-test":1617144614}`,
+						v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+						v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02.123456789Z",
 					},
 					Spec: v1alpha1.ApplicationSpec{
 						Project: "project",
@@ -505,8 +507,9 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 					Namespace:       "namespace",
 					ResourceVersion: "3",
 					Annotations: map[string]string{
-						NotifiedAnnotationKey:         `{"b620d4600c771a6f4cxxxxxxx:on-deployed:[0].y7b5sbwa2Q329JYHxxxxxx-fBs:slack:slack-test":1617144614}`,
-						v1alpha1.AnnotationKeyRefresh: string(v1alpha1.RefreshTypeNormal),
+						NotifiedAnnotationKey:                  `{"b620d4600c771a6f4cxxxxxxx:on-deployed:[0].y7b5sbwa2Q329JYHxxxxxx-fBs:slack:slack-test":1617144614}`,
+						v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+						v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02.123456789Z",
 					},
 					Spec: v1alpha1.ApplicationSpec{
 						Project: "project",
@@ -515,7 +518,7 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 			},
 		},
 		{
-			name: "Ensure that hydrate annotation is preserved from an existing app",
+			name: "Ensure that hydrate annotations are preserved from an existing app",
 			appSet: v1alpha1.ApplicationSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "name",
@@ -537,8 +540,9 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 					Namespace:       "namespace",
 					ResourceVersion: "2",
 					Annotations: map[string]string{
-						"annot-key":                   "annot-value",
-						v1alpha1.AnnotationKeyHydrate: string(v1alpha1.RefreshTypeNormal),
+						"annot-key":                            "annot-value",
+						v1alpha1.AnnotationKeyHydrate:          string(v1alpha1.RefreshTypeNormal),
+						v1alpha1.AnnotationKeyHydrateTimestamp: "2026-12-18T01:15:02.123456789Z",
 					},
 					Spec: v1alpha1.ApplicationSpec{
 						Project: "project",
@@ -562,7 +566,8 @@ func TestCreateOrUpdateInCluster(t *testing.T) {
 					Namespace:       "namespace",
 					ResourceVersion: "3",
 					Annotations: map[string]string{
-						v1alpha1.AnnotationKeyHydrate: string(v1alpha1.RefreshTypeNormal),
+						v1alpha1.AnnotationKeyHydrate:          string(v1alpha1.RefreshTypeNormal),
+						v1alpha1.AnnotationKeyHydrateTimestamp: "2026-12-18T01:15:02.123456789Z",
 					},
 					Spec: v1alpha1.ApplicationSpec{
 						Project: "project",
@@ -4582,6 +4587,73 @@ func TestApplicationOwnsHandler(t *testing.T) {
 			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{}},
 			ObjectNew: &v1alpha1.Application{Annotations: nil},
 		}}, want: false},
+		{name: "RefreshAnnotationsAdded", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar"}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{
+				"foo":                                  "bar",
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+				v1alpha1.AnnotationKeyHydrate:          string(v1alpha1.HydrateTypeNormal),
+				v1alpha1.AnnotationKeyHydrateTimestamp: "2026-12-18T01:15:02Z",
+			}},
+		}}, want: false},
+		{name: "RefreshAnnotationsRemoved", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{
+				"foo":                                  "bar",
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeHard),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+				v1alpha1.AnnotationKeyHydrate:          string(v1alpha1.HydrateTypeNormal),
+				v1alpha1.AnnotationKeyHydrateTimestamp: "2026-12-18T01:15:02Z",
+			}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar"}},
+		}}, want: false},
+		{name: "OnlyRefreshAnnotationsRemovedToNil", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+			}},
+			ObjectNew: &v1alpha1.Application{Annotations: nil},
+		}}, want: false},
+		{name: "NotifiedAnnotationChanged", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar", NotifiedAnnotationKey: "a"}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar", NotifiedAnnotationKey: "b"}},
+		}}, want: false},
+		{name: "OwnedAnnotationValueChangedWithRefreshAnnotationsAdded", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar"}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{
+				"foo":                                  "baz",
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+			}},
+		}}, want: true},
+		{name: "OwnedAnnotationRemovedWithRefreshAnnotationsAdded", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar"}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+			}},
+		}}, want: true},
+		{name: "OwnedAnnotationAddedWithRefreshAnnotationsRemoved", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Annotations: map[string]string{
+				v1alpha1.AnnotationKeyRefresh:          string(v1alpha1.RefreshTypeNormal),
+				v1alpha1.AnnotationKeyRefreshTimestamp: "2026-12-18T01:15:02Z",
+			}},
+			ObjectNew: &v1alpha1.Application{Annotations: map[string]string{"foo": "bar"}},
+		}}, want: true},
+		{name: "SpecChangedWithRefreshAnnotationsAdded", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Spec: v1alpha1.ApplicationSpec{Project: "default"}},
+			ObjectNew: &v1alpha1.Application{
+				Annotations: map[string]string{v1alpha1.AnnotationKeyRefresh: string(v1alpha1.RefreshTypeNormal)},
+				Spec:        v1alpha1.ApplicationSpec{Project: "not-default"},
+			},
+		}}, want: true},
+		{name: "LabelChangedWithRefreshAnnotationsAdded", args: args{e: event.UpdateEvent{
+			ObjectOld: &v1alpha1.Application{Labels: map[string]string{"foo": "bar"}},
+			ObjectNew: &v1alpha1.Application{
+				Annotations: map[string]string{v1alpha1.AnnotationKeyRefresh: string(v1alpha1.RefreshTypeNormal)},
+				Labels:      map[string]string{"foo": "baz"},
+			},
+		}}, want: true},
 		{name: "DifferentApplicationFinalizers", args: args{e: event.UpdateEvent{
 			ObjectOld: &v1alpha1.Application{Finalizers: []string{"argo"}},
 			ObjectNew: &v1alpha1.Application{Finalizers: []string{"none"}},
@@ -4649,6 +4721,44 @@ func TestApplicationOwnsHandler(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ownsHandler = getApplicationOwnsHandler(tt.args.enableProgressiveSyncs)
 			assert.Equalf(t, tt.want, ownsHandler.UpdateFunc(tt.args.e), "UpdateFunc(%v)", tt.args.e)
+		})
+	}
+}
+
+// TestApplicationOwnsHandlerIgnoresRefreshPatch feeds the predicate the exact objects produced by the API server's
+// refresh patch (argo.RefreshApp), so it keeps failing if RefreshApp starts writing an annotation the ApplicationSet
+// controller does not preserve.
+func TestApplicationOwnsHandlerIgnoresRefreshPatch(t *testing.T) {
+	hydrateNormal := v1alpha1.HydrateTypeNormal
+	for _, tc := range []struct {
+		name        string
+		refreshType v1alpha1.RefreshType
+		hydrateType *v1alpha1.HydrateType
+	}{
+		{name: "normal", refreshType: v1alpha1.RefreshTypeNormal},
+		{name: "hard", refreshType: v1alpha1.RefreshTypeHard},
+		{name: "normal with hydrate", refreshType: v1alpha1.RefreshTypeNormal, hydrateType: &hydrateNormal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := &v1alpha1.Application{
+				Name:        "app",
+				Namespace:   "argocd",
+				Annotations: map[string]string{"foo": "bar"},
+				Spec:        v1alpha1.ApplicationSpec{Project: "default"},
+			}
+			appIf := appfake.NewSimpleClientset(before.DeepCopy()).ArgoprojV1alpha1().Applications("argocd")
+			after, err := argo.RefreshApp(appIf, "app", tc.refreshType, tc.hydrateType)
+			require.NoError(t, err)
+			require.Contains(t, after.Annotations, v1alpha1.AnnotationKeyRefresh)
+
+			ownsHandler := getApplicationOwnsHandler(false)
+			assert.False(t, ownsHandler.UpdateFunc(event.UpdateEvent{ObjectOld: before, ObjectNew: after}), "refresh annotations added")
+			assert.False(t, ownsHandler.UpdateFunc(event.UpdateEvent{ObjectOld: after, ObjectNew: before}), "refresh annotations removed")
+
+			// progressive syncs wait for the refresh annotation to be removed, so they keep requeueing on it
+			ownsHandler = getApplicationOwnsHandler(true)
+			assert.True(t, ownsHandler.UpdateFunc(event.UpdateEvent{ObjectOld: before, ObjectNew: after}), "refresh annotations added, progressive syncs")
+			assert.True(t, ownsHandler.UpdateFunc(event.UpdateEvent{ObjectOld: after, ObjectNew: before}), "refresh annotations removed, progressive syncs")
 		})
 	}
 }

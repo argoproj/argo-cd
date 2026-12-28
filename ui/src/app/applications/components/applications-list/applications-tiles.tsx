@@ -236,7 +236,7 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
                             isApp(app) ? (
                                 <ApplicationTile
                                     key={AppUtils.appInstanceName(app)}
-                                    app={app as models.Application}
+                                    app={app}
                                     selected={selectedApp === i}
                                     pref={pref}
                                     ctx={ctx}
@@ -246,14 +246,7 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
                                     deleteApplication={deleteApplication}
                                 />
                             ) : (
-                                <AppSetTile
-                                    key={AppUtils.appInstanceName(app)}
-                                    appSet={app as models.ApplicationSet}
-                                    selected={selectedApp === i}
-                                    pref={pref}
-                                    ctx={ctx}
-                                    tileRef={tileRef}
-                                />
+                                <AppSetTile key={AppUtils.appInstanceName(app)} appSet={app} selected={selectedApp === i} pref={pref} ctx={ctx} tileRef={tileRef} />
                             );
 
                         if (shouldVirtualize) {

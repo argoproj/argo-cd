@@ -1242,7 +1242,7 @@ func targetObjects(resources []*argoappv1.ResourceDiff) ([]*unstructured.Unstruc
 	return objs, nil
 }
 
-// findAndPrintDiff ... Prints difference between application current state and state stored in git or locally, returns boolean as true if difference is found else returns false
+// findAndPrintDiff prints differences between the application's live and desired states, returning whether diffs were found and any error from printing them.
 func findAndPrintDiff(
 	ctx context.Context,
 	app *argoappv1.Application,
@@ -1258,7 +1258,7 @@ func findAndPrintDiff(
 	appName, appNs string,
 	serverSideDiffConcurrency int,
 	serverSideDiffMaxBatchKB int,
-) bool {
+) (bool, error) {
 	// Build target manifest provider based on sync type
 	var baseTargetProvider manifestProvider
 	excludeSecret := false
@@ -1303,10 +1303,12 @@ func findAndPrintDiff(
 		return changedObjects[i].key.String() < changedObjects[j].key.String()
 	})
 	for _, obj := range changedObjects {
-		printResourceDiff(obj.key.Group, obj.key.Kind, obj.key.Namespace, obj.key.Name, obj.live, obj.target)
+		if err := printResourceDiff(obj.key.Group, obj.key.Kind, obj.key.Namespace, obj.key.Name, obj.live, obj.target); err != nil {
+			return foundDiffs, err
+		}
 	}
 
-	return foundDiffs
+	return foundDiffs, nil
 }
 
 // NewApplicationDeleteCommand returns a new instance of an `argocd app delete` command
@@ -2141,7 +2143,10 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 					// Check if application has ServerSideDiff annotation
 					serverSideDiff := resourceutil.HasAnnotationOption(app, argocommon.AnnotationCompareOptions, "ServerSideDiff=true")
 
-					foundDiffs = findAndPrintDiff(ctx, app, resources, argoSettings, localObjsStrings, revision, revisions, sourcePositions, ignoreNormalizerOpts, serverSideDiff, appIf, appName, appNs, serverSideDiffConcurrency, serverSideDiffMaxBatchKB)
+					foundDiffs, err = findAndPrintDiff(ctx, app, resources, argoSettings, localObjsStrings, revision, revisions, sourcePositions, ignoreNormalizerOpts, serverSideDiff, appIf, appName, appNs, serverSideDiffConcurrency, serverSideDiffMaxBatchKB)
+					if err != nil {
+						log.Warnf("Diff preview may be incomplete (%v). Continuing with the sync flow.", err)
+					}
 					if !foundDiffs {
 						fmt.Print("====== No Differences found ======\n")
 						// if no differences found, then no need to sync

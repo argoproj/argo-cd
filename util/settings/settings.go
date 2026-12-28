@@ -1540,6 +1540,15 @@ func isSettingsObject(obj any) bool {
 	return false
 }
 
+// isExternalServerTLSSecret reports whether obj is the argocd-server-tls Secret.
+// argocd-server reads it by name, and it is often created by tools such as
+// cert-manager that do not set app.kubernetes.io/part-of=argocd, so changes to it
+// must trigger a settings reload regardless of its labels.
+func isExternalServerTLSSecret(obj any) bool {
+	secret, ok := obj.(*corev1.Secret)
+	return ok && secret.Name == externalServerTLSSecretName
+}
+
 // isArgoCDConfigMap reports whether obj is the argocd-cm ConfigMap. Only argocd-cm
 // carries settings that affect project cache validity (the "globalProjects" key, read
 // by GetGlobalProjectsSettings). Unknown types return false (fail-closed).
@@ -1632,7 +1641,8 @@ func (mgr *SettingsManager) clusterSecretEventHandler() cache.ResourceEventHandl
 // settings subscribers (via tryNotify) of changes. It is guarded by isSettingsObject so
 // that only changes to app.kubernetes.io/part-of=argocd objects (the documented contract
 // for secrets/configmaps that participate in ArgoCD settings) trigger a full
-// GetSettings() reload. AddFunc only notifies for objects created after now, and
+// GetSettings() reload. The argocd-server-tls Secret is the one exception: it is read
+// by name and reloads regardless of its labels (see isExternalServerTLSSecret). AddFunc only notifies for objects created after now, and
 // UpdateFunc only when the resource version actually changed; this prevents spurious
 // reloads caused by the informer resync period delivering synthetic events. DeleteFunc
 // only notifies for the cluster CA ConfigMap, so deleting other settings objects keeps
@@ -1641,7 +1651,7 @@ func (mgr *SettingsManager) clusterSecretEventHandler() cache.ResourceEventHandl
 func settingsNotificationEventHandler(now time.Time, tryNotify func()) cache.ResourceEventHandlerFuncs {
 	return cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			if isSettingsObject(obj) {
+			if isSettingsObject(obj) || isExternalServerTLSSecret(obj) {
 				if metaObj, ok := obj.(metav1.Object); ok {
 					if metaObj.GetCreationTimestamp().After(now) {
 						tryNotify()
@@ -1650,7 +1660,7 @@ func settingsNotificationEventHandler(now time.Time, tryNotify func()) cache.Res
 			}
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			if isSettingsObject(newObj) {
+			if isSettingsObject(newObj) || isExternalServerTLSSecret(newObj) {
 				oldMeta, oldOk := oldObj.(metav1.Common)
 				newMeta, newOk := newObj.(metav1.Common)
 				if oldOk && newOk && oldMeta.GetResourceVersion() != newMeta.GetResourceVersion() {
