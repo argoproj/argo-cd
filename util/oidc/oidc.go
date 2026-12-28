@@ -69,6 +69,7 @@ type OIDCConfiguration struct {
 	ScopesSupported        []string `json:"scopes_supported"`
 	ResponseTypesSupported []string `json:"response_types_supported"`
 	GrantTypesSupported    []string `json:"grant_types_supported,omitempty"`
+	EndSessionEndpoint     string   `json:"end_session_endpoint,omitempty"`
 }
 
 type ClaimsRequest struct {
@@ -427,6 +428,16 @@ func isValidRedirectURL(redirectURL string, allowedURLs []string) bool {
 	}
 	// No match - redirect URL is not allowed
 	return false
+}
+
+// EndSessionEndpoint returns the end_session_endpoint published in the provider's discovery
+// document, or an empty string if the provider does not publish one.
+func (a *ClientApp) EndSessionEndpoint() (string, error) {
+	oidcConf, err := a.provider.ParseConfig()
+	if err != nil {
+		return "", err
+	}
+	return oidcConf.EndSessionEndpoint, nil
 }
 
 // HandleLogin formulates the proper OAuth2 URL (auth code or implicit) and redirects the user to

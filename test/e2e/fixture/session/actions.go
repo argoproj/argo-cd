@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +19,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 	"github.com/argoproj/argo-cd/v3/util/localconfig"
 )
@@ -34,6 +39,9 @@ type Actions struct {
 
 	// tokenStore tracks named tokens read from CLI config files
 	tokenStore map[string]string
+
+	// lastRedirect holds the Location header from the most recent browser logout
+	lastRedirect string
 
 	// lastOutput holds the stdout from the most recent CLI action
 	lastOutput string
@@ -87,34 +95,57 @@ func (a *Actions) getSharedMockOIDCServer() *mockoidc.MockOIDC {
 		require.NoError(t, err)
 		mockServer, err = mockoidc.NewServer(rsaKey)
 		require.NoError(t, err)
+		err = mockServer.AddMiddleware(publishEndSessionEndpoint)
+		require.NoError(t, err)
 		err = mockServer.Start(ln, nil)
 		require.NoError(t, err)
 		t.Logf("OIDC server listening on %s", ln.Addr())
-		t.Cleanup(func() {
-			err := mockServer.Shutdown()
-			require.NoError(t, err, "error shutting down mock oidc server")
-		})
 	})
 	return mockServer
+}
+
+// endSessionEndpoint returns the end_session_endpoint published by the shared mock OIDC server.
+func endSessionEndpoint() string {
+	return mockServer.Issuer() + "/logout"
+}
+
+// publishEndSessionEndpoint adds an end_session_endpoint to the discovery document, because
+// mockoidc does not publish one.
+func publishEndSessionEndpoint(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != mockoidc.DiscoveryEndpoint {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		discovery := map[string]any{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &discovery); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		discovery["end_session_endpoint"] = endSessionEndpoint()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(discovery)
+	})
 }
 
 // WithDirectOIDC configures ArgoCD with oidc.config pointing directly to
 // a shared mock OIDC server (bypassing Dex). Tests using this setup should
 // use LoginWithSSO to mint OIDC tokens programmatically. This exercises the IDP
 // token verification and revocation code path in SessionManager.VerifyToken.
-func (a *Actions) WithDirectOIDC() *Actions {
+// Any extraConfig lines are appended to oidc.config.
+func (a *Actions) WithDirectOIDC(extraConfig ...string) *Actions {
 	a.context.T().Helper()
 
 	m := a.getSharedMockOIDCServer()
 
-	// Do NOT shut down the mock server in t.Cleanup. The API server's
-	// SessionManager caches the OIDC provider (mgr.prov) with this server's
-	// issuer URL. If we shut it down, subsequent tests would start a new
-	// server on a different port, causing issuer mismatch errors.
+	// Do NOT shut down the mock server in t.Cleanup. It is started only once, and the
+	// API server has to reach its discovery document again each time it restarts.
 
 	// Configure oidc.config in argocd-cm pointing to the mock OIDC server
 	oidcConfig := fmt.Sprintf("name: Mock OIDC\nissuer: %s\nclientID: %s\nclientSecret: %s\n",
-		m.Issuer(), m.Config().ClientID, m.Config().ClientSecret)
+		m.Issuer(), m.Config().ClientID, m.Config().ClientSecret) + strings.Join(extraConfig, "\n")
 
 	err := fixture.SetOIDCConfig(oidcConfig)
 	require.NoError(a.context.T(), err)
@@ -126,6 +157,57 @@ func (a *Actions) WithDirectOIDC() *Actions {
 	a.context.T().Logf("Direct OIDC Issuer: %s, ClientID: %s", m.Issuer(), m.Config().ClientID)
 
 	fixture.RestartAPIServer(a.context.T())
+	return a
+}
+
+// WaitForSSOLogin waits until the API server, which restarts itself when oidc.config changes,
+// sends logins to the mock OIDC server.
+func (a *Actions) WaitForSSOLogin() *Actions {
+	t := a.context.T()
+	t.Helper()
+	require.Eventually(t, func() bool {
+		location, err := getRedirect(t.Context(), common.LoginEndpoint, "")
+		return err == nil && strings.HasPrefix(location, mockServer.AuthorizationEndpoint())
+	}, 60*time.Second, 200*time.Millisecond, "API server did not pick up the new oidc.config")
+	return a
+}
+
+// getRedirect requests a path from the API server the way a browser does, with the token in
+// the auth cookie, and returns the Location header without following the redirect.
+func getRedirect(ctx context.Context, path, token string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+fixture.GetApiServerAddress()+path, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: common.AuthCookieName, Value: token})
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		return "", fmt.Errorf("expected status %d from %s, got %d", http.StatusSeeOther, path, resp.StatusCode)
+	}
+	return resp.Header.Get("Location"), nil
+}
+
+// LogoutFromBrowser calls the logout endpoint with the named token in the auth cookie and
+// records where the user is redirected to.
+func (a *Actions) LogoutFromBrowser(tokenName string) *Actions {
+	a.context.T().Helper()
+
+	token := a.getTokenStore()[tokenName]
+	require.NotEmpty(a.context.T(), token, "token %q not found; call Login first", tokenName)
+
+	a.lastRedirect, a.lastError = getRedirect(a.context.T().Context(), common.LogoutEndpoint, token)
 	return a
 }
 

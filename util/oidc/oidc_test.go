@@ -2132,3 +2132,62 @@ requestedScopes: ["oidc"]`, oidcTestServer.URL),
 		assert.NotEmpty(t, entry.Data["error"])
 	})
 }
+
+func TestClientApp_EndSessionEndpoint(t *testing.T) {
+	newApp := func(t *testing.T, issuerURL string) *ClientApp {
+		t.Helper()
+		cdSettings := &settings.ArgoCDSettings{
+			URL:                       "https://argocd.example.com",
+			OIDCTLSInsecureSkipVerify: true,
+			OIDCConfigRAW: fmt.Sprintf(`
+name: Test
+issuer: %s
+clientID: test-client-id
+clientSecret: test-client-secret`, issuerURL),
+		}
+		app, err := NewClientApp(cdSettings, "", nil, "https://argocd.example.com", cache.NewInMemoryCache(24*time.Hour))
+		require.NoError(t, err)
+		return app
+	}
+
+	t.Run("provider publishes end_session_endpoint", func(t *testing.T) {
+		ts := httptest.NewTLSServer(nil)
+		t.Cleanup(ts.Close)
+		ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/.well-known/openid-configuration" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, err := fmt.Fprintf(w, `{
+  "issuer": "%[1]s",
+  "authorization_endpoint": "%[1]s/auth",
+  "token_endpoint": "%[1]s/token",
+  "jwks_uri": "%[1]s/keys",
+  "end_session_endpoint": "%[1]s/logout"
+}`, ts.URL)
+			assert.NoError(t, err)
+		})
+
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint()
+		require.NoError(t, err)
+		assert.Equal(t, ts.URL+"/logout", endpoint)
+	})
+
+	t.Run("provider does not publish end_session_endpoint", func(t *testing.T) {
+		ts := test.GetOIDCTestServer(t, nil)
+		t.Cleanup(ts.Close)
+
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint()
+		require.NoError(t, err)
+		assert.Empty(t, endpoint)
+	})
+
+	t.Run("discovery fails", func(t *testing.T) {
+		ts := httptest.NewTLSServer(http.NotFoundHandler())
+		t.Cleanup(ts.Close)
+
+		_, err := newApp(t, ts.URL).EndSessionEndpoint()
+		require.Error(t, err)
+	})
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"testing"
@@ -780,6 +781,122 @@ func TestHandlerSetsSSOAutoLoginPausedCookie(t *testing.T) {
 			require.Equal(t, "/"+baseHRef, paused.Path)
 			require.False(t, paused.HttpOnly)
 			require.Equal(t, http.SameSiteLaxMode, paused.SameSite)
+		})
+	}
+}
+
+func TestHandlerLogoutDiscovery(t *testing.T) {
+	t.Parallel()
+	newSettingsManager := func(t *testing.T, oidcConfig string) *settings.SettingsManager {
+		t.Helper()
+		kubeClient := fake.NewClientset(
+			&corev1.ConfigMap{
+				Name:      common.ArgoCDConfigMapName,
+				Namespace: "default",
+				Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+				Data:      map[string]string{"url": baseURL, "oidc.config": oidcConfig},
+			},
+			&corev1.Secret{
+				Name:      common.ArgoCDSecretName,
+				Namespace: "default",
+				Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+				Data:      map[string][]byte{"admin.password": nil, "server.secretkey": nil},
+			},
+		)
+		return settings.NewSettingsManager(t.Context(), kubeClient, "default")
+	}
+	const issuer = "name: Okta \nissuer: https://dev-5695098.okta.com \n"
+	const discovered = "https://dev-5695098.okta.com/oauth2/v1/end_session"
+	expectedDiscoveredURL := discovered + "?" + url.Values{
+		"id_token_hint":            {oidcToken},
+		"post_logout_redirect_uri": {baseURL},
+	}.Encode()
+
+	tests := []struct {
+		name               string
+		oidcConfig         string
+		issuer             string
+		endSessionEndpoint string
+		discoveryErr       error
+		expectedURL        string
+	}{
+		{
+			name:               "discovery enabled and endpoint published",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: discovered,
+			expectedURL:        expectedDiscoveredURL,
+		},
+		{
+			name:               "discovery enabled and endpoint with existing query",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: discovered + "?client_id=argo-cd",
+			expectedURL: discovered + "?" + url.Values{
+				"client_id":                {"argo-cd"},
+				"id_token_hint":            {oidcToken},
+				"post_logout_redirect_uri": {baseURL},
+			}.Encode(),
+		},
+		{
+			name:               "discovery disabled, endpoint published",
+			oidcConfig:         issuer,
+			issuer:             "okta",
+			endSessionEndpoint: discovered,
+			expectedURL:        baseURL,
+		},
+		{
+			name:        "discovery enabled, endpoint not published",
+			oidcConfig:  issuer + "enableLogoutDiscovery: true",
+			issuer:      "okta",
+			expectedURL: baseURL,
+		},
+		{
+			name:         "discovery enabled, discovery fails",
+			oidcConfig:   issuer + "enableLogoutDiscovery: true",
+			issuer:       "okta",
+			discoveryErr: errors.New("provider unreachable"),
+			expectedURL:  baseURL,
+		},
+		{
+			name:               "configured logoutURL wins over discovery",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true \nlogoutURL: https://dev-5695098.okta.com/custom-logout?post_logout_redirect_uri={{logoutRedirectURL}}",
+			issuer:             "okta",
+			endSessionEndpoint: discovered,
+			expectedURL:        "https://dev-5695098.okta.com/custom-logout?post_logout_redirect_uri=" + baseURL,
+		},
+		{
+			name:               "local user goes straight back to Argo CD",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             session.SessionManagerClaimsIssuer,
+			endSessionEndpoint: discovered,
+			expectedURL:        baseURL,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			settingsMgr := newSettingsManager(t, tt.oidcConfig)
+			redisClient, closer := test.NewInMemoryRedis()
+			t.Cleanup(closer)
+			sessionMgr := session.NewSessionManager(settingsMgr, test.NewFakeProjLister(), "", nil, session.NewUserStateStorage(redisClient))
+
+			handler := NewHandler(settingsMgr, sessionMgr, "", baseHRef).WithEndSessionEndpoint(func() (string, error) {
+				return tt.endSessionEndpoint, tt.discoveryErr
+			})
+			handler.verifyToken = func(_ context.Context, _ string) (jwt.Claims, string, error) {
+				return &jwt.RegisteredClaims{Issuer: tt.issuer}, "", nil
+			}
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/auth/logout", http.NoBody)
+			require.NoError(t, err)
+			req.Header.Set("Cookie", "argocd.token="+oidcToken)
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusSeeOther, rec.Code)
+			require.Equal(t, tt.expectedURL, rec.Header().Get("Location"))
 		})
 	}
 }

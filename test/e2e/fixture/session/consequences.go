@@ -1,7 +1,11 @@
 package session
 
 import (
+	"net/url"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/argoproj/argo-cd/v3/test/e2e/fixture"
 )
@@ -38,6 +42,31 @@ func (c *Consequences) ActionShouldFail(block func(err error)) *Consequences {
 func (c *Consequences) AndCLIOutput(block func(output string, err error)) *Consequences {
 	c.context.T().Helper()
 	block(c.actions.lastOutput, c.actions.lastError)
+	return c
+}
+
+// RedirectedToProviderLogout asserts that the last browser logout sent the user to the
+// provider's end_session_endpoint, with the named token as hint and Argo CD as the way back.
+func (c *Consequences) RedirectedToProviderLogout(tokenName string) *Consequences {
+	t := c.context.T()
+	t.Helper()
+	require.NoError(t, c.actions.lastError)
+	location, err := url.Parse(c.actions.lastRedirect)
+	require.NoError(t, err)
+	query := location.Query()
+	location.RawQuery = ""
+	assert.Equal(t, endSessionEndpoint(), location.String())
+	assert.Equal(t, c.actions.getTokenStore()[tokenName], query.Get("id_token_hint"))
+	assert.Equal(t, "http://"+fixture.GetApiServerAddress(), query.Get("post_logout_redirect_uri"))
+	return c
+}
+
+// RedirectedToArgoCD asserts that the last browser logout sent the user straight back to Argo CD.
+func (c *Consequences) RedirectedToArgoCD() *Consequences {
+	t := c.context.T()
+	t.Helper()
+	require.NoError(t, c.actions.lastError)
+	assert.Equal(t, "http://"+fixture.GetApiServerAddress(), c.actions.lastRedirect)
 	return c
 }
 

@@ -3,6 +3,7 @@ package logout
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -29,11 +30,19 @@ func NewHandler(settingsMrg *settings.SettingsManager, sessionMgr *session.Sessi
 }
 
 type Handler struct {
-	settingsMgr *settings.SettingsManager
-	rootPath    string
-	verifyToken func(ctx context.Context, tokenString string) (jwt.Claims, string, error)
-	revokeToken func(ctx context.Context, id string, expiringAt time.Duration) error
-	baseHRef    string
+	settingsMgr        *settings.SettingsManager
+	rootPath           string
+	verifyToken        func(ctx context.Context, tokenString string) (jwt.Claims, string, error)
+	revokeToken        func(ctx context.Context, id string, expiringAt time.Duration) error
+	endSessionEndpoint func() (string, error)
+	baseHRef           string
+}
+
+// WithEndSessionEndpoint sets the function used to look up the provider's end_session_endpoint
+// when enableLogoutDiscovery is set in oidc.config.
+func (h *Handler) WithEndSessionEndpoint(endSessionEndpoint func() (string, error)) *Handler {
+	h.endSessionEndpoint = endSessionEndpoint
+	return h
 }
 
 var (
@@ -44,6 +53,45 @@ var (
 func constructLogoutURL(logoutURL, token, logoutRedirectURL string) string {
 	constructedLogoutURL := tokenPattern.ReplaceAllString(logoutURL, token)
 	return logoutRedirectURLPattern.ReplaceAllString(constructedLogoutURL, logoutRedirectURL)
+}
+
+// constructEndSessionURL builds an RP-initiated logout URL from the provider's end_session_endpoint,
+// using the parameters defined in https://openid.net/specs/openid-connect-rpinitiated-1_0.html.
+func constructEndSessionURL(endSessionEndpoint, token, logoutRedirectURL string) (string, error) {
+	u, err := url.Parse(endSessionEndpoint)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("id_token_hint", token)
+	q.Set("post_logout_redirect_uri", logoutRedirectURL)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// discoveredLogoutURL returns the provider logout URL built from the discovered end_session_endpoint,
+// or an empty string if discovery is disabled or the provider does not publish one.
+func (h *Handler) discoveredLogoutURL(oidcConfig *settings.OIDCConfig, token, logoutRedirectURL string) string {
+	// Opt-in, so that upgrading does not start signing users out of their provider, whose client
+	// settings may not allow the redirect back to Argo CD.
+	if !oidcConfig.EnableLogoutDiscovery || h.endSessionEndpoint == nil {
+		return ""
+	}
+	endpoint, err := h.endSessionEndpoint()
+	if err != nil {
+		log.Warnf("unable to discover the OIDC end_session_endpoint: %v", err)
+		return ""
+	}
+	if endpoint == "" {
+		log.Info("enableLogoutDiscovery is set, but the OIDC provider does not publish an end_session_endpoint")
+		return ""
+	}
+	logoutURL, err := constructEndSessionURL(endpoint, token, logoutRedirectURL)
+	if err != nil {
+		log.Warnf("invalid OIDC end_session_endpoint %q: %v", endpoint, err)
+		return ""
+	}
+	return logoutURL
 }
 
 // ServeHTTP is the logout handler for ArgoCD and constructs OIDC logout URL and redirects to it for OIDC issued sessions,
@@ -141,11 +189,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if argoCDSettings.OIDCConfig() == nil || argoCDSettings.OIDCConfig().LogoutURL == "" || issuer == session.SessionManagerClaimsIssuer {
+	oidcConfig = argoCDSettings.OIDCConfig()
+	if oidcConfig == nil || issuer == session.SessionManagerClaimsIssuer {
 		http.Redirect(w, r, logoutRedirectURL, http.StatusSeeOther)
-	} else {
-		oidcConfig = argoCDSettings.OIDCConfig()
-		logoutURL := constructLogoutURL(oidcConfig.LogoutURL, tokenString, logoutRedirectURL)
-		http.Redirect(w, r, logoutURL, http.StatusSeeOther)
+		return
 	}
+	if oidcConfig.LogoutURL != "" {
+		http.Redirect(w, r, constructLogoutURL(oidcConfig.LogoutURL, tokenString, logoutRedirectURL), http.StatusSeeOther)
+		return
+	}
+	if logoutURL := h.discoveredLogoutURL(oidcConfig, tokenString, logoutRedirectURL); logoutURL != "" {
+		http.Redirect(w, r, logoutURL, http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, logoutRedirectURL, http.StatusSeeOther)
 }

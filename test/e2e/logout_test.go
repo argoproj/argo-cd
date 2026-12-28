@@ -170,3 +170,41 @@ func TestLogoutRevokedOIDCTokenCannotAccessAPIs(t *testing.T) {
 			require.Contains(t, err.Error(), "token is revoked")
 		})
 }
+
+// TestLogoutRedirectsToEndSessionEndpoint verifies that, with enableLogoutDiscovery set, logging
+// out sends the user to the end_session_endpoint published by the provider.
+func TestLogoutRedirectsToEndSessionEndpoint(t *testing.T) {
+	sessionFixture.Given(t).
+		When().
+		WithDirectOIDC("enableLogoutDiscovery: true").
+		WaitForSSOLogin().
+		LoginWithSSO("token1").
+		LogoutFromBrowser("token1").
+		Then().
+		RedirectedToProviderLogout("token1").
+		When().
+		ListApplications("token1").
+		Then().
+		ActionShouldFail(func(err error) {
+			require.Contains(t, err.Error(), "token is revoked")
+		})
+}
+
+// TestLogoutIgnoresEndSessionEndpointByDefault verifies that a provider publishing an
+// end_session_endpoint does not change logout unless enableLogoutDiscovery is set.
+func TestLogoutIgnoresEndSessionEndpointByDefault(t *testing.T) {
+	sessionFixture.Given(t).
+		When().
+		WithDirectOIDC().
+		WaitForSSOLogin().
+		LoginWithSSO("token1").
+		LogoutFromBrowser("token1").
+		Then().
+		RedirectedToArgoCD().
+		When().
+		ListApplications("token1").
+		Then().
+		ActionShouldFail(func(err error) {
+			require.Contains(t, err.Error(), "token is revoked")
+		})
+}
