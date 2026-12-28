@@ -1105,6 +1105,71 @@ entries:
 	require.Equal(t, 1, chartRequests)
 }
 
+func Test_nativeHelmChart_ExtractChartCachesFirstDownloadWhenSizeLimitExceeded(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(testHelmChartArchive(t, chartName, chartVersion, "foo: cached\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+
+	// The chart is over the extracted-size limit from the very first
+	// download, so validation stops at the same budget and is inconclusive
+	// rather than invalid. It must still be cached: repeated calls fail on
+	// the limit without downloading the chart again.
+	for range 3 {
+		_, _, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, 1, false)
+		require.ErrorContains(t, err, "error untarring chart")
+	}
+
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: cached\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, chartRequests)
+}
+
 func Test_nativeHelmChart_ExtractChartEvictsCorruptAlreadyCachedArchive(t *testing.T) {
 	const (
 		chartName    = "test-chart"
@@ -1155,12 +1220,13 @@ entries:
 	utilio.Close(closer)
 
 	// Simulate an archive cached by an older version before downloads were
-	// validated: the cached file is empty. The size limit is disabled so
+	// validated: the cached file holds non-gzip bytes (an empty file would
+	// extract successfully under bsdtar). The size limit is disabled so
 	// extraction goes through GNU tar, whose errors do not say whether the
 	// archive itself is corrupt.
 	cachedChartPath, err := nativeClient.getCachedChartPath(chartName, chartVersion)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cachedChartPath, nil, 0o644))
+	require.NoError(t, os.WriteFile(cachedChartPath, []byte("<html>not a chart</html>"), 0o644))
 
 	_, _, err = client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, true)
 	require.ErrorContains(t, err, "error untarring chart")

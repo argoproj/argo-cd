@@ -609,11 +609,14 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 			if disableManifestMaxExtractedSize {
 				validationBudget = 0
 			}
-			if checkChartArchive(ctx, chartFilePath, validationBudget) == chartArchiveValid {
-				// The archive itself is fine; extraction failed for an external
-				// reason (extracted-size limit, transient write error, cancelled
-				// context). Cache it anyway so the chart is not downloaded again
-				// on every refresh.
+			if checkChartArchive(ctx, chartFilePath, validationBudget) != chartArchiveInvalid {
+				// The archive is not conclusively corrupt; extraction failed for an
+				// external reason (extracted-size limit, transient write error,
+				// cancelled context), or validation itself stopped at the same
+				// extracted-size budget and could not decide. Cache it anyway so
+				// the chart is not downloaded again on every refresh; if it does
+				// turn out to be corrupt, the already-cached path evicts it on the
+				// next call.
 				if cacheErr := cacheDownloadedChart(); cacheErr != nil {
 					log.WithFields(log.Fields{
 						"chart":   chart,
