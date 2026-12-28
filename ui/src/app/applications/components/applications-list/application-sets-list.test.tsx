@@ -7,7 +7,6 @@ jest.mock('argo-ui', () => {
     const actual = jest.requireActual('argo-ui');
     return {
         ...actual,
-        DataLoader: ({children}: {children: (data: unknown) => React.ReactNode}) => children({appList: {favoritesAppList: []}}),
         Tooltip: ({children}: {children?: React.ReactNode}) => <>{children}</>
     };
 });
@@ -27,20 +26,20 @@ jest.mock('../../../shared/context', () => ({
     AuthSettingsCtx: React.createContext({})
 }));
 
-jest.mock('../../../shared/services', () => ({
-    services: {
-        viewPreferences: {
-            getPreferences: () => ({
-                subscribe: (observer: {next: (v: unknown) => void}) => {
-                    observer.next({appList: {favoritesAppList: []}});
-                    return {unsubscribe: jest.fn()};
-                }
-            }),
-            updatePreferences: jest.fn()
-        }
-    },
-    AppsListViewKey: {List: 'list', Tiles: 'tiles', Summary: 'summary'}
-}));
+jest.mock('../../../shared/services', () => {
+    // One stable object: useViewPreferences re-renders whenever the snapshot changes identity.
+    const preferences = {appList: {favoritesAppList: [] as string[]}};
+    return {
+        services: {
+            viewPreferences: {
+                getPreferences: () => ({subscribe: () => ({unsubscribe: jest.fn()})}),
+                getCurrentPreferences: () => preferences,
+                updatePreferences: jest.fn()
+            }
+        },
+        AppsListViewKey: {List: 'list', Tiles: 'tiles', Summary: 'summary'}
+    };
+});
 
 jest.mock('../../../shared/components', () => ({
     ...jest.requireActual('../../../shared/components'),

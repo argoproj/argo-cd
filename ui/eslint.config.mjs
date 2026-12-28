@@ -65,7 +65,6 @@ export default [
             'src/app/applications/components/application-status-panel/application-status-panel.tsx',
             'src/app/applications/components/application-status-panel/revision-metadata-panel.tsx',
             'src/app/applications/components/application-summary/application-summary.tsx',
-            'src/app/applications/components/applications-list/application-sets-list.tsx',
             'src/app/applications/components/applications-list/applications-list.tsx',
             'src/app/applications/components/applications-list/applications-table.tsx',
             'src/app/applications/components/applications-list/applications-tiles.tsx',
