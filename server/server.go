@@ -768,6 +768,7 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 		c := make(chan struct{})
 		// This goroutine will wait for all servers to conclude the shutdown
 		// process
+		//gohawk:ignore goroutineownership abandoned on shutdown timeout, when the process exits
 		go func() {
 			defer close(c)
 			wg.Wait()

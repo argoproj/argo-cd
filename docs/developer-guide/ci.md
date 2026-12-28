@@ -45,6 +45,8 @@ Your code failed to lint correctly, or modifications were performed by the `gola
 
 * If you receive an error like, ```File is not `goimports`-ed (goimports)```, the file is not formatted correctly. Run `gofmt -w $file.go` to resolve this linter error.
 
+* `make lint` and `make lint-local` also run [gohawk](https://github.com/kojah/gohawk), which checks locks, goroutines and resource lifetimes. To run only that check, use `make gohawk` or `make gohawk-local`, which build it from the version pinned in `hack/tools/go.mod`. It analyzes 4 packages at a time to limit memory use; set `GOHAWK_PARALLELISM` to change that. `//nolint` does not apply to gohawk: to accept an intentional finding, put `//gohawk:ignore <analyzer> <reason>` on the line above it.
+
 * `make lint` and `make lint-local` also run `actionlint` on `.github/workflows`, which checks workflow syntax, expressions and `run:` scripts. To run only that check, use `make actionlint` or `make actionlint-local`.
 
 * `make kubeconform` or `make kubeconform-local` validates the generated install manifests in `manifests/` and `manifests/ha/` against the Kubernetes schemas for the `k8s.io/api` version in `go.mod` and the three minor versions before it. It needs network access to download the schemas. If it reports an error, fix the source manifests and regenerate with `make manifests-local`.

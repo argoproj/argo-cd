@@ -430,6 +430,23 @@ lint: test-tools-image
 lint-local: actionlint-local
 	golangci-lint --version
 	golangci-lint run --fix --verbose
+	$(MAKE) gohawk-local
+
+# Number of packages gohawk analyzes at once. Each one is a separate process, so this bounds the memory used.
+GOHAWK_PARALLELISM ?= 4
+
+# Run the gohawk lock, goroutine and resource lifetime checks
+.PHONY: gohawk
+gohawk: test-tools-image
+	$(call run-in-test-client,make gohawk-local)
+
+# Run the gohawk lock, goroutine and resource lifetime checks (local version)
+# This goes through go vet, which frees each package after analyzing it. As a golangci-lint plugin, gohawk
+# keeps the SSA form of every dependency in memory at the same time.
+.PHONY: gohawk-local
+gohawk-local:
+	go build -C hack/tools -o "$(CURRENT_DIR)/dist/gohawk" github.com/kojah/gohawk
+	go vet -p $(GOHAWK_PARALLELISM) -vettool="$(CURRENT_DIR)/dist/gohawk" ./...
 
 # Run actionlint on the GitHub Actions workflows
 .PHONY: actionlint

@@ -218,6 +218,35 @@ jobs:
           # renovate: datasource=go packageName=github.com/golangci/golangci-lint/v2 versioning=regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)?$
           version: v2.16.0
           args: --verbose
+      # gohawk's results live in the Go build cache. Only the files it adds there are cached, because the rest is
+      # already in the go-build cache restored above.
+      - name: Restore gohawk results
+        id: gohawk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gohawk
+          key: ${{ runner.os }}-gohawk-v1-${{ env.GOLANG_VERSION }}-${{ hashFiles('go.sum', 'gitops-engine/go.sum', 'hack/tools/go.sum') }}
+      - name: Run gohawk
+        run: |
+          gocache="$(go env GOCACHE)"
+          mkdir -p ~/.cache/gohawk "$gocache"
+          (cd "$gocache" && find . -mindepth 2 -type f | sort) > "$RUNNER_TEMP/gocache-before"
+          cp -rlf ~/.cache/gohawk/. "$gocache/"
+          make gohawk-local
+      # Results for dependencies only change with the key, so saving once per key is enough. Pull requests don't save,
+      # because their caches can't be shared and would use up the repository's cache quota.
+      - name: Collect gohawk results
+        if: github.event_name == 'push' && steps.gohawk-cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$(go env GOCACHE)"
+          find . -mindepth 2 -type f | sort | comm -13 "$RUNNER_TEMP/gocache-before" - > "$RUNNER_TEMP/gohawk-files"
+          xargs -d '\n' cp -l --parents -t ~/.cache/gohawk < "$RUNNER_TEMP/gohawk-files"
+      - name: Save gohawk results
+        if: github.event_name == 'push' && steps.gohawk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gohawk
+          key: ${{ steps.gohawk-cache.outputs.cache-primary-key }}
 
   lint-actions:
     permissions:
