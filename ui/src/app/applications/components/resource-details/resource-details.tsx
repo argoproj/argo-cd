@@ -86,6 +86,7 @@ interface ResourceNodeDetailsViewProps {
     extensions: ResourceTabExtension[];
     data: ResourceNodeDetailsData;
     isPlaceholderData?: boolean;
+    isPlaceholderNodeSwitch?: boolean;
 }
 
 const ResourceNodeDetailsView = ({
@@ -102,7 +103,8 @@ const ResourceNodeDetailsView = ({
     setActiveContainer,
     extensions,
     data,
-    isPlaceholderData
+    isPlaceholderData,
+    isPlaceholderNodeSwitch
 }: ResourceNodeDetailsViewProps) => {
     const getResourceTabs = (tabs: Tab[]) => {
         if (!selectedNode) {
@@ -178,8 +180,11 @@ const ResourceNodeDetailsView = ({
                         key: 'exec',
                         icon: 'fa fa-terminal',
                         title: 'Terminal',
-                        content: (
+                        content: isPlaceholderNodeSwitch ? (
+                            loading
+                        ) : (
                             <PodTerminalViewer
+                                key={AppUtils.nodeKey(selectedNode)}
                                 applicationName={application.metadata.name}
                                 applicationNamespace={application.metadata.namespace}
                                 projectName={application.spec.project}
@@ -455,6 +460,7 @@ const ManagedResourceNodeDetails = (props: NodeDetailsContainerProps) => {
         return loading;
     }
 
+    const isPlaceholderNodeSwitch = resource.isPlaceholderData && !AppUtils.isSameNode(resource.data.node, selectedNode);
     const displayNode = resource.isPlaceholderData ? resource.data.node : selectedNode;
     const displayExtensions = displayNode.kind ? services.extensions.getResourceTabs(displayNode.group || '', displayNode.kind) : [];
     const summary = resource.data.controlled && application.status?.resources?.find(item => AppUtils.isSameNode(resource.data.controlled, item));
@@ -468,6 +474,7 @@ const ManagedResourceNodeDetails = (props: NodeDetailsContainerProps) => {
             selectedNode={displayNode}
             extensions={displayExtensions}
             isPlaceholderData={resource.isPlaceholderData}
+            isPlaceholderNodeSwitch={isPlaceholderNodeSwitch}
             data={{
                 controlledState,
                 liveState: resource.data.liveState,

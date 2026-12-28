@@ -54,10 +54,38 @@ jest.mock('../pod-logs-viewer/pod-logs-viewer', () => ({
         </div>
     )
 }));
+const mockTerminalMount = jest.fn();
+const mockTerminalUnmount = jest.fn();
 jest.mock('../pod-terminal-viewer/pod-terminal-viewer', () => ({
-    PodTerminalViewer: ({disableContainerSelection}: {disableContainerSelection?: boolean}) => (
-        <div>{disableContainerSelection ? 'terminal-container-selector:disabled' : 'terminal-container-selector:enabled'}</div>
-    )
+    PodTerminalViewer: ({
+        selectedNode,
+        containerName,
+        disableContainerSelection,
+        onClickContainer
+    }: {
+        selectedNode: models.ResourceNode;
+        containerName: string;
+        disableContainerSelection?: boolean;
+        onClickContainer?: (group: any, i: number, tab: string) => void;
+    }) => {
+        React.useEffect(() => {
+            mockTerminalMount(`${selectedNode.name}:${containerName}`);
+            return () => {
+                mockTerminalUnmount(`${selectedNode.name}:${containerName}`);
+            };
+        }, [selectedNode.name, containerName]);
+        return (
+            <div>
+                <div>
+                    terminal:{selectedNode.name}:{containerName}
+                </div>
+                <div>{disableContainerSelection ? 'terminal-container-selector:disabled' : 'terminal-container-selector:enabled'}</div>
+                <button type='button' onClick={() => onClickContainer?.({offset: 0}, 1, 'exec')}>
+                    select-terminal-container
+                </button>
+            </div>
+        );
+    }
 }));
 jest.mock('lodash-es', () => ({omit: jest.fn(), cloneDeep: jest.fn()}));
 
@@ -405,13 +433,63 @@ describe('managed resource details', () => {
         expect(goto).toHaveBeenCalledWith('.', {node: '/Pod/default/pod-b/1', tab: 'logs'}, {replace: true});
     });
 
-    test('passes disableContainerSelection to PodTerminalViewer while retained placeholder node data is shown', async () => {
+    test('passes disableContainerSelection to PodTerminalViewer during same-pod refresh without unmounting', async () => {
+        const {client} = createTestClient();
+        const app = makeApplication();
+        const podAv1 = makePodNode('pod-a', 'uid-a', '1');
+        const podAv2 = makePodNode('pod-a', 'uid-a', '2');
+        const tree = {nodes: [podAv1], orphanedNodes: [], hosts: []} as models.ApplicationTree;
+        const history = createMemoryHistory({initialEntries: ['/?tab=exec&node=/Pod/default/pod-a/0']});
+        const ctx = {history, navigation: {goto: jest.fn()}, baseHref: '/'} as any;
+
+        let resolvePodAv2Managed!: (value: models.ResourceDiff[]) => void;
+        applications.managedResources
+            .mockResolvedValueOnce([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any])
+            .mockImplementationOnce(
+                () =>
+                    new Promise(resolve => {
+                        resolvePodAv2Managed = resolve;
+                    })
+            );
+        applications.getResource.mockImplementation((_appName, _ns, node) => Promise.resolve(makePodState(node.name, node.uid) as any));
+        applications.resourceEvents.mockResolvedValue([]);
+
+        const view = render(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podAv1} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+        expect(mockTerminalMount).toHaveBeenCalledTimes(1);
+
+        view.rerender(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podAv2} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(screen.getByText('terminal:pod-a:app')).toBeInTheDocument();
+        expect(screen.getByText('terminal-container-selector:disabled')).toBeInTheDocument();
+        expect(mockTerminalUnmount).not.toHaveBeenCalled();
+
+        resolvePodAv2Managed([{group: '', kind: 'Pod', name: 'pod-a', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
+
+        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+        expect(mockTerminalMount).toHaveBeenCalledTimes(1);
+    });
+
+    test('disconnects old terminal during pod switch without reconnecting to old pod default container, and remounts on cached switch with same container name', async () => {
         const {client} = createTestClient();
         const app = makeApplication();
         const podA = makePodNode('pod-a', 'uid-a', '1');
         const podB = makePodNode('pod-b', 'uid-b', '2');
         const tree = {nodes: [podA, podB], orphanedNodes: [], hosts: []} as models.ApplicationTree;
-        const history = createMemoryHistory({initialEntries: ['/?tab=exec&node=/Pod/default/pod-a/0']});
+        const history = createMemoryHistory({initialEntries: ['/?tab=exec&node=/Pod/default/pod-a/1']});
         const ctx = {history, navigation: {goto: jest.fn()}, baseHref: '/'} as any;
 
         let resolvePodBManaged!: (value: models.ResourceDiff[]) => void;
@@ -423,7 +501,19 @@ describe('managed resource details', () => {
                         resolvePodBManaged = resolve;
                     })
             );
-        applications.getResource.mockImplementation((_appName, _ns, node) => Promise.resolve(makePodState(node.name, node.uid) as any));
+        applications.getResource.mockImplementation((_appName, _ns, node) =>
+            Promise.resolve({
+                kind: 'Pod',
+                apiVersion: 'v1',
+                metadata: {name: node.name, namespace: 'default', uid: node.uid},
+                spec: {
+                    containers: [
+                        {name: 'app', image: 'nginx:latest'},
+                        {name: 'sidecar', image: 'busybox:latest'}
+                    ]
+                }
+            } as any)
+        );
         applications.resourceEvents.mockResolvedValue([]);
 
         const view = render(
@@ -434,7 +524,12 @@ describe('managed resource details', () => {
             </QueryClientProvider>
         );
 
-        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+        expect(await screen.findByText('terminal:pod-a:app')).toBeInTheDocument();
+        // Select non-default container ("sidecar") on pod-a before switching to pod-b.
+        fireEvent.click(screen.getByText('select-terminal-container'));
+        expect(await screen.findByText('terminal:pod-a:sidecar')).toBeInTheDocument();
+        mockTerminalMount.mockClear();
+        mockTerminalUnmount.mockClear();
 
         history.replace('/?tab=exec&node=/Pod/default/pod-b/0');
         view.rerender(
@@ -446,12 +541,32 @@ describe('managed resource details', () => {
         );
 
         expect(screen.getByText('pod-a')).toBeInTheDocument();
-        expect(screen.getByText('terminal-container-selector:disabled')).toBeInTheDocument();
+        expect(screen.getByText('Loading...')).toBeInTheDocument();
+        expect(screen.queryByText('terminal:pod-a:sidecar')).not.toBeInTheDocument();
+        expect(screen.queryByText('terminal:pod-a:app')).not.toBeInTheDocument();
+        expect(mockTerminalUnmount).toHaveBeenCalledWith('pod-a:sidecar');
+        expect(mockTerminalMount).not.toHaveBeenCalled();
 
         resolvePodBManaged([{group: '', kind: 'Pod', name: 'pod-b', namespace: 'default', targetState: {apiVersion: 'v1'}} as any]);
 
-        expect(await screen.findByText('pod-b')).toBeInTheDocument();
-        expect(await screen.findByText('terminal-container-selector:enabled')).toBeInTheDocument();
+        expect(await screen.findByText('terminal:pod-b:app')).toBeInTheDocument();
+        expect(mockTerminalMount).toHaveBeenCalledWith('pod-b:app');
+
+        // Switching back to cached pod-a with the same container name ("app") must still remount.
+        mockTerminalMount.mockClear();
+        mockTerminalUnmount.mockClear();
+        history.replace('/?tab=exec&node=/Pod/default/pod-a/0');
+        view.rerender(
+            <QueryClientProvider client={client}>
+                <Context.Provider value={ctx}>
+                    <ResourceDetails selectedNode={podA} updateApp={jest.fn()} application={app} isAppSelected={false} tree={tree} appCxt={{} as any} />
+                </Context.Provider>
+            </QueryClientProvider>
+        );
+
+        expect(await screen.findByText('terminal:pod-a:app')).toBeInTheDocument();
+        expect(mockTerminalUnmount).toHaveBeenCalledWith('pod-b:app');
+        expect(mockTerminalMount).toHaveBeenCalledWith('pod-a:app');
     });
 
     test('renders LOGS tab with empty podName when liveState is null and a child pod loads', async () => {
