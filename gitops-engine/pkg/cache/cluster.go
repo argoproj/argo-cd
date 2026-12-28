@@ -501,16 +501,31 @@ func (c *store) deleteAPIResource(info kube.APIResourceInfo) {
 	}
 }
 
+// deleteAPIResourcesOfGroupKind removes every version of gk from apiResources.
+// Caller must hold c.lock.
+func (c *store) deleteAPIResourcesOfGroupKind(gk schema.GroupKind) {
+	current := c.GetAPIResources()
+	updated := slices.DeleteFunc(slices.Clone(current), func(r kube.APIResourceInfo) bool {
+		return r.GroupKind == gk
+	})
+	if len(updated) != len(current) {
+		c.apiResources.Store(&updated)
+	}
+}
+
 // crdVersionsToAPIResources returns one APIResourceInfo per version of the
-// CRD in obj, or an error if obj doesn't decode. It never returns a partial
-// result.
-func (c *store) crdVersionsToAPIResources(obj *unstructured.Unstructured) ([]kube.APIResourceInfo, error) {
+// CRD in obj, only the served ones if servedOnly is set, or an error if obj
+// doesn't decode. It never returns a partial result.
+func (c *store) crdVersionsToAPIResources(obj *unstructured.Unstructured, servedOnly bool) ([]kube.APIResourceInfo, error) {
 	crd := apiextensionsv1.CustomResourceDefinition{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &crd); err != nil {
 		return nil, fmt.Errorf("failed to extract CRD from unstructured: %w", err)
 	}
 	resources := make([]kube.APIResourceInfo, 0, len(crd.Spec.Versions))
 	for _, v := range crd.Spec.Versions {
+		if servedOnly && !v.Served {
+			continue
+		}
 		resources = append(resources, kube.APIResourceInfo{
 			GroupKind: schema.GroupKind{
 				Group: crd.Spec.Group, Kind: crd.Spec.Names.Kind,
@@ -828,7 +843,9 @@ func (c *store) listResources(ctx context.Context, resClient dynamic.ResourceInt
 // startMissingWatches.
 func (c *store) handleCRDEvent(engine syncEngine, event watch.EventType, obj *unstructured.Unstructured) {
 	c.openAPISchemaCache.Invalidate()
-	resources, err := c.crdVersionsToAPIResources(obj)
+	// Only served versions are added, like a full sync does from discovery.
+	// Deletion reads all versions, so it still finds the kind when none is served.
+	resources, err := c.crdVersionsToAPIResources(obj, event != watch.Deleted)
 	if err != nil {
 		c.log.Error(err, "Failed to extract CRD resources")
 	}
@@ -840,16 +857,20 @@ func (c *store) handleCRDEvent(engine syncEngine, event watch.EventType, obj *un
 	}
 
 	if event == watch.Deleted {
-		_ = runSynced(&c.lock, func() error {
-			for i := range resources {
-				c.deleteAPIResource(resources[i])
-			}
-			return nil
-		})
+		if len(resources) > 0 {
+			// Every version of the kind, including one an earlier event published
+			// and the final spec no longer lists.
+			_ = runSynced(&c.lock, func() error {
+				c.deleteAPIResourcesOfGroupKind(resources[0].GroupKind)
+				return nil
+			})
+		}
 	} else {
 		c.log.Info("Updating Kubernetes APIs and watches due to CRD event", "eventType", event, "groupKind", innerGroupKind)
-		// add new CRD's groupkind to c.apigroups
-		if event == watch.Added {
+		// add new CRD's groupkind to c.apigroups. Also on Modified: a CRD
+		// re-listed before discovery served it reaches the next watch only as
+		// Modified events, and appendAPIResource ignores known versions.
+		if event == watch.Added || event == watch.Modified {
 			_ = runSynced(&c.lock, func() error {
 				for i := range resources {
 					c.appendAPIResource(resources[i])
@@ -861,6 +882,106 @@ func (c *store) handleCRDEvent(engine syncEngine, event watch.EventType, obj *un
 			c.log.Error(err, "Failed to start missing watch")
 		}
 	}
+}
+
+// handleCRDRelist reconciles the API resources and watches, and invalidates
+// the OpenAPI schema cache, after the CRD watch has re-listed CRDs instead of resuming (watch resync
+// timeout, or the watcher stopped). CRD events still pending when the previous
+// watch stopped are dropped, and the new watch starts from the list's resource
+// version, so handleCRDEvent never sees the Added events of CRDs created around
+// that time. Without this, their kinds would be watched but missing from
+// apiResources (and from Helm's --api-versions) until the next full sync.
+// Failures are retried a few times, then left to the next watch resync, so the
+// CRD watch still opens and handles CRD events meanwhile.
+// Call it without c.lock; it takes the lock around startMissingWatches and the
+// API resource update.
+func (c *store) handleCRDRelist(engine syncEngine) {
+	c.openAPISchemaCache.Invalidate()
+	c.log.Info("Updating Kubernetes APIs and watches after re-listing CRDs")
+	// Each round starts the watches first: the merge then runs a later and
+	// unfiltered discovery, so every kind that just got a watch is also
+	// published. Another round follows when a step failed, or when the merge
+	// publishes a kind without a watch because it became served between the
+	// two discovery calls.
+	var startErr, mergeErr error
+	err := wait.ExponentialBackoff(crdRelistBackoff, func() (bool, error) {
+		startErr = runSynced(&c.lock, engine.startMissingWatches)
+		unwatched := false
+		mergeErr = runSynced(&c.lock, func() error {
+			added, err := c.mergeDiscoveredAPIResources()
+			unwatched = c.hasUnwatchedAPIResource(added)
+			return err
+		})
+		return startErr == nil && mergeErr == nil && !unwatched, nil
+	})
+	if err == nil {
+		return
+	}
+	switch {
+	case mergeErr != nil:
+		c.log.Error(mergeErr, "Failed to update api resources after re-listing CRDs; retrying on the next watch resync")
+	case startErr != nil:
+		c.log.Error(startErr, "Failed to start missing watches after re-listing CRDs; they start on the next CRD event or resync")
+	default:
+		c.log.Info("Discovery kept serving new kinds after re-listing CRDs; their watches start on the next CRD event or resync")
+	}
+}
+
+// crdRelistBackoff bounds the watch and discovery rounds of handleCRDRelist.
+var crdRelistBackoff = wait.Backoff{
+	Duration: 500 * time.Millisecond,
+	Factor:   1.5,
+	Steps:    3,
+}
+
+// hasUnwatchedAPIResource reports whether apis holds a kind that should be
+// watched but has no watch. Caller must hold c.lock.
+func (c *store) hasUnwatchedAPIResource(apis []kube.APIResourceInfo) bool {
+	// No watches until the next sync, which starts them all.
+	if c.apisMeta == nil {
+		return false
+	}
+	for i := range apis {
+		gk := apis[i].GroupKind
+		if _, ok := c.apisMeta[gk]; !ok && !c.settings.ResourcesFilter.IsExcludedResource(gk.Group, gk.Kind, c.config.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeDiscoveredAPIResources adds to apiResources every API resource the
+// cluster currently serves that it doesn't contain yet. Like Added CRD events,
+// it never removes entries, so a kind added from a CRD event that discovery
+// doesn't serve yet is kept. It returns the entries it added. Caller must hold
+// c.lock.
+func (c *store) mergeDiscoveredAPIResources() ([]kube.APIResourceInfo, error) {
+	discovered, err := c.kubectl.GetAPIResources(c.config, false, NewNoopSettings())
+	if err != nil {
+		return nil, fmt.Errorf("failed to get api resources: %w", err)
+	}
+	type gkv struct {
+		gk      schema.GroupKind
+		version string
+	}
+	current := c.GetAPIResources()
+	known := make(map[gkv]bool, len(current))
+	for i := range current {
+		known[gkv{current[i].GroupKind, current[i].GroupVersionResource.Version}] = true
+	}
+	updated := slices.Clip(current) // Clip forces a copy on the first append
+	for i := range discovered {
+		key := gkv{discovered[i].GroupKind, discovered[i].GroupVersionResource.Version}
+		if !known[key] {
+			known[key] = true
+			updated = append(updated, discovered[i])
+		}
+	}
+	if len(updated) == len(current) {
+		return nil, nil
+	}
+	c.apiResources.Store(&updated)
+	return updated[len(current):], nil
 }
 
 // handleAPIServiceEvent re-runs discovery when an aggregated API becomes
