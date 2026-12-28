@@ -35,13 +35,13 @@ type Handler struct {
 	rootPath           string
 	verifyToken        func(ctx context.Context, tokenString string) (jwt.Claims, string, error)
 	revokeToken        func(ctx context.Context, id string, expiringAt time.Duration) error
-	endSessionEndpoint func() (string, error)
+	endSessionEndpoint func(issuerURL string) (string, error)
 	baseHRef           string
 }
 
 // WithEndSessionEndpoint sets the function used to look up the provider's end_session_endpoint
 // when enableLogoutDiscovery is set in oidc.config.
-func (h *Handler) WithEndSessionEndpoint(endSessionEndpoint func() (string, error)) *Handler {
+func (h *Handler) WithEndSessionEndpoint(endSessionEndpoint func(issuerURL string) (string, error)) *Handler {
 	h.endSessionEndpoint = endSessionEndpoint
 	return h
 }
@@ -86,7 +86,7 @@ func (h *Handler) discoveredLogoutURL(oidcConfig *settings.OIDCConfig, token, lo
 	if !oidcConfig.EnableLogoutDiscovery || h.endSessionEndpoint == nil {
 		return ""
 	}
-	endpoint, err := h.endSessionEndpoint()
+	endpoint, err := h.endSessionEndpoint(oidcConfig.Issuer)
 	if err != nil {
 		log.Warnf("unable to discover the OIDC end_session_endpoint: %v", err)
 		return ""

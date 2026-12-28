@@ -2173,7 +2173,7 @@ clientSecret: test-client-secret`, issuerURL),
 			assert.NoError(t, err)
 		})
 
-		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint()
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
 		require.NoError(t, err)
 		assert.Equal(t, ts.URL+"/logout", endpoint)
 	})
@@ -2182,7 +2182,7 @@ clientSecret: test-client-secret`, issuerURL),
 		ts := test.GetOIDCTestServer(t, nil)
 		t.Cleanup(ts.Close)
 
-		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint()
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
 		require.NoError(t, err)
 		assert.Empty(t, endpoint)
 	})
@@ -2203,7 +2203,7 @@ clientSecret: test-client-secret`, issuerURL),
 		})
 		app := newApp(t, ts.URL)
 
-		_, err := app.EndSessionEndpoint()
+		_, err := app.EndSessionEndpoint(ts.URL)
 		require.Error(t, err)
 
 		w := httptest.NewRecorder()
@@ -2216,8 +2216,18 @@ clientSecret: test-client-secret`, issuerURL),
 		ts := httptest.NewTLSServer(http.NotFoundHandler())
 		t.Cleanup(ts.Close)
 
-		_, err := newApp(t, ts.URL).EndSessionEndpoint()
+		_, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
 		require.Error(t, err)
+	})
+
+	t.Run("issuer changed", func(t *testing.T) {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("the old provider should not be queried")
+		}))
+		t.Cleanup(ts.Close)
+
+		_, err := newApp(t, ts.URL).EndSessionEndpoint("https://new-issuer.example.com")
+		require.ErrorContains(t, err, "issuer changed")
 	})
 }
 

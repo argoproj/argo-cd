@@ -926,7 +926,8 @@ func TestHandlerLogoutDiscovery(t *testing.T) {
 			t.Cleanup(closer)
 			sessionMgr := session.NewSessionManager(settingsMgr, test.NewFakeProjLister(), "", nil, session.NewUserStateStorage(redisClient))
 
-			handler := NewHandler(settingsMgr, sessionMgr, "", baseHRef).WithEndSessionEndpoint(func() (string, error) {
+			handler := NewHandler(settingsMgr, sessionMgr, "", baseHRef).WithEndSessionEndpoint(func(issuerURL string) (string, error) {
+				require.Contains(t, tt.oidcConfig, "issuer: "+issuerURL+" ")
 				return tt.endSessionEndpoint, tt.discoveryErr
 			})
 			handler.verifyToken = func(_ context.Context, _ string) (jwt.Claims, string, error) {

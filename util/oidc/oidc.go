@@ -430,8 +430,13 @@ func isValidRedirectURL(redirectURL string, allowedURLs []string) bool {
 }
 
 // EndSessionEndpoint returns the end_session_endpoint published in the provider's discovery
-// document, or an empty string if the provider does not publish one.
-func (a *ClientApp) EndSessionEndpoint() (string, error) {
+// document, or an empty string if the provider does not publish one. It fails if issuerURL is not the
+// issuer of this app, which happens between a change of issuer in the settings and the server restart,
+// so that a token from the new provider is not sent to the old one.
+func (a *ClientApp) EndSessionEndpoint(issuerURL string) (string, error) {
+	if issuerURL != a.issuerURL {
+		return "", fmt.Errorf("issuer changed from %q to %q", a.issuerURL, issuerURL)
+	}
 	return a.provider.EndSessionEndpoint()
 }
 
