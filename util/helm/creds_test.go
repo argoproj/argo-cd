@@ -455,6 +455,7 @@ func TestChallengeAzureContainerRegistryMalformedHeaders(t *testing.T) {
 		{name: "trailing space", header: "Bearer ", wantError: "realm parameter not found in challenge"},
 		{name: "missing equals", header: "Bearer invalid", wantError: "realm parameter not found in challenge"},
 		{name: "trailing comma without service", header: `Bearer realm="https://login.microsoftonline.com/",`, wantError: "service parameter not found in challenge"},
+		{name: "unterminated quoted value", header: `Bearer realm="https://r/oauth2/token", service="reg`, wantError: "unterminated quoted value in challenge"},
 	}
 
 	for _, tc := range tests {

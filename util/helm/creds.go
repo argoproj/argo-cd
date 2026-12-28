@@ -344,7 +344,7 @@ func parseBearerChallenge(authenticate string) (map[string]string, error) {
 				b.WriteByte(rest[i])
 			}
 			if !closed {
-				rest = ""
+				return nil, errors.New("unterminated quoted value in challenge")
 			}
 			val = b.String()
 		} else {
