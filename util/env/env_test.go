@@ -53,6 +53,8 @@ func TestParseFloatFromEnv(t *testing.T) {
 		{"Valid negative float", "-2.0", -2.0},
 		{"Valid integer as float", "2", 2.0},
 		{"Text as invalid float", "abc", def},
+		{"NaN as invalid float", "NaN", def},
+		{"Lowercase nan as invalid float", "nan", def},
 		{"Equals maximum", fmt.Sprintf("%v", maximum), maximum},
 		{"Equals minimum", fmt.Sprintf("%v", minimum), minimum},
 		{"Greater than maximum", fmt.Sprintf("%f", maximum+1), def},
@@ -65,6 +67,30 @@ func TestParseFloatFromEnv(t *testing.T) {
 			t.Setenv(envKey, tt.env)
 			f := ParseFloatFromEnv(envKey, def, minimum, maximum)
 			assert.InEpsilon(t, tt.expected, f, 0.0001)
+		})
+	}
+}
+
+func TestParseFloat64FromEnv(t *testing.T) {
+	const envKey = "SOMEKEY"
+	const def float64 = 10.5
+	testCases := []struct {
+		name     string
+		env      string
+		expected float64
+	}{
+		{"Valid positive float", "2.0", 2.0},
+		{"Text as invalid float", "abc", def},
+		{"NaN as invalid float", "NaN", def},
+		{"Lowercase nan as invalid float", "nan", def},
+		{"Greater than maximum", "1001.5", def},
+		{"Environment not set", "", def},
+	}
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(envKey, tt.env)
+			f := ParseFloat64FromEnv(envKey, def, -1000.5, 1000.5)
+			assert.Equal(t, tt.expected, f)
 		})
 	}
 }
