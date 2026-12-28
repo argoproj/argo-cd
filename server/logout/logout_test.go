@@ -873,6 +873,30 @@ func TestHandlerLogoutDiscovery(t *testing.T) {
 			expectedURL:        baseURL,
 		},
 		{
+			name:               "discovery enabled, https issuer with http endpoint",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "http://dev-5695098.okta.com/oauth2/v1/end_session",
+			expectedURL:        baseURL,
+		},
+		{
+			name:               "discovery enabled, http issuer with http endpoint",
+			oidcConfig:         "name: Okta \nissuer: http://dev-5695098.okta.com \nenableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "http://dev-5695098.okta.com/oauth2/v1/end_session",
+			expectedURL: "http://dev-5695098.okta.com/oauth2/v1/end_session?" + url.Values{
+				"id_token_hint":            {oidcToken},
+				"post_logout_redirect_uri": {baseURL},
+			}.Encode(),
+		},
+		{
+			name:               "discovery enabled, endpoint cannot be parsed",
+			oidcConfig:         issuer + "enableLogoutDiscovery: true",
+			issuer:             "okta",
+			endSessionEndpoint: "https://dev-5695098.okta.com:port/end_session",
+			expectedURL:        baseURL,
+		},
+		{
 			name:         "discovery enabled, discovery fails",
 			oidcConfig:   issuer + "enableLogoutDiscovery: true",
 			issuer:       "okta",

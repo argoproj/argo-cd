@@ -58,7 +58,7 @@ func constructLogoutURL(logoutURL, token, logoutRedirectURL string) string {
 
 // constructEndSessionURL builds an RP-initiated logout URL from the provider's end_session_endpoint,
 // using the parameters defined in https://openid.net/specs/openid-connect-rpinitiated-1_0.html.
-func constructEndSessionURL(endSessionEndpoint, token, logoutRedirectURL string) (string, error) {
+func constructEndSessionURL(issuer, endSessionEndpoint, token, logoutRedirectURL string) (string, error) {
 	u, err := url.Parse(endSessionEndpoint)
 	if err != nil {
 		return "", err
@@ -66,6 +66,10 @@ func constructEndSessionURL(endSessionEndpoint, token, logoutRedirectURL string)
 	// A relative URL would send the user to a path on Argo CD instead of the provider.
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return "", errors.New("not an absolute http(s) URL")
+	}
+	// The URL carries the ID token, so do not send it in clear text if the provider uses https.
+	if u.Scheme == "http" && strings.HasPrefix(strings.ToLower(issuer), "https://") {
+		return "", errors.New("http URL published by an https issuer")
 	}
 	q := u.Query()
 	q.Set("id_token_hint", token)
@@ -91,7 +95,7 @@ func (h *Handler) discoveredLogoutURL(oidcConfig *settings.OIDCConfig, token, lo
 		log.Info("enableLogoutDiscovery is set, but the OIDC provider does not publish an end_session_endpoint")
 		return ""
 	}
-	logoutURL, err := constructEndSessionURL(endpoint, token, logoutRedirectURL)
+	logoutURL, err := constructEndSessionURL(oidcConfig.Issuer, endpoint, token, logoutRedirectURL)
 	if err != nil {
 		log.Warnf("invalid OIDC end_session_endpoint %q: %v", endpoint, err)
 		return ""
