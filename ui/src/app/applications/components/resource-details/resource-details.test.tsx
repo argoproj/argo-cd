@@ -68,12 +68,14 @@ jest.mock('../pod-terminal-viewer/pod-terminal-viewer', () => ({
         disableContainerSelection?: boolean;
         onClickContainer?: (group: any, i: number, tab: string) => void;
     }) => {
+        const latestTarget = React.useRef(`${selectedNode.name}:${containerName}`);
+        latestTarget.current = `${selectedNode.name}:${containerName}`;
         React.useEffect(() => {
-            mockTerminalMount(`${selectedNode.name}:${containerName}`);
+            mockTerminalMount(latestTarget.current);
             return () => {
-                mockTerminalUnmount(`${selectedNode.name}:${containerName}`);
+                mockTerminalUnmount(latestTarget.current);
             };
-        }, [selectedNode.name, containerName]);
+        }, []);
         return (
             <div>
                 <div>
