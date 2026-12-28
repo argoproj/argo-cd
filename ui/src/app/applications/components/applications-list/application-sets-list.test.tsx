@@ -7,7 +7,6 @@ jest.mock('argo-ui', () => {
     const actual = jest.requireActual('argo-ui');
     return {
         ...actual,
-        DataLoader: ({children}: {children: (data: unknown) => React.ReactNode}) => children({appList: {favoritesAppList: []}}),
         Tooltip: ({children}: {children?: React.ReactNode}) => <>{children}</>
     };
 });
@@ -27,15 +26,22 @@ jest.mock('../../../shared/context', () => ({
     AuthSettingsCtx: React.createContext({})
 }));
 
+const mockPreferences = {appList: {favoritesAppList: []}, hideSidebar: false};
+
 jest.mock('../../../shared/services', () => ({
     services: {
         viewPreferences: {
             getPreferences: () => ({
-                subscribe: (observer: {next: (v: unknown) => void}) => {
-                    observer.next({appList: {favoritesAppList: []}});
+                subscribe: (observer: ((v: unknown) => void) | {next: (v: unknown) => void}) => {
+                    if (typeof observer === 'function') {
+                        observer(mockPreferences);
+                    } else {
+                        observer.next(mockPreferences);
+                    }
                     return {unsubscribe: jest.fn()};
                 }
             }),
+            getCurrentPreferences: () => mockPreferences,
             updatePreferences: jest.fn()
         }
     },
