@@ -35,6 +35,7 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/mocks"
 	synccommon "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	appsv1 "k8s.io/api/apps/v1"
@@ -1401,6 +1402,46 @@ func TestFinalizeAppDeletion(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.True(t, patched)
+	})
+
+	// The status can be older than the live object, e.g. when helm.sh/resource-policy: keep was just removed from it.
+	// Ensure Delete=confirm on the live object still blocks the deletion until it is approved.
+	t.Run("ConfirmationRequiredByLiveObject", func(t *testing.T) {
+		for _, approved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("approved=%v", approved), func(t *testing.T) {
+				pod := NewPod()
+				pod.SetNamespace(test.FakeDestNamespace)
+				pod.SetAnnotations(map[string]string{synccommon.AnnotationSyncOptions: "Delete=confirm"})
+				podKey := kube.GetResourceKey(pod)
+
+				app := newFakeApp()
+				app.SetCascadedDeletion(v1alpha1.ResourcesFinalizerName)
+				app.DeletionTimestamp = &now
+				app.Status.Resources = []v1alpha1.ResourceStatus{{
+					Group: podKey.Group, Version: "v1", Kind: podKey.Kind, Namespace: podKey.Namespace, Name: podKey.Name,
+					RequiresDeletionConfirmation: false,
+				}}
+				if approved {
+					app.SetAnnotations(map[string]string{synccommon.AnnotationDeletionApproved: now.Add(time.Second).Format(time.RFC3339)})
+				}
+				ctrl := newFakeController(t.Context(), &fakeData{
+					apps:            []runtime.Object{app, &defaultProj},
+					managedLiveObjs: map[kube.ResourceKey]*unstructured.Unstructured{podKey: pod},
+				}, nil)
+
+				err := ctrl.finalizeApplicationDeletion(t.Context(), app, func(_ string) ([]*v1alpha1.Cluster, error) {
+					return []*v1alpha1.Cluster{}, nil
+				})
+				require.NoError(t, err)
+
+				deleted := ctrl.kubectl.(*MockKubectl).DeletedResources
+				if approved {
+					assert.Equal(t, []kube.ResourceKey{podKey}, deleted)
+				} else {
+					assert.Empty(t, deleted)
+				}
+			})
+		}
 	})
 
 	// Create an Application with a cluster that doesn't exist

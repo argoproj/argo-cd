@@ -1034,7 +1034,7 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 			Group:                        gvk.Group,
 			Hook:                         isHook(obj),
 			RequiresPruning:              targetObj == nil && liveObj != nil && isSelfReferencedObj,
-			RequiresDeletionConfirmation: isObjRequiresDeletionConfirmation(targetObj, app) || isObjRequiresDeletionConfirmation(liveObj, app),
+			RequiresDeletionConfirmation: isResourceRequiresDeletionConfirmation(targetObj, liveObj, app),
 		}
 		if targetObj != nil {
 			resState.SyncWave = int64(syncwaves.Wave(targetObj))
@@ -1338,12 +1338,18 @@ func specEqualsCompareTo(spec v1alpha1.ApplicationSpec, sources []v1alpha1.Appli
 	return reflect.DeepEqual(comparedTo, compareToSpec)
 }
 
-func isObjRequiresDeletionConfirmation(obj *unstructured.Unstructured, app *v1alpha1.Application) bool {
-	if obj == nil {
+// isResourceRequiresDeletionConfirmation returns whether pruning or deleting the resource needs a user confirmation.
+// A live object with helm.sh/resource-policy: keep is never pruned or deleted, so there is nothing to confirm. Keep on
+// the target object alone does not count, because it does not protect the live object until it is synced.
+func isResourceRequiresDeletionConfirmation(targetObj, liveObj *unstructured.Unstructured, app *v1alpha1.Application) bool {
+	if liveObj != nil && resourceutil.HasAnnotationOption(liveObj, helm.ResourcePolicyAnnotation, helm.ResourcePolicyKeep) {
 		return false
 	}
-	// helm.sh/resource-policy: keep means the object is never pruned or deleted, so there is nothing to confirm
-	if resourceutil.HasAnnotationOption(obj, helm.ResourcePolicyAnnotation, helm.ResourcePolicyKeep) {
+	return isObjRequiresDeletionConfirmation(targetObj, app) || isObjRequiresDeletionConfirmation(liveObj, app)
+}
+
+func isObjRequiresDeletionConfirmation(obj *unstructured.Unstructured, app *v1alpha1.Application) bool {
+	if obj == nil {
 		return false
 	}
 	deleteOption := resourceutil.GetAnnotationOptionValue(obj, synccommon.AnnotationSyncOptions, synccommon.SyncOptionDelete)

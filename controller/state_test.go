@@ -2850,7 +2850,6 @@ func Test_isObjRequiresDeletionConfirmation(t *testing.T) {
 		name                string
 		resourceSyncOptions []string
 		appSyncOptions      []string
-		helmResourcePolicy  string
 		expected            bool
 	}{
 		{
@@ -2902,37 +2901,55 @@ func Test_isObjRequiresDeletionConfirmation(t *testing.T) {
 			resourceSyncOptions: []string{"Delete=foo"},
 			expected:            true,
 		},
-		{
-			name:                "helm keep overrides resource prune and delete confirm",
-			resourceSyncOptions: []string{"Prune=confirm", "Delete=confirm"},
-			helmResourcePolicy:  helm.ResourcePolicyKeep,
-			expected:            false,
-		},
-		{
-			name:               "helm keep overrides app prune and delete confirm",
-			appSyncOptions:     []string{"Prune=confirm", "Delete=confirm"},
-			helmResourcePolicy: helm.ResourcePolicyKeep,
-			expected:           false,
-		},
-		{
-			name:                "other helm resource policy does not override prune confirm",
-			resourceSyncOptions: []string{"Prune=confirm"},
-			helmResourcePolicy:  "delete",
-			expected:            true,
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			obj := NewPod()
-			annotations := map[string]string{"argocd.argoproj.io/sync-options": strings.Join(tt.resourceSyncOptions, ",")}
-			if tt.helmResourcePolicy != "" {
-				annotations[helm.ResourcePolicyAnnotation] = tt.helmResourcePolicy
-			}
-			obj.SetAnnotations(annotations)
+			obj.SetAnnotations(map[string]string{"argocd.argoproj.io/sync-options": strings.Join(tt.resourceSyncOptions, ",")})
 
 			app := newFakeApp()
 			app.Spec.SyncPolicy.SyncOptions = tt.appSyncOptions
 
 			require.Equal(t, tt.expected, isObjRequiresDeletionConfirmation(obj, app))
+		})
+	}
+}
+
+func Test_isResourceRequiresDeletionConfirmation(t *testing.T) {
+	newPod := func(annotations map[string]string) *unstructured.Unstructured {
+		pod := NewPod()
+		pod.SetAnnotations(annotations)
+		return pod
+	}
+	const confirm = "Prune=confirm,Delete=confirm"
+	plain := newPod(nil)
+	confirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm})
+	kept := newPod(map[string]string{helm.ResourcePolicyAnnotation: helm.ResourcePolicyKeep})
+	keptConfirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm, helm.ResourcePolicyAnnotation: helm.ResourcePolicyKeep})
+	otherPolicyConfirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm, helm.ResourcePolicyAnnotation: "delete"})
+
+	for _, tt := range []struct {
+		name           string
+		target         *unstructured.Unstructured
+		live           *unstructured.Unstructured
+		appSyncOptions []string
+		expected       bool
+	}{
+		{name: "no options", target: plain, live: plain, expected: false},
+		{name: "confirm on target only", target: confirmed, live: plain, expected: true},
+		{name: "confirm on live only", target: plain, live: confirmed, expected: true},
+		{name: "live keep overrides resource confirm", target: keptConfirmed, live: keptConfirmed, expected: false},
+		{name: "live keep overrides resource confirm when removed from Git", live: keptConfirmed, expected: false},
+		{name: "live keep overrides app confirm", target: kept, live: kept, appSyncOptions: []string{"Prune=confirm", "Delete=confirm"}, expected: false},
+		{name: "unsynced keep on target does not override target confirm", target: keptConfirmed, live: plain, expected: true},
+		{name: "unsynced keep on target does not override live confirm", target: kept, live: confirmed, expected: true},
+		{name: "unsynced keep on target does not override app confirm", target: kept, live: plain, appSyncOptions: []string{"Delete=confirm"}, expected: true},
+		{name: "other helm resource policy does not override confirm", target: otherPolicyConfirmed, live: otherPolicyConfirmed, expected: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.SyncPolicy.SyncOptions = tt.appSyncOptions
+
+			require.Equal(t, tt.expected, isResourceRequiresDeletionConfirmation(tt.target, tt.live, app))
 		})
 	}
 }
