@@ -3400,7 +3400,7 @@ func TestFetchChangedFilesFromADO(t *testing.T) {
 				Changes: []adoDiffChange{
 					{Item: adoDiffItem{Path: "/apps/old-app/values.yaml"}, ChangeType: "Delete, SourceRename"},
 					{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "Edit, Rename", SourceServerItem: "/apps/old-app/values.yaml"},
-					{Item: adoDiffItem{Path: "/apps/my-app/deployment.yaml"}, ChangeType: "edit, rename", SourceServerItem: "/apps/my-app/deployment.yaml"},
+					{Item: adoDiffItem{Path: "/apps/my-app/deployment.yaml"}, ChangeType: "edit"},
 					{Item: adoDiffItem{Path: "/apps/new-app", IsFolder: true}, ChangeType: "rename", SourceServerItem: "/apps/old-app"},
 				},
 			}),
@@ -3435,13 +3435,57 @@ func TestFetchChangedFilesFromADO(t *testing.T) {
 			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml"},
 		},
 		{
-			name:       "renamed file without source path",
+			name:       "renamed file with original path",
+			statusCode: http.StatusOK,
+			body: `{"allChangesIncluded":true,"changes":[
+				{"item":{"path":"/apps/new-app/values.yaml"},"originalPath":"/apps/old-app/values.yaml","changeType":"rename"}]}`,
+			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml"},
+		},
+		{
+			name:       "renamed file with source server item and original path",
+			statusCode: http.StatusOK,
+			body: adoDiffsJSON(t, adoDiffsResponse{
+				AllChangesIncluded: true,
+				Changes: []adoDiffChange{{
+					Item:             adoDiffItem{Path: "/apps/new-app/values.yaml"},
+					ChangeType:       "rename",
+					SourceServerItem: "/apps/old-app/values.yaml",
+					OriginalPath:     "/apps/other-app/values.yaml",
+				}},
+			}),
+			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml", "apps/other-app/values.yaml"},
+		},
+		{
+			name:       "renamed file with source server item set to the current path",
+			statusCode: http.StatusOK,
+			body: adoDiffsJSON(t, adoDiffsResponse{
+				AllChangesIncluded: true,
+				Changes: []adoDiffChange{{
+					Item:             adoDiffItem{Path: "/apps/new-app/values.yaml"},
+					ChangeType:       "rename",
+					SourceServerItem: "/apps/new-app/values.yaml",
+					OriginalPath:     "/apps/old-app/values.yaml",
+				}},
+			}),
+			expectedFiles: []string{"apps/new-app/values.yaml", "apps/old-app/values.yaml"},
+		},
+		{
+			name:       "renamed file with previous path set to the current path",
+			statusCode: http.StatusOK,
+			body: adoDiffsJSON(t, adoDiffsResponse{
+				AllChangesIncluded: true,
+				Changes:            []adoDiffChange{{Item: adoDiffItem{Path: "/apps/my-app/deployment.yaml"}, ChangeType: "edit, rename", SourceServerItem: "/apps/my-app/deployment.yaml"}},
+			}),
+			expectedErr: "without previous path",
+		},
+		{
+			name:       "renamed file without previous path",
 			statusCode: http.StatusOK,
 			body: adoDiffsJSON(t, adoDiffsResponse{
 				AllChangesIncluded: true,
 				Changes:            []adoDiffChange{{Item: adoDiffItem{Path: "/apps/new-app/values.yaml"}, ChangeType: "Edit, Rename"}},
 			}),
-			expectedErr: "without source path",
+			expectedErr: "without previous path",
 		},
 		{
 			name:       "change without path",

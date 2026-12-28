@@ -984,8 +984,9 @@ type adoDiffsResponse struct {
 type adoDiffChange struct {
 	Item       adoDiffItem `json:"item"`
 	ChangeType string      `json:"changeType"`
-	// SourceServerItem is the previous path of a renamed item.
+	// Either field may hold the previous path of a renamed item.
 	SourceServerItem string `json:"sourceServerItem"`
+	OriginalPath     string `json:"originalPath"`
 }
 
 type adoDiffItem struct {
@@ -1206,10 +1207,15 @@ func fetchChangedFilesFromADO(ctx context.Context, newHTTPClient func(*v1alpha1.
 		changedFiles = append(changedFiles, strings.TrimPrefix(c.Item.Path, "/"))
 		// A renamed file also affects applications that watched its previous location. Azure DevOps
 		// returns the previous location as a separate "delete, sourceRename" change as well.
-		if c.SourceServerItem != "" && c.SourceServerItem != c.Item.Path {
-			changedFiles = append(changedFiles, strings.TrimPrefix(c.SourceServerItem, "/"))
-		} else if c.SourceServerItem == "" && adoChangeTypeIncludes(c.ChangeType, "rename") {
-			return nil, fmt.Errorf("rename of %s without source path in Azure DevOps diffs API response", c.Item.Path)
+		hasPreviousPath := false
+		for _, previousPath := range []string{c.SourceServerItem, c.OriginalPath} {
+			if previousPath != "" && previousPath != c.Item.Path {
+				changedFiles = append(changedFiles, strings.TrimPrefix(previousPath, "/"))
+				hasPreviousPath = true
+			}
+		}
+		if !hasPreviousPath && adoChangeTypeIncludes(c.ChangeType, "rename") {
+			return nil, fmt.Errorf("rename of %s without previous path in Azure DevOps diffs API response", c.Item.Path)
 		}
 	}
 	log.Debugf("Azure DevOps diffs API returned %d changed files between %s..%s", len(changedFiles), shaBefore, shaAfter)
