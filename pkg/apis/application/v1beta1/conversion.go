@@ -100,7 +100,7 @@ func ConvertFromV1alpha1(src *v1alpha1.Application) *Application {
 	// Record the original syncOptions strings so ConvertToV1alpha1 can restore
 	// them verbatim (see SyncOptionsAnnotation).
 	delete(dst.Annotations, SyncOptionsAnnotation)
-	if src.Spec.SyncPolicy != nil && len(src.Spec.SyncPolicy.SyncOptions) > 0 {
+	if src.Spec.SyncPolicy != nil && src.Spec.SyncPolicy.SyncOptions != nil {
 		// json.Marshal cannot fail on a []string.
 		encoded, _ := json.Marshal([]string(src.Spec.SyncPolicy.SyncOptions))
 		setConversionAnnotation(dst, SyncOptionsAnnotation, string(encoded))
@@ -402,11 +402,18 @@ func restoreSyncOptions(dst *v1alpha1.Application, src *Application, recorded st
 	if recorded == "" || dst.Spec.SyncPolicy == nil {
 		return
 	}
-	if src.Spec.SyncPolicy == nil || src.Spec.SyncPolicy.SyncOptions == nil {
+	var original []string
+	if err := json.Unmarshal([]byte(recorded), &original); err != nil || original == nil {
 		return
 	}
-	var original []string
-	if err := json.Unmarshal([]byte(recorded), &original); err != nil || len(original) == 0 {
+	if len(original) == 0 {
+		// An explicit empty list converts to no structured syncOptions at all.
+		if src.Spec.SyncPolicy.SyncOptions == nil {
+			dst.Spec.SyncPolicy.SyncOptions = original
+		}
+		return
+	}
+	if src.Spec.SyncPolicy.SyncOptions == nil {
 		return
 	}
 	if !reflect.DeepEqual(convertSyncOptionsFromStrings(original), src.Spec.SyncPolicy.SyncOptions) {

@@ -165,7 +165,7 @@ func (h *Handler) convertV1alpha1ToV1beta1(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal v1beta1.Application: %w", err)
 	}
-	return result, nil
+	return preserveEmptySpecFields(raw, result, false)
 }
 
 func (h *Handler) convertV1beta1ToV1alpha1(raw []byte) ([]byte, error) {
@@ -180,5 +180,6 @@ func (h *Handler) convertV1beta1ToV1alpha1(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal v1alpha1.Application: %w", err)
 	}
-	return result, nil
+	emptySyncOptions := dst.Spec.SyncPolicy != nil && dst.Spec.SyncPolicy.SyncOptions != nil && len(dst.Spec.SyncPolicy.SyncOptions) == 0
+	return preserveEmptySpecFields(raw, result, emptySyncOptions)
 }
