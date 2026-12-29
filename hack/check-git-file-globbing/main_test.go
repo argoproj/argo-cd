@@ -14,7 +14,8 @@ import (
 
 func checkout(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "checkout[1]")
+	require.NoError(t, os.Mkdir(root, 0o700))
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
@@ -41,6 +42,8 @@ func TestCheck(t *testing.T) {
 		{"narrower exclusion", `[{"path":"apps/*.yaml","exclude":true},{"path":"apps/team/prod.yaml"}]`, "added \"apps/team/prod.yaml\"\n"},
 		{"overlapping includes", `[{"path":"apps/*.yaml"},{"path":"apps/team/*.yaml"}]`, ""},
 		{"excluded in both", `[{"path":"apps/team/*.yaml","exclude":true},{"path":"apps/*.yaml"}]`, ""},
+		{"recursive glob skips directories", `[{"path":"apps/**"}]`, ""},
+		{"single star skips directories", `[{"path":"apps/*"}]`, "removed \"apps/team/prod.yaml\"\nremoved \"apps/team/test.yaml\"\n"},
 		{"no matches", `[{"path":"other/*.yaml"}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,7 +54,7 @@ func TestCheck(t *testing.T) {
 			require.Equal(t, tc.want != "", changed)
 		})
 	}
-	for _, invalid := range []string{`[]`, `{}{}`, `[{"path":"{{.env}}/*.yaml"}]`, `[{"path":"../*"}]`, `[{"path":"apps/*"}]`, `[{"path":"a","exlude":true}]`} {
+	for _, invalid := range []string{`[]`, `{}{}`, `[{"path":"{{.env}}/*.yaml"}]`, `[{"path":"../*"}]`, `[{"path":"/apps/*.yaml"}]`, `[{"path":"a","exlude":true}]`} {
 		var out bytes.Buffer
 		_, err := check(t.Context(), root, strings.NewReader(invalid), &out)
 		require.Error(t, err, invalid)
@@ -107,4 +110,8 @@ func TestCheckErrors(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(root, "apps", "dev.yaml")))
 	_, err = check(t.Context(), root, strings.NewReader(rules), io.Discard)
 	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "apps", "dev.yaml"), 0o700))
+	_, err = check(t.Context(), root, strings.NewReader(rules), io.Discard)
+	require.ErrorContains(t, err, "non-regular file")
 }

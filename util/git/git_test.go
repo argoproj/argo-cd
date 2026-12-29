@@ -669,6 +669,18 @@ func TestLsFilesForGitFileGeneratorGlobbingPatterns(t *testing.T) {
 		expected             []string
 	}{
 		{
+			name:                 "recursive glob returns only files",
+			pattern:              "some-path/**",
+			isNewGlobbingEnabled: true,
+			expected:             []string{"some-path/values.yaml", "some-path/staging/values.yaml"},
+		},
+		{
+			name:                 "single star under a leading slash ignores nested directories",
+			pattern:              "/some-path/*",
+			isNewGlobbingEnabled: true,
+			expected:             []string{"some-path/values.yaml"},
+		},
+		{
 			name:                 "**/config.json (isNewGlobbingEnabled)",
 			pattern:              "**/config.json",
 			isNewGlobbingEnabled: true,

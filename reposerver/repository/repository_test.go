@@ -5497,10 +5497,11 @@ func TestGetGitFiles(t *testing.T) {
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, mock.Anything).Return(false)
 		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		gitClient.EXPECT().DisableSparseCheckout().Maybe().Return(nil)
-		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once().Return("", nil)
+		gitClient.EXPECT().Checkout(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Twice().Return("", nil)
 		gitClient.EXPECT().LsRemote("HEAD").Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
 		gitClient.EXPECT().Root().Return(root)
-		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, mock.Anything).Once().Return(files, nil)
+		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, false).Once().Return(files, nil)
+		gitClient.EXPECT().LsFiles(mock.Anything, mock.Anything, true).Once().Return(files[:1], nil)
 		paths.EXPECT().GetPath(mock.Anything).Return(root, nil)
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(root)
 	}, root)
@@ -5523,13 +5524,20 @@ func TestGetGitFiles(t *testing.T) {
 	assert.Equal(t, expected, fileResponse.GetMap())
 
 	// do the same request again to use the cache
-	// we only allow LsFiles to be called once in the mock
+	// each matcher may list files only once
 	fileResponse, err = s.GetGitFiles(t.Context(), filesRequest)
 	require.NoError(t, err)
 	assert.Equal(t, expected, fileResponse.GetMap())
+	// Switching matchers at the same revision must not reuse the cached file set.
+	filesRequest.NewGitFileGlobbingEnabled = true
+	for range 2 {
+		fileResponse, err = s.GetGitFiles(t.Context(), filesRequest)
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]byte{files[0]: expected[files[0]]}, fileResponse.GetMap())
+	}
 	cacheMocks.mockCache.AssertCacheCalledTimes(t, &repositorymocks.CacheCallCounts{
-		ExternalSets: 1,
-		ExternalGets: 2,
+		ExternalSets: 2,
+		ExternalGets: 4,
 	})
 }
 

@@ -555,23 +555,30 @@ func (c *Cache) SetOCIMetadata(repoURL, revision string, item *appv1.OCIMetadata
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
 }
 
-func gitFilesKey(repoURL, revision, pathsSHA, pattern string) string {
-	if pathsSHA == "" {
-		return fmt.Sprintf("gitfiles|%s|%s|%s", repoURL, revision, pattern)
+func gitFilesKey(repoURL, revision, pathsSHA, pattern string, doublestar bool) string {
+	// Older repo-servers share an unversioned key across matchers. Never reuse
+	// those entries for the new file-only doublestar results.
+	prefix := "gitfiles"
+	if doublestar {
+		prefix = "gitfiles-doublestar"
 	}
-	return fmt.Sprintf("gitfiles|%s|%s|%s|%s", repoURL, revision, pattern, pathsSHA)
+	key := fmt.Sprintf("%s|%s|%s|%s", prefix, repoURL, revision, pattern)
+	if pathsSHA != "" {
+		key += "|" + pathsSHA
+	}
+	return key
 }
 
-func (c *Cache) SetGitFiles(repoURL, revision, pathsSHA, pattern string, files map[string][]byte) error {
+func (c *Cache) SetGitFiles(repoURL, revision, pathsSHA, pattern string, doublestar bool, files map[string][]byte) error {
 	return c.cache.SetItem(
-		gitFilesKey(repoURL, revision, pathsSHA, pattern),
+		gitFilesKey(repoURL, revision, pathsSHA, pattern, doublestar),
 		&files,
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration})
 }
 
-func (c *Cache) GetGitFiles(repoURL, revision, pathsSHA, pattern string) (map[string][]byte, error) {
+func (c *Cache) GetGitFiles(repoURL, revision, pathsSHA, pattern string, doublestar bool) (map[string][]byte, error) {
 	var item map[string][]byte
-	err := c.cache.GetItem(gitFilesKey(repoURL, revision, pathsSHA, pattern), &item)
+	err := c.cache.GetItem(gitFilesKey(repoURL, revision, pathsSHA, pattern, doublestar), &item)
 	return item, err
 }
 

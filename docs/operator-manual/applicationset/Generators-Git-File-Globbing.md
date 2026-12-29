@@ -9,7 +9,7 @@ For example, given `apps/dev.yaml` and `apps/team/prod.yaml`, the legacy Git pat
 > [!WARNING]
 > A narrower include can remove a generated Application. A narrower exclusion can add one. Review both before upgrading, especially if the controller can delete Applications and their resources.
 
-Skip the comparison if both your ApplicationSet controller and API server already use the new matcher. Otherwise, list Git file generators, including those nested in Matrix or Merge generators. The following command requires `kubectl` and `jq`. Run it against each Argo CD control plane.
+If both your ApplicationSet controller and API server already use doublestar, validate any patterns that match directories. Otherwise, list Git file generators, including those nested in Matrix or Merge generators. The following command requires `kubectl` and `jq`. Run it against each Argo CD control plane.
 
 ```bash
 kubectl get applicationsets.argoproj.io -A -o json | jq -c '
@@ -21,7 +21,7 @@ kubectl get applicationsets.argoproj.io -A -o json | jq -c '
      repoURL, revision, files}'
 ```
 
-For each result, use a clean, trusted checkout of the generator repository at the exact commit being compared. Resolve any templated paths first. Build the checker from the Argo CD source tree with Go and Git installed. Feed it one generator’s `files` array at a time, including exclusions.
+For each result, use a clean, trusted checkout of the generator repository at the exact commit being compared. The checker accepts only resolved, repository-relative patterns. Resolve templates first. Validate patterns starting with `/` separately in an isolated environment. Removing the leading slash changes the legacy Git pathspec. Build the checker from the Argo CD source tree with Go and Git installed. Feed it one generator’s `files` array at a time, including exclusions.
 
 ```bash
 go build -o /tmp/check-git-file-globbing ./hack/check-git-file-globbing
@@ -32,33 +32,12 @@ For the example above the checker prints `removed "apps/team/prod.yaml"`. It exi
 
 Before upgrading, compare the generated Application names and destinations in an isolated environment at the same revisions. On 3.x, enable `applicationsetcontroller.enable.new.git.file.globbing: "true"` in `argocd-cmd-params-cm` for that environment, restart both the ApplicationSet controller and API server, and use a fresh repo-server cache. Check the result with `argocd appset generate appset.yaml -o json`. Review any unexpected removals before allowing reconciliation.
 
-During rollout, cached results from the legacy matcher can persist at the same revision. An ApplicationSet refresh alone does not bypass the Git file cache. Avoid running both matchers against a shared cache until the cache keys distinguish them.
+Upgrade all repo-server replicas before switching the ApplicationSet controller and API server. The 4.0 repo-server caches doublestar results separately and skips directories. Older repo-servers can reuse cached results across matchers at the same revision or try to read a directory as a file. An ApplicationSet refresh alone does not bypass the Git file cache.
 
 Remove the controller flag `--enable-new-git-file-globbing`, the server flag `--appset-enable-new-git-file-globbing`, the environment variable `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_NEW_GIT_FILE_GLOBBING` and the corresponding ConfigMap key from your 4.0 configuration.
 
 ## Usage
 
-The new Git file generator globbing uses the [doublestar package](https://github.com/bmatcuk/doublestar).
+The Git file generator uses [doublestar](https://github.com/bmatcuk/doublestar) and returns only files. For example, `apps/*` skips the `apps/team` directory, while `apps/**` finds files in that directory as well as in `apps`. Use `apps/**/config.yaml` to match files named `config.yaml` at any depth under `apps`.
 
-Below is a short excerpt from its documentation.
-
-doublestar patterns match files and directories recursively. For example, if
-you had the following directory structure:
-
-```bash
-grandparent
-`-- parent
-    |-- child1
-    `-- child2
-```
-
-You could find the children with patterns such as: `**/child*`,
-`grandparent/**/child?`, `**/parent/*`, or even just `**` by itself (which will
-return all files and directories recursively).
-
-Bash's globstar is doublestar's inspiration and, as such, works similarly.
-Note that the doublestar must appear as a path component by itself. A pattern
-such as `/path**` is invalid and will be treated the same as `/path*`, but
-`/path*/**` should achieve the desired result. Additionally, `/path/**` will
-match all directories and files under the path directory, but `/path/**/` will
-only match directories.
+Use `**` as a whole path segment. In a pattern such as `apps/team**`, the stars act like a single `*` and do not match across path separators.

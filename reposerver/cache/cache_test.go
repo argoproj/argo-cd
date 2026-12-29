@@ -95,8 +95,8 @@ func Test_sparseAwareKeys_LegacyShapeWithoutSparsePaths(t *testing.T) {
 	assert.Equal(t, "ldir|my-repo|my-rev|abc123", listApps("my-repo", "my-rev", "abc123"))
 	assert.Equal(t, "gitdirs|my-repo|my-rev", gitDirectoriesKey("my-repo", "my-rev", ""))
 	assert.Equal(t, "gitdirs|my-repo|my-rev|abc123", gitDirectoriesKey("my-repo", "my-rev", "abc123"))
-	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml", gitFilesKey("my-repo", "my-rev", "", "*.yaml"))
-	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml|abc123", gitFilesKey("my-repo", "my-rev", "abc123", "*.yaml"))
+	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml", gitFilesKey("my-repo", "my-rev", "", "*.yaml", false))
+	assert.Equal(t, "gitfiles|my-repo|my-rev|*.yaml|abc123", gitFilesKey("my-repo", "my-rev", "abc123", "*.yaml", false))
 }
 
 func TestCache_GetManifests(t *testing.T) {
@@ -864,7 +864,7 @@ func TestGetGitFiles(t *testing.T) {
 		t.Parallel()
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
-		directories, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
+		directories, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json", false)
 		require.ErrorIs(t, err, ErrCacheMiss)
 		assert.Empty(t, directories)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1})
@@ -876,11 +876,11 @@ func TestGetGitFiles(t *testing.T) {
 		cache := fixtures.cache
 		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
 		err := cache.cache.SetItem(
-			gitFilesKey("test-repo", "test-revision", "", "*.json"),
+			gitFilesKey("test-repo", "test-revision", "", "*.json", false),
 			expectedItem,
 			&cacheutil.CacheActionOpts{Expiration: 30 * time.Second})
 		require.NoError(t, err)
-		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
+		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json", false)
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
@@ -891,13 +891,32 @@ func TestGetGitFiles(t *testing.T) {
 		fixtures := newFixtures()
 		t.Cleanup(fixtures.mockCache.StopRedisCallback)
 		expectedItem := map[string][]byte{"test/file.json": []byte("\"test\":\"contents\""), "test/file1.json": []byte("\"test1\":\"contents1\"")}
-		err := fixtures.cache.SetGitFiles("test-repo", "test-revision", "", "*.json", expectedItem)
+		err := fixtures.cache.SetGitFiles("test-repo", "test-revision", "", "*.json", false, expectedItem)
 		require.NoError(t, err)
-		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json")
+		files, err := fixtures.cache.GetGitFiles("test-repo", "test-revision", "", "*.json", false)
 		require.NoError(t, err)
 		assert.Equal(t, expectedItem, files)
 		fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 1, ExternalSets: 1})
 	})
+}
+
+func TestGitFilesCacheSeparatesMatchers(t *testing.T) {
+	fixtures := newFixtures()
+	t.Cleanup(fixtures.mockCache.StopRedisCallback)
+	cache := fixtures.cache
+	for _, sparse := range []string{"", "abc123"} {
+		legacy := map[string][]byte{"nested/app.yaml": []byte("app")}
+		next := map[string][]byte{"app.yaml": []byte("app")}
+		require.NoError(t, cache.SetGitFiles("repo", "rev", sparse, "*.yaml", false, legacy))
+		_, err := cache.GetGitFiles("repo", "rev", sparse, "*.yaml", true)
+		require.ErrorIs(t, err, ErrCacheMiss)
+		require.NoError(t, cache.SetGitFiles("repo", "rev", sparse, "*.yaml", true, next))
+		for matcher, want := range map[bool]map[string][]byte{false: legacy, true: next} {
+			got, err := cache.GetGitFiles("repo", "rev", sparse, "*.yaml", matcher)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+	}
 }
 
 func TestGetGitFilesChanges(t *testing.T) {
