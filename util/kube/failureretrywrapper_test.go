@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -65,7 +66,7 @@ func TestFailureRetryRoundTripperReplaysBodyAndClosesResponseBody(t *testing.T) 
 			failureRetryCount:              1,
 			failureRetryPeriodMilliSeconds: 0,
 		}
-		req, err := http.NewRequest(http.MethodPost, "http://example.com/api", strings.NewReader("payload"))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://example.com/api", strings.NewReader("payload"))
 		require.NoError(t, err)
 		require.NotNil(t, req.GetBody)
 
@@ -93,7 +94,7 @@ func TestFailureRetryRoundTripperReplaysBodyAndClosesResponseBody(t *testing.T) 
 			failureRetryCount:              1,
 			failureRetryPeriodMilliSeconds: 0,
 		}
-		req, err := http.NewRequest(http.MethodPost, "http://example.com/api", nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://example.com/api", http.NoBody)
 		require.NoError(t, err)
 		req.Body = io.NopCloser(strings.NewReader("payload"))
 		req.GetBody = nil
