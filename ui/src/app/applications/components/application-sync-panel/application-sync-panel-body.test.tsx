@@ -147,6 +147,35 @@ describe('ApplicationSyncPanelBody kind filter', () => {
         expect(checkbox('apps/Deployment/ns/api')).toBeInTheDocument();
     });
 
+    test('keeps the selected Deployment when an earlier resource disappears', async () => {
+        const {update, submit} = await renderPanel();
+        fireEvent.click(screen.getByText('none', {selector: 'a'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Deployment (2)'}));
+        fireEvent.click(checkbox('apps/Deployment/ns/api'));
+
+        await update(
+            appWith(
+                res('apps', 'Deployment', 'web', 'OutOfSync'),
+                res('apps', 'Deployment', 'api', 'Synced'),
+                res('', 'Service', 'api', 'OutOfSync'),
+                res('', 'Service', 'web', 'Synced')
+            )
+        );
+        expect(checkbox('apps/Deployment/ns/api')).toBeChecked();
+        expect(checkbox('apps/Deployment/ns/web')).not.toBeChecked();
+        await submit();
+        expect(syncedResources()).toEqual([expect.objectContaining({kind: 'Deployment', name: 'api'})]);
+    });
+
+    test('blocks sync when a new resource replaces the only selected resource', async () => {
+        const {update, submit} = await renderPanel(appWith(res('', 'Service', 'api', 'Synced')));
+        await update(appWith(res('', 'Service', 'web', 'Synced')));
+        expect(checkbox('/Service/ns/web')).not.toBeChecked();
+        await submit();
+        expect(sync).not.toHaveBeenCalled();
+        expect(screen.getByText('Select at least one resource')).toBeInTheDocument();
+    });
+
     test('ignores a selected kind that disappears from the application', async () => {
         const {update} = await renderPanel();
         fireEvent.click(screen.getByRole('button', {name: 'Deployment (2)'}));

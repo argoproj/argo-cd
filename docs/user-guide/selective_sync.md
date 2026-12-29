@@ -15,6 +15,8 @@ The **Synchronize resources** list in the sync panel has three shortcuts: `all`,
 
 Select one or more kinds to hide all other resources in the list. The shortcuts then act only on the resources that are still visible, so you can combine them with the kind filter. For example, to sync only the out-of-sync Deployments, click `none`, select `Deployment`, then click `out of sync`.
 
+If the resource list changes while the panel is open, each remaining resource keeps its selection. New resources start unchecked.
+
 > [!WARNING]
 > The kind filter only hides resources. A resource that is hidden by the filter but still selected **is** synced. The panel shows a warning with the number of such resources and a `deselect them` button.
 

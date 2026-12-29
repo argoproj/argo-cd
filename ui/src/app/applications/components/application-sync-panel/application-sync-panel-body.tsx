@@ -1,8 +1,8 @@
-import {ErrorNotification, FormField, NotificationType, Tooltip} from 'argo-ui';
+import {Checkbox, ErrorNotification, FormField, NotificationType, Tooltip} from 'argo-ui';
 import * as React from 'react';
 import {Form, FormApi, Text} from 'argo-ui';
 
-import {ARGO_WARNING_COLOR, CheckboxField} from '../../../shared/components';
+import {ARGO_WARNING_COLOR} from '../../../shared/components';
 import {Consumer} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
@@ -34,9 +34,12 @@ export const ApplicationSyncPanelBody = ({
     setPending: (pending: boolean) => void;
 }) => {
     const appResources = ((application && selectedResource && application.status && application.status.resources) || [])
-        .sort((first, second) => nodeKey(first).localeCompare(nodeKey(second), undefined, {numeric: true}))
-        .filter(item => !item.hook);
-    const syncResIndex = appResources.findIndex(item => nodeKey(item) === selectedResource);
+        .filter(item => !item.hook)
+        .sort((first, second) => nodeKey(first).localeCompare(nodeKey(second), undefined, {numeric: true}));
+    const resourceKeys = appResources.map(nodeKey);
+    const selectAll = !resourceKeys.includes(selectedResource);
+    // Keep form values tied to resource identities across application refreshes.
+    const keyedSelection = (selection: boolean[]) => Object.fromEntries(resourceKeys.map((key, i) => [key, selection[i]]));
     const syncStrategy = {} as models.SyncStrategy;
     const source = getAppDefaultSource(application);
     const [kindFilter, setKindFilter] = React.useState<string[]>([]);
@@ -50,7 +53,7 @@ export const ApplicationSyncPanelBody = ({
                 <Form
                     defaultValues={{
                         revision: new URLSearchParams(ctx.history.location.search).get('revision') || source.targetRevision || 'HEAD',
-                        resources: appResources.map((_, i) => i === syncResIndex || syncResIndex === -1),
+                        resources: keyedSelection(resourceKeys.map(key => selectAll || key === selectedResource)),
                         syncOptions: application.spec.syncPolicy ? application.spec.syncPolicy.syncOptions : [],
                         message: '',
                         // Only pre-fill from manualDefaults when that field is set; otherwise keep
@@ -67,11 +70,11 @@ export const ApplicationSyncPanelBody = ({
                             : {})
                     }}
                     validateError={values => ({
-                        resources: values.resources.every((item: boolean) => !item) && 'Select at least one resource'
+                        resources: !resourceKeys.some(key => values.resources[key]) && 'Select at least one resource'
                     })}
                     onSubmit={async (params: any) => {
                         setPending(true);
-                        let selectedResources = appResources.filter((_, i) => params.resources[i]);
+                        let selectedResources = appResources.filter(resource => params.resources[nodeKey(resource)]);
                         const allResourcesAreSelected = selectedResources.length === appResources.length;
                         const syncFlags = {...params.syncFlags} as SyncFlags;
 
@@ -253,69 +256,67 @@ export const ApplicationSyncPanelBody = ({
                         }
                     }}
                     getApi={getApi}>
-                    {formApi => (
-                        <form role='form' className='width-control' onSubmit={formApi.submitForm}>
-                            <h6>
-                                Synchronizing application manifests from <a href={source.repoURL}>{source.repoURL}</a>
-                            </h6>
-                            <div className='argo-form-row'>
-                                <FormField formApi={formApi} label='Revision' field='revision' component={Text} />
-                            </div>
-
-                            <div className='argo-form-row'>
-                                <FormField formApi={formApi} label='Sync description (optional)' field='message' component={Text} />
-                            </div>
-
-                            <div className='argo-form-row'>
-                                <div style={{marginBottom: '1em'}}>
-                                    <FormField formApi={formApi} field='syncFlags' component={ApplicationManualSyncFlags} />
+                    {formApi => {
+                        const selection = resourceKeys.map(key => !!formApi.values.resources[key]);
+                        const setSelection = (next: boolean[]) => formApi.setValue('resources', keyedSelection(next));
+                        return (
+                            <form role='form' className='width-control' onSubmit={formApi.submitForm}>
+                                <h6>
+                                    Synchronizing application manifests from <a href={source.repoURL}>{source.repoURL}</a>
+                                </h6>
+                                <div className='argo-form-row'>
+                                    <FormField formApi={formApi} label='Revision' field='revision' component={Text} />
                                 </div>
-                                <div style={{marginBottom: '1em'}}>
-                                    <label>Sync Options</label>
-                                    <ApplicationSyncOptions
-                                        options={formApi.values.syncOptions}
-                                        onChanged={opts => {
-                                            formApi.setTouched('syncOptions', true);
-                                            formApi.setValue('syncOptions', opts);
-                                        }}
+
+                                <div className='argo-form-row'>
+                                    <FormField formApi={formApi} label='Sync description (optional)' field='message' component={Text} />
+                                </div>
+
+                                <div className='argo-form-row'>
+                                    <div style={{marginBottom: '1em'}}>
+                                        <FormField formApi={formApi} field='syncFlags' component={ApplicationManualSyncFlags} />
+                                    </div>
+                                    <div style={{marginBottom: '1em'}}>
+                                        <label>Sync Options</label>
+                                        <ApplicationSyncOptions
+                                            options={formApi.values.syncOptions}
+                                            onChanged={opts => {
+                                                formApi.setTouched('syncOptions', true);
+                                                formApi.setValue('syncOptions', opts);
+                                            }}
+                                            id='application-sync-panel'
+                                        />
+                                    </div>
+
+                                    <ApplicationRetryOptions
                                         id='application-sync-panel'
+                                        formApi={formApi}
+                                        initValues={application.spec.syncPolicy ? application.spec.syncPolicy.retry : null}
                                     />
-                                </div>
 
-                                <ApplicationRetryOptions
-                                    id='application-sync-panel'
-                                    formApi={formApi}
-                                    initValues={application.spec.syncPolicy ? application.spec.syncPolicy.retry : null}
-                                />
-
-                                <label>Synchronize resources:</label>
-                                <div style={{float: 'right'}}>
-                                    <a onClick={() => formApi.setValue('resources', selectionForLink(appResources, formApi.values.resources, activeKinds, 'all'))}>all</a> /{' '}
-                                    <a onClick={() => formApi.setValue('resources', selectionForLink(appResources, formApi.values.resources, activeKinds, 'outOfSync'))}>
-                                        out of sync
-                                    </a>{' '}
-                                    / <a onClick={() => formApi.setValue('resources', selectionForLink(appResources, formApi.values.resources, activeKinds, 'none'))}>none</a>
-                                </div>
-                                <ApplicationSyncPanelKindFilter
-                                    resources={appResources}
-                                    selection={formApi.values.resources}
-                                    kindCounts={kindCounts}
-                                    kinds={activeKinds}
-                                    onKindsChange={setKindFilter}
-                                    onSelectionChange={selection => formApi.setValue('resources', selection)}
-                                />
-                                <div className='application-details__warning'>
-                                    {!formApi.values.resources.every((item: boolean) => item) && <div>WARNING: partial synchronization is not recorded in history</div>}
-                                </div>
-                                <div>
-                                    {application.status.resources
-                                        .filter(item => !item.hook)
-                                        .map((item, i) => {
-                                            // Keep the original index i: it is the position of the row in the positional `resources` form value.
+                                    <label>Synchronize resources:</label>
+                                    <div style={{float: 'right'}}>
+                                        <a onClick={() => setSelection(selectionForLink(appResources, selection, activeKinds, 'all'))}>all</a> /{' '}
+                                        <a onClick={() => setSelection(selectionForLink(appResources, selection, activeKinds, 'outOfSync'))}>out of sync</a> /{' '}
+                                        <a onClick={() => setSelection(selectionForLink(appResources, selection, activeKinds, 'none'))}>none</a>
+                                    </div>
+                                    <ApplicationSyncPanelKindFilter
+                                        resources={appResources}
+                                        selection={selection}
+                                        kindCounts={kindCounts}
+                                        kinds={activeKinds}
+                                        onKindsChange={setKindFilter}
+                                        onSelectionChange={setSelection}
+                                    />
+                                    <div className='application-details__warning'>
+                                        {!selection.every(Boolean) && <div>WARNING: partial synchronization is not recorded in history</div>}
+                                    </div>
+                                    <div>
+                                        {appResources.map((item, i) => {
                                             if (!isVisible(item, activeKinds)) {
                                                 return null;
                                             }
-                                            const resKey = nodeKey(item);
+                                            const resKey = resourceKeys[i];
                                             const contentStart = resKey.substr(0, Math.floor(resKey.length / 2));
                                             let contentEnd = resKey.substr(-Math.floor(resKey.length / 2));
                                             // We want the ellipsis to be in the middle of our text, so we use RTL layout to put it there.
@@ -327,7 +328,11 @@ export const ApplicationSyncPanelBody = ({
                                             const isLongLabel = resKey.length > 68;
                                             return (
                                                 <div key={resKey} className='application-sync-panel__resource'>
-                                                    <CheckboxField id={resKey} field={`resources[${i}]`} />
+                                                    <Checkbox
+                                                        id={resKey}
+                                                        checked={selection[i]}
+                                                        onChange={checked => formApi.setValue('resources', {...formApi.values.resources, [resKey]: checked})}
+                                                    />
                                                     <Tooltip content={<div style={{wordBreak: 'break-all'}}>{resKey}</div>}>
                                                         <div className='container'>
                                                             {isLongLabel ? (
@@ -341,11 +346,12 @@ export const ApplicationSyncPanelBody = ({
                                                 </div>
                                             );
                                         })}
-                                    {formApi.errors.resources && <div className='argo-form-row__error-msg'>{formApi.errors.resources}</div>}
+                                        {formApi.errors.resources && <div className='argo-form-row__error-msg'>{formApi.errors.resources}</div>}
+                                    </div>
                                 </div>
-                            </div>
-                        </form>
-                    )}
+                            </form>
+                        );
+                    }}
                 </Form>
             )}
         </Consumer>
