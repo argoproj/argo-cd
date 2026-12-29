@@ -35,6 +35,40 @@ func shouldRetry(counter int, _ *http.Request, response *http.Response, err erro
 	return false
 }
 
+// failureRetryDrainTimeout bounds how long a failed attempt's response body
+// may be drained before retrying. It is a var so tests can shrink it.
+var failureRetryDrainTimeout = time.Second
+
+// maxFailureRetryDrainBytes caps how much of a failed attempt's response
+// body is drained before retrying. Draining exists only to allow connection
+// reuse, so neither a stalled nor an endless body may consume the retry
+// budget (or block it indefinitely when there is no request deadline).
+const maxFailureRetryDrainBytes = 1 << 20
+
+// drainResponseBody discards a failed attempt's response body so the
+// connection can be reused, then closes it. Draining is bounded by both a
+// byte budget and failureRetryDrainTimeout: on timeout the body is closed
+// (unblocking the copy) and the retry proceeds either way.
+func drainResponseBody(body io.ReadCloser) {
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, maxFailureRetryDrainBytes))
+		close(done)
+	}()
+	timer := time.NewTimer(failureRetryDrainTimeout)
+	select {
+	case <-done:
+	case <-timer.C:
+		_ = body.Close()
+		select {
+		case <-done:
+		case <-time.After(failureRetryDrainTimeout):
+		}
+	}
+	timer.Stop()
+	_ = body.Close()
+}
+
 func (frt *failureRetryRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	req, err := replayableRequest(r)
 	if err != nil {
@@ -44,8 +78,7 @@ func (frt *failureRetryRoundTripper) RoundTrip(r *http.Request) (*http.Response,
 	counter := frt.failureRetryCount
 	for shouldRetry(counter, req, resp, roundTimeErr) {
 		if resp != nil && resp.Body != nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
+			drainResponseBody(resp.Body)
 		}
 		log.Debug("failureRetryRoundTripper: ", req.URL.Path, " ", req.Method)
 		time.Sleep(time.Duration(frt.failureRetryPeriodMilliSeconds) * time.Millisecond)
@@ -66,6 +99,13 @@ func (frt *failureRetryRoundTripper) RoundTrip(r *http.Request) (*http.Response,
 func replayableRequest(r *http.Request) (*http.Request, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.GetBody != nil {
 		return r, nil
+	}
+	// Buffering reads the body to EOF; on an already-canceled request that
+	// can block indefinitely (e.g. an io.Pipe body) before the transport
+	// ever gets a chance to reject the request. Fail fast instead.
+	if err := r.Context().Err(); err != nil {
+		_ = r.Body.Close()
+		return nil, err
 	}
 	bodyBytes, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
