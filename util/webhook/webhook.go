@@ -1046,6 +1046,10 @@ func (a *ArgoCDWebhookHandler) lookupAndFetchADOChangedFiles(ctx context.Context
 		log.Infof("no supported Azure DevOps REST API credentials configured for repository %s, refreshing all matching applications", sanitizedURL)
 		return nil
 	}
+	if errors.Is(err, context.Canceled) {
+		log.Debugf("Azure DevOps diffs API call for URL %s was cancelled because the webhook handler is shutting down, refreshing all matching applications", sanitizedURL)
+		return nil
+	}
 	if err != nil {
 		log.Warnf("error fetching changed files from Azure DevOps diffs API for URL %s: %v", sanitizedURL, err)
 		return nil

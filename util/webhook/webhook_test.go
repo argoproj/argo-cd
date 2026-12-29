@@ -3012,6 +3012,16 @@ func TestLookupAndFetchADOChangedFiles(t *testing.T) {
 			},
 			expectedLog: "error fetching changed files from Azure DevOps diffs API",
 		},
+		{
+			name:      "fetch timeout",
+			shaBefore: testADOShaBefore,
+			shaAfter:  testADOShaAfter,
+			mockDB:    newMockDBWithADORepository(),
+			transport: func(*http.Request) (*http.Response, error) {
+				return nil, context.DeadlineExceeded
+			},
+			expectedLog: "error fetching changed files from Azure DevOps diffs API",
+		},
 	}
 
 	for _, tt := range tests {
@@ -3180,6 +3190,8 @@ func TestShutdownCancelsAzureDevOpsChangedFilesLookup(t *testing.T) {
 		refreshed = append(refreshed, action.(kubetesting.PatchAction).GetName())
 		return true, nil, nil
 	}
+	hook := test.NewGlobal()
+	defer hook.Reset()
 	h := newMockHandler(&reactorDef{"patch", "applications", reaction}, []string{}, int64(50)*1024*1024, newMockDBWithADORepository(), newADOWebhookSettings(), newADOTestApp("app-with-paths", "apps/my-app"))
 	started := make(chan struct{})
 	var startedOnce sync.Once
@@ -3221,6 +3233,10 @@ func TestShutdownCancelsAzureDevOpsChangedFilesLookup(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []string{"app-with-paths"}, refreshed)
+	// A call cancelled by the shutdown is expected, so it must not be logged as a warning.
+	for _, entry := range hook.AllEntries() {
+		require.NotContains(t, entry.Message, "error fetching changed files")
+	}
 }
 
 func TestLookupRepositoryIgnoringUsername(t *testing.T) {
