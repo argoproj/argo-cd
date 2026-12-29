@@ -1,0 +1,47 @@
+apiVersion: db.atlasgo.io/v1alpha1
+kind: AtlasMigration
+metadata:
+  creationTimestamp: "2026-12-29T13:11:14Z"
+  generation: 1
+  name: atlasmigration-sample
+  namespace: demo
+  resourceVersion: "1389"
+  uid: bc592976-c740-4fce-97be-39791bd923c4
+spec:
+  backoffLimit: 20
+  dir:
+    local:
+      20230316085611.sql: |
+        create table users (id int not null, primary key (id));
+      atlas.sum: |
+        h1:0jOyFPkW38HqvrwNvSVtovykbXmXdGUc3Wi8xfTeHEE=
+        20230316085611.sql h1:ACvC9xA9kfyU9Xk+GjilxxZpp5kV3LAo6wpCU4ckHRI=
+  execOrder: linear
+  urlFrom:
+    secretKeyRef:
+      key: fqdn-uri
+      name: db-app
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-29T13:11:14Z"
+    message: no running pods found
+    observedGeneration: 1
+    reason: GettingDevDB
+    status: "False"
+    type: Ready
+  - lastTransitionTime: "2026-12-29T13:11:14Z"
+    message: no running pods found
+    observedGeneration: 1
+    reason: GettingDevDB
+    status: "True"
+    type: Reconciling
+  - lastTransitionTime: "2026-12-29T13:11:14Z"
+    message: ""
+    observedGeneration: 1
+    reason: GettingDevDB
+    status: "False"
+    type: Stalled
+  failed: 0
+  lastApplied: 0
+  observed_hash: ""
+  observedGeneration: 1
