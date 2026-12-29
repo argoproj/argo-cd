@@ -132,7 +132,8 @@ func TestGetFiles(t *testing.T) {
 					Repo: "foo",
 				}, nil
 			},
-			getGitFiles: func(_ context.Context, _ *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+			getGitFiles: func(_ context.Context, req *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
+				assert.True(t, req.GetNewGitFileGlobbingEnabled())
 				return &apiclient.GitFilesResponse{
 					Map: map[string][]byte{
 						"foo.json": []byte("hello: world!"),
@@ -177,7 +178,7 @@ func TestNewArgoCDService(t *testing.T) {
 	testNamespace := "test"
 	clientset := fake.NewClientset()
 	testDB := db.NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
-	service := NewArgoCDService(testDB, false, &repo_mocks.Clientset{}, false)
+	service := NewArgoCDService(testDB, false, &repo_mocks.Clientset{})
 	assert.NotNil(t, service)
 }
 

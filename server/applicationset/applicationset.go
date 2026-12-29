@@ -53,28 +53,27 @@ import (
 )
 
 type Server struct {
-	ns                       string
-	db                       db.ArgoDB
-	enf                      *rbac.Enforcer
-	k8sClient                kubernetes.Interface
-	dynamicClient            dynamic.Interface
-	client                   client.Client
-	repoClientSet            repoapiclient.Clientset
-	appclientset             appclientset.Interface
-	appLister                applisters.ApplicationLister
-	appsetInformer           cache.SharedIndexInformer
-	appsetLister             applisters.ApplicationSetLister
-	appSetBroadcaster        broadcast.Broadcaster[v1alpha1.ApplicationSetWatchEvent]
-	auditLogger              *argo.AuditLogger
-	projectLock              sync.KeyLock
-	enabledNamespaces        []string
-	clusterInformer          *settings.ClusterInformer
-	GitSubmoduleEnabled      bool
-	EnableNewGitFileGlobbing bool
-	ScmRootCAPath            string
-	AllowedScmProviders      []string
-	EnableScmProviders       bool
-	EnableGitHubAPIMetrics   bool
+	ns                     string
+	db                     db.ArgoDB
+	enf                    *rbac.Enforcer
+	k8sClient              kubernetes.Interface
+	dynamicClient          dynamic.Interface
+	client                 client.Client
+	repoClientSet          repoapiclient.Clientset
+	appclientset           appclientset.Interface
+	appLister              applisters.ApplicationLister
+	appsetInformer         cache.SharedIndexInformer
+	appsetLister           applisters.ApplicationSetLister
+	appSetBroadcaster      broadcast.Broadcaster[v1alpha1.ApplicationSetWatchEvent]
+	auditLogger            *argo.AuditLogger
+	projectLock            sync.KeyLock
+	enabledNamespaces      []string
+	clusterInformer        *settings.ClusterInformer
+	GitSubmoduleEnabled    bool
+	ScmRootCAPath          string
+	AllowedScmProviders    []string
+	EnableScmProviders     bool
+	EnableGitHubAPIMetrics bool
 }
 
 func (s *Server) Watch(q *applicationset.ApplicationSetWatchQuery, ws applicationset.ApplicationSetService_WatchServer) error {
@@ -185,7 +184,6 @@ func NewServer(
 	projectLock sync.KeyLock,
 	enabledNamespaces []string,
 	gitSubmoduleEnabled bool,
-	enableNewGitFileGlobbing bool,
 	scmRootCAPath string,
 	allowedScmProviders []string,
 	enableScmProviders bool,
@@ -208,28 +206,27 @@ func NewServer(
 		log.Error(err)
 	}
 	s := &Server{
-		ns:                       namespace,
-		db:                       db,
-		enf:                      enf,
-		dynamicClient:            dynamicClientset,
-		client:                   kubeControllerClientset,
-		k8sClient:                kubeclientset,
-		repoClientSet:            repoClientSet,
-		appclientset:             appclientset,
-		appLister:                appLister,
-		appsetInformer:           appsetInformer,
-		appsetLister:             appsetLister,
-		appSetBroadcaster:        appSetBroadcaster,
-		projectLock:              projectLock,
-		auditLogger:              argo.NewAuditLogger(kubeclientset, "argocd-server", enableK8sEvent),
-		enabledNamespaces:        enabledNamespaces,
-		clusterInformer:          clusterInformer,
-		GitSubmoduleEnabled:      gitSubmoduleEnabled,
-		EnableNewGitFileGlobbing: enableNewGitFileGlobbing,
-		ScmRootCAPath:            scmRootCAPath,
-		AllowedScmProviders:      allowedScmProviders,
-		EnableScmProviders:       enableScmProviders,
-		EnableGitHubAPIMetrics:   enableGitHubAPIMetrics,
+		ns:                     namespace,
+		db:                     db,
+		enf:                    enf,
+		dynamicClient:          dynamicClientset,
+		client:                 kubeControllerClientset,
+		k8sClient:              kubeclientset,
+		repoClientSet:          repoClientSet,
+		appclientset:           appclientset,
+		appLister:              appLister,
+		appsetInformer:         appsetInformer,
+		appsetLister:           appsetLister,
+		appSetBroadcaster:      appSetBroadcaster,
+		projectLock:            projectLock,
+		auditLogger:            argo.NewAuditLogger(kubeclientset, "argocd-server", enableK8sEvent),
+		enabledNamespaces:      enabledNamespaces,
+		clusterInformer:        clusterInformer,
+		GitSubmoduleEnabled:    gitSubmoduleEnabled,
+		ScmRootCAPath:          scmRootCAPath,
+		AllowedScmProviders:    allowedScmProviders,
+		EnableScmProviders:     enableScmProviders,
+		EnableGitHubAPIMetrics: enableGitHubAPIMetrics,
 	}
 	return s
 }
@@ -371,7 +368,7 @@ func (s *Server) generateApplicationSetApps(ctx context.Context, logEntry *log.E
 	argoCDDB := s.db
 
 	scmConfig := generators.NewSCMConfig(s.ScmRootCAPath, s.AllowedScmProviders, s.EnableScmProviders, s.EnableGitHubAPIMetrics, github_app.NewAuthCredentials(argoCDDB.(db.RepoCredsDB)), true)
-	argoCDService := services.NewArgoCDService(s.db, s.GitSubmoduleEnabled, s.repoClientSet, s.EnableNewGitFileGlobbing)
+	argoCDService := services.NewArgoCDService(s.db, s.GitSubmoduleEnabled, s.repoClientSet)
 	appSetGenerators := generators.GetGenerators(ctx, s.client, s.k8sClient, s.ns, argoCDService, s.dynamicClient, scmConfig, s.clusterInformer)
 
 	apps, _, err := appsettemplate.GenerateApplications(logEntry, appset, appSetGenerators, &appsetutils.Render{}, s.client)

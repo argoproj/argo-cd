@@ -13,7 +13,6 @@ import (
 type argoCDService struct {
 	getRepository                   func(ctx context.Context, url, project string) (*v1alpha1.Repository, error)
 	submoduleEnabled                bool
-	newFileGlobbingEnabled          bool
 	getGitFilesFromRepoServer       func(ctx context.Context, req *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error)
 	getGitDirectoriesFromRepoServer func(ctx context.Context, req *apiclient.GitDirectoriesRequest) (*apiclient.GitDirectoriesResponse, error)
 	getOciFilesFromRepoServer       func(ctx context.Context, req *apiclient.OciFilesRequest) (*apiclient.OciFilesResponse, error)
@@ -34,11 +33,10 @@ type Repos interface {
 	GetOciDirectories(ctx context.Context, repoURL, revision, project string, noRevisionCache bool) ([]string, error)
 }
 
-func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclient.Clientset, newFileGlobbingEnabled bool) Repos {
+func NewArgoCDService(db db.ArgoDB, submoduleEnabled bool, repoClientset apiclient.Clientset) Repos {
 	return &argoCDService{
-		getRepository:          db.GetRepository,
-		submoduleEnabled:       submoduleEnabled,
-		newFileGlobbingEnabled: newFileGlobbingEnabled,
+		getRepository:    db.GetRepository,
+		submoduleEnabled: submoduleEnabled,
 		getGitFilesFromRepoServer: func(ctx context.Context, fileRequest *apiclient.GitFilesRequest) (*apiclient.GitFilesResponse, error) {
 			closer, client, err := repoClientset.NewRepoServerClient()
 			if err != nil {
@@ -81,11 +79,12 @@ func (a *argoCDService) GetFiles(ctx context.Context, repoURL, revision, project
 	}
 
 	fileRequest := &apiclient.GitFilesRequest{
-		Repo:                      repo,
-		SubmoduleEnabled:          a.submoduleEnabled,
-		Revision:                  revision,
-		Path:                      pattern,
-		NewGitFileGlobbingEnabled: a.newFileGlobbingEnabled,
+		Repo:             repo,
+		SubmoduleEnabled: a.submoduleEnabled,
+		Revision:         revision,
+		Path:             pattern,
+		// Set the wire flag explicitly so older repo-servers also use doublestar.
+		NewGitFileGlobbingEnabled: true,
 		NoRevisionCache:           noRevisionCache,
 		SourceIntegrity:           sourceIntegrity,
 		VerifyCommit:              sourceIntegrity != nil, // nolint:staticcheck

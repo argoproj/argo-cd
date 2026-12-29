@@ -493,6 +493,11 @@ func TestSimpleGitFilesGenerator(t *testing.T) {
 								{
 									Path: "examples/git-generator-files-discovery/cluster-config/**/config.json",
 								},
+								// A single star must not exclude config.json in subdirectories.
+								{
+									Path:    "examples/git-generator-files-discovery/cluster-config/*.json",
+									Exclude: true,
+								},
 							},
 						},
 					},
