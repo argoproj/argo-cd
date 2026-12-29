@@ -22,14 +22,15 @@ argocd app actions run APPNAME ACTION [flags]
 ### Options
 
 ```
-      --all[=true|false]       Indicates whether to run the action on multiple matching resources
-  -N, --app-namespace string   Namespace of the application
-      --group string           Group of the resource on which the action should be run
-  -h, --help[=true|false]      help for run
-      --kind string            Kind of the resource on which the action should be run
-      --namespace string       Namespace of the resource on which the action should be run
-      --param stringArray      Action parameter in key=value format (e.g. replicas=2). This flag may be repeated
-      --resource-name string   Name of resource on which the action should be run
+      --all[=true|false]                       Indicates whether to run the action on multiple matching resources
+  -N, --app-namespace string                   Namespace of the application
+      --group string                           Group of the resource on which the action should be run
+  -h, --help[=true|false]                      help for run
+      --include-child-resources[=true|false]   Also match child resources that are not represented in git, such as resources created by a controller
+      --kind string                            Kind of the resource on which the action should be run
+      --namespace string                       Namespace of the resource on which the action should be run
+      --param stringArray                      Action parameter in key=value format (e.g. replicas=2). This flag may be repeated
+      --resource-name string                   Name of resource on which the action should be run
 ```
 
 ### Options inherited from parent commands
