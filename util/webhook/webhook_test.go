@@ -11,7 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"text/template"
 	"time"
 
@@ -179,7 +182,7 @@ func newMockHandler(reactor *reactorDef, applicationNamespaces []string, maxPayl
 		appClientset.AddReactor(reactor.verb, reactor.resource, reactor.reaction)
 	}
 	cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
-	return NewHandler("argocd", applicationNamespaces, 10, 10, appClientset, &fakeAppsLister{clientset: appClientset}, argoSettings, &fakeSettingsSrc{}, cache.NewCache(
+	return NewHandler(context.Background(), "argocd", applicationNamespaces, 10, 10, appClientset, &fakeAppsLister{clientset: appClientset}, argoSettings, &fakeSettingsSrc{}, cache.NewCache(
 		cacheClient,
 		1*time.Minute,
 		1*time.Minute,
@@ -688,6 +691,8 @@ func Test_GetWebURLRegex(t *testing.T) {
 		{true, "https://user@example.com/org/repo", "ssh://example.com/org/repo", "https+username should match ssh"},
 
 		{false, "", "", "empty URLs should not panic"},
+		// https://github.com/argoproj/argo-cd/security/advisories/GHSA-h67h-99w8-xf8r
+		{false, "http://my.domain.com", "https://example.com/org/repo", "URL with a host but no path should not panic"},
 	}
 
 	for _, testCase := range tests {
@@ -770,12 +775,14 @@ func TestHandleEvent(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		app         *v1alpha1.Application
-		changedFile string // file that was changed in the webhook payload
-		hasRefresh  bool   // application has refresh annotation applied
-		hasHydrate  bool   // application has hydrate annotation applied
-		updateCache bool   // cache should be updated with the new revision
+		name          string
+		app           *v1alpha1.Application
+		changedFile   string // file that was changed in the webhook payload
+		hasRefresh    bool   // application has refresh annotation applied
+		hasHydrate    bool   // application has hydrate annotation applied
+		seedCache     bool   // cache should contain manifests for the old revision
+		seedSyncCache bool   // sync source cache should contain manifests for the old revision
+		updateCache   bool   // cache should be updated with the new revision
 	}{
 		{
 			name: "single source without annotation - always refreshes",
@@ -995,6 +1002,37 @@ func TestHandleEvent(t *testing.T) {
 			updateCache: false,
 		},
 		{
+			name: "source hydrator sync source no-op refreshes after cache warm",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd",
+				Annotations: map[string]string{
+					"argocd.argoproj.io/manifest-generate-paths": "deploy",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					SourceHydrator: &v1alpha1.SourceHydrator{
+						DrySource: v1alpha1.DrySource{
+							RepoURL:        "https://github.com/jessesuen/test-repo",
+							TargetRevision: "HEAD",
+							Path:           "dry/path",
+						},
+						SyncSource: v1alpha1.SyncSource{
+							TargetBranch: "master",
+							Path:         "sync/path",
+						},
+					},
+				},
+			},
+			// Sync-source refresh paths are the whole sync path (the annotation is ignored), so a
+			// file under sync/path would take the direct-refresh branch. Use a file outside that
+			// path and seed the sync-source cache so this hits refreshAfterCacheWarm.
+			changedFile:   "other-app/app.yaml",
+			hasRefresh:    true,
+			hasHydrate:    false,
+			seedSyncCache: true,
+			updateCache:   false,
+		},
+		{
 			name: "source hydrator dry source with annotation - refresh and hydrate",
 			app: &v1alpha1.Application{
 				Name:      "test-app",
@@ -1020,6 +1058,34 @@ func TestHandleEvent(t *testing.T) {
 			hasRefresh:  true,
 			hasHydrate:  true,
 			updateCache: false,
+		},
+		{
+			name: "source hydrator shared branch dry change hydrates after sync cache warm",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd",
+				Annotations: map[string]string{
+					"argocd.argoproj.io/manifest-generate-paths": "deploy",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					SourceHydrator: &v1alpha1.SourceHydrator{
+						DrySource: v1alpha1.DrySource{
+							RepoURL:        "https://github.com/jessesuen/test-repo",
+							TargetRevision: "master",
+							Path:           "dry/path",
+						},
+						SyncSource: v1alpha1.SyncSource{
+							TargetBranch: "master",
+							Path:         "sync/path",
+						},
+					},
+				},
+			},
+			changedFile:   "dry/path/deploy/app.yaml",
+			hasRefresh:    true,
+			hasHydrate:    true,
+			seedSyncCache: true,
+			updateCache:   false,
 		},
 		{
 			name: "source hydrator dry source with annotation - non-matching file updates cache",
@@ -1075,19 +1141,31 @@ func TestHandleEvent(t *testing.T) {
 				1*time.Minute,
 				10*time.Second,
 			)
+			sourceForCache := func() *v1alpha1.ApplicationSource {
+				if ttc.app.Spec.SourceHydrator != nil {
+					syncSource := ttc.app.Spec.GetSource()
+					if strings.HasPrefix(ttc.changedFile, syncSource.Path+"/") {
+						return &syncSource
+					}
+					drySource := ttc.app.Spec.SourceHydrator.GetDrySource()
+					return &drySource
+				}
+				if len(ttc.app.Spec.Sources) > 0 {
+					return &ttc.app.Spec.Sources[0]
+				}
+				return nil
+			}
 
 			// Pre-populate cache with beforeSHA if we're testing cache updates
-			if ttc.updateCache {
-				var source *v1alpha1.ApplicationSource
-				if ttc.app.Spec.SourceHydrator != nil {
-					drySource := ttc.app.Spec.SourceHydrator.GetDrySource()
-					source = &drySource
-				} else if len(ttc.app.Spec.Sources) > 0 {
-					source = &ttc.app.Spec.Sources[0]
-				}
+			if ttc.seedCache || ttc.updateCache {
+				source := sourceForCache()
 				if source != nil {
 					setupTestCache(t, repoCache, ttc.app.Name, source, nil, []string{"test-manifest"})
 				}
+			}
+			if ttc.seedSyncCache {
+				syncSource := ttc.app.Spec.GetSource()
+				setupTestCache(t, repoCache, ttc.app.Name, &syncSource, nil, []string{"test-manifest"})
 			}
 
 			// Setup server cache with cluster info
@@ -1108,6 +1186,7 @@ func TestHandleEvent(t *testing.T) {
 				},
 			}, nil).Maybe()
 			mockDB.EXPECT().ListRepositories(mock.Anything).Return([]*v1alpha1.Repository{}, nil).Maybe()
+			mockDB.EXPECT().GetRepository(mock.Anything, mock.Anything, mock.Anything).Return(&v1alpha1.Repository{}, nil).Maybe()
 
 			err := serverCache.SetClusterInfo(testClusterURL, &v1alpha1.ClusterInfo{
 				ServerVersion:   "1.28.0",
@@ -1126,6 +1205,7 @@ func TestHandleEvent(t *testing.T) {
 			appClientset.AddReactor("patch", "applications", reaction)
 
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -1168,13 +1248,7 @@ func TestHandleEvent(t *testing.T) {
 
 			// Verify cache update behavior
 			if ttc.updateCache {
-				var source *v1alpha1.ApplicationSource
-				if ttc.app.Spec.SourceHydrator != nil {
-					drySource := ttc.app.Spec.SourceHydrator.GetDrySource()
-					source = &drySource
-				} else if len(ttc.app.Spec.Sources) > 0 {
-					source = &ttc.app.Spec.Sources[0]
-				}
+				source := sourceForCache()
 				if source != nil {
 					// Verify cache was updated with afterSHA
 					clusterInfo := &mockClusterInfo{}
@@ -1199,6 +1273,7 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 		project      *v1alpha1.AppProject
 		seedCache    bool // seed the cache with manifests for the previous revision
 		cacheUpdated bool // cache should be updated with the new revision
+		cacheWarmed  bool // cache move should report a successful warm
 		errExpected  bool
 	}{
 		{
@@ -1242,6 +1317,41 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 			},
 			seedCache:    true,
 			cacheUpdated: true,
+			cacheWarmed:  true,
+			errExpected:  false,
+		},
+		{
+			name: "application outside the control plane namespace is keyed by its instance name",
+			app: &v1alpha1.Application{
+				Name:      "test-app",
+				Namespace: "argocd-apps",
+				Annotations: map[string]string{
+					"argocd.argoproj.io/manifest-generate-paths": "deploy",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Project: "default",
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/test/repo",
+						TargetRevision: "main",
+					},
+				},
+			},
+			project: &v1alpha1.AppProject{
+				Name:      "default",
+				Namespace: "argocd",
+				Spec: v1alpha1.AppProjectSpec{
+					SourceRepos: []string{"*"},
+					Destinations: []v1alpha1.ApplicationDestination{
+						{
+							Server:    "*",
+							Namespace: "*",
+						},
+					},
+				},
+			},
+			seedCache:    true,
+			cacheUpdated: true,
+			cacheWarmed:  true,
 			errExpected:  false,
 		},
 		{
@@ -1354,6 +1464,7 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 			mockDB.EXPECT().GetRepository(mock.Anything, mock.Anything, mock.Anything).Return(&v1alpha1.Repository{}, nil).Maybe()
 
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -1372,17 +1483,18 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 			)
 
 			if tt.seedCache {
-				setupTestCache(t, repoCache, tt.app.Name, source, tt.project.EffectiveSourceIntegrity(), []string{"test-manifest"})
+				setupTestCache(t, repoCache, tt.app.InstanceName("argocd"), source, tt.project.EffectiveSourceIntegrity(), []string{"test-manifest"})
 			}
 			logger, _ := test.NewNullLogger()
 			logCtx := logger.WithField("application", tt.app.Name)
-			err = h.storePreviouslyCachedManifests(logCtx, tt.app, changeInfo{shaBefore: testBeforeSHA, shaAfter: testAfterSHA}, "", testAppLabelKey, "", *source)
+			cacheWarmed, err := h.storePreviouslyCachedManifests(logCtx, tt.app, changeInfo{shaBefore: testBeforeSHA, shaAfter: testAfterSHA}, "", testAppLabelKey, "", *source)
 
 			if tt.errExpected {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
 			}
+			assert.Equal(t, tt.cacheWarmed, cacheWarmed)
 
 			if tt.cacheUpdated {
 				clusterInfo := &mockClusterInfo{}
@@ -1390,7 +1502,7 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 				if tt.project != nil {
 					sourceIntegrity = tt.project.EffectiveSourceIntegrity()
 				}
-				key := cache.NewManifestKey(testAfterSHA, source, nil, "", "", testAppLabelKey, tt.app.Name, "", sourceIntegrity, clusterInfo, nil)
+				key := cache.NewManifestKey(testAfterSHA, source, nil, "", "", testAppLabelKey, tt.app.InstanceName("argocd"), "", sourceIntegrity, clusterInfo, nil)
 				err = repoCache.GetManifests(key, &cache.CachedManifestResponse{})
 				require.NoError(t, err)
 			}
@@ -1544,6 +1656,25 @@ func Test_affectedRevisionInfo_bitbucket_changed_files(t *testing.T) {
 			false,
 			"main",
 			bitbucketPushPayload("main", "test-owner", "test-repo", "TEST REPO"),
+			true,
+			[]string{"guestbook/guestbook-ui-deployment.yaml"},
+			changeInfo{
+				shaBefore: "abcdef",
+				shaAfter:  "ghijkl",
+			},
+		},
+		{
+			// https://github.com/argoproj/argo-cd/security/advisories/GHSA-q4f6-wc8m-r246
+			// The API base URL must not come from the payload, or stored repository
+			// credentials are sent to whatever host the payload names.
+			"bitbucket payload with a foreign self link still calls the Bitbucket Cloud API",
+			false,
+			"main",
+			func() bitbucket.RepoPushPayload {
+				pl := bitbucketPushPayload("main", "test-owner", "test-repo", "test-repo")
+				pl.Repository.Links.Self.Href = "https://attacker.example/2.0/repositories/test-owner/test-repo"
+				return pl
+			}(),
 			true,
 			[]string{"guestbook/guestbook-ui-deployment.yaml"},
 			changeInfo{
@@ -1913,94 +2044,98 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 	}
 
 	t.Run("items are processed after jitter delay", func(t *testing.T) {
-		var patched bool
-		reaction := func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
-			if action.GetVerb() == "patch" {
-				patched = true
-			}
-			return true, nil, nil
-		}
-
-		appClientset := appclientset.NewSimpleClientset(&app)
-		defaultReactor := appClientset.ReactionChain[0]
-		appClientset.ReactionChain = nil
-		appClientset.AddReactor("list", "*", func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
-			return defaultReactor.React(action)
-		})
-		appClientset.AddReactor("patch", "applications", reaction)
-
 		cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
-		h := NewHandler(
-			"argocd",
-			[]string{},
-			10,
-			5,
-			appClientset,
-			&fakeAppsLister{clientset: appClientset},
-			&settings.ArgoCDSettings{},
-			&fakeSettingsSrc{},
-			cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
-			servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
-			&mocks.ArgoDB{},
-			int64(50)*1024*1024,
-			2*time.Second,
-			10,
-			&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
-		)
+		// created outside the bubble: go-cache starts a janitor goroutine that never exits
+		synctest.Test(t, func(t *testing.T) {
+			var patched atomic.Bool
+			reaction := func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
+				if action.GetVerb() == "patch" {
+					patched.Store(true)
+				}
+				return true, nil, nil
+			}
 
-		req := &appRefreshRequest{
-			appName:      "test-app",
-			appNamespace: "argocd",
-			hydrateType:  nil,
-		}
+			appClientset := appclientset.NewSimpleClientset(&app)
+			defaultReactor := appClientset.ReactionChain[0]
+			appClientset.ReactionChain = nil
+			appClientset.AddReactor("list", "*", func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
+				return defaultReactor.React(action)
+			})
+			appClientset.AddReactor("patch", "applications", reaction)
 
-		startTime := time.Now()
-		h.refreshQueue.AddAfter(req, 500*time.Millisecond)
+			h := NewHandler(
+				t.Context(),
+				"argocd",
+				[]string{},
+				10,
+				5,
+				appClientset,
+				&fakeAppsLister{clientset: appClientset},
+				&settings.ArgoCDSettings{},
+				&fakeSettingsSrc{},
+				cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
+				servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
+				&mocks.ArgoDB{},
+				int64(50)*1024*1024,
+				2*time.Second,
+				10,
+				&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
+			)
 
-		// Wait for processing
-		time.Sleep(800 * time.Millisecond)
-		h.Shutdown()
+			req := &appRefreshRequest{
+				appName:      "test-app",
+				appNamespace: "argocd",
+				hydrateType:  nil,
+			}
 
-		elapsed := time.Since(startTime)
-		// Verify delay was applied
-		assert.GreaterOrEqual(t, elapsed.Milliseconds(), int64(500))
-		// Verify app was actually patched (refresh processed)
-		assert.True(t, patched, "app should be patched after jitter delay")
+			h.refreshAfter(req, 500*time.Millisecond)
+			time.Sleep(499 * time.Millisecond)
+			synctest.Wait()
+			assert.False(t, patched.Load(), "refresh should not run before the delay")
+			time.Sleep(2 * time.Millisecond)
+			synctest.Wait()
+			assert.True(t, patched.Load())
+			h.Shutdown()
+		})
 	})
 
-	t.Run("no jitter applied when threshold not exceeded", func(_ *testing.T) {
-		appClientset := appclientset.NewSimpleClientset(&app)
+	t.Run("no jitter applied when threshold not exceeded", func(t *testing.T) {
 		cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
-		h := NewHandler(
-			"argocd",
-			[]string{},
-			10,
-			5,
-			appClientset,
-			&fakeAppsLister{clientset: appClientset},
-			&settings.ArgoCDSettings{},
-			&fakeSettingsSrc{},
-			cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
-			servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
-			&mocks.ArgoDB{},
-			int64(50)*1024*1024,
-			2*time.Second,
-			100, // High threshold - won't be exceeded
-			&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
-		)
+		// created outside the bubble: go-cache starts a janitor goroutine that never exits
+		synctest.Test(t, func(t *testing.T) {
+			appClientset := appclientset.NewSimpleClientset(&app)
+			h := NewHandler(
+				t.Context(),
+				"argocd",
+				[]string{},
+				10,
+				5,
+				appClientset,
+				&fakeAppsLister{clientset: appClientset},
+				&settings.ArgoCDSettings{},
+				&fakeSettingsSrc{},
+				cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
+				servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
+				&mocks.ArgoDB{},
+				int64(50)*1024*1024,
+				2*time.Second,
+				100, // High threshold - won't be exceeded
+				&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
+			)
 
-		req := &appRefreshRequest{
-			appName:      "test-app",
-			appNamespace: "argocd",
-			hydrateType:  nil,
-		}
+			req := &appRefreshRequest{
+				appName:      "test-app",
+				appNamespace: "argocd",
+				hydrateType:  nil,
+			}
 
-		// Add without explicit delay
-		h.refreshQueue.Add(req)
+			// Add without explicit delay
+			h.refreshQueue.Add(req)
 
-		// Should process quickly without jitter
-		time.Sleep(100 * time.Millisecond)
-		h.Shutdown()
+			// Should process quickly without jitter
+			time.Sleep(100 * time.Millisecond)
+			h.Shutdown()
+		})
 	})
 }
 
@@ -2525,6 +2660,151 @@ func TestRepoURLMatches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, RepoURLMatches(tt.repoURL, repoRegexp))
+		})
+	}
+}
+
+func TestShutdownDrainsOnContextCancel(t *testing.T) {
+	const jitter = time.Hour
+
+	expectedApps := []string{"app-1", "app-2", "app-3"}
+	makeApps := func() []runtime.Object {
+		objs := make([]runtime.Object, len(expectedApps))
+		for i, name := range expectedApps {
+			objs[i] = &v1alpha1.Application{
+				Name:      name,
+				Namespace: "argocd",
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/test/repo",
+						TargetRevision: "main",
+					},
+				},
+			}
+		}
+		return objs
+	}
+
+	newPushReq := func(t *testing.T) *http.Request {
+		t.Helper()
+		payload := `{"ref":"refs/heads/main","repository":{"html_url":"https://github.com/test/repo","default_branch":"main"},"commits":[{"added":["app.yaml"]}]}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", strings.NewReader(payload))
+		req.Header.Set("X-GitHub-Event", "push")
+		return req
+	}
+
+	tests := []struct {
+		name               string
+		blockDuringPayload bool
+	}{
+		{
+			name:               "cancel while payload is being handled",
+			blockDuringPayload: true,
+		},
+		{
+			name:               "cancel while refreshes are waiting out jitter",
+			blockDuringPayload: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// created outside the bubble: go-cache starts a janitor goroutine that never exits
+			cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
+			synctest.Test(t, func(t *testing.T) {
+				appClientset := appclientset.NewSimpleClientset(makeApps()...)
+				defaultReactor := appClientset.ReactionChain[0]
+				appClientset.ReactionChain = nil
+
+				listStarted := make(chan struct{})
+				releaseList := make(chan struct{})
+				var listOnce sync.Once
+				appClientset.AddReactor("list", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+					if tt.blockDuringPayload {
+						listOnce.Do(func() { close(listStarted) })
+						<-releaseList
+					}
+					return defaultReactor.React(action)
+				})
+
+				var mu sync.Mutex
+				var patchedApps []string
+				appClientset.AddReactor("patch", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+					if patchAction, ok := action.(kubetesting.PatchAction); ok {
+						mu.Lock()
+						patchedApps = append(patchedApps, patchAction.GetName())
+						mu.Unlock()
+					}
+					return true, nil, nil
+				})
+
+				mockDB := &mocks.ArgoDB{}
+				mockDB.EXPECT().ListRepositories(mock.Anything).Return([]*v1alpha1.Repository{}, nil).Maybe()
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				h := NewHandler(
+					ctx,
+					"argocd",
+					[]string{},
+					2,
+					3,
+					appClientset,
+					&fakeAppsLister{clientset: appClientset},
+					&settings.ArgoCDSettings{},
+					&fakeSettingsSrc{},
+					cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
+					servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
+					mockDB,
+					int64(50)*1024*1024,
+					jitter,
+					0,
+					&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
+				)
+
+				start := time.Now()
+
+				w := httptest.NewRecorder()
+				h.Handler(w, newPushReq(t))
+				require.Equal(t, http.StatusOK, w.Code)
+
+				if tt.blockDuringPayload {
+					<-listStarted
+					cancel()
+					synctest.Wait()
+
+					mu.Lock()
+					assert.Empty(t, patchedApps)
+					mu.Unlock()
+
+					wRejected := httptest.NewRecorder()
+					h.Handler(wRejected, newPushReq(t))
+					assert.Equal(t, http.StatusServiceUnavailable, wRejected.Code)
+
+					close(releaseList)
+				} else {
+					synctest.Wait()
+
+					mu.Lock()
+					assert.Empty(t, patchedApps, "refreshes should still be waiting out jitter before shutdown")
+					mu.Unlock()
+
+					cancel()
+				}
+
+				h.Wait()
+
+				assert.Zero(t, time.Since(start), "shutdown should drain without waiting out jitter")
+
+				mu.Lock()
+				assert.ElementsMatch(t, expectedApps, patchedApps)
+				mu.Unlock()
+
+				wAfter := httptest.NewRecorder()
+				h.Handler(wAfter, newPushReq(t))
+				assert.Equal(t, http.StatusServiceUnavailable, wAfter.Code)
+			})
 		})
 	}
 }

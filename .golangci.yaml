@@ -17,10 +17,12 @@ linters:
   enable:
     - errorlint
     - exptostd
+    - forbidigo
     - gocritic
     - gomodguard_v2
     - govet
     - importas
+    - intrange
     - misspell
     - modernize
     - noctx
@@ -30,6 +32,7 @@ linters:
     - testifylint
     - thelper
     - tparallel
+    - unconvert
     - unparam
     - usestdlibvars
     - usetesting
@@ -41,6 +44,10 @@ linters:
           - unparam
         path: (.+)_test\.go
 
+      - linters:
+          - forbidigo
+        path: (^(cmd/argocd|hack|tools|test|util/cli)/|_test\.go$)
+
     presets:
       - comments
       - common-false-positives
@@ -50,6 +57,15 @@ linters:
     warn-unused: true
 
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print.*$
+          msg: Use logrus (github.com/sirupsen/logrus), or write to an explicit io.Writer.
+        - pattern: ^log\.(Print|Fatal|Panic).*$
+          pkg: ^log$
+          msg: Use logrus (github.com/sirupsen/logrus) instead of the standard log package.
+
     gocritic:
       enable-all: true
       # Most of these should probably be enabled one-by-one.
@@ -183,6 +199,10 @@ linters:
 
         - name: identical-branches
 
+        - name: identical-ifelseif-branches
+
+        - name: identical-switch-branches
+
         - name: if-return
 
         - name: increment-decrement
@@ -190,6 +210,8 @@ linters:
         - name: indent-error-flow
           arguments:
             - preserve-scope
+
+        - name: inefficient-map-lookup
 
         - name: modifies-parameter
 
@@ -213,6 +235,8 @@ linters:
         - name: time-naming
           disabled: true
 
+        - name: unconditional-recursion
+
         - name: unexported-return
           disabled: true
 
@@ -225,6 +249,8 @@ linters:
         - name: unused-parameter
 
         - name: use-any
+
+        - name: use-fmt-print
 
         - name: useless-break
 

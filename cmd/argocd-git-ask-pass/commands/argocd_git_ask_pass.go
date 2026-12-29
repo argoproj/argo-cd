@@ -40,9 +40,9 @@ func NewCommand() *cobra.Command {
 			errors.CheckError(err)
 			switch {
 			case strings.HasPrefix(os.Args[1], "Username"):
-				fmt.Println(creds.Username)
+				fmt.Println(creds.Username) //nolint:forbidigo // git reads the askpass answer from stdout
 			case strings.HasPrefix(os.Args[1], "Password"):
-				fmt.Println(creds.Password)
+				fmt.Println(creds.Password) //nolint:forbidigo // git reads the askpass answer from stdout
 			default:
 				errors.CheckError(fmt.Errorf("unknown credential type '%s'", os.Args[1]))
 			}

@@ -183,9 +183,8 @@ func (n *ignoreNormalizer) Normalize(un *unstructured.Unstructured) error {
 		return errors.New("invalid argument: unstructured is nil")
 	}
 	matched := make([]normalizerPatch, 0)
+	groupKind := un.GroupVersionKind().GroupKind()
 	for _, patch := range n.patches {
-		groupKind := un.GroupVersionKind().GroupKind()
-
 		if glob.Match(patch.GetGroupKind().Group, groupKind.Group) &&
 			glob.Match(patch.GetGroupKind().Kind, groupKind.Kind) &&
 			(patch.GetName() == "" || patch.GetName() == un.GetName()) &&

@@ -11,3 +11,7 @@ tests:
       status: Healthy
       message: "KeptnAppVersion is healthy"
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for the KeptnAppVersion status"
+    inputPath: testdata/noStatus.yaml

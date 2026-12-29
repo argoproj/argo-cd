@@ -35,6 +35,8 @@ export interface SyncOperation {
     prune: boolean;
     dryRun: boolean;
     resources?: SyncOperationResource[];
+    rolledBackFromRevision?: string;
+    rolledBackFromRevisions?: string[];
 }
 
 export interface RetryBackoff {
@@ -336,10 +338,20 @@ export interface Automated {
     prune: boolean;
     selfHeal: boolean;
     enabled: boolean;
+    rollbackAware?: boolean;
+}
+
+export interface ManualDefaults {
+    // Defaults for manual sync requests when the sync request omits the value.
+    prune?: boolean; // default: true
+    dryRun?: boolean; // default: false
+    applyOnly?: boolean; // default: false
+    force?: boolean; // default: false
 }
 
 export interface SyncPolicy {
     automated?: Automated;
+    manualDefaults?: ManualDefaults;
     syncOptions?: string[];
     retry?: RetryStrategy;
 }
@@ -547,6 +559,9 @@ export interface ApplicationStatus {
     operationState?: OperationState;
     summary?: ApplicationSummary;
     sourceHydrator?: SourceHydratorStatus;
+    rolledBackRevision?: string;
+    rolledBackRevisions?: string[];
+    autoSyncResumeCode?: string;
 }
 
 export interface SourceHydratorStatus {
@@ -639,6 +654,8 @@ export interface AuthSettings {
     hydratorEnabled: boolean;
     syncWithReplaceAllowed: boolean;
     resourceViewEnabled: boolean;
+    ssoAutoLogin: boolean;
+    rollbackAwareAutoSyncEnabled: boolean;
     appLabelKey: string;
     trackingMethod: string;
     additionalUrls: string[];
@@ -703,6 +720,7 @@ export interface Repository {
     azureServicePrincipalClientSecret?: string;
     azureServicePrincipalTenantId?: string;
     azureActiveDirectoryEndpoint?: string;
+    sparsePaths?: string[];
 }
 
 export interface RepositoryList extends ItemsList<Repository> {}
@@ -889,6 +907,28 @@ export interface ProjectSignatureKey {
     keyID: string;
 }
 
+export interface ProjectSourceIntegrity {
+    git?: SourceIntegrityGit;
+}
+
+export interface SourceIntegrityGit {
+    policies: SourceIntegrityGitPolicy[];
+}
+
+export interface SourceIntegrityGitPolicy {
+    repos: SourceIntegrityGitPolicyRepo[];
+    gpg?: SourceIntegrityGitPolicyGPG;
+}
+
+export interface SourceIntegrityGitPolicyRepo {
+    url: string;
+}
+
+export interface SourceIntegrityGitPolicyGPG {
+    mode: 'none' | 'head' | 'strict';
+    keys: string[];
+}
+
 export interface ProjectSpec {
     sourceRepos: string[];
     sourceNamespaces: string[];
@@ -901,6 +941,7 @@ export interface ProjectSpec {
     namespaceResourceBlacklist: GroupKind[];
     namespaceResourceWhitelist: GroupKind[];
     signatureKeys: ProjectSignatureKey[];
+    sourceIntegrity?: ProjectSourceIntegrity;
     orphanedResources?: {warn?: boolean; ignore: OrphanedResource[]};
     syncWindows?: SyncWindows;
 }

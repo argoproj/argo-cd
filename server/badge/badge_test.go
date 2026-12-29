@@ -1,10 +1,14 @@
 package badge
 
 import (
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -297,6 +301,7 @@ func TestHandlerFeatureIsEnabledKeepFullRevisionIsEnabled(t *testing.T) {
 	assert.Equal(t, "Synced", rightTextPattern.FindStringSubmatch(response)[1])
 	assert.NotContains(t, response, "test-app")
 	assert.Contains(t, response, "(aa29b85ababababababab)")
+	assert.Equal(t, strconv.Itoa(svgWidthWithFullRevision), svgWidthPattern.FindStringSubmatch(response)[1])
 }
 
 func TestHandlerFeatureIsEnabledKeepFullRevisionIsDisabled(t *testing.T) {
@@ -416,6 +421,39 @@ func TestHandlerFeatureIsEnabledRevisionIsEnabled(t *testing.T) {
 	assert.Equal(t, "Synced", rightTextPattern.FindStringSubmatch(response)[1])
 	assert.NotContains(t, response, "test-app")
 	assert.Contains(t, response, "(aa29b85)")
+	assert.Equal(t, strconv.Itoa(svgWidthWithRevision), svgWidthPattern.FindStringSubmatch(response)[1])
+}
+
+func TestHandlerEscapesStatusTextInBadge(t *testing.T) {
+	t.Parallel()
+	app := testApp()
+	app.Status.Health.Status = "<script>health</script>"
+	app.Status.Sync.Status = "<script>sync</script>"
+	app.Status.OperationState.SyncResult.Revision = `</text><script><![CDATA[alert("x")]]></script><text>`
+
+	settingsMgr := settings.NewSettingsManager(t.Context(), fake.NewClientset(argoCDCm(), argoCDSecret()), "default")
+	handler := NewHandler(appclientset.NewSimpleClientset(app), settingsMgr, "default", []string{})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/api/badge?name=test-app&revision=true&keepFullRevision=true&showAppName=true", http.NoBody)
+	require.NoError(t, err)
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	response := rr.Body.String()
+	assert.NotContains(t, response, "<script>")
+	assert.Contains(t, response, "&lt;script&gt;health&lt;/script&gt;")
+	assert.Contains(t, response, "&lt;script&gt;sync&lt;/script&gt;")
+	assert.Contains(t, response, "&lt;/text&gt;&lt;script&gt;")
+
+	// The badge must remain well-formed XML.
+	decoder := xml.NewDecoder(strings.NewReader(response))
+	for {
+		_, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+	}
 }
 
 func TestHandlerRevisionIsEnabledNoOperationState(t *testing.T) {

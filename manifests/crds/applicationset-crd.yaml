@@ -907,6 +907,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -920,6 +922,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -1827,6 +1840,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -1840,6 +1855,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -2748,6 +2774,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -2761,6 +2789,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -3647,6 +3686,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -3660,6 +3701,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -4571,6 +4623,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -4584,6 +4638,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -5491,6 +5556,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -5504,6 +5571,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -6412,6 +6490,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -6425,6 +6505,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -7311,6 +7402,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -7324,6 +7417,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -8232,6 +8336,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -8245,6 +8351,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -9142,6 +9259,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -9155,6 +9274,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -9200,6 +9330,10 @@ spec:
                                     properties:
                                       api:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       labels:
                                         items:
                                           type: string
@@ -9345,6 +9479,10 @@ spec:
                                     properties:
                                       api:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       insecure:
                                         type: boolean
                                       labels:
@@ -9376,6 +9514,10 @@ spec:
                                         type: string
                                       appSecretName:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       labels:
                                         items:
                                           type: string
@@ -9412,6 +9554,10 @@ spec:
                                         - configMapName
                                         - key
                                         type: object
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       insecure:
                                         type: boolean
                                       labels:
@@ -10276,6 +10422,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -10289,6 +10437,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -11407,6 +11566,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -11420,6 +11581,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -12323,6 +12495,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -12336,6 +12510,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -13249,6 +13434,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -13262,6 +13449,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -14169,6 +14367,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -14182,6 +14382,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -15090,6 +15301,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -15103,6 +15316,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -15989,6 +16213,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -16002,6 +16228,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -16910,6 +17147,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -16923,6 +17162,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -17820,6 +18070,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -17833,6 +18085,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -17878,6 +18141,10 @@ spec:
                                     properties:
                                       api:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       labels:
                                         items:
                                           type: string
@@ -18023,6 +18290,10 @@ spec:
                                     properties:
                                       api:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       insecure:
                                         type: boolean
                                       labels:
@@ -18054,6 +18325,10 @@ spec:
                                         type: string
                                       appSecretName:
                                         type: string
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       labels:
                                         items:
                                           type: string
@@ -18090,6 +18365,10 @@ spec:
                                         - configMapName
                                         - key
                                         type: object
+                                      excludedLabels:
+                                        items:
+                                          type: string
+                                        type: array
                                       insecure:
                                         type: boolean
                                       labels:
@@ -18954,6 +19233,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -18967,6 +19248,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -20085,6 +20377,8 @@ spec:
                                                     type: boolean
                                                   prune:
                                                     type: boolean
+                                                  rollbackAware:
+                                                    type: boolean
                                                   selfHeal:
                                                     type: boolean
                                                 type: object
@@ -20098,6 +20392,17 @@ spec:
                                                     additionalProperties:
                                                       type: string
                                                     type: object
+                                                type: object
+                                              manualDefaults:
+                                                properties:
+                                                  applyOnly:
+                                                    type: boolean
+                                                  dryRun:
+                                                    type: boolean
+                                                  force:
+                                                    type: boolean
+                                                  prune:
+                                                    type: boolean
                                                 type: object
                                               retry:
                                                 properties:
@@ -21005,6 +21310,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -21018,6 +21325,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -21925,6 +22243,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -21938,6 +22258,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -22835,6 +23166,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -22848,6 +23181,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -22893,6 +23237,10 @@ spec:
                           properties:
                             api:
                               type: string
+                            excludedLabels:
+                              items:
+                                type: string
+                              type: array
                             labels:
                               items:
                                 type: string
@@ -23038,6 +23386,10 @@ spec:
                           properties:
                             api:
                               type: string
+                            excludedLabels:
+                              items:
+                                type: string
+                              type: array
                             insecure:
                               type: boolean
                             labels:
@@ -23069,6 +23421,10 @@ spec:
                               type: string
                             appSecretName:
                               type: string
+                            excludedLabels:
+                              items:
+                                type: string
+                              type: array
                             labels:
                               items:
                                 type: string
@@ -23105,6 +23461,10 @@ spec:
                               - configMapName
                               - key
                               type: object
+                            excludedLabels:
+                              items:
+                                type: string
+                              type: array
                             insecure:
                               type: boolean
                             labels:
@@ -23969,6 +24329,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -23982,6 +24344,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -25100,6 +25473,8 @@ spec:
                                           type: boolean
                                         prune:
                                           type: boolean
+                                        rollbackAware:
+                                          type: boolean
                                         selfHeal:
                                           type: boolean
                                       type: object
@@ -25113,6 +25488,17 @@ spec:
                                           additionalProperties:
                                             type: string
                                           type: object
+                                      type: object
+                                    manualDefaults:
+                                      properties:
+                                        applyOnly:
+                                          type: boolean
+                                        dryRun:
+                                          type: boolean
+                                        force:
+                                          type: boolean
+                                        prune:
+                                          type: boolean
                                       type: object
                                     retry:
                                       properties:
@@ -26093,6 +26479,8 @@ spec:
                                 type: boolean
                               prune:
                                 type: boolean
+                              rollbackAware:
+                                type: boolean
                               selfHeal:
                                 type: boolean
                             type: object
@@ -26106,6 +26494,17 @@ spec:
                                 additionalProperties:
                                   type: string
                                 type: object
+                            type: object
+                          manualDefaults:
+                            properties:
+                              applyOnly:
+                                type: boolean
+                              dryRun:
+                                type: boolean
+                              force:
+                                type: boolean
+                              prune:
+                                type: boolean
                             type: object
                           retry:
                             properties:
@@ -26180,6 +26579,9 @@ spec:
                       type: string
                     message:
                       type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
                     reason:
                       type: string
                     status:

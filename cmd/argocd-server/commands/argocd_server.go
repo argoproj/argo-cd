@@ -66,6 +66,8 @@ func NewCommand() *cobra.Command {
 		otlpInsecure             bool
 		otlpHeaders              map[string]string
 		otlpAttrs                []string
+		otlpMetricsEnabled       bool
+		otlpMetricsInterval      time.Duration
 		otlpSampleRatio          float64
 		glogLevel                int
 		clientConfig             clientcmd.ClientConfig
@@ -116,7 +118,7 @@ func NewCommand() *cobra.Command {
 		Short:             "Run the ArgoCD API server",
 		Long:              "The API server is a gRPC/REST server which exposes the API consumed by the Web UI, CLI, and CI/CD systems.  This command runs API server in the foreground.  It can be configured by following options.",
 		DisableAutoGenTag: true,
-		Run: func(c *cobra.Command, _ []string) {
+		Run: cli.WithSignalContext(func(c *cobra.Command, _ []string, _ context.CancelFunc) {
 			ctx := c.Context()
 
 			vers := common.GetVersion()
@@ -266,6 +268,12 @@ func NewCommand() *cobra.Command {
 				EnableK8sEvent:          enableK8sEvent,
 				HydratorEnabled:         hydratorEnabled,
 				SyncWithReplaceAllowed:  syncWithReplaceAllowed,
+				OTLPAddress:             otlpAddress,
+				OTLPInsecure:            otlpInsecure,
+				OTLPHeaders:             otlpHeaders,
+				OTLPAttrs:               otlpAttrs,
+				OTLPMetricsEnabled:      otlpMetricsEnabled,
+				OTLPMetricsInterval:     otlpMetricsInterval,
 				DisableSwaggerUI:        disableSwaggerUI,
 				EnableSourceIPLogging:   enableSourceIPLogging,
 				TrustedProxies:          trustedProxyPrefixes,
@@ -284,9 +292,10 @@ func NewCommand() *cobra.Command {
 			stats.RegisterStackDumper()
 			stats.StartStatsTicker(10 * time.Minute)
 			stats.RegisterHeapDumper("memprofile")
-			argocd := server.NewServer(ctx, argoCDOpts, appsetOpts)
-			argocd.Init(ctx)
-			for {
+			baseCtx := context.WithoutCancel(ctx)
+			argocd := server.NewServer(baseCtx, argoCDOpts, appsetOpts)
+			argocd.Init(baseCtx)
+			for ctx.Err() == nil {
 				var closer func()
 				serverCtx, cancel := context.WithCancel(ctx)
 				lns, err := argocd.Listen()
@@ -306,7 +315,7 @@ func NewCommand() *cobra.Command {
 					break
 				}
 			}
-		},
+		}),
 		Example: templates.Examples(`
 			# Start the Argo CD API server with default settings
 			$ argocd-server
@@ -342,6 +351,8 @@ func NewCommand() *cobra.Command {
 	command.Flags().BoolVar(&otlpInsecure, "otlp-insecure", env.ParseBoolFromEnv("ARGOCD_SERVER_OTLP_INSECURE", true), "OpenTelemetry collector insecure mode")
 	command.Flags().StringToStringVar(&otlpHeaders, "otlp-headers", env.ParseStringToStringFromEnv("ARGOCD_SERVER_OTLP_HEADERS", map[string]string{}, ","), "List of OpenTelemetry collector extra headers sent with traces, headers are comma-separated key-value pairs(e.g. key1=value1,key2=value2)")
 	command.Flags().StringSliceVar(&otlpAttrs, "otlp-attrs", env.StringsFromEnv("ARGOCD_SERVER_OTLP_ATTRS", []string{}, ","), "List of OpenTelemetry collector extra attrs when send traces, each attribute is separated by a colon(e.g. key:value)")
+	command.Flags().BoolVar(&otlpMetricsEnabled, "otlp-metrics-enabled", env.ParseBoolFromEnv("ARGOCD_SERVER_OTLP_METRICS_ENABLED", false), "Push the Prometheus metrics to the OpenTelemetry collector at --otlp-address")
+	command.Flags().DurationVar(&otlpMetricsInterval, "otlp-metrics-interval", env.ParseDurationFromEnv("ARGOCD_SERVER_OTLP_METRICS_INTERVAL", 30*time.Second, time.Second, math.MaxInt64), "Interval at which Prometheus metrics are pushed to the OpenTelemetry collector")
 	cli.BoundedFloat64Var(command.Flags(), &otlpSampleRatio, "otlp-sample-ratio", env.ParseFloat64FromEnv("ARGOCD_SERVER_OTLP_SAMPLE_RATIO", 1.0, 0.0, 1.0), 0.0, 1.0, "Fraction of traces to sample, from 0.0 (none) to 1.0 (all). Parent-based, so downstream services honor the upstream sampling decision")
 	command.Flags().IntVar(&repoServerTimeoutSeconds, "repo-server-timeout-seconds", env.ParseNumFromEnv("ARGOCD_SERVER_REPO_SERVER_TIMEOUT_SECONDS", 60, 0, math.MaxInt64), "Repo server RPC call timeout seconds.")
 	command.Flags().StringVar(&frameOptions, "x-frame-options", env.StringFromEnv("ARGOCD_SERVER_X_FRAME_OPTIONS", "sameorigin"), "Set X-Frame-Options header in HTTP responses to `value`. To disable, set to \"\".")

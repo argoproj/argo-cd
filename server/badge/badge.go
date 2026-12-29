@@ -2,6 +2,7 @@ package badge
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -61,6 +62,7 @@ const (
 	svgWidthWithRevision      = 192
 	svgWidthWithFullRevision  = 400
 	svgWidthWithoutRevision   = 131
+	shortRevisionLen          = 7
 	svgHeightWithAppName      = 40
 	badgeRowHeight            = 20
 	statusRowYCoodWithAppName = 330
@@ -70,7 +72,10 @@ const (
 	textPositionWidthPerChar  = 62
 )
 
+// replaceFirstGroupSubMatch replaces the first capture group of each match with repl,
+// XML-escaped since it is inserted as SVG text content.
 func replaceFirstGroupSubMatch(re *regexp.Regexp, str string, repl string) string {
+	repl = html.EscapeString(repl)
 	var result strings.Builder
 	lastIndex := 0
 
@@ -207,11 +212,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		adjustWidth = true
 		displayedRevision = revision
-		if keepFullRevisionParam, ok := r.URL.Query()["keepFullRevision"]; (!ok || !strings.EqualFold(keepFullRevisionParam[0], "true")) && len(revision) > 7 {
-			displayedRevision = revision[:7]
-			svgWidth = svgWidthWithRevision
-		} else {
+		if keepFullRevisionParam, ok := r.URL.Query()["keepFullRevision"]; (!ok || !strings.EqualFold(keepFullRevisionParam[0], "true")) && len(revision) > shortRevisionLen {
+			displayedRevision = revision[:shortRevisionLen]
+		}
+		if len(displayedRevision) > shortRevisionLen {
 			svgWidth = svgWidthWithFullRevision
+		} else {
+			svgWidth = svgWidthWithRevision
 		}
 
 		badge = replaceFirstGroupSubMatch(revisionTextPattern, badge, fmt.Sprintf("(%s)", displayedRevision))

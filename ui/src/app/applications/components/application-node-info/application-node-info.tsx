@@ -1,6 +1,6 @@
-import {Checkbox, DataLoader, Tab, Tabs} from 'argo-ui';
+import {Checkbox, Tab, Tabs} from 'argo-ui';
 import classNames from 'classnames';
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import * as React from 'react';
 
 import {ClipboardText, Cluster} from '../../../shared/components';
@@ -8,6 +8,7 @@ import {YamlEditor} from '../../../shared/components/yaml-editor/yaml-editor';
 import {DeepLinks} from '../../../shared/components/deep-links';
 import {lazyWithBoundary} from '../../../shared/components/lazy-with-boundary';
 import {Context} from '../../../shared/context';
+import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
 import type {ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
@@ -117,6 +118,7 @@ export const ApplicationNodeInfo = (props: {
     generatedAppNode?: boolean;
 }) => {
     const appContext = React.useContext(Context);
+    const appDetails = useViewPreferences(pref => pref.appDetails);
     const attributes: {title: string; value: any}[] = [
         {title: 'KIND', value: props.node.kind},
         {title: 'NAME', value: <ClipboardText text={props.node.name} />},
@@ -172,6 +174,23 @@ export const ApplicationNodeInfo = (props: {
             attributes.push({title: 'HOSTNAMES', value: hostNames});
         } else if (props.node.kind === 'ReplicaSet') {
             attributes.push({title: 'REPLICAS', value: `${props.live.spec?.replicas || 0}/${props.live.status?.readyReplicas || 0}/${props.live.status?.replicas || 0}`});
+        } else if (props.node.kind === 'Gateway' && props.node.group === 'gateway.networking.k8s.io') {
+            let hostNames = '';
+            const status = props.live.status;
+            if (status && status.addresses) {
+                hostNames = (status.addresses || []).map((item: any) => item.value).join(', ');
+            }
+            attributes.push({title: 'HOSTNAMES', value: hostNames});
+        } else if (props.node.kind === 'CronJob' && props.node.group === 'batch') {
+            const {lastScheduleTime, lastSuccessfulTime} = props.live.status || {};
+            const health = props.controlled?.summary.health || (props.node as ResourceTreeNode).health;
+            const isHealthy = health?.status === models.HealthStatuses.Healthy;
+            if (lastSuccessfulTime) {
+                attributes.push({title: 'LAST SUCCESSFUL', value: formatCreationTimestamp(lastSuccessfulTime)});
+            }
+            if (lastScheduleTime && (!isHealthy || !lastSuccessfulTime)) {
+                attributes.push({title: 'LAST SCHEDULED', value: formatCreationTimestamp(lastScheduleTime)});
+            }
         }
     }
 
@@ -184,7 +203,7 @@ export const ApplicationNodeInfo = (props: {
                         <ComparisonStatusIcon status={props.controlled.summary.status} resource={props.controlled.summary} label={true} />
                     </span>
                 )
-            } as any);
+            });
         }
         if (props.controlled.summary.health !== undefined) {
             attributes.push({
@@ -194,7 +213,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={props.controlled.summary.health} /> {props.controlled.summary.health.status}
                     </span>
                 )
-            } as any);
+            });
             if (props.controlled.summary.health.message) {
                 attributes.push({title: 'HEALTH DETAILS', value: props.controlled.summary.health.message});
             }
@@ -209,7 +228,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={treeNode.health} /> {treeNode.health.message || treeNode.health.status}
                     </span>
                 )
-            } as any);
+            });
         }
     }
     if (props.generatedAppNode && props.live && props.live.status) {
@@ -223,7 +242,7 @@ export const ApplicationNodeInfo = (props: {
                         <ComparisonStatusIcon status={appStatus.sync.status} label={true} />
                     </span>
                 )
-            } as any);
+            });
         }
         if (appStatus.health) {
             attributes.push({
@@ -233,7 +252,7 @@ export const ApplicationNodeInfo = (props: {
                         <HealthStatusIcon state={appStatus.health} /> {appStatus.health.status}
                     </span>
                 )
-            } as any);
+            });
             if (appStatus.health.message) {
                 attributes.push({title: 'HEALTH DETAILS', value: appStatus.health.message});
             }
@@ -276,98 +295,90 @@ export const ApplicationNodeInfo = (props: {
         });
     }
 
+    const merged = deepMerge(props.live, {}) as any;
+    const showLiveState = Object.keys(merged).length !== 0;
+    const live =
+        merged?.metadata?.managedFields && appDetails.hideManagedFields
+            ? (() => {
+                  const metadata = {...merged.metadata};
+                  delete metadata.managedFields;
+                  return {...merged, metadata};
+              })()
+            : merged;
+
     const tabs: Tab[] = [
         {
             key: 'manifest',
             title: 'Live Manifest',
             content: (
-                <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                    {pref => {
-                        const merged = deepMerge(props.live, {}) as any;
-                        const showLiveState = Object.keys(merged).length !== 0;
-
-                        const live =
-                            merged?.metadata?.managedFields && pref.appDetails.hideManagedFields
-                                ? (() => {
-                                      const metadata = {...merged.metadata};
-                                      delete metadata.managedFields;
-                                      return {...merged, metadata};
-                                  })()
-                                : merged;
-                        return (
-                            <React.Fragment>
-                                {showLiveState ? (
-                                    <React.Fragment>
-                                        <div className='application-node-info__checkboxes'>
-                                            <Checkbox
-                                                id='hideManagedFields'
-                                                checked={!!pref.appDetails.hideManagedFields}
-                                                onChange={() =>
-                                                    services.viewPreferences.updatePreferences({
-                                                        appDetails: {
-                                                            ...pref.appDetails,
-                                                            hideManagedFields: !pref.appDetails.hideManagedFields
-                                                        }
-                                                    })
-                                                }
-                                            />
-                                            <label htmlFor='hideManagedFields'>Hide Managed Fields</label>
-                                            <Checkbox
-                                                id='enableWordWrap'
-                                                checked={!!pref.appDetails.enableWordWrap}
-                                                onChange={() =>
-                                                    services.viewPreferences.updatePreferences({
-                                                        appDetails: {
-                                                            ...pref.appDetails,
-                                                            enableWordWrap: !pref.appDetails.enableWordWrap
-                                                        }
-                                                    })
-                                                }
-                                            />
-                                            <label htmlFor='enableWordWrap'>Enable Word Wrap</label>
-                                        </div>
-                                        <YamlEditor
-                                            input={live}
-                                            hideModeButtons={!live || props.readonly}
-                                            vScrollbar={live}
-                                            enableWordWrap={pref.appDetails.enableWordWrap}
-                                            onSave={
-                                                props.readonly
-                                                    ? undefined
-                                                    : (patch, patchType) =>
-                                                          services.applications.patchResource(
-                                                              props.application.metadata.name,
-                                                              props.application.metadata.namespace,
-                                                              props.node,
-                                                              patch,
-                                                              patchType
-                                                          )
+                <React.Fragment>
+                    {showLiveState ? (
+                        <React.Fragment>
+                            <div className='application-node-info__checkboxes'>
+                                <Checkbox
+                                    id='hideManagedFields'
+                                    checked={!!appDetails.hideManagedFields}
+                                    onChange={() =>
+                                        services.viewPreferences.updatePreferences({
+                                            appDetails: {
+                                                ...appDetails,
+                                                hideManagedFields: !appDetails.hideManagedFields
                                             }
-                                        />
-                                    </React.Fragment>
-                                ) : (
-                                    <div className='application-node-info__err_msg'>
-                                        Resource not found in cluster:{' '}
-                                        {typeof props?.controlled?.state?.targetState !== 'undefined' && (
-                                            <span>{`${props.controlled.state.targetState.apiVersion}/${props.controlled.state.targetState.kind}:`}</span>
-                                        )}
-                                        {`${props.node.name}`}
-                                        <br />
-                                        {props?.controlled?.state?.normalizedLiveState?.apiVersion &&
-                                            `${props?.controlled?.state?.targetState?.apiVersion}/${props?.controlled?.state?.targetState?.kind}:${props.node.name}` !==
-                                                `${props.controlled.state.normalizedLiveState.apiVersion}/${props?.controlled.state.normalizedLiveState?.kind}:${props.node.name}` && (
-                                                <span>
-                                                    Please update your resource specification to use the latest Kubernetes API resources supported by the target cluster. The
-                                                    recommended syntax is{' '}
-                                                    {`${props.controlled.state.normalizedLiveState.apiVersion}/${props?.controlled.state.normalizedLiveState?.kind}:${props.node.name}`}
-                                                </span>
-                                            )}
-                                    </div>
+                                        })
+                                    }
+                                />
+                                <label htmlFor='hideManagedFields'>Hide Managed Fields</label>
+                                <Checkbox
+                                    id='enableWordWrap'
+                                    checked={!!appDetails.enableWordWrap}
+                                    onChange={() =>
+                                        services.viewPreferences.updatePreferences({
+                                            appDetails: {
+                                                ...appDetails,
+                                                enableWordWrap: !appDetails.enableWordWrap
+                                            }
+                                        })
+                                    }
+                                />
+                                <label htmlFor='enableWordWrap'>Enable Word Wrap</label>
+                            </div>
+                            <YamlEditor
+                                input={live}
+                                hideModeButtons={!live || props.readonly}
+                                vScrollbar={live}
+                                enableWordWrap={appDetails.enableWordWrap}
+                                onSave={
+                                    props.readonly
+                                        ? undefined
+                                        : (patch, patchType) =>
+                                              services.applications.patchResource(
+                                                  props.application.metadata.name,
+                                                  props.application.metadata.namespace,
+                                                  props.node,
+                                                  patch,
+                                                  patchType
+                                              )
+                                }
+                            />
+                        </React.Fragment>
+                    ) : (
+                        <div className='application-node-info__err_msg'>
+                            Resource not found in cluster:{' '}
+                            {props?.controlled?.state?.targetState && <span>{`${props.controlled.state.targetState.apiVersion}/${props.controlled.state.targetState.kind}:`}</span>}
+                            {`${props.node.name}`}
+                            <br />
+                            {props?.controlled?.state?.targetState &&
+                                props?.controlled?.state?.normalizedLiveState?.apiVersion &&
+                                `${props?.controlled?.state?.targetState?.apiVersion}/${props?.controlled?.state?.targetState?.kind}:${props.node.name}` !==
+                                    `${props.controlled.state.normalizedLiveState.apiVersion}/${props?.controlled.state.normalizedLiveState?.kind}:${props.node.name}` && (
+                                    <span>
+                                        Please update your resource specification to use the latest Kubernetes API resources supported by the target cluster. The recommended syntax
+                                        is {`${props.controlled.state.normalizedLiveState.apiVersion}/${props?.controlled.state.normalizedLiveState?.kind}:${props.node.name}`}
+                                    </span>
                                 )}
-                            </React.Fragment>
-                        );
-                    }}
-                </DataLoader>
+                        </div>
+                    )}
+                </React.Fragment>
             )
         }
     ];
@@ -382,28 +393,24 @@ export const ApplicationNodeInfo = (props: {
             key: 'desiredManifest',
             title: 'Desired Manifest',
             content: (
-                <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                    {pref => (
-                        <React.Fragment>
-                            <div className='application-node-info__checkboxes'>
-                                <Checkbox
-                                    id='enableWordWrap'
-                                    checked={!!pref.appDetails.enableWordWrap}
-                                    onChange={() =>
-                                        services.viewPreferences.updatePreferences({
-                                            appDetails: {
-                                                ...pref.appDetails,
-                                                enableWordWrap: !pref.appDetails.enableWordWrap
-                                            }
-                                        })
+                <React.Fragment>
+                    <div className='application-node-info__checkboxes'>
+                        <Checkbox
+                            id='enableWordWrap'
+                            checked={!!appDetails.enableWordWrap}
+                            onChange={() =>
+                                services.viewPreferences.updatePreferences({
+                                    appDetails: {
+                                        ...appDetails,
+                                        enableWordWrap: !appDetails.enableWordWrap
                                     }
-                                />
-                                <label htmlFor='enableWordWrap'>Enable Word Wrap</label>
-                            </div>
-                            <YamlEditor enableWordWrap={pref.appDetails.enableWordWrap} input={props.controlled.state.targetState} hideModeButtons={true} />
-                        </React.Fragment>
-                    )}
-                </DataLoader>
+                                })
+                            }
+                        />
+                        <label htmlFor='enableWordWrap'>Enable Word Wrap</label>
+                    </div>
+                    <YamlEditor enableWordWrap={appDetails.enableWordWrap} input={props.controlled.state.targetState} hideModeButtons={true} />
+                </React.Fragment>
             )
         });
     }
@@ -439,17 +446,13 @@ export const ApplicationNodeInfo = (props: {
             </div>
 
             <div className='application-node-info__manifest'>
-                <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                    {pref => (
-                        <Tabs
-                            selectedTabKey={(tabs.length > 1 && pref.appDetails.resourceView) || 'manifest'}
-                            tabs={tabs}
-                            onTabSelected={selected => {
-                                services.viewPreferences.updatePreferences({appDetails: {...pref.appDetails, resourceView: selected as any}});
-                            }}
-                        />
-                    )}
-                </DataLoader>
+                <Tabs
+                    selectedTabKey={(tabs.length > 1 && appDetails.resourceView) || 'manifest'}
+                    tabs={tabs}
+                    onTabSelected={selected => {
+                        services.viewPreferences.updatePreferences({appDetails: {...appDetails, resourceView: selected as any}});
+                    }}
+                />
             </div>
         </div>
     );

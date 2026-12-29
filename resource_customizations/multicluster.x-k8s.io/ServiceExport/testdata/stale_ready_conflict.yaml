@@ -1,0 +1,20 @@
+apiVersion: multicluster.x-k8s.io/v1beta1
+kind: ServiceExport
+metadata:
+  name: example
+  generation: 2
+status:
+  conditions:
+    - type: Ready
+      status: "True"
+      reason: Ready
+      observedGeneration: 1
+    - type: Valid
+      status: "True"
+      reason: Valid
+      observedGeneration: 2
+    - type: Conflict
+      status: "True"
+      reason: IPFamilyConflict
+      observedGeneration: 2
+      message: "IPFamilies conflict. Cluster 'cluster2' has no IPFamilies in common."

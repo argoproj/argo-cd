@@ -11,11 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/kubectl/pkg/util/openapi"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 )
@@ -33,8 +31,9 @@ type MockKubectlCmd struct {
 	DynamicClient dynamic.Interface
 
 	convertToVersionFunc           *func(obj *unstructured.Unstructured, group, version string) (*unstructured.Unstructured, error)
+	getAPIResourcesFunc            *func(config *rest.Config, preferred bool, resourceFilter kube.ResourceFilter) ([]kube.APIResourceInfo, error)
 	getResourceFunc                *func(ctx context.Context, config *rest.Config, gvk schema.GroupVersionKind, name string, namespace string) (*unstructured.Unstructured, error)
-	loadOpenAPISchemaFunc          *func(config *rest.Config) (openapi.Resources, *managedfields.GvkParser, error)
+	openAPISchemaResolverFunc      *func(config *rest.Config) kube.OpenAPISchemaResolver
 	manageServerSideDiffDryRunFunc *func(config *rest.Config) (diff.KubeApplier, func(), error)
 }
 
@@ -44,15 +43,21 @@ func (k *MockKubectlCmd) WithConvertToVersionFunc(convertToVersionFunc func(*uns
 	return k
 }
 
+// WithGetAPIResourcesFunc overrides the default GetAPIResources behavior.
+func (k *MockKubectlCmd) WithGetAPIResourcesFunc(getAPIResourcesFunc func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error)) *MockKubectlCmd {
+	k.getAPIResourcesFunc = &getAPIResourcesFunc
+	return k
+}
+
 // WithGetResourceFunc overrides the default ConvertToVersion behavior.
 func (k *MockKubectlCmd) WithGetResourceFunc(getResourcefunc func(context.Context, *rest.Config, schema.GroupVersionKind, string, string) (*unstructured.Unstructured, error)) *MockKubectlCmd {
 	k.getResourceFunc = &getResourcefunc
 	return k
 }
 
-// WithLoadOpenAPISchemaFunc overrides the default LoadOpenAPISchema behavior.
-func (k *MockKubectlCmd) WithLoadOpenAPISchemaFunc(loadOpenAPISchemaFunc func(*rest.Config) (openapi.Resources, *managedfields.GvkParser, error)) *MockKubectlCmd {
-	k.loadOpenAPISchemaFunc = &loadOpenAPISchemaFunc
+// WithOpenAPISchemaResolverFunc overrides the default NewOpenAPISchemaResolver behavior.
+func (k *MockKubectlCmd) WithOpenAPISchemaResolverFunc(f func(*rest.Config) kube.OpenAPISchemaResolver) *MockKubectlCmd {
+	k.openAPISchemaResolverFunc = &f
 	return k
 }
 
@@ -66,7 +71,10 @@ func (k *MockKubectlCmd) NewDynamicClient(_ *rest.Config) (dynamic.Interface, er
 	return k.DynamicClient, nil
 }
 
-func (k *MockKubectlCmd) GetAPIResources(_ *rest.Config, _ bool, _ kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+func (k *MockKubectlCmd) GetAPIResources(config *rest.Config, preferred bool, resourceFilter kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+	if k.getAPIResourcesFunc != nil {
+		return (*k.getAPIResourcesFunc)(config, preferred, resourceFilter)
+	}
 	return k.APIResources, nil
 }
 
@@ -107,11 +115,11 @@ func (k *MockKubectlCmd) GetServerVersion(_ *rest.Config) (string, error) {
 	return k.Version, nil
 }
 
-func (k *MockKubectlCmd) LoadOpenAPISchema(config *rest.Config) (openapi.Resources, *managedfields.GvkParser, error) {
-	if k.loadOpenAPISchemaFunc != nil {
-		return (*k.loadOpenAPISchemaFunc)(config)
+func (k *MockKubectlCmd) NewOpenAPISchemaResolver(config *rest.Config, _ *kube.OpenAPISchemaCache) kube.OpenAPISchemaResolver {
+	if k.openAPISchemaResolverFunc != nil {
+		return (*k.openAPISchemaResolverFunc)(config)
 	}
-	return nil, nil, nil
+	return nil
 }
 
 func (k *MockKubectlCmd) SetOnKubectlRun(_ kube.OnKubectlRunFunc) {

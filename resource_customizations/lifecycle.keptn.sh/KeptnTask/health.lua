@@ -1,4 +1,9 @@
 local hs = {}
+if obj.status == nil then
+    hs.status = "Progressing"
+    hs.message = "Waiting for the KeptnTask status"
+    return hs
+end
 if obj.status.status == "Succeeded" then
     hs.status = "Healthy"
     hs.message = "KeptnTask is healthy"

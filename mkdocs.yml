@@ -1,4 +1,6 @@
-exclude_docs: assets/lib/README.md
+exclude_docs: |
+  assets/lib/README.md
+  /proposals/
 extra:
   analytics:
     property: G-5Z1VTPDL73
@@ -19,6 +21,7 @@ markdown_extensions:
 - admonition
 - toc:
     permalink: true
+- pymdownx.magiclink
 - pymdownx.superfences:
     custom_fences:
     - class: mermaid
@@ -74,6 +77,7 @@ nav:
   - operator-manual/custom-styles.md
   - operator-manual/ui-customization.md
   - operator-manual/metrics.md
+  - operator-manual/observability.md
   - operator-manual/web_based_terminal.md
   - operator-manual/config-management-plugins.md
   - operator-manual/deep_links.md
@@ -152,6 +156,7 @@ nav:
     - operator-manual/server-commands/additional-configuration-method.md
   - Upgrading:
     - operator-manual/upgrading/overview.md
+    - operator-manual/upgrading/3.7-3.8.md
     - operator-manual/upgrading/3.6-3.7.md
     - operator-manual/upgrading/3.5-3.6.md
     - operator-manual/upgrading/3.4-3.5.md
@@ -201,6 +206,7 @@ nav:
   - Source Integrity Verification:
     - user-guide/source-integrity.md
     - Git GnuPG verification: user-guide/source-integrity-git-gpg.md
+    - Helm chart provenance verification: user-guide/source-integrity-helm-provenance.md
   - user-guide/auto_sync.md
   - Diffing:
     - Diff Strategies: user-guide/diff-strategies.md
@@ -209,6 +215,7 @@ nav:
   - user-guide/resources-view.md
   - user-guide/compare-options.md
   - user-guide/sync-options.md
+  - user-guide/sync-warnings.md
   - user-guide/parameters.md
   - user-guide/environment-variables.md
   - user-guide/build-environment.md
@@ -239,6 +246,7 @@ nav:
   - Development Environment: developer-guide/development-environment.md
   - Development Cycle: developer-guide/development-cycle.md
   - Submit Your PR: developer-guide/submit-your-pr.md
+  - Review PRs: developer-guide/reviewing-prs.md
   - Backport Your Fix: developer-guide/backporting-fixes.md
   - Architecture:
     - developer-guide/architecture/authz-authn.md

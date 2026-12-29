@@ -1,9 +1,9 @@
-import {DataLoader} from 'argo-ui';
 import classNames from 'classnames';
 import * as React from 'react';
 import {useEffect, useMemo, useState, useRef} from 'react';
 import {bufferTime, catchError, retry} from 'rxjs/operators';
 
+import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {LogEntry} from '../../../shared/models';
 import {services, ViewPreferences} from '../../../shared/services';
 
@@ -29,7 +29,7 @@ import {AutoScrollButton} from './auto-scroll-button';
 import {WrapLinesButton} from './wrap-lines-button';
 import {MatchCaseToggleButton} from './match-case-toggle-button';
 import Ansi from 'ansi-to-react';
-import {EMPTY} from 'rxjs';
+import {EMPTY, throwError} from 'rxjs';
 
 export interface PodLogsProps {
     namespace: string;
@@ -203,18 +203,43 @@ export const PodsLogsViewer = (props: PodLogsProps) => {
             .pipe(
                 bufferTime(100),
                 catchError((error: any) => {
-                    const errorBody = JSON.parse(error.body);
-                    if (errorBody.error && errorBody.error.message) {
-                        if (errorBody.error.message.includes('max pods to view logs are reached')) {
-                            setErrorMessage('Max pods to view logs are reached. Please provide more granular query.');
-                            return EMPTY; // Non-retryable condition, stop the stream and display the error message.
-                        }
+                    // The error may be a plain string (e.g. the stream was closed by a proxy), in
+                    // which case there is no JSON body to inspect - just retry.
+                    let errorBody: any;
+                    try {
+                        errorBody = JSON.parse(error?.body);
+                    } catch {
+                        errorBody = null;
                     }
+                    if (errorBody?.error?.message?.includes('max pods to view logs are reached')) {
+                        setErrorMessage('Max pods to view logs are reached. Please provide more granular query.');
+                        return EMPTY; // Non-retryable condition, stop the stream and display the error message.
+                    }
+                    return throwError(() => error); // Retryable condition, let retry re-subscribe.
                 }),
                 retry({delay: 500})
             )
             .subscribe(log => {
-                if (log.length) {
+                if (!log.length) {
+                    return;
+                }
+                // getContainerLogs marks the first entry of every (re)connection with `first`. A
+                // reconnect replays the pod's logs from the start, so the buffer must be dropped
+                // rather than appended to, otherwise every reconnect duplicates the whole log.
+                // bufferTime may batch the reconnect together with trailing entries of the previous
+                // connection, so look for the last restart marker in the batch. See issue #29080.
+                let restartIdx = -1;
+                for (let i = log.length - 1; i >= 0; i--) {
+                    if (log[i].first) {
+                        restartIdx = i;
+                        break;
+                    }
+                }
+                if (restartIdx >= 0) {
+                    const replayedLogs = log.slice(restartIdx);
+                    setLogs(replayedLogs);
+                    setReceivedLogs(replayedLogs);
+                } else {
                     setLogs(previousLogs => previousLogs.concat(log));
                     setReceivedLogs(previousLogs => previousLogs.concat(log));
                 }
@@ -292,75 +317,69 @@ export const PodsLogsViewer = (props: PodLogsProps) => {
         </div>
     );
 
-    const preferenceLoader = React.useCallback(() => services.viewPreferences.getPreferences(), []);
+    const prefs = useViewPreferences();
 
     if (!containerName || containerName === '') {
         return <div>Pod does not have container with name {containerName}</div>;
     }
 
     return (
-        <DataLoader load={preferenceLoader}>
-            {(prefs: ViewPreferences) => {
-                return (
-                    <React.Fragment>
-                        <div className='pod-logs-viewer__settings'>
-                            <span>
-                                <FollowToggleButton follow={follow} setFollow={setFollowWithQueryParams} />
-                                {follow && <AutoScrollButton scrollToBottom={scrollToBottom} setScrollToBottom={setScrollToBottom} />}
-                                <ShowPreviousLogsToggleButton setPreviousLogs={setPreviousLogsWithQueryParams} showPreviousLogs={previous} />
-                                <Spacer />
-                                {uniquePods.length > 1 && (
-                                    <>
-                                        <PodHighlightButton selectedPod={selectedPod} setSelectedPod={setSelectedPod} pods={uniquePods} darkMode={prefs.appDetails.darkMode} />
-                                        <Spacer />
-                                    </>
-                                )}
-                                <ContainerSelector containerGroups={containerGroups} containerName={containerName} onClickContainer={onClickContainer} />
-                                <Spacer />
-                                {!follow && (
-                                    <>
-                                        <SinceSecondsSelector sinceSeconds={sinceSeconds} setSinceSeconds={n => setSinceSeconds(n)} />
-                                        <TailSelector tail={tail} setTail={setTailWithQueryParams} />
-                                    </>
-                                )}
-                                <LogMessageFilter filterText={filter} setFilterText={setFilterWithQueryParams} />
-                            </span>
+        <React.Fragment>
+            <div className='pod-logs-viewer__settings'>
+                <span>
+                    <FollowToggleButton follow={follow} setFollow={setFollowWithQueryParams} />
+                    {follow && <AutoScrollButton scrollToBottom={scrollToBottom} setScrollToBottom={setScrollToBottom} />}
+                    <ShowPreviousLogsToggleButton setPreviousLogs={setPreviousLogsWithQueryParams} showPreviousLogs={previous} />
+                    <Spacer />
+                    {uniquePods.length > 1 && (
+                        <>
+                            <PodHighlightButton selectedPod={selectedPod} setSelectedPod={setSelectedPod} pods={uniquePods} darkMode={prefs.appDetails.darkMode} />
                             <Spacer />
-                            <span>
-                                <MatchCaseToggleButton matchCase={matchCase} setMatchCase={setMatchCaseWithQueryParams} />
-                                <WrapLinesButton prefs={prefs} />
-                                <PodNamesToggleButton viewPodNames={viewPodNames} setViewPodNames={onToggleViewPodNames} />
-                                <TimestampsToggleButton setViewTimestamps={setViewTimestampsWithQueryParams} viewTimestamps={viewTimestamps} timestamp={timestamp} />
-                                <DarkModeToggleButton prefs={prefs} />
-                            </span>
-                            <Spacer />
-                            <span>
-                                <ClearLogsButton disabled={logs.length === 0} onClear={() => setLogs([])} />
-                                <CopyLogsButton logs={receivedLogs} />
-                                <DownloadLogsButton {...props} previous={previous} />
-                                <FullscreenButton
-                                    {...props}
-                                    viewPodNames={viewPodNames}
-                                    viewTimestamps={viewTimestamps}
-                                    follow={follow}
-                                    showPreviousLogs={previous}
-                                    filterText={filter}
-                                    matchCase={matchCase}
-                                    tail={tail}
-                                    sinceSeconds={sinceSeconds}
-                                />
-                            </span>
-                        </div>
-                        <div className={classNames('pod-logs-viewer', {'pod-logs-viewer--inverted': prefs.appDetails.darkMode})} onWheel={handleScroll}>
-                            {errorMessage ? (
-                                <div>{errorMessage}</div>
-                            ) : (
-                                <AutoSizer>{({width, height}: {width: number; height: number}) => logsContent(width, height, prefs.appDetails.wrapLines, prefs)}</AutoSizer>
-                            )}
-                        </div>
-                    </React.Fragment>
-                );
-            }}
-        </DataLoader>
+                        </>
+                    )}
+                    <ContainerSelector containerGroups={containerGroups} containerName={containerName} onClickContainer={onClickContainer} />
+                    <Spacer />
+                    {!follow && (
+                        <>
+                            <SinceSecondsSelector sinceSeconds={sinceSeconds} setSinceSeconds={n => setSinceSeconds(n)} />
+                            <TailSelector tail={tail} setTail={setTailWithQueryParams} />
+                        </>
+                    )}
+                    <LogMessageFilter filterText={filter} setFilterText={setFilterWithQueryParams} />
+                </span>
+                <Spacer />
+                <span>
+                    <MatchCaseToggleButton matchCase={matchCase} setMatchCase={setMatchCaseWithQueryParams} />
+                    <WrapLinesButton prefs={prefs} />
+                    <PodNamesToggleButton viewPodNames={viewPodNames} setViewPodNames={onToggleViewPodNames} />
+                    <TimestampsToggleButton setViewTimestamps={setViewTimestampsWithQueryParams} viewTimestamps={viewTimestamps} timestamp={timestamp} />
+                    <DarkModeToggleButton prefs={prefs} />
+                </span>
+                <Spacer />
+                <span>
+                    <ClearLogsButton disabled={logs.length === 0} onClear={() => setLogs([])} />
+                    <CopyLogsButton logs={receivedLogs} />
+                    <DownloadLogsButton {...props} previous={previous} />
+                    <FullscreenButton
+                        {...props}
+                        viewPodNames={viewPodNames}
+                        viewTimestamps={viewTimestamps}
+                        follow={follow}
+                        showPreviousLogs={previous}
+                        filterText={filter}
+                        matchCase={matchCase}
+                        tail={tail}
+                        sinceSeconds={sinceSeconds}
+                    />
+                </span>
+            </div>
+            <div className={classNames('pod-logs-viewer', {'pod-logs-viewer--inverted': prefs.appDetails.darkMode})} onWheel={handleScroll}>
+                {errorMessage ? (
+                    <div>{errorMessage}</div>
+                ) : (
+                    <AutoSizer>{({width, height}: {width: number; height: number}) => logsContent(width, height, prefs.appDetails.wrapLines, prefs)}</AutoSizer>
+                )}
+            </div>
+        </React.Fragment>
     );
 };

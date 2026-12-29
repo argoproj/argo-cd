@@ -53,6 +53,8 @@ const (
 	SyncOptionClientSideApplyMigration = "ClientSideApplyMigration=true"
 	// Sync option that disables client-side apply migration
 	SyncOptionDisableClientSideApplyMigration = "ClientSideApplyMigration=false"
+	// Sync option that marks a resource as synced once it is applied, without waiting for it to become healthy
+	SyncOptionSkipHealthCheck = "SkipHealthCheck=true"
 
 	// Default field manager for client-side apply migration
 	DefaultClientSideApplyMigrationManager = "kubectl-client-side-apply"
@@ -74,6 +76,7 @@ const (
 	SyncPhaseSyncFail = "SyncFail"
 )
 
+// +enum
 type OperationPhase string
 
 const (
@@ -104,6 +107,7 @@ func (os OperationPhase) Failed() bool {
 	return os == OperationFailed
 }
 
+// +enum
 type ResultCode string
 
 const (
@@ -113,6 +117,7 @@ const (
 	ResultCodePruneSkipped ResultCode = "PruneSkipped"
 )
 
+// +enum
 type HookType string
 
 const (

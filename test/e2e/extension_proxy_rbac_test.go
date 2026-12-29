@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,4 +101,68 @@ extensions:
 	}, 30*time.Second, time.Second)
 
 	assert.Positive(t, backendHits.Load(), "backend should be reached once namespaced Application get is granted")
+}
+
+// TestExtensionProxyDoesNotForwardClientIdentityHeaders verifies that identity and cluster
+// headers supplied by the client are not forwarded to the extension backend when Argo CD has
+// no value of its own for them (e.g. a local account has no groups).
+func TestExtensionProxyDoesNotForwardClientIdentityHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var received http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = r.Header.Clone()
+		mu.Unlock()
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(backend.Close)
+
+	extName := "e2e-proxy-headers"
+	appCtx := Given(t)
+	require.NoError(t, fixture.SetParamInSettingConfigMap("extension.config", fmt.Sprintf(`
+extensions:
+- name: %s
+  backend:
+    services:
+    - url: %s
+`, extName, backend.URL)))
+
+	appCtx.
+		Path(guestbookPath).
+		SetAppNamespace(fixture.AppNamespace()).
+		When().
+		CreateApp()
+
+	accountCtx := accountFixture.GivenWithSameState(appCtx)
+	accountCtx.Name("ext-headers-user").
+		When().
+		Create().
+		SetPermissions([]fixture.ACL{
+			{Resource: "applications", Action: "get", Scope: "default/" + fixture.AppNamespace() + "/" + appCtx.AppName()},
+			{Resource: "extensions", Action: "invoke", Scope: extName},
+		}, "ext-headers").
+		Login()
+
+	userToken := fixture.GetToken()
+	headers := map[string]string{
+		extension.HeaderArgoCDApplicationName:   fixture.AppNamespace() + ":" + appCtx.AppName(),
+		extension.HeaderArgoCDProjectName:       "default",
+		extension.HeaderArgoCDGroups:            "forged-group",
+		extension.HeaderArgoCDTargetClusterName: "forged-cluster",
+	}
+	path := fmt.Sprintf("/extensions/%s/", extName)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		resp, err := fixture.DoHttpRequestWithToken(userToken, http.MethodGet, path, "", headers)
+		require.NoError(c, err)
+		require.NotNil(c, resp)
+		defer resp.Body.Close()
+		assert.Equal(c, http.StatusOK, resp.StatusCode)
+	}, 30*time.Second, time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotNil(t, received)
+	assert.Empty(t, received.Values(extension.HeaderArgoCDGroups))
+	assert.Empty(t, received.Values(extension.HeaderArgoCDTargetClusterName))
 }

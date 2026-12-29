@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	synccommon "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube/kubetest"
 	. "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/testing"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
@@ -262,6 +264,124 @@ func TestCompareAppStateEmpty(t *testing.T) {
 	assert.Empty(t, app.Status.Conditions)
 }
 
+// TestCompareAppStateServerSideDiffApplierError verifies that when the server-side diff dry run
+// applier can't be created, CompareAppState doesn't panic and reports the failure as conditions.
+func TestCompareAppStateServerSideDiffApplierError(t *testing.T) {
+	t.Parallel()
+
+	app := newFakeApp()
+	app.SetAnnotations(map[string]string{common.AnnotationCompareOptions: "ServerSideDiff=true"})
+	data := fakeData{
+		manifestResponse: &apiclient.ManifestResponse{
+			Manifests: []string{},
+			Namespace: test.FakeDestNamespace,
+			Server:    test.FakeClusterURL,
+			Revision:  "abc123",
+		},
+		managedLiveObjs: make(map[kube.ResourceKey]*unstructured.Unstructured),
+		// Impersonation is enabled, but defaultProj has no destinationServiceAccounts, so creating
+		// the server-side diff dry run applier fails.
+		configMapData: map[string]string{
+			"application.sync.impersonation.enabled": "true",
+		},
+	}
+	ctrl := newFakeController(t.Context(), &data, nil)
+	sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
+	revisions := []string{""}
+
+	var compRes *comparisonResult
+	var err error
+	require.NotPanics(t, func() {
+		compRes, err = ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, false, false, nil, false)
+	})
+	require.NoError(t, err)
+	require.NotNil(t, compRes)
+
+	var unknownErr, comparisonErr bool
+	for _, c := range app.Status.Conditions {
+		switch c.Type {
+		case v1alpha1.ApplicationConditionUnknownError:
+			if strings.Contains(c.Message, "no matching service account found") {
+				unknownErr = true
+			}
+		case v1alpha1.ApplicationConditionComparisonError:
+			if strings.Contains(c.Message, "Failed to compare desired state to live state") {
+				comparisonErr = true
+			}
+		}
+	}
+	assert.True(t, unknownErr, "expected an UnknownError condition for the applier failure, got %v", app.Status.Conditions)
+	assert.True(t, comparisonErr, "expected a ComparisonError condition, got %v", app.Status.Conditions)
+}
+
+// TestCompareAppStateSchemaResolver verifies that CRD schemas are resolved through the cluster
+// cache resolver and that a schema fetch failure is reported without making the app look synced.
+func TestCompareAppStateSchemaResolver(t *testing.T) {
+	t.Parallel()
+	widget := func(replicas int64, managedFields bool) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.com/v1",
+			"kind":       "Widget",
+			"metadata":   map[string]any{"name": "w", "namespace": test.FakeDestNamespace},
+			"spec":       map[string]any{"replicas": replicas},
+		}}
+		if managedFields {
+			obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+				Manager:    "autoscaler",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "example.com/v1",
+				FieldsType: "FieldsV1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:replicas":{}}}`),
+			}})
+		}
+		return obj
+	}
+	compare := func(t *testing.T, client *kubetest.FakeOpenAPIClient) (*comparisonResult, *v1alpha1.Application) {
+		t.Helper()
+		app := newFakeApp()
+		app.Spec.IgnoreDifferences = []v1alpha1.ResourceIgnoreDifferences{{Group: "example.com", Kind: "Widget", ManagedFieldsManagers: []string{"autoscaler"}}}
+		live := widget(5, true)
+		data := fakeData{
+			manifestResponse: &apiclient.ManifestResponse{
+				Manifests: []string{toJSON(t, widget(1, false))},
+				Namespace: test.FakeDestNamespace,
+				Server:    test.FakeClusterURL,
+				Revision:  "abc123",
+			},
+			managedLiveObjs:       map[kube.ResourceKey]*unstructured.Unstructured{kube.GetResourceKey(live): live},
+			openAPISchemaResolver: client.NewOpenAPISchemaResolver(),
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, false, false, nil, false)
+		require.NoError(t, err)
+		require.NotNil(t, compRes)
+		return compRes, app
+	}
+
+	t.Run("resolves the CRD schema on demand", func(t *testing.T) {
+		t.Parallel()
+		client := &kubetest.FakeOpenAPIClient{V3: map[string][]byte{"apis/example.com/v1": []byte(`{"openapi": "3.0.0", "components": {"schemas": {"com.example.v1.Widget": {
+			"type": "object",
+			"x-kubernetes-group-version-kind": [{"group": "example.com", "version": "v1", "kind": "Widget"}],
+			"properties": {"apiVersion": {"type": "string"}, "kind": {"type": "string"}, "metadata": {"type": "object"}, "spec": {"type": "object", "properties": {"replicas": {"type": "integer"}}}}
+		}}}}`)}}
+		compRes, app := compare(t, client)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status, "replicas are owned by the trusted manager")
+		assert.Empty(t, app.Status.Conditions)
+		assert.Equal(t, int32(1), client.V3GVRequests.Load())
+	})
+
+	t.Run("schema fetch failure", func(t *testing.T) {
+		t.Parallel()
+		compRes, app := compare(t, &kubetest.FakeOpenAPIClient{Err: errors.New("connection refused")})
+		assert.Equal(t, v1alpha1.SyncStatusCodeUnknown, compRes.syncStatus.Status)
+		require.Len(t, app.Status.Conditions, 1)
+		assert.Equal(t, v1alpha1.ApplicationConditionComparisonError, app.Status.Conditions[0].Type)
+		assert.Contains(t, app.Status.Conditions[0].Message, "error resolving schema of Widget/w: failed to load OpenAPI schema for example.com/v1")
+		assert.Contains(t, app.Status.Conditions[0].Message, "connection refused")
+	})
+}
+
 // TestCompareAppStateRepoError tests the case when CompareAppState notices a repo error
 func TestCompareAppStateRepoError(t *testing.T) {
 	app := newFakeApp()
@@ -279,7 +399,9 @@ func TestCompareAppStateRepoError(t *testing.T) {
 	assert.Nil(t, compRes)
 	require.EqualError(t, err, ErrCompareStateRepo.Error())
 
-	time.Sleep(10 * time.Second)
+	// backdate the first-seen error past the grace period instead of sleeping through it
+	manager := ctrl.appStateManager.(*appStateManager)
+	manager.repoErrorCache.Store(app.Name, time.Now().Add(-manager.repoErrorGracePeriod-time.Second))
 	// expect to not get error as outside of grace period, but status should be unknown
 	compRes, err = ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, false, false, nil, false)
 	assert.NotNil(t, compRes)
@@ -521,7 +643,7 @@ func TestCompareAppStateMissing(t *testing.T) {
 }
 
 // TestCompareAppStateResourceSelector tests that a managed resource filtered out by a configured
-// resource selector is reported with an ExcludedResourceWarning, as it will never have a live state
+// resource selector is excluded from the target state and reported with an ExcludedResourceWarning
 func TestCompareAppStateResourceSelector(t *testing.T) {
 	labeledPodManifest := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"my-pod","labels":{"app":"my-app"}}}`
 
@@ -547,16 +669,47 @@ func TestCompareAppStateResourceSelector(t *testing.T) {
 		return compRes, app
 	}
 
-	t.Run("resource not matching the selector is reported", func(t *testing.T) {
+	t.Run("resource not matching the selector is excluded", func(t *testing.T) {
 		// PodManifest has no labels, so it does not match
 		compRes, app := compare(t, PodManifest, "app=my-app")
 
 		require.Len(t, app.Status.Conditions, 1)
 		assert.Equal(t, v1alpha1.ApplicationConditionExcludedResourceWarning, app.Status.Conditions[0].Type)
 		assert.Contains(t, app.Status.Conditions[0].Message, `Resource /Pod my-pod does not match the resource selector "app=my-app" in the settings`)
-		// the resource stays managed, it is only unwatched
-		assert.Len(t, compRes.resources, 1)
-		assert.Len(t, compRes.managedResources, 1)
+		// an unwatched target would be OutOfSync forever and loop self-heal (#31038)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status)
+		assert.Empty(t, compRes.resources)
+		assert.Empty(t, compRes.managedResources)
+	})
+
+	t.Run("live resource still matching the selector is not pruned", func(t *testing.T) {
+		// the label was removed in Git, but the live pod still has it and so is still watched
+		livePod := NewPod()
+		livePod.SetNamespace(test.FakeDestNamespace)
+		livePod.SetLabels(map[string]string{"app": "my-app", common.LabelKeyAppInstance: "my-app"})
+		app := newFakeApp()
+		data := fakeData{
+			apps: []runtime.Object{app},
+			manifestResponse: &apiclient.ManifestResponse{
+				Manifests: []string{PodManifest},
+				Namespace: test.FakeDestNamespace,
+				Server:    test.FakeClusterURL,
+				Revision:  "abc123",
+			},
+			managedLiveObjs: map[kube.ResourceKey]*unstructured.Unstructured{
+				kube.GetResourceKey(livePod): livePod,
+			},
+			configMapData: map[string]string{
+				"resource.selectors": "- kinds: [\"Pod\"]\n  selector: \"app=my-app\"\n",
+			},
+		}
+		ctrl := newFakeController(t.Context(), &data, nil)
+		compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, false, false, nil, false)
+		require.NoError(t, err)
+
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status)
+		assert.Empty(t, compRes.resources)
+		assert.Empty(t, compRes.managedResources)
 	})
 
 	t.Run("resource matching the selector is not reported", func(t *testing.T) {
@@ -1302,7 +1455,7 @@ func Test_appStateManager_persistRevisionHistory(t *testing.T) {
 		app.Spec.RevisionHistoryLimit = &i
 	}
 	addHistory := func() {
-		err := manager.persistRevisionHistory(app, "my-revision", v1alpha1.ApplicationSource{}, []string{}, []v1alpha1.ApplicationSource{}, false, metav1.Time{}, v1alpha1.OperationInitiator{})
+		err := manager.persistRevisionHistory(app, "my-revision", v1alpha1.ApplicationSource{}, []string{}, []v1alpha1.ApplicationSource{}, false, &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}})
 		require.NoError(t, err)
 	}
 	addHistory()
@@ -1338,7 +1491,7 @@ func Test_appStateManager_persistRevisionHistory(t *testing.T) {
 	assert.Len(t, app.Status.History, 9)
 
 	metav1NowTime := metav1.NewTime(time.Now())
-	err := manager.persistRevisionHistory(app, "my-revision", v1alpha1.ApplicationSource{}, []string{}, []v1alpha1.ApplicationSource{}, false, metav1NowTime, v1alpha1.OperationInitiator{})
+	err := manager.persistRevisionHistory(app, "my-revision", v1alpha1.ApplicationSource{}, []string{}, []v1alpha1.ApplicationSource{}, false, &v1alpha1.OperationState{StartedAt: metav1NowTime, Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}})
 	require.NoError(t, err)
 	assert.Equal(t, app.Status.History.LastRevisionHistory().DeployStartedAt, &metav1NowTime)
 
@@ -1346,6 +1499,152 @@ func Test_appStateManager_persistRevisionHistory(t *testing.T) {
 	setRevisionHistoryLimit(-1)
 	addHistory()
 	assert.Empty(t, app.Status.History)
+}
+
+func Test_appStateManager_persistRevisionHistory_rolledBackRevision(t *testing.T) {
+	newManager := func(t *testing.T, app *v1alpha1.Application) *appStateManager {
+		t.Helper()
+		ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+		return ctrl.appStateManager.(*appStateManager)
+	}
+	getApp := func(t *testing.T, manager *appStateManager, app *v1alpha1.Application) *v1alpha1.Application {
+		t.Helper()
+		persisted, err := manager.appclientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		return persisted
+	}
+	rollbackState := func(from string, froms []string) *v1alpha1.OperationState {
+		return &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{
+			RolledBackFromRevision:  from,
+			RolledBackFromRevisions: froms,
+		}}}
+	}
+	plainState := func() *v1alpha1.OperationState {
+		return &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}}
+	}
+
+	t.Run("rollback records the revision it rolled back from", func(t *testing.T) {
+		app := newFakeApp()
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "bad", app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		persisted := getApp(t, manager, app)
+		assert.Equal(t, "bad", persisted.Status.RolledBackRevision)
+		assert.Empty(t, persisted.Status.RolledBackRevisions)
+		assert.Equal(t, "good", persisted.Status.History.LastRevisionHistory().Revision)
+	})
+
+	t.Run("multi-source rollback records the revisions it rolled back from", func(t *testing.T) {
+		app := newFakeMultiSourceApp()
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "", v1alpha1.ApplicationSource{}, []string{"g1", "g2"}, app.Spec.Sources, true, rollbackState("", []string{"b1", "b2"}))
+		require.NoError(t, err)
+
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Equal(t, []string{"b1", "b2"}, app.Status.RolledBackRevisions)
+		persisted := getApp(t, manager, app)
+		assert.Equal(t, []string{"b1", "b2"}, persisted.Status.RolledBackRevisions)
+	})
+
+	t.Run("a later successful sync clears the record", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad"
+		app.Status.RolledBackRevisions = []string{"bad"}
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "fixed", v1alpha1.ApplicationSource{}, nil, nil, false, plainState())
+		require.NoError(t, err)
+
+		assert.Empty(t, app.Status.RolledBackRevision)
+		assert.Empty(t, app.Status.RolledBackRevisions)
+		persisted := getApp(t, manager, app)
+		assert.Empty(t, persisted.Status.RolledBackRevision)
+		assert.Empty(t, persisted.Status.RolledBackRevisions)
+	})
+
+	t.Run("a later rollback overwrites the record", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad1"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "older", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad2", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "bad2", getApp(t, manager, app).Status.RolledBackRevision)
+	})
+
+	t.Run("a zero revision history limit keeps the record", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.RevisionHistoryLimit = new(int64(0))
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		persisted := getApp(t, manager, app)
+		assert.Empty(t, persisted.Status.History)
+		assert.Equal(t, "bad", persisted.Status.RolledBackRevision)
+	})
+
+	t.Run("rollback generates a resume code for a Git source", func(t *testing.T) {
+		app := newFakeApp()
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		assert.Regexp(t, "^[a-z0-9]{16}$", app.Status.AutoSyncResumeCode)
+		assert.Equal(t, app.Status.AutoSyncResumeCode, getApp(t, manager, app).Status.AutoSyncResumeCode)
+
+		other := newFakeApp()
+		otherManager := newManager(t, other)
+		err = otherManager.persistRevisionHistory(other, "good", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+		assert.NotEqual(t, app.Status.AutoSyncResumeCode, other.Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a rollback while a revision is still recorded keeps the resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad"
+		app.Status.AutoSyncResumeCode = "k3v9x2m7q4t8w1zp"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "older", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("bad", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "k3v9x2m7q4t8w1zp", getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a Helm chart source gets no resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Spec.Source.Path = ""
+		app.Spec.Source.Chart = "guestbook"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "1.0.0", v1alpha1.ApplicationSource{}, nil, nil, false, rollbackState("2.0.0", nil))
+		require.NoError(t, err)
+
+		assert.Equal(t, "2.0.0", app.Status.RolledBackRevision)
+		assert.Empty(t, getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
+
+	t.Run("a later successful sync clears the resume code", func(t *testing.T) {
+		app := newFakeApp()
+		app.Status.RolledBackRevision = "bad"
+		app.Status.AutoSyncResumeCode = "k3v9x2m7q4t8w1zp"
+		manager := newManager(t, app)
+
+		err := manager.persistRevisionHistory(app, "fixed", v1alpha1.ApplicationSource{}, nil, nil, false, plainState())
+		require.NoError(t, err)
+
+		assert.Empty(t, app.Status.AutoSyncResumeCode)
+		assert.Empty(t, getApp(t, manager, app).Status.AutoSyncResumeCode)
+	})
 }
 
 var projWithSourceIntegrity = v1alpha1.AppProject{
@@ -1707,6 +2006,7 @@ func TestIsLiveResourceManaged(t *testing.T) {
 	})
 }
 
+// TestUseDiffCache checks when CompareAppState may reuse the cached diff instead of re-diffing every resource.
 func TestUseDiffCache(t *testing.T) {
 	t.Parallel()
 	type fixture struct {
@@ -1716,6 +2016,7 @@ func TestUseDiffCache(t *testing.T) {
 		sources              []v1alpha1.ApplicationSource
 		app                  *v1alpha1.Application
 		manifestRevisions    []string
+		targetsDiffer        bool
 		statusRefreshTimeout time.Duration
 		expectedUseCache     bool
 		serverSideDiff       bool
@@ -1912,7 +2213,37 @@ func TestUseDiffCache(t *testing.T) {
 			serverSideDiff:       true,
 		},
 		{
-			testName:             "will return false if there is a new revision",
+			testName:      "will return false if the last sync status is Unknown",
+			noCache:       false,
+			manifestInfos: manifestInfos("rev1"),
+			sources:       sources(),
+			app: func() *v1alpha1.Application {
+				a := app("httpbin", "rev1", false, nil)
+				a.Status.Sync.Status = v1alpha1.SyncStatusCodeUnknown
+				return a
+			}(),
+			manifestRevisions:    []string{"rev1"},
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     false,
+			serverSideDiff:       false,
+		},
+		{
+			testName:      "will return false if the last sync status is Unknown and server-side diff",
+			noCache:       false,
+			manifestInfos: manifestInfos("rev1"),
+			sources:       sources(),
+			app: func() *v1alpha1.Application {
+				a := app("httpbin", "rev1", false, nil)
+				a.Status.Sync.Status = v1alpha1.SyncStatusCodeUnknown
+				return a
+			}(),
+			manifestRevisions:    []string{"rev1"},
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     false,
+			serverSideDiff:       true,
+		},
+		{
+			testName:             "will return false if there is a new revision with client-side diff",
 			noCache:              false,
 			manifestInfos:        manifestInfos("rev1"),
 			sources:              sources(),
@@ -1921,6 +2252,51 @@ func TestUseDiffCache(t *testing.T) {
 			statusRefreshTimeout: time.Hour * 24,
 			expectedUseCache:     false,
 			serverSideDiff:       false,
+		},
+		{
+			testName:             "will return true if there is a new revision and the targets match the cached diff",
+			noCache:              false,
+			manifestInfos:        manifestInfos("rev2"),
+			sources:              sources(),
+			app:                  app("httpbin", "rev1", false, nil),
+			manifestRevisions:    []string{"rev2"},
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     true,
+			serverSideDiff:       true,
+		},
+		{
+			testName:             "will return false if there is a new revision and the targets differ from the cached diff",
+			noCache:              false,
+			manifestInfos:        manifestInfos("rev2"),
+			sources:              sources(),
+			app:                  app("httpbin", "rev1", false, nil),
+			manifestRevisions:    []string{"rev2"},
+			targetsDiffer:        true,
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     false,
+			serverSideDiff:       true,
+		},
+		{
+			testName:             "will return false if there is a new revision with client-side diff even if the targets match",
+			noCache:              false,
+			manifestInfos:        manifestInfos("rev2"),
+			sources:              sources(),
+			app:                  app("httpbin", "rev1", false, nil),
+			manifestRevisions:    []string{"rev2"},
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     false,
+			serverSideDiff:       false,
+		},
+		{
+			testName:             "will return false if there is a new revision and the targets match but a refresh is requested",
+			noCache:              false,
+			manifestInfos:        manifestInfos("rev2"),
+			sources:              sources(),
+			app:                  app("httpbin", "rev1", true, nil),
+			manifestRevisions:    []string{"rev2"},
+			statusRefreshTimeout: time.Hour * 24,
+			expectedUseCache:     false,
+			serverSideDiff:       true,
 		},
 		{
 			testName:      "will return false if app spec repo changed",
@@ -1997,11 +2373,194 @@ func TestUseDiffCache(t *testing.T) {
 			logger, _ := logrustest.NewNullLogger()
 			log := logrus.NewEntry(logger)
 			// When
-			useDiffCache := useDiffCache(tc.noCache, tc.manifestInfos, tc.sources, tc.app, tc.manifestRevisions, tc.statusRefreshTimeout, tc.serverSideDiff, log)
+			targetsMatchCache := func() bool { return !tc.targetsDiffer }
+			useDiffCache := useDiffCache(tc.noCache, tc.manifestInfos, tc.sources, tc.app, tc.manifestRevisions, targetsMatchCache, tc.statusRefreshTimeout, tc.serverSideDiff, log)
 			// Then
 			assert.Equal(t, tc.expectedUseCache, useDiffCache)
 		})
 	}
+}
+
+// TestUseDiffCacheChecksTargetsLast checks that useDiffCache only loads the cached diff after its cheaper checks pass.
+func TestUseDiffCacheChecksTargetsLast(t *testing.T) {
+	t.Parallel()
+	logger, _ := logrustest.NewNullLogger()
+	log := logrus.NewEntry(logger)
+	source := v1alpha1.ApplicationSource{RepoURL: "https://github.com/a/b", Path: "app"}
+	app := &v1alpha1.Application{
+		Spec: v1alpha1.ApplicationSpec{Source: &source},
+		Status: v1alpha1.ApplicationStatus{
+			Sync: v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: "rev1", ComparedTo: v1alpha1.ComparedTo{Source: source}},
+		},
+	}
+	manifestInfos := []*apiclient.ManifestResponse{{Revision: "rev2"}}
+	sources := []v1alpha1.ApplicationSource{source}
+	calls := 0
+	targetsMatchCache := func() bool {
+		calls++
+		return true
+	}
+
+	assert.False(t, useDiffCache(true, manifestInfos, sources, app, []string{"rev2"}, targetsMatchCache, time.Hour, true, log))
+	refreshing := app.DeepCopy()
+	refreshing.Annotations = map[string]string{v1alpha1.AnnotationKeyRefresh: string(v1alpha1.RefreshTypeNormal)}
+	assert.False(t, useDiffCache(false, manifestInfos, sources, refreshing, []string{"rev2"}, targetsMatchCache, time.Hour, true, log))
+	assert.Equal(t, 0, calls, "the cached diff should not be loaded when a cheaper check fails")
+
+	assert.True(t, useDiffCache(false, manifestInfos, sources, app, []string{"rev2"}, targetsMatchCache, time.Hour, true, log))
+	assert.Equal(t, 1, calls)
+}
+
+// TestTargetsMatchCachedDiff checks the target comparison used before reusing a cached diff across a revision change.
+func TestTargetsMatchCachedDiff(t *testing.T) {
+	t.Parallel()
+	svc := func(port int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"name": "svc", "namespace": "ns"},
+			"spec":     map[string]any{"ports": []any{map[string]any{"port": port}}},
+		}}
+	}
+	cached := func(target *unstructured.Unstructured) []*v1alpha1.ResourceDiff {
+		data, err := json.Marshal(target)
+		require.NoError(t, err)
+		return []*v1alpha1.ResourceDiff{{Kind: "Service", Namespace: "ns", Name: "svc", TargetState: string(data)}}
+	}
+	live := svc(80)
+
+	assert.True(t, targetsMatchCachedDiff(cached(svc(80)), []*unstructured.Unstructured{svc(80)}, []*unstructured.Unstructured{live}))
+	assert.False(t, targetsMatchCachedDiff(cached(svc(80)), []*unstructured.Unstructured{svc(81)}, []*unstructured.Unstructured{live}))
+	assert.False(t, targetsMatchCachedDiff(nil, []*unstructured.Unstructured{svc(80)}, []*unstructured.Unstructured{live}))
+	assert.False(t, targetsMatchCachedDiff(cached(svc(80)), []*unstructured.Unstructured{nil}, []*unstructured.Unstructured{live}))
+	assert.False(t, targetsMatchCachedDiff(cached(svc(80)), []*unstructured.Unstructured{svc(80)}, nil))
+	assert.True(t, targetsMatchCachedDiff(nil, []*unstructured.Unstructured{nil}, []*unstructured.Unstructured{nil}))
+
+	secret := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "s", "namespace": "ns"},
+	}}
+	data, err := json.Marshal(secret)
+	require.NoError(t, err)
+	secretCache := []*v1alpha1.ResourceDiff{{Kind: "Secret", Namespace: "ns", Name: "s", TargetState: string(data)}}
+	assert.False(t, targetsMatchCachedDiff(secretCache, []*unstructured.Unstructured{secret}, []*unstructured.Unstructured{secret}))
+}
+
+// TestCompareAppStateReusesDiffCacheAcrossRevisions checks that CompareAppState keeps the diff cache across a revision change only with server-side diff, and only when the targets and the live resourceVersions are unchanged.
+func TestCompareAppStateReusesDiffCacheAcrossRevisions(t *testing.T) {
+	t.Parallel()
+	newCM := func(value string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": "cm", "namespace": test.FakeDestNamespace},
+			"data":     map[string]any{"key": value},
+		}}
+	}
+	live := newCM("live")
+	target := newCM("target")
+	targetJSON, err := json.Marshal(target)
+	require.NoError(t, err)
+
+	run := func(t *testing.T, serverSideDiff, pathsAnnotation, pathsChanged bool, cachedTarget func(compared *unstructured.Unstructured) string, cachedResourceVersion func(live string) string) *comparisonResult {
+		t.Helper()
+		app := newFakeApp()
+		annotations := map[string]string{}
+		if pathsAnnotation {
+			annotations[v1alpha1.AnnotationKeyManifestGeneratePaths] = "."
+		}
+		app.SetAnnotations(annotations)
+		// CompareAppState consumes the map the fake cache returns, so refill it before each compare.
+		liveObjs := map[kube.ResourceKey]*unstructured.Unstructured{}
+		manifest := &apiclient.ManifestResponse{
+			Manifests: []string{string(targetJSON)},
+			Namespace: test.FakeDestNamespace,
+			Server:    test.FakeClusterURL,
+			Revision:  "def456",
+		}
+		ctrl := newFakeController(t.Context(), &fakeData{
+			manifestResponses:              []*apiclient.ManifestResponse{manifest, manifest},
+			managedLiveObjs:                liveObjs,
+			updateRevisionForPathsResponse: &apiclient.UpdateRevisionForPathsResponse{Changes: pathsChanged, Revision: "def456"},
+		}, nil)
+		sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
+
+		// The real diff is OutOfSync because live and target data differ.
+		app.Status.Sync = v1alpha1.SyncStatus{Revision: "abc123"}
+		liveObjs[kube.GetResourceKey(live)] = live
+		first, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, sources, true, false, nil, false)
+		require.NoError(t, err)
+		require.Equal(t, v1alpha1.SyncStatusCodeOutOfSync, first.syncStatus.Status)
+		require.Len(t, first.managedResources, 1)
+
+		// Cache a Synced diff, then compare again at a new revision.
+		liveJSON, err := json.Marshal(live)
+		require.NoError(t, err)
+		require.NoError(t, ctrl.cache.SetAppManagedResources(app.InstanceName(ctrl.namespace), []*v1alpha1.ResourceDiff{{
+			Kind: "ConfigMap", Namespace: test.FakeDestNamespace, Name: "cm", ResourceVersion: cachedResourceVersion(first.managedResources[0].ResourceVersion),
+			TargetState:         cachedTarget(first.managedResources[0].Target),
+			NormalizedLiveState: string(liveJSON),
+			PredictedLiveState:  string(liveJSON),
+			Modified:            false,
+		}}))
+		app.Status.Sync = v1alpha1.SyncStatus{
+			Revision:   "abc123",
+			ComparedTo: v1alpha1.ComparedTo{Source: app.Spec.GetSource(), Destination: app.Spec.Destination},
+		}
+		now := metav1.Now()
+		app.Status.ReconciledAt = &now
+		if serverSideDiff {
+			// The fake controller cannot dry-run, so only enable server-side diff for the cached compare.
+			annotations[common.AnnotationCompareOptions] = "ServerSideDiff=true"
+			app.SetAnnotations(annotations)
+		}
+		liveObjs[kube.GetResourceKey(live)] = live
+		second, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, sources, false, false, nil, false)
+		require.NoError(t, err)
+		return second
+	}
+
+	sameTarget := func(compared *unstructured.Unstructured) string {
+		data, err := json.Marshal(compared)
+		require.NoError(t, err)
+		return string(data)
+	}
+	sameResourceVersion := func(live string) string { return live }
+
+	t.Run("targets match the cached diff", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, true, true, false, sameTarget, sameResourceVersion)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, res.syncStatus.Status, "the cached diff should be reused")
+	})
+
+	// An auto-sync compares before the reconcile that started it has persisted the new revision.
+	t.Run("targets match the cached diff without manifest-generate-paths", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, true, false, false, sameTarget, sameResourceVersion)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, res.syncStatus.Status, "the cached diff should be reused")
+	})
+
+	t.Run("targets differ from the cached diff", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, true, false, false, func(*unstructured.Unstructured) string { return "{}" }, sameResourceVersion)
+		assert.NotEqual(t, v1alpha1.SyncStatusCodeSynced, res.syncStatus.Status, "the diff should be recomputed")
+	})
+
+	t.Run("live resourceVersion changed since the cached diff", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, true, false, false, sameTarget, func(live string) string { return live + "-old" })
+		assert.NotEqual(t, v1alpha1.SyncStatusCodeSynced, res.syncStatus.Status, "the changed resource should be re-diffed")
+	})
+
+	t.Run("manifest-generate-paths changed but the targets match the cached diff", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, true, true, true, sameTarget, sameResourceVersion)
+		assert.Equal(t, v1alpha1.SyncStatusCodeSynced, res.syncStatus.Status, "the cached diff should be reused")
+	})
+
+	t.Run("client-side diff", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, false, false, false, sameTarget, sameResourceVersion)
+		assert.Equal(t, v1alpha1.SyncStatusCodeOutOfSync, res.syncStatus.Status, "the diff should be recomputed")
+	})
 }
 
 func TestCompareAppStateDefaultRevisionUpdated(t *testing.T) {
@@ -2234,6 +2793,54 @@ func TestCompareAppState_CallUpdateRevisionForPaths_ForOCI(t *testing.T) {
 	sources = append(sources, source)
 
 	_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, sources, "abc123", []string{"123456"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+	require.NoError(t, err)
+	require.False(t, revisionsMayHaveChanges)
+}
+
+func TestGetRepoObjs_CallUpdateRevisionForPaths_ForShallowClone(t *testing.T) {
+	app := newFakeApp()
+	// Enable the manifest-generate-paths annotation and set a synced revision
+	app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+	app.Status.Sync = v1alpha1.SyncStatus{
+		Revision: "abc123",
+		Status:   v1alpha1.SyncStatusCodeSynced,
+	}
+
+	repoSecret := &corev1.Secret{
+		Name:      "shallow-repo",
+		Namespace: test.FakeArgoCDNamespace,
+		Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+		Data: map[string][]byte{
+			"type":  []byte("git"),
+			"url":   []byte(app.Spec.GetSource().RepoURL),
+			"depth": []byte("1"),
+		},
+	}
+
+	data := fakeData{
+		manifestResponse: &apiclient.ManifestResponse{
+			Manifests: []string{},
+			Namespace: test.FakeDestNamespace,
+			Server:    test.FakeClusterURL,
+			Revision:  "def456",
+		},
+		updateRevisionForPathsResponse: &apiclient.UpdateRevisionForPathsResponse{
+			Changes:  false,
+			Revision: "def456",
+		},
+		additionalObjs: []runtime.Object{repoSecret},
+	}
+	ctrl := newFakeController(t.Context(), &data, nil)
+
+	repo, err := ctrl.db.GetRepository(t.Context(), app.Spec.GetSource().RepoURL, defaultProj.Name)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), repo.Depth)
+
+	sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
+
+	// A shallow clone must not disable the manifest-generate-paths check: with no changes in the
+	// annotated paths, the new revision must not be reported as possibly changed.
+	_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, sources, "abc123", []string{"def456"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
 	require.NoError(t, err)
 	require.False(t, revisionsMayHaveChanges)
 }
@@ -2869,4 +3476,177 @@ func TestShouldUseServerSideDiff(t *testing.T) {
 			assert.Equal(t, tc.expected, shouldUseServerSideDiff(tc.app, tc.controllerLevelSSD))
 		})
 	}
+}
+
+// TestTargetsMatchCachedDiffAfterSetAppManagedResources checks that the targets match a diff the controller cached itself.
+func TestTargetsMatchCachedDiffAfterSetAppManagedResources(t *testing.T) {
+	t.Parallel()
+	app := newFakeApp()
+	cm := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "cm", "namespace": test.FakeDestNamespace},
+		"data":     map[string]any{"key": "target"},
+	}}
+	cmJSON, err := json.Marshal(cm)
+	require.NoError(t, err)
+	live := cm.DeepCopy()
+	live.Object["data"] = map[string]any{"key": "live"}
+	ctrl := newFakeController(t.Context(), &fakeData{
+		apps:              []runtime.Object{app, &defaultProj},
+		manifestResponses: []*apiclient.ManifestResponse{{Manifests: []string{string(cmJSON)}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: "abc123"}},
+		managedLiveObjs:   map[kube.ResourceKey]*unstructured.Unstructured{kube.GetResourceKey(live): live},
+	}, nil)
+	sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
+
+	compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, []string{""}, sources, true, false, nil, false)
+	require.NoError(t, err)
+	_, err = ctrl.setAppManagedResources(t.Context(), &v1alpha1.Cluster{Server: "test", Name: "test"}, app, compRes)
+	require.NoError(t, err)
+
+	var cachedDiff []*v1alpha1.ResourceDiff
+	require.NoError(t, ctrl.cache.GetAppManagedResources(app.InstanceName(ctrl.namespace), &cachedDiff))
+	require.Len(t, cachedDiff, 1)
+	assert.True(t, targetsMatchCachedDiff(cachedDiff, compRes.reconciliationResult.Target, compRes.reconciliationResult.Live))
+}
+
+// TestCompareAppStateServerSideDiffStaleCacheAfterFailedCompare checks that a failed server-side diff leaves no cached result that reports Synced on the next compare.
+func TestCompareAppStateServerSideDiffStaleCacheAfterFailedCompare(t *testing.T) {
+	app := newFakeApp()
+	app.Annotations = map[string]string{common.AnnotationCompareOptions: "ServerSideDiff=true,IncludeMutationWebhook=true"}
+	sources := []v1alpha1.ApplicationSource{app.Spec.GetSource()}
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced, Revision: "rev1", ComparedTo: app.Spec.BuildComparedToStatus(sources)}
+	liveCM := Unstructured(fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"test-cm","namespace":%q},"data":{"value":"a"}}`, test.FakeDestNamespace))
+	targetManifest := fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"test-cm","namespace":%q},"data":{"value":"b"}}`, test.FakeDestNamespace)
+	manifestResp := &apiclient.ManifestResponse{Manifests: []string{targetManifest}, Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL, Revision: "rev2"}
+	cmKey := kube.NewResourceKey("", "ConfigMap", test.FakeDestNamespace, "test-cm")
+	data := fakeData{
+		apps:              []runtime.Object{app, &defaultProj},
+		manifestResponses: []*apiclient.ManifestResponse{manifestResp, manifestResp, manifestResp},
+		managedLiveObjs:   map[kube.ResourceKey]*unstructured.Unstructured{cmKey: liveCM},
+	}
+	ctrl := newFakeController(t.Context(), &data, nil)
+	revisions := []string{""}
+
+	compRes1, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, false, false, nil, false)
+	require.NoError(t, err)
+	assert.NotEqual(t, v1alpha1.SyncStatusCodeSynced, compRes1.syncStatus.Status)
+	assert.NotEmpty(t, app.Status.GetConditions(map[v1alpha1.ApplicationConditionType]bool{v1alpha1.ApplicationConditionComparisonError: true}))
+
+	app.Status.Sync = *compRes1.syncStatus
+	_, err = ctrl.setAppManagedResources(t.Context(), &v1alpha1.Cluster{Server: "test", Name: "test"}, app, compRes1)
+	require.NoError(t, err)
+	data.managedLiveObjs[cmKey] = liveCM
+
+	compRes2, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, false, false, nil, false)
+	require.NoError(t, err)
+	assert.NotEqual(t, v1alpha1.SyncStatusCodeSynced, compRes2.syncStatus.Status)
+
+	t.Run("NegativeControlNoCache", func(t *testing.T) {
+		data.managedLiveObjs[cmKey] = liveCM
+		compResControl, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, true, false, nil, false)
+		require.NoError(t, err)
+		assert.NotEqual(t, v1alpha1.SyncStatusCodeSynced, compResControl.syncStatus.Status)
+	})
+}
+
+func TestSyncWarningCondition(t *testing.T) {
+	t.Parallel()
+
+	now := metav1.Now()
+	result := func(name, message string) *v1alpha1.ResourceResult {
+		return &v1alpha1.ResourceResult{Group: "apps", Kind: "Deployment", Namespace: "default", Name: name, Message: message}
+	}
+	succeeded := func(resources ...*v1alpha1.ResourceResult) *v1alpha1.OperationState {
+		return &v1alpha1.OperationState{
+			Phase:      synccommon.OperationSucceeded,
+			SyncResult: &v1alpha1.SyncOperationResult{Resources: resources},
+		}
+	}
+
+	t.Run("no operation state yields no condition", func(t *testing.T) {
+		t.Parallel()
+		assert.Nil(t, syncWarningCondition(nil, now))
+	})
+
+	t.Run("operation without a sync result yields no condition", func(t *testing.T) {
+		t.Parallel()
+		assert.Nil(t, syncWarningCondition(&v1alpha1.OperationState{Phase: synccommon.OperationSucceeded}, now))
+	})
+
+	t.Run("a sync without warnings yields no condition", func(t *testing.T) {
+		t.Parallel()
+		assert.Nil(t, syncWarningCondition(succeeded(result("nginx", "deployment.apps/nginx configured")), now))
+	})
+
+	t.Run("a failed sync yields no condition", func(t *testing.T) {
+		t.Parallel()
+		state := succeeded(result("nginx", "Warning: deprecated"))
+		state.Phase = synccommon.OperationFailed
+		assert.Nil(t, syncWarningCondition(state, now))
+	})
+
+	t.Run("the warned resources are named", func(t *testing.T) {
+		t.Parallel()
+		cond := syncWarningCondition(succeeded(
+			result("nginx", `deployment.apps/nginx configured. Warning: would violate PodSecurity "restricted:latest"`),
+			result("quiet", "deployment.apps/quiet configured"),
+			result("db", "deployment.apps/db configured. Warning: first\nWarning: second"),
+		), now)
+
+		require.NotNil(t, cond)
+		assert.Equal(t, v1alpha1.ApplicationConditionSyncWarning, cond.Type)
+		assert.False(t, cond.IsError())
+		assert.Equal(t, &now, cond.LastTransitionTime)
+		assert.Equal(t, "The last sync completed successfully but reported warnings for 2 resources: "+
+			"apps/Deployment:default/nginx, apps/Deployment:default/db. "+
+			"See each resource's message in the sync result for details.", cond.Message)
+	})
+
+	t.Run("a single warned resource reads in the singular", func(t *testing.T) {
+		t.Parallel()
+		cond := syncWarningCondition(succeeded(result("nginx", "Warning: deprecated")), now)
+
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "warnings for 1 resource: apps/Deployment:default/nginx.")
+	})
+
+	t.Run("a cluster-scoped resource is named without a namespace", func(t *testing.T) {
+		t.Parallel()
+		crb := &v1alpha1.ResourceResult{
+			Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding", Name: "my-crb", Message: "Warning: deprecated",
+		}
+		cond := syncWarningCondition(succeeded(crb), now)
+
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "rbac.authorization.k8s.io/ClusterRoleBinding:my-crb.")
+	})
+
+	t.Run("the resource list is capped", func(t *testing.T) {
+		t.Parallel()
+		resources := make([]*v1alpha1.ResourceResult, 0, 500)
+		for i := range 500 {
+			resources = append(resources, result("nginx-"+strconv.Itoa(i), "Warning: deprecated"))
+		}
+
+		cond := syncWarningCondition(succeeded(resources...), now)
+
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "warnings for 500 resources:")
+		assert.Contains(t, cond.Message, "apps/Deployment:default/nginx-0")
+		assert.NotContains(t, cond.Message, "nginx-10,")
+		assert.Contains(t, cond.Message, "and 490 more.")
+	})
+
+	t.Run("long names keep the message bounded", func(t *testing.T) {
+		t.Parallel()
+		resources := make([]*v1alpha1.ResourceResult, 0, 50)
+		for i := range 50 {
+			resources = append(resources, result(strings.Repeat("n", 250)+strconv.Itoa(i), "Warning: deprecated"))
+		}
+
+		cond := syncWarningCondition(succeeded(resources...), now)
+
+		require.NotNil(t, cond)
+		assert.Less(t, len(cond.Message), 4096)
+	})
 }

@@ -388,6 +388,158 @@ func TestSyncSuccessfully_Multistep(t *testing.T) {
 	assert.Len(t, resources, 2)
 }
 
+func TestSyncSuccessfully_MultistepSkipHealthCheck(t *testing.T) {
+	// targetSkip and liveSkip control whether the desired and the live wave-0 Service carry the option.
+	newTest := func(t *testing.T, targetSkip, liveSkip bool) *syncContext {
+		t.Helper()
+		newSvc := testingutils.NewService()
+		newSvc.SetNamespace(testingutils.FakeArgoCDNamespace)
+		testingutils.Annotate(newSvc, synccommon.AnnotationSyncWave, "0")
+		liveSvc := newSvc.DeepCopy()
+		if targetSkip {
+			testingutils.Annotate(newSvc, synccommon.AnnotationSyncOptions, synccommon.SyncOptionSkipHealthCheck)
+		}
+		if liveSkip {
+			testingutils.Annotate(liveSvc, synccommon.AnnotationSyncOptions, synccommon.SyncOptionSkipHealthCheck)
+		}
+
+		newSvc2 := testingutils.NewService()
+		newSvc2.SetNamespace(testingutils.FakeArgoCDNamespace)
+		newSvc2.SetName("new-svc-2")
+		testingutils.Annotate(newSvc2, synccommon.AnnotationSyncWave, "5")
+
+		// The wave 0 resource never becomes healthy.
+		syncCtx := newTestSyncCtx(nil, WithOperationSettings(false, true, false, false),
+			WithHealthOverride(resourceNameHealthOverride(map[string]health.HealthStatusCode{
+				newSvc.GetName(): health.HealthStatusProgressing,
+			})))
+
+		syncCtx.resources = groupResources(ReconciliationResult{
+			Live:   []*unstructured.Unstructured{nil, nil},
+			Target: []*unstructured.Unstructured{newSvc, newSvc2},
+		})
+
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		require.Equal(t, synccommon.OperationRunning, phase)
+		require.Equal(t, "waiting for healthy state of /Service/my-service", message)
+		require.Len(t, resources, 1)
+
+		// Update the live resources for the next sync
+		syncCtx.resources = groupResources(ReconciliationResult{
+			Live:   []*unstructured.Unstructured{liveSvc, nil},
+			Target: []*unstructured.Unstructured{newSvc, newSvc2},
+		})
+		return syncCtx
+	}
+
+	t.Run("without SkipHealthCheck the next wave waits for healthy", func(t *testing.T) {
+		syncCtx := newTest(t, false, false)
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationRunning, phase)
+		assert.Equal(t, "waiting for healthy state of /Service/my-service", message)
+		assert.Len(t, resources, 1)
+	})
+
+	t.Run("SkipHealthCheck removed from the desired state takes effect in the same sync", func(t *testing.T) {
+		syncCtx := newTest(t, false, true)
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationRunning, phase)
+		assert.Equal(t, "waiting for healthy state of /Service/my-service", message)
+		assert.Len(t, resources, 1)
+	})
+
+	t.Run("with SkipHealthCheck the next wave proceeds", func(t *testing.T) {
+		syncCtx := newTest(t, true, false)
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationSucceeded, phase)
+		assert.Equal(t, "successfully synced (all tasks run)", message)
+		assert.Len(t, resources, 2)
+		result := getResourceResult(resources, kube.NewResourceKey("", "Service", testingutils.FakeArgoCDNamespace, "my-service"))
+		require.NotNil(t, result)
+		assert.Equal(t, synccommon.ResultCodeSynced, result.Status)
+		assert.Equal(t, synccommon.OperationSucceeded, result.HookPhase)
+	})
+}
+
+func TestSync_SkipHealthCheckDegradedWithPostSyncHook(t *testing.T) {
+	// A Sync-phase resource that reports Degraded, followed by a PostSync hook.
+	newTest := func(t *testing.T, skip bool) (*syncContext, *unstructured.Unstructured, *unstructured.Unstructured) {
+		t.Helper()
+		svc := testingutils.NewService()
+		svc.SetNamespace(testingutils.FakeArgoCDNamespace)
+		if skip {
+			testingutils.Annotate(svc, synccommon.AnnotationSyncOptions, synccommon.SyncOptionSkipHealthCheck)
+		}
+		postSyncHook := newHook("post-sync-hook", synccommon.HookTypePostSync, synccommon.HookDeletePolicyBeforeHookCreation)
+
+		syncCtx := newTestSyncCtx(nil,
+			WithHealthOverride(resourceNameHealthOverride(map[string]health.HealthStatusCode{
+				svc.GetName():          health.HealthStatusDegraded,
+				postSyncHook.GetName(): health.HealthStatusHealthy,
+			})))
+		syncCtx.resources = groupResources(ReconciliationResult{
+			Live:   []*unstructured.Unstructured{nil},
+			Target: []*unstructured.Unstructured{svc},
+		})
+		syncCtx.hooks = []*unstructured.Unstructured{postSyncHook}
+		syncCtx.dynamicIf = fake.NewSimpleDynamicClient(runtime.NewScheme())
+
+		// First sync applies the Sync phase and waits for the Service.
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		require.Equal(t, synccommon.OperationRunning, phase)
+		require.Equal(t, "waiting for healthy state of /Service/my-service", message)
+		require.Len(t, resources, 1)
+
+		// The Service now exists and is Degraded.
+		syncCtx.resources = groupResources(ReconciliationResult{
+			Live:   []*unstructured.Unstructured{svc},
+			Target: []*unstructured.Unstructured{svc},
+		})
+		return syncCtx, svc, postSyncHook
+	}
+
+	t.Run("without SkipHealthCheck a Degraded resource fails the sync and the PostSync hook does not run", func(t *testing.T) {
+		syncCtx, svc, _ := newTest(t, false)
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationFailed, phase)
+		assert.Equal(t, "one or more synchronization tasks completed unsuccessfully", message)
+		assert.Len(t, resources, 1)
+		result := getResourceResult(resources, kube.GetResourceKey(svc))
+		require.NotNil(t, result)
+		assert.Equal(t, synccommon.OperationFailed, result.HookPhase)
+	})
+
+	t.Run("with SkipHealthCheck a Degraded resource completes and the PostSync hook runs", func(t *testing.T) {
+		syncCtx, svc, postSyncHook := newTest(t, true)
+		syncCtx.Sync(t.Context())
+		phase, message, resources := syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationRunning, phase)
+		assert.Equal(t, "waiting for completion of hook /Pod/post-sync-hook", message)
+		assert.Len(t, resources, 2)
+		result := getResourceResult(resources, kube.GetResourceKey(svc))
+		require.NotNil(t, result)
+		assert.Equal(t, synccommon.ResultCodeSynced, result.Status)
+		assert.Equal(t, synccommon.OperationSucceeded, result.HookPhase)
+
+		// The hook completes.
+		syncCtx.resources = groupResources(ReconciliationResult{
+			Live:   []*unstructured.Unstructured{svc, postSyncHook},
+			Target: []*unstructured.Unstructured{svc, nil},
+		})
+		syncCtx.Sync(t.Context())
+		phase, message, resources = syncCtx.GetState()
+		assert.Equal(t, synccommon.OperationSucceeded, phase)
+		assert.Equal(t, "successfully synced (no more tasks)", message)
+		assert.Len(t, resources, 2)
+	})
+}
+
 func TestSync_MultistepResourceDeletionMidstep(t *testing.T) {
 	pod1 := testingutils.NewPod()
 	pod1.SetName("pod-1")
@@ -1905,6 +2057,73 @@ func TestSync_HooksNotDeletedIfPhaseNotCompleted(t *testing.T) {
 	assert.Equal(t, 0, deletedCount)
 }
 
+// A PreSync hook Job that was created suspended, as Kueue does, and then resumed keeps a
+// Suspended condition with status False while its pod runs. The sync must wait for it.
+func TestSync_ResumedJobHookNotCompleted(t *testing.T) {
+	job := testingutils.Unstructured(`
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: ` + testingutils.FakeArgoCDNamespace + `
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  suspend: false
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: migrate
+        image: alpine
+status:
+  active: 1
+  conditions:
+  - type: Suspended
+    status: "False"
+    reason: JobResumed
+    message: Job resumed
+`)
+	job.SetFinalizers([]string{hook.HookFinalizer})
+
+	pod := testingutils.NewPod()
+	pod.SetNamespace(testingutils.FakeArgoCDNamespace)
+
+	syncCtx := newTestSyncCtx(nil,
+		WithInitialState(synccommon.OperationRunning, "", []synccommon.ResourceSyncResult{{
+			ResourceKey: kube.GetResourceKey(job),
+			HookPhase:   synccommon.OperationRunning,
+			Status:      synccommon.ResultCodeSynced,
+			SyncPhase:   synccommon.SyncPhasePreSync,
+			Order:       1,
+		}}, metav1.Now()))
+	fakeDynamicClient := fake.NewSimpleDynamicClient(runtime.NewScheme(), job)
+	deletedCount := 0
+	fakeDynamicClient.PrependReactor("delete", "*", func(_ testcore.Action) (handled bool, ret runtime.Object, err error) {
+		deletedCount++
+		return false, nil, nil
+	})
+	syncCtx.dynamicIf = fakeDynamicClient
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{job, nil},
+		Target: []*unstructured.Unstructured{nil, pod},
+	})
+	syncCtx.hooks = []*unstructured.Unstructured{job}
+
+	syncCtx.Sync(context.Background())
+	phase, message, resources := syncCtx.GetState()
+
+	assert.Equal(t, synccommon.OperationRunning, phase)
+	assert.Equal(t, "waiting for completion of hook batch/Job/db-migrate", message)
+	hookResult := getResourceResult(resources, kube.GetResourceKey(job))
+	require.NotNil(t, hookResult)
+	assert.Equal(t, synccommon.OperationRunning, hookResult.HookPhase)
+	// The Sync phase must not start, and the running Job must not be deleted.
+	assert.Nil(t, getResourceResult(resources, kube.GetResourceKey(pod)))
+	assert.Equal(t, 0, deletedCount)
+}
+
 func TestSync_HooksDeletedAfterSyncSucceeded(t *testing.T) {
 	hook1 := newHook("hook-1", synccommon.HookTypePreSync, synccommon.HookDeletePolicyBeforeHookCreation)
 	hook2 := newHook("hook-2", synccommon.HookTypePreSync, synccommon.HookDeletePolicyHookFailed)
@@ -1967,6 +2186,100 @@ func TestSync_HooksDeletedAfterSyncSucceeded(t *testing.T) {
 	_, err := syncCtx.getResource(context.Background(), &syncTask{liveObj: hook3})
 	require.Error(t, err, "Expected resource to be deleted")
 	assert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestSync_HookFinalizerRemovedWhenLiveObjMissingFromCache(t *testing.T) {
+	// A completed hook with the HookSucceeded delete policy still exists in the cluster,
+	// but its live object is temporarily missing from the reconciliation cache.
+	// The finalizer must still be removed and the delete policy applied, instead of
+	// silently reporting success and leaking the hook finalizer.
+	hook1 := newHook("hook-1", synccommon.HookTypePreSync, synccommon.HookDeletePolicyHookSucceeded)
+
+	syncCtx := newTestSyncCtx(nil,
+		WithInitialState(synccommon.OperationRunning, "", []synccommon.ResourceSyncResult{{
+			ResourceKey: kube.GetResourceKey(hook1),
+			HookPhase:   synccommon.OperationSucceeded,
+			Status:      synccommon.ResultCodeSynced,
+			SyncPhase:   synccommon.SyncPhasePreSync,
+			Order:       0,
+		}},
+			metav1.Now(),
+		))
+	// the hook still exists in the cluster, with the hook finalizer
+	fakeDynamicClient := fake.NewSimpleDynamicClient(runtime.NewScheme(), hook1)
+	syncCtx.dynamicIf = fakeDynamicClient
+	updatedCount := 0
+	fakeDynamicClient.PrependReactor("update", "*", func(_ testcore.Action) (handled bool, ret runtime.Object, err error) {
+		// Removing the finalizers
+		updatedCount++
+		return false, nil, nil
+	})
+	deletedCount := 0
+	fakeDynamicClient.PrependReactor("delete", "*", func(_ testcore.Action) (handled bool, ret runtime.Object, err error) {
+		deletedCount++
+		return false, nil, nil
+	})
+	// the live object is missing from the reconciliation cache
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil},
+		Target: []*unstructured.Unstructured{hook1},
+	})
+	syncCtx.hooks = []*unstructured.Unstructured{hook1}
+
+	syncCtx.Sync(context.Background())
+	phase, message, _ := syncCtx.GetState()
+
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	assert.Equal(t, "successfully synced (no more tasks)", message)
+	assert.Equal(t, 1, updatedCount, "expected the hook finalizer to be removed despite the cache miss")
+	assert.Equal(t, 1, deletedCount, "expected the HookSucceeded delete policy to be applied despite the cache miss")
+
+	_, err := syncCtx.getResource(context.Background(), &syncTask{liveObj: hook1})
+	require.Error(t, err, "Expected resource to be deleted")
+	assert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestSync_HookFinalizerRemovalNoopWhenHookIsGone(t *testing.T) {
+	// A completed hook is missing from the reconciliation cache AND genuinely deleted
+	// from the cluster: the sync must still succeed without erroring.
+	hook1 := newHook("hook-1", synccommon.HookTypePreSync, synccommon.HookDeletePolicyHookSucceeded)
+
+	syncCtx := newTestSyncCtx(nil,
+		WithInitialState(synccommon.OperationRunning, "", []synccommon.ResourceSyncResult{{
+			ResourceKey: kube.GetResourceKey(hook1),
+			HookPhase:   synccommon.OperationSucceeded,
+			Status:      synccommon.ResultCodeSynced,
+			SyncPhase:   synccommon.SyncPhasePreSync,
+			Order:       0,
+		}},
+			metav1.Now(),
+		))
+	// the hook does NOT exist in the cluster
+	fakeDynamicClient := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	syncCtx.dynamicIf = fakeDynamicClient
+	updatedCount := 0
+	fakeDynamicClient.PrependReactor("update", "*", func(_ testcore.Action) (handled bool, ret runtime.Object, err error) {
+		updatedCount++
+		return false, nil, nil
+	})
+	deletedCount := 0
+	fakeDynamicClient.PrependReactor("delete", "*", func(_ testcore.Action) (handled bool, ret runtime.Object, err error) {
+		deletedCount++
+		return false, nil, nil
+	})
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil},
+		Target: []*unstructured.Unstructured{hook1},
+	})
+	syncCtx.hooks = []*unstructured.Unstructured{hook1}
+
+	syncCtx.Sync(context.Background())
+	phase, message, _ := syncCtx.GetState()
+
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	assert.Equal(t, "successfully synced (no more tasks)", message)
+	assert.Equal(t, 0, updatedCount)
+	assert.Equal(t, 0, deletedCount)
 }
 
 func TestSync_HooksDeletedAfterSyncFailed(t *testing.T) {
@@ -2899,6 +3212,78 @@ func TestNeedsClientSideApplyMigration(t *testing.T) {
 	}
 }
 
+func TestNeedsClientSideApplyMigration_ManagerList(t *testing.T) {
+	syncCtx := newTestSyncCtx(nil)
+	obj := testingutils.NewPod()
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{
+			Manager:   "aptakube",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{}}}`)},
+		},
+	})
+
+	tests := []struct {
+		name     string
+		managers string
+		expected bool
+	}{
+		{name: "single matching manager", managers: "aptakube", expected: true},
+		{name: "matching manager in list", managers: "kubectl-client-side-apply, aptakube", expected: true},
+		{name: "list without matching manager", managers: "kubectl-client-side-apply,kubectl-edit", expected: false},
+		{name: "only separators and blanks", managers: " , ", expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, syncCtx.needsClientSideApplyMigration(obj, tt.managers))
+		})
+	}
+}
+
+func TestPerformCSAUpgradeMigration_MultipleManagers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	// Two client-side managers own different fields, e.g. `kubectl edit` and a desktop client.
+	obj := testingutils.NewPod()
+	obj.SetNamespace(testingutils.FakeArgoCDNamespace)
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{
+			Manager:   "kubectl-edit",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:app":{}}}}`)},
+		},
+		{
+			Manager:   "aptakube",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:annotations":{"f:note":{}}}}`)},
+		},
+	})
+
+	dynamicClient := fake.NewSimpleDynamicClient(scheme, obj)
+	syncCtx := newTestSyncCtx(nil)
+	syncCtx.serverSideApplyManager = "argocd-controller"
+	syncCtx.dynamicIf = dynamicClient
+	syncCtx.disco = &fakedisco.FakeDiscovery{
+		Fake: &testcore.Fake{Resources: testingutils.StaticAPIResources},
+	}
+
+	err := syncCtx.performCSAUpgradeMigration(context.Background(), obj, "kubectl-edit, aptakube")
+	require.NoError(t, err)
+
+	gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+	updatedObj, err := dynamicClient.Resource(gvr).Namespace(obj.GetNamespace()).Get(context.TODO(), obj.GetName(), metav1.GetOptions{})
+	require.NoError(t, err)
+
+	managers := map[string]bool{}
+	for _, mf := range updatedObj.GetManagedFields() {
+		managers[mf.Manager] = true
+	}
+	assert.False(t, managers["kubectl-edit"], "kubectl-edit should have been migrated")
+	assert.False(t, managers["aptakube"], "aptakube should have been migrated")
+	assert.True(t, managers["argocd-controller"], "argocd-controller should own the migrated fields")
+}
+
 func TestPerformCSAUpgradeMigration_NoMigrationNeeded(t *testing.T) {
 	// Create a fake dynamic client with a Pod scheme
 	scheme := runtime.NewScheme()
@@ -3356,4 +3741,172 @@ func TestTerminate_Hooks_Error(t *testing.T) {
 	assert.Equal(t, kube.GetResourceKey(hook1), results[0].ResourceKey)
 	assert.Equal(t, synccommon.OperationError, results[0].HookPhase)
 	assert.Contains(t, results[0].Message, "update failed")
+}
+
+func TestPreserveSyncWarnings(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		existing string
+		next     string
+		expected string
+	}{
+		{
+			name:     "empty next message leaves replacement skipped",
+			existing: `configmap/setup created. Warning: policy warning`,
+			next:     "",
+			expected: "",
+		},
+		{
+			name:     "no warning in existing returns next unchanged",
+			existing: "configmap/setup created",
+			next:     "setup created",
+			expected: "setup created",
+		},
+		{
+			name:     "preserves warning suffix when health update replaces message",
+			existing: `configmap/setup created. Warning: would violate PodSecurity "restricted"`,
+			next:     "setup created",
+			expected: `setup created. Warning: would violate PodSecurity "restricted"`,
+		},
+		{
+			name:     "preserves multiple warnings across repeated health updates without duplicating",
+			existing: "Waiting for job. Warning: warning 1\nWarning: warning 2",
+			next:     "Job completed",
+			expected: "Job completed. Warning: warning 1\nWarning: warning 2",
+		},
+		{
+			name:     "idempotent when next matches existing base message",
+			existing: "setup created. Warning: policy warning",
+			next:     "setup created",
+			expected: "setup created. Warning: policy warning",
+		},
+		{
+			name:     "preserves warning when existing has no stdout prefix",
+			existing: "Warning: policy warning",
+			next:     "setup created",
+			expected: "setup created. Warning: policy warning",
+		},
+		{
+			name:     "does not duplicate when next already includes the warning",
+			existing: "setup created. Warning: policy warning",
+			next:     "setup created. Warning: policy warning",
+			expected: "setup created. Warning: policy warning",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, preserveSyncWarnings(tc.existing, tc.next))
+		})
+	}
+}
+
+type resourceHealthWithMessageOverride map[string]*health.HealthStatus
+
+func (o resourceHealthWithMessageOverride) GetResourceHealth(obj *unstructured.Unstructured) (*health.HealthStatus, error) {
+	if status, ok := o[obj.GetName()]; ok {
+		return status, nil
+	}
+	return nil, nil
+}
+
+func TestSync_PreservesWarningsAcrossHookHealthUpdate(t *testing.T) {
+	hook := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name":      "setup",
+				"namespace": testingutils.FakeArgoCDNamespace,
+				"annotations": map[string]any{
+					synccommon.AnnotationKeyHook: string(synccommon.HookTypePreSync),
+				},
+			},
+		},
+	}
+	pod := testingutils.NewPod()
+	pod.SetNamespace(testingutils.FakeArgoCDNamespace)
+
+	const applyWarning = `Warning: policy warning on setup`
+	syncCtx := newTestSyncCtx(nil)
+	syncCtx.resourceOps = &kubetest.MockResourceOps{
+		Commands: map[string]kubetest.KubectlOutput{
+			"setup": {Output: "configmap/setup created. " + applyWarning},
+		},
+	}
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil},
+		Target: []*unstructured.Unstructured{pod},
+	})
+	syncCtx.hooks = []*unstructured.Unstructured{hook}
+
+	// Pass 1: PreSync ConfigMap hook is applied and captures the admission warning.
+	syncCtx.Sync(context.Background())
+	phase, _, results := syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationRunning, phase)
+	require.Len(t, results, 1)
+	assert.Equal(t, "configmap/setup created. "+applyWarning, results[0].Message)
+
+	// Pass 2: Hook is now live; ConfigMap has no health check so getOperationPhase returns "setup created".
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil, hook},
+		Target: []*unstructured.Unstructured{pod, nil},
+	})
+	syncCtx.Sync(context.Background())
+	phase, _, results = syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	require.Len(t, results, 2)
+	assert.Equal(t, kube.GetResourceKey(hook), results[0].ResourceKey)
+	assert.Equal(t, synccommon.OperationSucceeded, results[0].HookPhase)
+	assert.Equal(t, "setup created. "+applyWarning, results[0].Message)
+}
+
+func TestSync_PreservesWarningsAcrossHealthyHealthMessage(t *testing.T) {
+	wave0 := testingutils.NewPod()
+	wave0.SetName("wave-0")
+	wave0.SetNamespace(testingutils.FakeArgoCDNamespace)
+	wave0.SetAnnotations(map[string]string{synccommon.AnnotationSyncWave: "0"})
+
+	wave1 := testingutils.NewPod()
+	wave1.SetName("wave-1")
+	wave1.SetNamespace(testingutils.FakeArgoCDNamespace)
+	wave1.SetAnnotations(map[string]string{synccommon.AnnotationSyncWave: "1"})
+
+	const applyWarning = `Warning: would violate PodSecurity "restricted"`
+	syncCtx := newTestSyncCtx(nil, WithHealthOverride(resourceHealthWithMessageOverride{
+		"wave-0": {Status: health.HealthStatusHealthy, Message: "rollout complete"},
+		"wave-1": {Status: health.HealthStatusHealthy, Message: ""},
+	}))
+	syncCtx.resourceOps = &kubetest.MockResourceOps{
+		Commands: map[string]kubetest.KubectlOutput{
+			"wave-0": {Output: "pod/wave-0 created. " + applyWarning},
+		},
+	}
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil, nil},
+		Target: []*unstructured.Unstructured{wave0, wave1},
+	})
+
+	// Pass 1: wave 0 is applied with an admission warning; sync waits for wave 0 health.
+	syncCtx.Sync(context.Background())
+	phase, _, results := syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationRunning, phase)
+	require.Len(t, results, 1)
+	assert.Equal(t, "pod/wave-0 created. "+applyWarning, results[0].Message)
+
+	// Pass 2: wave 0 reports Healthy with a non-empty health message, then wave 1 is applied.
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{wave0, nil},
+		Target: []*unstructured.Unstructured{wave0, wave1},
+	})
+	syncCtx.Sync(context.Background())
+	phase, _, results = syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationSucceeded, phase)
+	require.Len(t, results, 2)
+	assert.Equal(t, kube.GetResourceKey(wave0), results[0].ResourceKey)
+	assert.Equal(t, synccommon.OperationSucceeded, results[0].HookPhase)
+	assert.Equal(t, "rollout complete. "+applyWarning, results[0].Message)
 }

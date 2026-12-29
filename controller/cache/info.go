@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/text"
 	"github.com/cespare/xxhash/v2"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
-	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
 	"github.com/argoproj/argo-cd/v3/util/resource"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 )
@@ -214,12 +214,9 @@ func populateIngressInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 							continue
 						}
 						if hosts := tlsline["hosts"]; hosts != nil {
-							tlshosts, ok := tlsline["hosts"].(map[string]any)
-							if ok {
-								for j := range tlshosts {
-									if tlshosts[j] == host {
-										stringPort = "https"
-									}
+							if hostSlice, ok := hosts.([]any); ok {
+								if slices.Contains(hostSlice, host) {
+									stringPort = "https"
 								}
 							}
 						}
@@ -790,14 +787,9 @@ func populateApplicationInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 	}
 }
 
-func generateManifestHash(un *unstructured.Unstructured, ignores []v1alpha1.ResourceIgnoreDifferences, overrides map[string]v1alpha1.ResourceOverride, opts normalizers.IgnoreNormalizerOpts) (string, error) {
-	normalizer, err := normalizers.NewIgnoreNormalizer(ignores, overrides, opts)
-	if err != nil {
-		return "", fmt.Errorf("error creating normalizer: %w", err)
-	}
-
+func generateManifestHash(un *unstructured.Unstructured, normalizer diff.Normalizer) (string, error) {
 	resource := un.DeepCopy()
-	err = normalizer.Normalize(resource)
+	err := normalizer.Normalize(resource)
 	if err != nil {
 		return "", fmt.Errorf("error normalizing resource: %w", err)
 	}
