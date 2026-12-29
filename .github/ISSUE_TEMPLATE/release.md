@@ -11,7 +11,7 @@ Target GA date: ___. __, ____
 
 ## Chores requiring a merge before RC1 date (please start them as you create this issue, as they are mandatory for this release)
 
- - [ ] Open a documentation PR for upgrading to this release version using [this](../../docs/operator-manual/templates/minor_version_upgrade.md) template.
+ - [ ] Open a documentation PR for upgrading to this release version using [this](https://github.com/argoproj/argo-cd/blob/master/docs/operator-manual/templates/minor_version_upgrade.md) template.
  - [ ] Review open Renovate PRs labeled `production-binary` for helm, kustomize, git-lfs, and git apt updates; merge any that pass CI and are compatible with this release.
  - [ ] Check latest K8s version in the CI e2e matrix - if a newer K8s version exists, open a PR to bump it.  
  - [ ] Check Go version in CI, Dockerfiles and `go.mod` - if a newer Go version exists, open a PR to bump it in all those files.

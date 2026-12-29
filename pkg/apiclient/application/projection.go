@@ -17,6 +17,14 @@ type Projection struct {
 	// whole means the request needs every field, so Apply returns a shallow copy of the source.
 	whole  bool
 	copies []func(dst, src *v1alpha1.Application)
+	// names holds the appFields entries the projection copies.
+	names map[string]bool
+}
+
+// Keeps reports whether the projection copies the appFields entry name, so that callers can skip
+// work for data the projection leaves out. A projection of whole applications keeps everything.
+func (p *Projection) Keeps(name string) bool {
+	return p.whole || p.names[name]
 }
 
 // wholeApplication is the projection for requests that need whole applications.
@@ -45,8 +53,9 @@ func NewListProjection(fieldsQuery string) *Projection {
 		return wholeApplication
 	}
 	specs := selectAppFields(fields, false)
-	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs))}
+	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(specs)), names: make(map[string]bool, len(specs))}
 	for _, spec := range specs {
+		p.names[spec.field] = true
 		copyField := spec.copy
 		if spec.field == "status.operationState.operation.sync" {
 			// The list gateway writes only a presence marker for this field (see its get), so
@@ -113,7 +122,7 @@ func NewWatchProjection(fieldsQuery string) *Projection {
 	// Copy ancestors before descendants: an ancestor's copy overwrites its descendants with the
 	// same values, so the order only has to be deterministic.
 	slices.Sort(names)
-	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(names))}
+	p := &Projection{copies: make([]func(dst, src *v1alpha1.Application), 0, len(names)), names: selected}
 	for _, name := range names {
 		p.copies = append(p.copies, appFields[name].copy)
 	}

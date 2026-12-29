@@ -711,6 +711,57 @@ func (_c *Client_DisableSparseCheckout_Call) RunAndReturn(run func() error) *Cli
 	return _c
 }
 
+// EnsureNotShallow provides a mock function for the type Client
+func (_mock *Client) EnsureNotShallow(ctx context.Context) error {
+	ret := _mock.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for EnsureNotShallow")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context) error); ok {
+		r0 = returnFunc(ctx)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Client_EnsureNotShallow_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EnsureNotShallow'
+type Client_EnsureNotShallow_Call struct {
+	*mock.Call
+}
+
+// EnsureNotShallow is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *Client_Expecter) EnsureNotShallow(ctx any) *Client_EnsureNotShallow_Call {
+	return &Client_EnsureNotShallow_Call{Call: _e.mock.On("EnsureNotShallow", ctx)}
+}
+
+func (_c *Client_EnsureNotShallow_Call) Run(run func(ctx context.Context)) *Client_EnsureNotShallow_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_EnsureNotShallow_Call) Return(err error) *Client_EnsureNotShallow_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Client_EnsureNotShallow_Call) RunAndReturn(run func(ctx context.Context) error) *Client_EnsureNotShallow_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Fetch provides a mock function for the type Client
 func (_mock *Client) Fetch(ctx context.Context, revision string, depth int64, usePartialClone bool) error {
 	ret := _mock.Called(ctx, revision, depth, usePartialClone)
@@ -833,6 +884,90 @@ func (_c *Client_FetchSparseBlobs_Call) Return(err error) *Client_FetchSparseBlo
 }
 
 func (_c *Client_FetchSparseBlobs_Call) RunAndReturn(run func(revision string, paths []string) error) *Client_FetchSparseBlobs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FindCommitWithTrailer provides a mock function for the type Client
+func (_mock *Client) FindCommitWithTrailer(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error) {
+	ret := _mock.Called(ctx, sinceRevision, revision, key, value)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindCommitWithTrailer")
+	}
+
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string, string) (string, error)); ok {
+		return returnFunc(ctx, sinceRevision, revision, key, value)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string, string) string); ok {
+		r0 = returnFunc(ctx, sinceRevision, revision, key, value)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, string, string) error); ok {
+		r1 = returnFunc(ctx, sinceRevision, revision, key, value)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Client_FindCommitWithTrailer_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindCommitWithTrailer'
+type Client_FindCommitWithTrailer_Call struct {
+	*mock.Call
+}
+
+// FindCommitWithTrailer is a helper method to define mock.On call
+//   - ctx context.Context
+//   - sinceRevision string
+//   - revision string
+//   - key string
+//   - value string
+func (_e *Client_Expecter) FindCommitWithTrailer(ctx any, sinceRevision any, revision any, key any, value any) *Client_FindCommitWithTrailer_Call {
+	return &Client_FindCommitWithTrailer_Call{Call: _e.mock.On("FindCommitWithTrailer", ctx, sinceRevision, revision, key, value)}
+}
+
+func (_c *Client_FindCommitWithTrailer_Call) Run(run func(ctx context.Context, sinceRevision string, revision string, key string, value string)) *Client_FindCommitWithTrailer_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		var arg4 string
+		if args[4] != nil {
+			arg4 = args[4].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_FindCommitWithTrailer_Call) Return(s string, err error) *Client_FindCommitWithTrailer_Call {
+	_c.Call.Return(s, err)
+	return _c
+}
+
+func (_c *Client_FindCommitWithTrailer_Call) RunAndReturn(run func(ctx context.Context, sinceRevision string, revision string, key string, value string) (string, error)) *Client_FindCommitWithTrailer_Call {
 	_c.Call.Return(run)
 	return _c
 }

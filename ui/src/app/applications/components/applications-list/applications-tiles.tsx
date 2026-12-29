@@ -1,4 +1,3 @@
-import {DataLoader} from 'argo-ui';
 import * as React from 'react';
 import {Key, KeybindingContext, NumKey, NumKeyToNumber, NumPadKey, useNav} from 'argo-ui/v2';
 import AutoSizer from 'react-virtualized/dist/commonjs/AutoSizer';
@@ -6,11 +5,11 @@ import CellMeasurer, {CellMeasurerCache} from 'react-virtualized/dist/commonjs/C
 import Grid from 'react-virtualized/dist/commonjs/Grid';
 import WindowScroller from 'react-virtualized/dist/commonjs/WindowScroller';
 import type {GridCellProps} from 'react-virtualized';
-import {Consumer, Context} from '../../../shared/context';
+import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import * as AppUtils from '../utils';
 import {isApp} from '../utils';
-import {services} from '../../../shared/services';
+import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {ApplicationTile} from './application-tile';
 import {AppSetTile} from './appset-tile';
 import {
@@ -118,8 +117,9 @@ export const VirtualizedTilesGrid = ({
 
 export const ApplicationTiles = ({applications, syncApplication, refreshApplication, deleteApplication, useVirtualScrolling, statusBarVisible}: ApplicationTilesProps) => {
     const [selectedApp, navApp, reset] = useNav(applications.length);
+    const pref = useViewPreferences();
 
-    const ctxh = React.useContext(Context);
+    const ctx = React.useContext(Context);
     const firstTileRef = React.useRef<HTMLDivElement>(null);
     const appContainerRef = React.useRef<HTMLDivElement>(null);
     const gridRef = React.useRef<Grid>(null);
@@ -160,7 +160,7 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
         keys: Key.ENTER,
         action: () => {
             if (selectedApp > -1) {
-                ctxh.navigation.goto(`/${AppUtils.getAppUrl(applications[selectedApp])}`);
+                ctx.navigation.goto(`/${AppUtils.getAppUrl(applications[selectedApp])}`);
                 return true;
             }
             return false;
@@ -227,59 +227,43 @@ export const ApplicationTiles = ({applications, syncApplication, refreshApplicat
         [cellCache, applications.length, columnsPerRow]
     );
 
+    // The first tile carries the ref that useItemsPerContainer measures.
+    const renderTile = (app: models.AbstractApplication, i: number, isFirst = false) =>
+        isApp(app) ? (
+            <ApplicationTile
+                key={AppUtils.appInstanceName(app)}
+                app={app}
+                selected={selectedApp === i}
+                pref={pref}
+                ctx={ctx}
+                tileRef={isFirst ? firstTileRef : undefined}
+                syncApplication={syncApplication}
+                refreshApplication={refreshApplication}
+                deleteApplication={deleteApplication}
+            />
+        ) : (
+            <AppSetTile key={AppUtils.appInstanceName(app)} appSet={app} selected={selectedApp === i} pref={pref} ctx={ctx} tileRef={isFirst ? firstTileRef : undefined} />
+        );
+
+    if (shouldVirtualize) {
+        return (
+            <div className='applications-tiles applications-tiles--virtualized argo-table-list argo-table-list--clickable'>
+                <VirtualizedTilesGrid
+                    applications={applications}
+                    cellCache={cellCache}
+                    getRowHeight={getRowHeight}
+                    gridRef={gridRef}
+                    windowScrollerRef={windowScrollerRef}
+                    onLayoutWidth={width => setLayoutWidth(prev => (prev !== width ? width : prev))}
+                    renderTile={renderTile}
+                />
+            </div>
+        );
+    }
+
     return (
-        <Consumer>
-            {ctx => (
-                <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                    {pref => {
-                        const renderTile = (app: models.AbstractApplication, i: number, tileRef?: React.RefObject<HTMLDivElement>) =>
-                            isApp(app) ? (
-                                <ApplicationTile
-                                    key={AppUtils.appInstanceName(app)}
-                                    app={app as models.Application}
-                                    selected={selectedApp === i}
-                                    pref={pref}
-                                    ctx={ctx}
-                                    tileRef={tileRef}
-                                    syncApplication={syncApplication}
-                                    refreshApplication={refreshApplication}
-                                    deleteApplication={deleteApplication}
-                                />
-                            ) : (
-                                <AppSetTile
-                                    key={AppUtils.appInstanceName(app)}
-                                    appSet={app as models.ApplicationSet}
-                                    selected={selectedApp === i}
-                                    pref={pref}
-                                    ctx={ctx}
-                                    tileRef={tileRef}
-                                />
-                            );
-
-                        if (shouldVirtualize) {
-                            return (
-                                <div className='applications-tiles applications-tiles--virtualized argo-table-list argo-table-list--clickable'>
-                                    <VirtualizedTilesGrid
-                                        applications={applications}
-                                        cellCache={cellCache}
-                                        getRowHeight={getRowHeight}
-                                        gridRef={gridRef}
-                                        windowScrollerRef={windowScrollerRef}
-                                        onLayoutWidth={width => setLayoutWidth(prev => (prev !== width ? width : prev))}
-                                        renderTile={renderTile}
-                                    />
-                                </div>
-                            );
-                        }
-
-                        return (
-                            <div className='applications-tiles argo-table-list argo-table-list--clickable' ref={appContainerRef}>
-                                {applications.map((app, i) => renderTile(app, i, i === 0 ? firstTileRef : undefined))}
-                            </div>
-                        );
-                    }}
-                </DataLoader>
-            )}
-        </Consumer>
+        <div className='applications-tiles argo-table-list argo-table-list--clickable' ref={appContainerRef}>
+            {applications.map((app, i) => renderTile(app, i, i === 0))}
+        </div>
     );
 };

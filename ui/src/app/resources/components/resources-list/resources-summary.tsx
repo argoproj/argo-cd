@@ -186,7 +186,7 @@ const ClusterLegendText = ({label, value, clusters}: {label: string; value: numb
 
 const ResourcesSummaryContent = ({resources, clusters}: {resources: models.Resource[]; clusters: models.Cluster[]}) => {
     const clusterLabel = (resource: models.Resource) => getResourceClusterLabel(resource, clusters);
-    const sync = countBy(resources, resource => (resource.status as SyncStatusCode) || 'Unknown');
+    const sync = countBy(resources, resource => resource.status || 'Unknown');
     const health = countBy(resources, resourceHealthStatus);
     const kind = countBy(resources, groupKindLabel);
     const cluster = countBy(resources, clusterLabel);
@@ -205,8 +205,8 @@ const ResourcesSummaryContent = ({resources, clusters}: {resources: models.Resou
     ];
 
     const charts: SummaryChart[] = [
-        buildStatusChart('Sync', 'sync', sync, syncColors as Map<string, string>),
-        buildStatusChart('Health', 'health', health, healthColors as Map<string, string>),
+        buildStatusChart('Sync', 'sync', sync, syncColors),
+        buildStatusChart('Health', 'health', health, healthColors),
         buildCategoryChart('Kind', kind, 'kind'),
         buildCategoryChart('Cluster', cluster, 'cluster')
     ];

@@ -22,13 +22,15 @@ export function helpTip(text: string) {
 
 export const SpinningIcon = ({color, qeId, title}: {color: string; qeId: string; title?: string}) => {
     return (
-        <svg className='icon spin' xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512' style={{color}} qe-id={qeId}>
-            {title && <title>{title}</title>}
-            <path
-                fill={color}
-                d='M222.7 32.1c5 16.9-4.6 34.8-21.5 39.8C121.8 95.6 64 169.1 64 256c0 106 86 192 192 192s192-86 192-192c0-86.9-57.8-160.4-137.1-184.1c-16.9-5-26.6-22.9-21.5-39.8s22.9-26.6 39.8-21.5C434.9 42.1 512 140 512 256c0 141.4-114.6 256-256 256S0 397.4 0 256C0 140 77.1 42.1 182.9 10.6c16.9-5 34.8 4.6 39.8 21.5z'
-            />
-        </svg>
+        <i className='fa spinning-icon' style={{color}} qe-id={qeId}>
+            <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'>
+                {title && <title>{title}</title>}
+                <path
+                    fill={color}
+                    d='M222.7 32.1c5 16.9-4.6 34.8-21.5 39.8C121.8 95.6 64 169.1 64 256c0 106 86 192 192 192s192-86 192-192c0-86.9-57.8-160.4-137.1-184.1c-16.9-5-26.6-22.9-21.5-39.8s22.9-26.6 39.8-21.5C434.9 42.1 512 140 512 256c0 141.4-114.6 256-256 256S0 397.4 0 256C0 140 77.1 42.1 182.9 10.6c16.9-5 34.8 4.6 39.8 21.5z'
+                />
+            </svg>
+        </i>
     );
 };
 
@@ -91,8 +93,8 @@ export const OperationPhaseIcon = ({app, isButton}: {app: appModels.Application;
     if (operationState === undefined) {
         return null;
     }
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     switch (operationState.phase) {
         case appModels.OperationPhases.Succeeded:
             className = `fa fa-check-circle${isButton ? ' status-button' : ''}`;
@@ -215,8 +217,8 @@ export const HealthStatusIcon = ({state, noSpin}: {state: appModels.HealthStatus
 };
 
 export const SyncWindowStatusIcon = ({state, window}: {state: appModels.SyncWindowsState; window: appModels.SyncWindow}) => {
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     let current = '';
 
     if (state.windows === undefined) {

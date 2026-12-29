@@ -55,6 +55,12 @@ func WithSparsePaths(paths ...string) AddRepoOpts {
 	}
 }
 
+func WithUpsert() AddRepoOpts {
+	return func(args []string) []string {
+		return append(args, "--upsert")
+	}
+}
+
 func applyOpts(args []string, opts []AddRepoOpts) []string {
 	for _, opt := range opts {
 		args = opt(args)
@@ -124,6 +130,25 @@ func AddHelmRepo(t *testing.T, name string) {
 		"--tls-client-cert-key-path", CertKeyPath(t),
 		"--type", "helm",
 		"--name", name,
+	}
+	errors.NewHandler(t).FailOnErr(fixture.RunCli(args...))
+}
+
+// AddHelmProvenanceRepo adds the local helm-repo/provenance sub-repo with signed charts.
+func AddHelmProvenanceRepo(t *testing.T, name string) {
+	t.Helper()
+	repoURL := strings.TrimSuffix(fixture.RepoURL(fixture.RepoURLTypeHelmParent), "/") + "/provenance"
+	args := []string{
+		"repo",
+		"add",
+		repoURL,
+		"--username", fixture.GitUsername,
+		"--password", fixture.GitPassword,
+		"--type", "helm",
+		"--name", name,
+	}
+	if strings.HasPrefix(repoURL, "https://") {
+		args = append(args, "--tls-client-cert-path", CertPath(t), "--tls-client-cert-key-path", CertKeyPath(t))
 	}
 	errors.NewHandler(t).FailOnErr(fixture.RunCli(args...))
 }

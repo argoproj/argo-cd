@@ -104,7 +104,11 @@ Argocd-reference-commit-sha: abc123
 	mockGitClient := gitmocks.NewClient(t)
 	mockGitClient.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(len(paths))
 
-	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, targetBranch, metadata, paths, mockGitClient, settings.DefaultManifestHydrationReadmeTemplate)
+	readmeTemplate := settings.DefaultManifestHydrationReadmeTemplate + `
+DRY commit: {{ .Subject }} by {{ .Author }} at {{ .Date }}
+{{ .Body }}Reference: {{ (index .References 0).Commit.SHA }}
+`
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, drySha, targetBranch, metadata, paths, mockGitClient, readmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit)
 
@@ -125,6 +129,8 @@ Argocd-reference-commit-sha: abc123
 	assert.Equal(t, metadata.Date.Format(time.RFC3339), topMetadata.Date)
 	assert.Equal(t, metadata.References, topMetadata.References)
 	assert.Equal(t, targetBranch, topMetadata.TargetBranch)
+	wantReadmeMetadata := fmt.Sprintf("DRY commit: %s by %s at %s\n%sReference: %s\n",
+		topMetadata.Subject, topMetadata.Author, topMetadata.Date, topMetadata.Body, metadata.References[0].Commit.SHA)
 
 	for _, p := range paths {
 		fullHydratePath := filepath.Join(root.Name(), p.Path)
@@ -140,13 +146,15 @@ Argocd-reference-commit-sha: abc123
 		var readMetadata hydrator.HydratorCommitMetadata
 		err = json.Unmarshal(metadataBytes, &readMetadata)
 		require.NoError(t, err)
-		assert.Equal(t, repoURL, readMetadata.RepoURL)
-		assert.Equal(t, targetBranch, readMetadata.TargetBranch)
-		// Check if each path contains a README.md file and contains the repo URL
+		wantMetadata := topMetadata
+		wantMetadata.Commands = p.Commands
+		assert.Equal(t, wantMetadata, readMetadata)
+		// Check if each path's README contains the repo URL and DRY commit metadata.
 		readmePath := path.Join(fullHydratePath, "README.md")
 		readmeBytes, err := os.ReadFile(readmePath)
 		require.NoError(t, err)
 		assert.Contains(t, string(readmeBytes), repoURL)
+		assert.Contains(t, string(readmeBytes), wantReadmeMetadata)
 
 		// Check if each path contains a manifest.yaml file and contains the word kind
 		manifestPath := path.Join(fullHydratePath, "manifest.yaml")
@@ -591,13 +599,15 @@ func TestWriteForPaths_UnchangedPathKeepsMetadata(t *testing.T) {
 
 	first := gitmocks.NewClient(t)
 	first.EXPECT().HasFileChanged(mock.Anything, mock.Anything).Return(true, nil).Times(2)
-	_, err := WriteForPaths(t.Context(), root, repoURL, "sha1", "environment/dev-next", nil, paths, first, settings.DefaultManifestHydrationReadmeTemplate)
+	firstMetadata := &appsv1.RevisionMetadata{Author: "first author", Message: "first subject"}
+	_, err := WriteForPaths(t.Context(), root, repoURL, "sha1", "environment/dev-next", firstMetadata, paths, first, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 
 	second := gitmocks.NewClient(t)
 	second.EXPECT().HasFileChanged(mock.Anything, "changed/manifest.yaml").Return(true, nil).Once()
 	second.EXPECT().HasFileChanged(mock.Anything, "unchanged/manifest.yaml").Return(false, nil).Once()
-	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, "sha2", "environment/dev", nil, paths, second, settings.DefaultManifestHydrationReadmeTemplate)
+	secondMetadata := &appsv1.RevisionMetadata{Author: "second author", Message: "second subject"}
+	shouldCommit, err := WriteForPaths(t.Context(), root, repoURL, "sha2", "environment/dev", secondMetadata, paths, second, settings.DefaultManifestHydrationReadmeTemplate)
 	require.NoError(t, err)
 	require.True(t, shouldCommit)
 
@@ -608,8 +618,14 @@ func TestWriteForPaths_UnchangedPathKeepsMetadata(t *testing.T) {
 		require.NoError(t, json.Unmarshal(b, &m))
 		return m
 	}
-	assert.Equal(t, "sha2", read("changed").DrySHA)
-	assert.Equal(t, "environment/dev", read("changed").TargetBranch)
-	assert.Equal(t, "sha1", read("unchanged").DrySHA)
-	assert.Equal(t, "environment/dev-next", read("unchanged").TargetBranch)
+	changed := read("changed")
+	assert.Equal(t, "sha2", changed.DrySHA)
+	assert.Equal(t, "environment/dev", changed.TargetBranch)
+	assert.Equal(t, secondMetadata.Author, changed.Author)
+	assert.Equal(t, secondMetadata.Message, changed.Subject)
+	unchanged := read("unchanged")
+	assert.Equal(t, "sha1", unchanged.DrySHA)
+	assert.Equal(t, "environment/dev-next", unchanged.TargetBranch)
+	assert.Equal(t, firstMetadata.Author, unchanged.Author)
+	assert.Equal(t, firstMetadata.Message, unchanged.Subject)
 }

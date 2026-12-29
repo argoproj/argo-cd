@@ -86,19 +86,15 @@ func WriteForPaths(ctx context.Context, root *os.Root, repoUrl, drySha, targetBr
 		atleastOneManifestChanged = changed
 
 		// Write hydrator.metadata containing information about the hydration process.
-		hydratorMetadata := hydrator.HydratorCommitMetadata{
-			Commands:     p.Commands,
-			DrySHA:       drySha,
-			RepoURL:      repoUrl,
-			TargetBranch: targetBranch,
-		}
-		err = writeMetadata(root, hydratePath, hydratorMetadata)
+		pathMetadata := hydratorMetadata
+		pathMetadata.Commands = p.Commands
+		err = writeMetadata(root, hydratePath, pathMetadata)
 		if err != nil {
 			return false, fmt.Errorf("failed to write hydrator metadata: %w", err)
 		}
 
 		// Write README
-		err = writeReadme(root, hydratePath, hydratorMetadata, rawReadmeTemplate)
+		err = writeReadme(root, hydratePath, pathMetadata, rawReadmeTemplate)
 		if err != nil {
 			return false, fmt.Errorf("failed to write readme: %w", err)
 		}

@@ -31,6 +31,7 @@ import (
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/cache/mocks"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
@@ -46,6 +47,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	testutil "github.com/argoproj/argo-cd/v3/test"
+	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
 	dbmocks "github.com/argoproj/argo-cd/v3/util/db/mocks"
 	argosettings "github.com/argoproj/argo-cd/v3/util/settings"
 )
@@ -938,6 +940,23 @@ func TestLoadCacheSettings(t *testing.T) {
 	assert.NotNil(t, res.resourceOverrides)
 	assert.NotNil(t, res.clusterSettings)
 	assert.True(t, res.ignoreResourceUpdatesEnabled)
+	assert.NotNil(t, res.resourceUpdatesNormalizer)
+}
+
+func TestLoadCacheSettings_InvalidIgnoreResourceUpdatesRuleLeavesNoNormalizer(t *testing.T) {
+	t.Parallel()
+	_, settingsManager := fixtures(t.Context(), map[string]string{
+		"resource.customizations.ignoreResourceUpdates.apps_Deployment": "jqPathExpressions:\n- '.metadata['\n",
+	})
+	ch := liveStateCache{
+		settingsMgr: settingsManager,
+	}
+
+	res, err := ch.loadCacheSettings()
+	require.NoError(t, err)
+
+	assert.Nil(t, res.resourceUpdatesNormalizer)
+	assert.True(t, res.ignoreResourceUpdatesEnabled)
 }
 
 func Test_ownerRefGV(t *testing.T) {
@@ -1250,10 +1269,12 @@ func TestNewLiveStateCache_UsesClusterCacheConfig(t *testing.T) {
 	cfg := defaultClusterCacheConfig()
 	cfg.ListPageSize = 42
 	cfg.AttemptLimit = 3
+	opts := normalizers.IgnoreNormalizerOpts{JQExecutionTimeout: 7 * time.Second}
 
-	c := NewLiveStateCache(nil, nil, nil, nil, nil, nil, nil, cfg)
+	c := NewLiveStateCache(nil, nil, nil, nil, nil, nil, nil, cfg, opts)
 
 	assert.Equal(t, cfg, c.(*liveStateCache).clusterCacheConfig)
+	assert.Equal(t, opts, c.(*liveStateCache).ignoreNormalizerOpts)
 }
 
 func engineField(t *testing.T, clusterCache any, path ...string) reflect.Value {
@@ -1936,6 +1957,20 @@ func TestCompareCacheSettings(t *testing.T) {
 		s.clusterCABundle = bundle
 		return s
 	}
+	overrides := map[string]appv1.ResourceOverride{
+		"apps/Deployment": {IgnoreDifferences: appv1.OverrideIgnoreDiff{JQPathExpressions: []string{".status"}}},
+	}
+	newNormalizer := func() diff.Normalizer {
+		normalizer, err := normalizers.NewIgnoreNormalizer(nil, overrides, normalizers.IgnoreNormalizerOpts{})
+		require.NoError(t, err)
+		return normalizer
+	}
+	base.resourceOverrides = overrides
+	base.resourceUpdatesNormalizer = newNormalizer()
+	withNormalizer := func(s cacheSettings, normalizer diff.Normalizer) cacheSettings {
+		s.resourceUpdatesNormalizer = normalizer
+		return s
+	}
 
 	tests := []struct {
 		name                 string
@@ -1944,6 +1979,7 @@ func TestCompareCacheSettings(t *testing.T) {
 		caBundleChanged      bool
 	}{
 		{name: "identical settings", next: base},
+		{name: "the normalizer was built again from the same rules", next: withNormalizer(base, newNormalizer())},
 		{name: "only the bundle changed", next: withBundle(base, []byte("rotated")), caBundleChanged: true},
 		{name: "the bundle was removed", next: withBundle(base, nil), caBundleChanged: true},
 		{name: "another setting changed", next: withLabel(base, "other"), otherSettingsChanged: true},
@@ -1956,6 +1992,7 @@ func TestCompareCacheSettings(t *testing.T) {
 			assert.Equal(t, tt.otherSettingsChanged, otherSettingsChanged)
 			assert.Equal(t, tt.caBundleChanged, caBundleChanged)
 			assert.Equal(t, caBundle, base.clusterCABundle, "comparing must not modify the caller's settings")
+			assert.NotNil(t, base.resourceUpdatesNormalizer, "comparing must not modify the caller's settings")
 		})
 	}
 }

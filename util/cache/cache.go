@@ -347,14 +347,14 @@ func (c *Cache) SetClient(client CacheClient) {
 }
 
 func (c *Cache) RenameItem(oldKey string, newKey string, expiration time.Duration) error {
-	return c.client.Rename(fmt.Sprintf("%s|%s", oldKey, common.CacheVersion), fmt.Sprintf("%s|%s", newKey, common.CacheVersion), expiration)
+	return c.client.Rename(oldKey+"|"+common.CacheVersion, newKey+"|"+common.CacheVersion, expiration)
 }
 
 func (c *Cache) generateFullKey(key string) string {
 	if key == "" {
 		log.Debug("Cache key is empty, this will result in key collisions if there is more than one empty key")
 	}
-	return fmt.Sprintf("%s|%s", key, common.CacheVersion)
+	return key + "|" + common.CacheVersion
 }
 
 // Sets or deletes an item in cache

@@ -246,6 +246,72 @@ func TestSettingsManager_NotifiesWhenClusterCAConfigMapIsDeleted(t *testing.T) {
 	assert.Nil(t, after)
 }
 
+// TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated covers
+// https://github.com/argoproj/argo-cd/issues/31797: argocd-server-tls is often
+// managed by cert-manager without the app.kubernetes.io/part-of=argocd label, and
+// renewing it must still deliver the new certificate to settings subscribers.
+func TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated(t *testing.T) {
+	kubeClient := fake.NewClientset(
+		&corev1.ConfigMap{
+			Name:      common.ArgoCDConfigMapName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+		},
+		&corev1.Secret{
+			Name:      common.ArgoCDSecretName,
+			Namespace: "default",
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "argocd",
+			},
+			Data: map[string][]byte{
+				"server.secretkey": []byte("test-secret-key"),
+			},
+		},
+		&corev1.Secret{
+			Name:            externalServerTLSSecretName,
+			Namespace:       "default",
+			ResourceVersion: "1",
+			Data: map[string][]byte{
+				"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.crt")),
+				"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-test-server.key")),
+			},
+		},
+	)
+	settingsManager := NewSettingsManager(t.Context(), kubeClient, "default")
+
+	before, err := settingsManager.GetSettings()
+	require.NoError(t, err)
+	require.True(t, before.CertificateIsExternal)
+	require.Equal(t, "localhost", getCNFromCertificate(before.Certificate))
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+
+	renewed := &corev1.Secret{
+		Name:            externalServerTLSSecretName,
+		Namespace:       "default",
+		ResourceVersion: "2",
+		Data: map[string][]byte{
+			"tls.crt": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.crt")),
+			"tls.key": []byte(testutil.MustLoadFileToString("../../test/fixture/certs/argocd-e2e-server.key")),
+		},
+	}
+	_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), renewed, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	select {
+	case got := <-updates:
+		require.NotNil(t, got.Certificate)
+		assert.True(t, got.CertificateIsExternal)
+		assert.Equal(t, "argocd-e2e-server", getCNFromCertificate(got.Certificate))
+	case <-time.After(10 * time.Second):
+		t.Fatal("updating the unlabelled argocd-server-tls secret did not notify settings subscribers")
+	}
+}
+
 func TestGetSecretByName(t *testing.T) {
 	t.Run("data is never nil", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) { secret.Data = nil })
@@ -481,6 +547,41 @@ func TestGetServerRBACRollbackEnforceEnable(t *testing.T) {
 		enabled, err := settingsManager.GetServerRBACRollbackEnforceEnable()
 		require.NoError(t, err)
 		assert.False(t, enabled)
+	})
+}
+
+func TestGetRollbackAwareAutoSyncEnabled(t *testing.T) {
+	t.Run("defaults to false when key absent", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), nil)
+		enabled, err := settingsManager.GetRollbackAwareAutoSyncEnabled()
+		require.NoError(t, err)
+		assert.False(t, enabled)
+	})
+
+	t.Run("returns true when set to true", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"application.rollbackAwareAutoSyncEnabled": "true",
+		})
+		enabled, err := settingsManager.GetRollbackAwareAutoSyncEnabled()
+		require.NoError(t, err)
+		assert.True(t, enabled)
+	})
+
+	t.Run("returns false when explicitly set to false", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"application.rollbackAwareAutoSyncEnabled": "false",
+		})
+		enabled, err := settingsManager.GetRollbackAwareAutoSyncEnabled()
+		require.NoError(t, err)
+		assert.False(t, enabled)
+	})
+
+	t.Run("returns error when value is not a bool", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"application.rollbackAwareAutoSyncEnabled": "yes please",
+		})
+		_, err := settingsManager.GetRollbackAwareAutoSyncEnabled()
+		require.Error(t, err)
 	})
 }
 
@@ -2811,6 +2912,33 @@ func TestRequireOverridePrivilegeForRevisionSyncParseError(t *testing.T) {
 		"when user set the flag to unparseable value in argocd-cm config map, RequireOverridePrivilegeForRevisionSync() must return false (default value)")
 	require.ErrorContains(t, err, "invalid syntax",
 		"when user set the flag to unparseable value in argocd-cm config map, RequireOverridePrivilegeForRevisionSync() must return an error")
+}
+
+func TestGetSyncRetryLimitNoConfigMap(t *testing.T) {
+	settingsManager := NewSettingsManager(t.Context(), fake.NewClientset(), "default")
+	assert.Equal(t, int64(5), settingsManager.GetSyncRetryLimit())
+}
+
+func TestGetSyncRetryLimit(t *testing.T) {
+	tests := []struct {
+		name  string
+		data  map[string]string
+		limit int64
+	}{
+		{name: "Not set", data: map[string]string{}, limit: 5},
+		{name: "Empty", data: map[string]string{"application.sync.retry.limit": ""}, limit: 5},
+		{name: "Configured", data: map[string]string{"application.sync.retry.limit": "10"}, limit: 10},
+		{name: "No retries", data: map[string]string{"application.sync.retry.limit": "0"}, limit: 0},
+		{name: "Unlimited retries", data: map[string]string{"application.sync.retry.limit": "-1"}, limit: -1},
+		{name: "Not a number", data: map[string]string{"application.sync.retry.limit": "ten"}, limit: 5},
+		{name: "Not an integer", data: map[string]string{"application.sync.retry.limit": "2.5"}, limit: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, settingsManager := fixtures(t.Context(), tt.data)
+			assert.Equal(t, tt.limit, settingsManager.GetSyncRetryLimit())
+		})
+	}
 }
 
 func TestSettingsManager_GetHideSecretAnnotations(t *testing.T) {

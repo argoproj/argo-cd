@@ -439,8 +439,9 @@ The `targetBranch` field is the branch the hydrated manifests were pushed to: `s
 if it is set, otherwise `spec.sourceHydrator.syncSource.targetBranch`. It is also written to the `hydrator.metadata`
 file in each application path.
 
-The `hydrator.metadata` file in an application path describes the hydration that last changed that path's manifests,
-so a path whose manifests did not change keeps its earlier `drySha` and `targetBranch`. When `hydrateTo` is set,
+Each application path's `hydrator.metadata` records its render commands and the source commit's metadata, including
+its author, date, subject, body, and references when available. It describes the hydration that last changed that
+path's manifests. If the manifests are unchanged, the path keeps its previous metadata. When `hydrateTo` is set,
 `targetBranch` is the `hydrateTo` branch, and it keeps that value after the content is merged into the sync branch.
 
 ## Commit Message Template
@@ -484,7 +485,7 @@ To define the README template, set the `sourceHydrator.readmeMessageTemplate` fi
 The template may also use functions from the [Sprig function library](https://github.com/Masterminds/sprig).
 
 Unlike the commit message template, the README template accesses fields by their Go names at the top level:
-`{{ .RepoURL }}`, `{{ .DrySHA }}`, `{{ .Commands }}`, and `{{ .TargetBranch }}`.
+`{{ .RepoURL }}`, `{{ .DrySHA }}`, `{{ .Commands }}`, `{{ .TargetBranch }}`, `{{ .Subject }}`, `{{ .Author }}`, `{{ .Date }}`, `{{ .Body }}`, and `{{ .References }}`.
 
 ```yaml
 apiVersion: v1

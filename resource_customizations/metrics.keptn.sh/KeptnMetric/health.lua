@@ -1,4 +1,9 @@
 local hs = {}
+if obj.status == nil then
+    hs.status = "Progressing"
+    hs.message = "Waiting for the KeptnMetric status"
+    return hs
+end
 if (obj.status.errMsg == nil or obj.status.errMsg == "") and obj.status.value ~= nil then
     hs.status = "Healthy"
     hs.message = "KeptnMetric is healthy"

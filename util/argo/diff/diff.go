@@ -420,7 +420,10 @@ func preDiffNormalize(lives, targets []*unstructured.Unstructured, diffConfig Di
 		return nil, fmt.Errorf("preDiffNormalize error: %w", err)
 	}
 
-	results := &NormalizationResult{}
+	results := &NormalizationResult{
+		Lives:   make([]*unstructured.Unstructured, 0, len(targets)),
+		Targets: make([]*unstructured.Unstructured, 0, len(targets)),
+	}
 	for i := range targets {
 		target := safeDeepCopy(targets[i])
 		live := safeDeepCopy(lives[i])

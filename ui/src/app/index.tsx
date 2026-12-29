@@ -6,7 +6,7 @@ import {App} from './app';
 import {waitForCustomStyles} from './custom-styles';
 
 const container = document.getElementById('app');
-const root = createRoot(container!);
+const root = createRoot(container);
 waitForCustomStyles().then(() => root.render(<App />));
 
 (window as any).React = React;

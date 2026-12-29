@@ -234,7 +234,7 @@ export const SourcePanel = (props: SourcePanelProps) => {
                         }>
                         {(charts: models.HelmChart[]) => {
                             const spec = props.formApi.getFormState().values.spec;
-                            const chartName = isMulti ? spec.sources?.[props.sourceIndex as number]?.chart : spec.source?.chart;
+                            const chartName = isMulti ? spec.sources?.[props.sourceIndex]?.chart : spec.source?.chart;
                             const selectedChart = charts.find(chart => chart.name === chartName);
                             return (
                                 <div className='row argo-form-row'>

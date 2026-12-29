@@ -85,7 +85,7 @@ func TestLoadInitialStateDoesNotRetainListPage(t *testing.T) {
 		GroupVersionResource: schema.GroupVersionResource{Version: "v1", Resource: "pods"},
 		Meta:                 metav1.APIResource{Namespaced: true},
 	}
-	_, err := (&watchEngine{c: cache}).loadInitialState(t.Context(), api, resClient, "default", false)
+	_, err := (&watchEngine{c: cache}).loadInitialState(t.Context(), api, resClient, "default", false, nil)
 	require.NoError(t, err)
 	require.Len(t, cache.resources, pageSize)
 	require.Len(t, resClient.pages, 1, "test assumes the objects arrive in a single page")

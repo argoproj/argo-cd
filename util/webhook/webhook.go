@@ -89,7 +89,11 @@ type appRefreshRequest struct {
 }
 
 type ArgoCDWebhookHandler struct {
-	sync.WaitGroup                // for testing
+	sync.WaitGroup                // waits for refresh workers and drainOnDone
+	payloads                      sync.WaitGroup
+	intake                        sync.RWMutex
+	done                          <-chan struct{}
+	cancel                        context.CancelFunc
 	repoCache                     *cache.Cache
 	serverCache                   *servercache.Cache
 	db                            db.ArgoDB
@@ -102,7 +106,7 @@ type ArgoCDWebhookHandler struct {
 	settings                      *settings.ArgoCDSettings
 	settingsSrc                   settingsSource
 	queue                         chan any
-	refreshQueue                  workqueue.TypedDelayingInterface[*appRefreshRequest]
+	refreshQueue                  workqueue.TypedInterface[*appRefreshRequest]
 	maxWebhookPayloadSizeB        int64
 	webhookRefreshJitter          time.Duration
 	webhookRefreshJitterThreshold int
@@ -126,12 +130,15 @@ func ArgoCDParserOptions() ParserOptions {
 	}
 }
 
-func NewHandler(namespace string, applicationNamespaces []string, webhookParallelism int, webhookRefreshWorkers int, appClientset appclientset.Interface, appsLister alpha1.ApplicationLister, set *settings.ArgoCDSettings, settingsSrc settingsSource, repoCache *cache.Cache, serverCache *servercache.Cache, argoDB db.ArgoDB, maxWebhookPayloadSizeB int64, webhookRefreshJitter time.Duration, webhookRefreshJitterThreshold int, appProjectsLister alpha1.AppProjectNamespaceLister) *ArgoCDWebhookHandler {
+func NewHandler(ctx context.Context, namespace string, applicationNamespaces []string, webhookParallelism int, webhookRefreshWorkers int, appClientset appclientset.Interface, appsLister alpha1.ApplicationLister, set *settings.ArgoCDSettings, settingsSrc settingsSource, repoCache *cache.Cache, serverCache *servercache.Cache, argoDB db.ArgoDB, maxWebhookPayloadSizeB int64, webhookRefreshJitter time.Duration, webhookRefreshJitterThreshold int, appProjectsLister alpha1.AppProjectNamespaceLister) *ArgoCDWebhookHandler {
 	parsers := NewParsers(set, ArgoCDParserOptions())
 	log.Debugf("webhookRefreshJitter=%v", webhookRefreshJitter)
 	log.Debugf("webhookRefreshJitterThreshold=%d", webhookRefreshJitterThreshold)
 
+	ctx, cancel := context.WithCancel(ctx)
 	acdWebhook := ArgoCDWebhookHandler{
+		done:                          ctx.Done(),
+		cancel:                        cancel,
 		ns:                            namespace,
 		appNs:                         applicationNamespaces,
 		appClientset:                  appClientset,
@@ -142,7 +149,7 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		settings:                      set,
 		db:                            argoDB,
 		queue:                         make(chan any, payloadQueueSize),
-		refreshQueue:                  workqueue.NewTypedDelayingQueue[*appRefreshRequest](),
+		refreshQueue:                  workqueue.NewTyped[*appRefreshRequest](),
 		maxWebhookPayloadSizeB:        maxWebhookPayloadSizeB,
 		appsLister:                    appsLister,
 		appProjectsLister:             appProjectsLister,
@@ -150,8 +157,9 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		webhookRefreshJitterThreshold: webhookRefreshJitterThreshold,
 	}
 
-	StartWorkers(&acdWebhook.WaitGroup, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
+	StartWorkers(&acdWebhook.payloads, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
 	acdWebhook.startRefreshWorkers(webhookRefreshWorkers)
+	acdWebhook.Go(acdWebhook.drainOnDone)
 
 	return &acdWebhook
 }
@@ -170,6 +178,17 @@ func (a *ArgoCDWebhookHandler) startRefreshWorkers(count int) {
 			}
 		})
 	}
+}
+
+// refreshAfter queues req after delay, or right away when the handler is shutting down
+func (a *ArgoCDWebhookHandler) refreshAfter(req *appRefreshRequest, delay time.Duration) {
+	a.payloads.Go(func() {
+		select {
+		case <-time.After(delay):
+		case <-a.done:
+		}
+		a.refreshQueue.Add(req)
+	})
 }
 
 // processAppRefresh processes a single app refresh request
@@ -372,7 +391,7 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 			// Apply jitter only if more than threshold apps are affected
 			if appCount > a.webhookRefreshJitterThreshold && a.webhookRefreshJitter != 0 {
 				jitter := time.Duration(float64(a.webhookRefreshJitter) * rand.Float64())
-				a.refreshQueue.AddAfter(req, jitter)
+				a.refreshAfter(req, jitter)
 			} else {
 				a.refreshQueue.Add(req)
 			}
@@ -866,14 +885,29 @@ func isBBServerHeadTouched(client *bitbucketv1.APIClient, projectKey, repoSlug, 
 }
 
 func (a *ArgoCDWebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
+	a.intake.RLock()
+	defer a.intake.RUnlock()
+	select {
+	case <-a.done:
+		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+		return
+	default:
+	}
 	HandleRequest(w, r, a.parsers, a.maxWebhookPayloadSizeB, a.queue)
+}
+
+func (a *ArgoCDWebhookHandler) drainOnDone() {
+	defer a.cancel()
+	<-a.done
+	a.intake.Lock()
+	close(a.queue)
+	a.intake.Unlock()
+	a.payloads.Wait()
+	a.refreshQueue.ShutDown()
 }
 
 // Shutdown gracefully shuts down the webhook handler by closing queues and waiting for workers
 func (a *ArgoCDWebhookHandler) Shutdown() {
-	close(a.queue)
-	a.refreshQueue.ShutDownWithDrain()
-	// delayingType overrides ShutDown but not ShutDownWithDrain, so its waitingLoop goroutine only stops here
-	a.refreshQueue.ShutDown()
+	a.cancel()
 	a.Wait()
 }
