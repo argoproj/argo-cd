@@ -118,6 +118,15 @@ var appFields = map[string]appField{
 		get:  func(app *v1alpha1.Application) any { return app.Status.Health },
 		copy: func(dst, src *v1alpha1.Application) { dst.Status.Health = src.Status.Health },
 	},
+	"status.conditions": {
+		get: func(app *v1alpha1.Application) any {
+			if len(app.Status.Conditions) > 0 {
+				return app.Status.Conditions
+			}
+			return nil
+		},
+		copy: func(dst, src *v1alpha1.Application) { dst.Status.Conditions = src.Status.Conditions },
+	},
 	"status.operationState.startedAt": {
 		get: func(app *v1alpha1.Application) any {
 			if app.Status.OperationState != nil {

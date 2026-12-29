@@ -277,6 +277,12 @@ Plugin commands have access to
              map:
                image.tag: v1.2.3
            # PARAM_SOME_MAP_PARAM_IMAGE_TAG=v1.2.3
+
+5. The trace context of the command, when the sidecar exports traces (see
+   [OpenTelemetry tracing](observability.md#config-management-plugin-commands)): `TRACEPARENT` and, when set,
+   `TRACESTATE`, as defined by the
+   [OpenTelemetry environment carrier specification](https://opentelemetry.io/docs/specs/otel/context/env-carriers/).
+   They replace any `TRACEPARENT` and `TRACESTATE` inherited from the sidecar environment.
    
 > [!WARNING]
 > **Sanitize/escape user input**
@@ -335,6 +341,16 @@ If you don't need to set any environment variables, you can set an empty plugin 
 
 > [!NOTE]
 > If a CMP command fails to gracefully exit on `ARGOCD_EXEC_TIMEOUT`, it will be forcefully killed after an additional timeout of `ARGOCD_EXEC_FATAL_TIMEOUT`.
+
+### Using Helm in a plugin
+
+> [!NOTE]
+> Setting both `helm` and `plugin` on the same Application source causes a
+> `multiple application sources defined: Helm,Plugin` error. For a source that uses a plugin, omit `helm` and pass
+> options such as values files through `plugin.parameters` or `plugin.env`, according to what the plugin supports.
+> See [Using environment variables in your plugin](#using-environment-variables-in-your-plugin) for how the plugin
+> reads them. The plugin's `generate` command must render the chart, for example with `helm template`, and write the
+> resulting manifests to standard output.
 
 ## Debugging a CMP
 
@@ -422,6 +438,7 @@ repository are not copied. Some files may also be missing because of
 | Error Message | Cause |
 | -- | -- |
 | `no matches for kind "ConfigManagementPlugin" in version "argoproj.io/v1alpha1"` | The `ConfigManagementPlugin` CRD was deprecated in Argo CD 2.4 and removed in 2.8. This error means you've tried to put the configuration for your plugin directly into Kubernetes as a CRD. Refer to this [section of documentation](#write-the-plugin-configuration-file) for how to write the plugin configuration file and place it properly in the sidecar. |
+| `multiple application sources defined: Helm,Plugin` | The same Application source sets both `helm` and `plugin`. See [Using Helm in a plugin](#using-helm-in-a-plugin). |
 
 ## Plugin tar stream exclusions
 

@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	k8swatch "k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
 
@@ -1241,7 +1242,7 @@ func targetObjects(resources []*argoappv1.ResourceDiff) ([]*unstructured.Unstruc
 	return objs, nil
 }
 
-// findAndPrintDiff ... Prints difference between application current state and state stored in git or locally, returns boolean as true if difference is found else returns false
+// findAndPrintDiff prints differences between the application's live and desired states, returning whether diffs were found and any error from printing them.
 func findAndPrintDiff(
 	ctx context.Context,
 	app *argoappv1.Application,
@@ -1257,7 +1258,7 @@ func findAndPrintDiff(
 	appName, appNs string,
 	serverSideDiffConcurrency int,
 	serverSideDiffMaxBatchKB int,
-) bool {
+) (bool, error) {
 	// Build target manifest provider based on sync type
 	var baseTargetProvider manifestProvider
 	excludeSecret := false
@@ -1302,10 +1303,12 @@ func findAndPrintDiff(
 		return changedObjects[i].key.String() < changedObjects[j].key.String()
 	})
 	for _, obj := range changedObjects {
-		printResourceDiff(obj.key.Group, obj.key.Kind, obj.key.Namespace, obj.key.Name, obj.live, obj.target)
+		if err := printResourceDiff(obj.key.Group, obj.key.Kind, obj.key.Namespace, obj.key.Name, obj.live, obj.target); err != nil {
+			return foundDiffs, err
+		}
 	}
 
-	return foundDiffs
+	return foundDiffs, nil
 }
 
 // NewApplicationDeleteCommand returns a new instance of an `argocd app delete` command
@@ -1385,10 +1388,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 					confirm, confirmAll = promptUtil.ConfirmBaseOnCount(messageForSingle, messageForAll, numOfApps)
 				}
 				if confirm || confirmAll {
+					// Get the app before deleting it, so the wait knows its UID and project.
+					var deleted *argoappv1.Application
+					if wait {
+						app, err := appIf.Get(ctx, &application.ApplicationQuery{Name: &appName, AppNamespace: &appNs})
+						switch {
+						case err == nil:
+							deleted = app
+						case grpc.UnwrapGRPCStatus(err).Code() != codes.NotFound:
+							// Without the app the wait cannot tell when it is gone; fail before deleting anything.
+							// On NotFound there is nothing to wait for, and Delete reports it.
+							errors.CheckError(err)
+						}
+					}
 					_, err := appIf.Delete(ctx, &appDeleteReq)
 					errors.CheckError(err)
-					if wait {
-						checkForDeleteEvent(ctx, acdClient, appFullName)
+					if deleted != nil {
+						checkForDeleteEvent(ctx, appIf, deleted)
 					}
 					fmt.Printf("application '%s' deleted\n", appFullName)
 				} else {
@@ -1406,13 +1422,23 @@ func NewApplicationDeleteCommand(clientOpts *argocdclient.ClientOptions) *cobra.
 	return command
 }
 
-func checkForDeleteEvent(ctx context.Context, acdClient argocdclient.Client, appFullName string) {
-	appEventCh := acdClient.WatchApplicationWithRetry(ctx, appFullName, "")
-	for appEvent := range appEventCh {
-		if appEvent.Type == k8swatch.Deleted {
-			return
+// deletionPollInterval is how often a delete --wait checks whether the object still exists.
+var deletionPollInterval = 2 * time.Second
+
+// checkForDeleteEvent polls rather than watches: an app without finalizers is removed by the delete
+// call itself, so a watch started afterwards never sees its DELETED event (#31819).
+func checkForDeleteEvent(ctx context.Context, appIf application.ApplicationServiceClient, app *argoappv1.Application) {
+	// With the project given, the API returns NotFound for a missing app; without it, PermissionDenied
+	// (CVE-2022-41354), which it also returns for transient errors.
+	query := &application.ApplicationQuery{Name: &app.Name, AppNamespace: &app.Namespace, Project: []string{app.Spec.GetProject()}}
+	_ = wait.PollUntilContextCancel(ctx, deletionPollInterval, true, func(ctx context.Context) (bool, error) {
+		current, err := appIf.Get(ctx, query)
+		if err != nil {
+			return grpc.UnwrapGRPCStatus(err).Code() == codes.NotFound, nil
 		}
-	}
+		// A new UID means the app was deleted and recreated, e.g. by its ApplicationSet.
+		return current.UID != app.UID, nil
+	})
 }
 
 // Print simple list of application names
@@ -1482,14 +1508,12 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			conn, appIf := headless.NewClientOrDie(clientOpts, c).NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(conn)
-			apps, err := appIf.List(ctx, &application.ApplicationQuery{
-				Selector:     new(selector),
-				AppNamespace: &appNamespace,
-			})
+			apps, err := appIf.List(ctx, newApplicationListQuery(selector, appNamespace, repo, projects, output, len(files) != 0))
 
 			errors.CheckError(err)
 			appList := apps.Items
 
+			// Servers filter on projects and repo too; filtering again keeps older servers correct.
 			if len(projects) != 0 {
 				appList = argo.FilterByProjects(appList, projects)
 			}
@@ -1528,6 +1552,42 @@ func NewApplicationListCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 	command.Flags().StringVarP(&appPath, "path", "P", "", "List apps by source path")
 	command.Flags().StringArrayVarP(&files, "file", "f", []string{}, "List apps affected by given file paths (evaluated against source path and manifest-generate-paths annotation)")
 	return command
+}
+
+// appNameFields selects the fields QualifiedName reads, for List calls that only need app names.
+const appNameFields = "items.metadata.name,items.metadata.namespace"
+
+// newAppNamesQuery builds the List query for commands that resolve a selector to app names
+// (app wait, sync and delete). The server treats an empty app namespace as unset.
+func newAppNamesQuery(selector, appNamespace string, projects []string) *application.ApplicationQuery {
+	return &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Fields:       new(appNameFields),
+	}
+}
+
+// newApplicationListQuery builds the List query for `argocd app list`. For table and name output
+// it selects only the fields printing and client-side filtering read, so the server leaves out
+// operationState, history and resources, which dominate the response on large instances.
+func newApplicationListQuery(selector, appNamespace, repo string, projects []string, output string, filterByFiles bool) *application.ApplicationQuery {
+	q := &application.ApplicationQuery{
+		Selector:     new(selector),
+		AppNamespace: &appNamespace,
+		Projects:     projects,
+		Repo:         &repo,
+	}
+	if output == "json" || output == "yaml" {
+		return q
+	}
+	fields := []string{"items.metadata.name", "items.metadata.namespace", "items.spec", "items.status.sync.status", "items.status.health", "items.status.conditions"}
+	if filterByFiles {
+		// FilterByFiles reads the manifest-generate-paths annotation.
+		fields = append(fields, "items.metadata.annotations")
+	}
+	q.Fields = new(strings.Join(fields, ","))
+	return q
 }
 
 func formatSyncPolicy(app argoappv1.Application) string {
@@ -1691,7 +1751,7 @@ Note that the --hydrated and --operation flags evaluate the global application s
 			closer, appIf := acdClient.NewApplicationClientOrDieWithContext(ctx)
 			defer utilio.Close(closer)
 			if selector != "" {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 				errors.CheckError(err)
 				for _, i := range list.Items {
 					appNames = append(appNames, i.QualifiedName())
@@ -1879,11 +1939,7 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 
 			appNames := args
 			if selector != "" || len(projects) > 0 {
-				list, err := appIf.List(ctx, &application.ApplicationQuery{
-					Selector:     new(selector),
-					AppNamespace: &appNamespace,
-					Projects:     projects,
-				})
+				list, err := appIf.List(ctx, newAppNamesQuery(selector, appNamespace, projects))
 				errors.CheckError(err)
 
 				// unlike list, we'd want to fail if nothing was found
@@ -2087,7 +2143,10 @@ func NewApplicationSyncCommand(clientOpts *argocdclient.ClientOptions) *cobra.Co
 					// Check if application has ServerSideDiff annotation
 					serverSideDiff := resourceutil.HasAnnotationOption(app, argocommon.AnnotationCompareOptions, "ServerSideDiff=true")
 
-					foundDiffs = findAndPrintDiff(ctx, app, resources, argoSettings, localObjsStrings, revision, revisions, sourcePositions, ignoreNormalizerOpts, serverSideDiff, appIf, appName, appNs, serverSideDiffConcurrency, serverSideDiffMaxBatchKB)
+					foundDiffs, err = findAndPrintDiff(ctx, app, resources, argoSettings, localObjsStrings, revision, revisions, sourcePositions, ignoreNormalizerOpts, serverSideDiff, appIf, appName, appNs, serverSideDiffConcurrency, serverSideDiffMaxBatchKB)
+					if err != nil {
+						log.Warnf("Diff preview may be incomplete (%v). Continuing with the sync flow.", err)
+					}
 					if !foundDiffs {
 						fmt.Print("====== No Differences found ======\n")
 						// if no differences found, then no need to sync
@@ -2201,7 +2260,7 @@ func resolveSyncStrategyFromFlags(sp *argoappv1.SyncPolicy, strategy string, for
 func getAppNamesBySelector(ctx context.Context, appIf application.ApplicationServiceClient, selector string) ([]string, error) {
 	appNames := []string{}
 	if selector != "" {
-		list, err := appIf.List(ctx, &application.ApplicationQuery{Selector: new(selector)})
+		list, err := appIf.List(ctx, newAppNamesQuery(selector, "", nil))
 		if err != nil {
 			return []string{}, err
 		}

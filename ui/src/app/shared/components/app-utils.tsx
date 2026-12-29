@@ -93,8 +93,8 @@ export const OperationPhaseIcon = ({app, isButton}: {app: appModels.Application;
     if (operationState === undefined) {
         return null;
     }
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     switch (operationState.phase) {
         case appModels.OperationPhases.Succeeded:
             className = `fa fa-check-circle${isButton ? ' status-button' : ''}`;
@@ -217,8 +217,8 @@ export const HealthStatusIcon = ({state, noSpin}: {state: appModels.HealthStatus
 };
 
 export const SyncWindowStatusIcon = ({state, window}: {state: appModels.SyncWindowsState; window: appModels.SyncWindow}) => {
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     let current = '';
 
     if (state.windows === undefined) {

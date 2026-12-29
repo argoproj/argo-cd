@@ -250,7 +250,6 @@ mockgen: codegen-go-tools-local
 
 .PHONY: gogen
 gogen:
-	export GO111MODULE=off
 	go generate ./...
 
 .PHONY: protogen
@@ -258,12 +257,10 @@ protogen: mod-download-local protogen-fast
 
 .PHONY: protogen-fast
 protogen-fast: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/generate-proto.sh
 
 .PHONY: openapigen
 openapigen: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/update-openapi.sh
 
 .PHONY: notification-catalog
@@ -282,7 +279,6 @@ notification-docs:
 
 .PHONY: clientgen
 clientgen: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/update-codegen.sh
 
 .PHONY: clidocsgen
@@ -540,7 +536,6 @@ test-e2e:
 .PHONY: test-e2e-local
 test-e2e-local: cli-local
 	# NO_PROXY ensures all tests don't go out through a proxy if one is configured on the test system
-	export GO111MODULE=off
 	ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS=$${ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS:-true}  DIST_DIR=${DIST_DIR} RERUN_FAILS=$(ARGOCD_E2E_RERUN_FAILS) ARGOCD_E2E_SHARD=$(ARGOCD_E2E_SHARD) ARGOCD_E2E_SHARD_COUNT=$(ARGOCD_E2E_SHARD_COUNT) PACKAGES="./test/e2e" ARGOCD_E2E_RECORD=${ARGOCD_E2E_RECORD} ARGOCD_CONFIG_DIR=$(HOME)/.config/argocd-e2e ARGOCD_GPG_ENABLED=true NO_PROXY=* ./hack/test.sh -timeout $(ARGOCD_E2E_TEST_TIMEOUT) -v -args -test.gocoverdir="$(PWD)/test-results"
 
 # Spawns a shell in the test server container for debugging purposes

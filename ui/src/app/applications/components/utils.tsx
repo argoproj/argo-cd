@@ -285,8 +285,8 @@ export const HydrateOperationPhaseIcon = ({operationState, isButton}: {operation
     if (operationState === undefined) {
         return null;
     }
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     switch (operationState.phase) {
         case appModels.HydrateOperationPhases.Hydrated:
             className = `fa fa-check-circle${isButton ? ' status-button' : ''}`;
@@ -410,9 +410,8 @@ export const deleteSourceAction = (app: appModels.Application, source: appModels
         {
             submit: async (vals, _, close) => {
                 try {
-                    const i = app.spec.sources.indexOf(source);
-                    app.spec.sources.splice(i, 1);
-                    await services.applications.update(app);
+                    // Leave the cached app unchanged so that a failed update can be retried.
+                    await services.applications.update({...app, spec: {...app.spec, sources: app.spec.sources.filter(s => s !== source)}});
                     close();
                 } catch (e) {
                     appContext.apis.notifications.show({
@@ -713,7 +712,7 @@ function getActionItems(
                               title: 'Logs',
                               iconClassName: 'fa fa-fw fa-align-left',
                               action: () => apis.navigation.goto('.', {node: nodeKey(resource), tab: 'logs'}, {replace: true})
-                          } as MenuItem
+                          }
                       ];
                   }
                   return [] as MenuItem[];
@@ -739,7 +738,7 @@ function getActionItems(
                               title: 'Exec',
                               iconClassName: 'fa fa-fw fa-terminal',
                               action: async () => apis.navigation.goto('.', {node: nodeKey(resource), tab: 'exec'}, {replace: true})
-                          } as MenuItem
+                          }
                       ];
                   }
                   return [] as MenuItem[];
@@ -1082,7 +1081,7 @@ export const PodHealthIcon = ({state}: {state: appModels.HealthStatus}) => {
 };
 
 export const PodPhaseIcon = ({state}: {state: appModels.PodPhase}) => {
-    let className = '';
+    let className: string;
     switch (state) {
         case appModels.PodPhase.PodSucceeded:
             className = 'fa fa-check';
@@ -1404,9 +1403,9 @@ export const TrackingMethodLabel = 'label';
 // undefined otherwise, so the caller can fall back to a default).
 // Returns null when no parent can be determined or the parent refers to itself.
 export function getAppOfAppsParentRef(application: appModels.AbstractApplication, appLabelKey?: string, trackingMethod?: string): {name: string; namespace?: string} | null {
-    const metadata = application.metadata || ({} as appModels.AbstractApplication['metadata']);
+    const metadata = application.metadata || {};
 
-    let instanceName = '';
+    let instanceName: string;
     if (trackingMethod === TrackingMethodLabel) {
         const labelKey = appLabelKey || DefaultAppInstanceLabelKey;
         instanceName = metadata.labels?.[labelKey] || '';
@@ -1610,8 +1609,8 @@ export function refreshLinkAttrs(app: appModels.Application) {
 }
 
 export const ApplicationSyncWindowStatusIcon = ({project, state}: {project: string; state?: appModels.ApplicationSyncWindowState}) => {
-    let className = '';
-    let color = '';
+    let className: string;
+    let color: string;
     let deny = false;
     let allow = false;
     let inactiveAllow = false;

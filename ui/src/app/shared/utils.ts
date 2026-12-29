@@ -114,8 +114,6 @@ const subscribeSystemTheme = (cb: (theme: string) => void) => {
     };
 };
 
-export const createSystemThemeListener = (cb: (theme: string) => void) => subscribeSystemTheme(cb);
-
 export const useTheme = (props: {theme: string}) => {
     // subscribe to system theme changes, but only register a listener when theme is auto
     const subscribe = useCallback(

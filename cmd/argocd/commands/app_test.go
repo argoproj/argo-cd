@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -29,6 +30,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
@@ -51,6 +53,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 )
 
 func Test_getInfos(t *testing.T) {
@@ -1161,10 +1164,97 @@ func TestTargetObjects_invalid(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestCheckForDeleteEvent(t *testing.T) {
-	fakeClient := new(fakeAcdClient)
+// deletingAppServiceClient answers each Get with the next entry of errs, repeating the last one. A nil
+// entry returns the app with UID 1, or with a new UID per call if recreated.
+type deletingAppServiceClient struct {
+	*fakeAppServiceClient
+	errs      []error
+	recreated bool
+	gets      int
+	query     *applicationpkg.ApplicationQuery
+}
 
-	checkForDeleteEvent(t.Context(), fakeClient, "testApp")
+func (c *deletingAppServiceClient) Get(ctx context.Context, q *applicationpkg.ApplicationQuery, opts ...grpc.CallOption) (*v1alpha1.Application, error) {
+	c.gets++
+	c.query = q
+	if err := c.errs[min(c.gets, len(c.errs))-1]; err != nil {
+		return nil, err
+	}
+	app, err := c.fakeAppServiceClient.Get(ctx, q, opts...)
+	app.UID = "1"
+	if c.recreated {
+		app.UID = types.UID(strconv.Itoa(c.gets))
+	}
+	return app, err
+}
+
+type deletingAppSetServiceClient struct {
+	applicationsetpkg.ApplicationSetServiceClient
+	getErr error
+	gets   int
+}
+
+// Without getErr, Get returns UID 1 first and a new UID after, as if the ApplicationSet is recreated.
+func (c *deletingAppSetServiceClient) Get(_ context.Context, _ *applicationsetpkg.ApplicationSetGetQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationSet, error) {
+	c.gets++
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	return &v1alpha1.ApplicationSet{UID: types.UID(strconv.Itoa(c.gets))}, nil
+}
+
+func TestCheckForDeleteEvent(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	notFound := grpcstatus.Error(grpccodes.NotFound, "application not found")
+	for name, tc := range map[string]struct {
+		errs      []error
+		recreated bool
+		gets      int
+	}{
+		"gone before wait":      {errs: []error{notFound}, gets: 1},
+		"deleted while waiting": {errs: []error{nil, nil, notFound}, gets: 3},
+		// The API also returns PermissionDenied for transient errors, so it does not end the wait.
+		"permission denied while waiting": {errs: []error{nil, grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), notFound}, gets: 3},
+		"recreated while waiting":         {errs: []error{nil}, recreated: true, gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A wait that never returns polls until the timeout and fails the gets count below.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppServiceClient{fakeAppServiceClient: &fakeAppServiceClient{}, errs: tc.errs, recreated: tc.recreated}
+			// No spec.project: the query must still name one, or the API hides a missing app behind PermissionDenied.
+			app := &v1alpha1.Application{Name: "demo", Namespace: "argocd", UID: "1"}
+			checkForDeleteEvent(ctx, appIf, app)
+			assert.Equal(t, tc.gets, appIf.gets)
+			assert.Equal(t, []string{"default"}, appIf.query.Project)
+		})
+	}
+}
+
+func TestWaitForApplicationSetDeletion(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	for name, tc := range map[string]struct {
+		getErr error
+		gets   int
+	}{
+		"gone":                    {getErr: grpcstatus.Error(grpccodes.NotFound, "applicationset not found"), gets: 1},
+		"access lost":             {getErr: grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), gets: 1},
+		"recreated while waiting": {gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppSetServiceClient{getErr: tc.getErr}
+			waitForApplicationSetDeletion(ctx, appIf, "demo", "argocd", "1")
+			assert.Equal(t, tc.gets, appIf.gets)
+		})
+	}
 }
 
 func TestPrintApplicationNames(t *testing.T) {
@@ -3147,4 +3237,108 @@ func TestIsContextCanceledErr(t *testing.T) {
 		t.Parallel()
 		assert.False(t, isContextCanceledErr(errors.New("some other error")))
 	})
+}
+
+func TestNewApplicationListQuery(t *testing.T) {
+	q := newApplicationListQuery("team=a", "argocd", "https://repo", []string{"p1"}, "wide", false)
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, "https://repo", q.GetRepo())
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.NotContains(t, q.GetFields(), "annotations")
+
+	assert.Contains(t, newApplicationListQuery("", "", "", nil, "name", true).GetFields(), "items.metadata.annotations")
+	for _, output := range []string{"json", "yaml"} {
+		assert.Nil(t, newApplicationListQuery("", "", "", nil, output, false).Fields, output)
+	}
+}
+
+// The server's projection of the query's fields must print and filter exactly like the whole app.
+func TestNewApplicationListQueryKeepsPrintedFields(t *testing.T) {
+	app := v1alpha1.Application{
+		Name:        "app",
+		Namespace:   "team-ns",
+		Annotations: map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "/other"},
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "prj",
+			Destination: v1alpha1.ApplicationDestination{Name: "in-cluster", Namespace: "default"},
+			Sources: v1alpha1.ApplicationSources{
+				{RepoURL: "https://repo", Path: "guestbook", TargetRevision: "main"},
+			},
+			SyncPolicy: &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{Prune: new(true)}},
+		},
+		Status: v1alpha1.ApplicationStatus{
+			Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync},
+			Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusDegraded},
+			Conditions:     []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionComparisonError}},
+			History:        v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}},
+			OperationState: &v1alpha1.OperationState{Message: "done"},
+			Resources:      []v1alpha1.ResourceStatus{{Kind: "Deployment", Name: "guestbook"}},
+		},
+	}
+	render := func(apps []v1alpha1.Application) string {
+		out, err := captureOutput(func() error {
+			for _, output := range []string{"wide", ""} {
+				printApplicationTable(apps, &output)
+			}
+			printApplicationNames(apps)
+			fmt.Println("matches other/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"other/file.yaml"}))
+			fmt.Println("matches guestbook/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"guestbook/file.yaml"}))
+			return nil
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	q := newApplicationListQuery("", "", "", nil, "wide", true)
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, render([]v1alpha1.Application{app}), render([]v1alpha1.Application{projected}))
+	assert.Contains(t, render([]v1alpha1.Application{projected}), "ComparisonError")
+	assert.Empty(t, projected.Status.History)
+	assert.Nil(t, projected.Status.OperationState)
+	assert.Empty(t, projected.Status.Resources)
+}
+
+// projectingAppServiceClient answers List like a server that applies the query's field selection.
+type projectingAppServiceClient struct {
+	fakeAppServiceClient
+	apps  []v1alpha1.Application
+	query *applicationpkg.ApplicationQuery
+}
+
+func (c *projectingAppServiceClient) List(_ context.Context, q *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationList, error) {
+	c.query = q
+	projection := applicationpkg.NewListProjection(q.GetFields())
+	list := &v1alpha1.ApplicationList{}
+	for i := range c.apps {
+		list.Items = append(list.Items, projection.Apply(&c.apps[i]))
+	}
+	return list, nil
+}
+
+func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
+	client := &projectingAppServiceClient{apps: []v1alpha1.Application{
+		{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}},
+		{Name: "b"},
+	}}
+	names, err := getAppNamesBySelector(t.Context(), client, "team=a")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-ns/a", "b"}, names)
+	assert.Equal(t, appNameFields, client.query.GetFields())
+}
+
+func TestNewAppNamesQuery(t *testing.T) {
+	q := newAppNamesQuery("team=a", "argocd", []string{"p1"})
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, appNameFields, q.GetFields())
+
+	// The projection must keep what QualifiedName reads and drop the rest.
+	app := v1alpha1.Application{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}}
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, "team-ns/a", projected.QualifiedName())
+	assert.Empty(t, projected.Status.History)
 }
