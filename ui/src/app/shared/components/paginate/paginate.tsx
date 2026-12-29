@@ -202,7 +202,7 @@ export function Paginate<T>({page, onPageChange, children, data, emptyState, pre
         if (userPaginatedForKey.current === focusItemKey) {
             return;
         }
-        const index = sortedData.findIndex(item => getItemKeyRef.current!(item) === focusItemKey);
+        const index = sortedData.findIndex(item => getItemKeyRef.current(item) === focusItemKey);
         if (index < 0) {
             return;
         }

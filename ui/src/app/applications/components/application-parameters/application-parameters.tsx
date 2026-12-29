@@ -447,7 +447,7 @@ export const ApplicationParameters = (props: {
                         })
                     }
                     title={repoAppDetails?.type?.toLocaleUpperCase()}
-                    items={items as EditablePanelItem[]}
+                    items={items}
                     noReadonlyMode={props.noReadonlyMode}
                     hasMultipleSources={false}
                 />
@@ -607,8 +607,8 @@ export const ApplicationParameters = (props: {
                 titleBottom={repoAppDetails?.type?.toLocaleUpperCase()}
                 titleTop={'SOURCE ' + (ind + 1)}
                 floatingTitle={floatingTitle ? floatingTitle : null}
-                itemsBottom={lowerPanel as EditablePanelItem[]}
-                itemsTop={upperPanel as EditablePanelItem[]}
+                itemsBottom={lowerPanel}
+                itemsTop={upperPanel}
                 noReadonlyMode={props.noReadonlyMode}
                 collapsible={collapsible}
                 hideBottom={refOnly}

@@ -186,7 +186,7 @@ func newMockHandler(reactor *reactorDef, applicationNamespaces []string, maxPayl
 		appClientset.AddReactor(reactor.verb, reactor.resource, reactor.reaction)
 	}
 	cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
-	return NewHandler("argocd", applicationNamespaces, 10, 10, appClientset, &fakeAppsLister{clientset: appClientset}, argoSettings, &fakeSettingsSrc{}, cache.NewCache(
+	return NewHandler(context.Background(), "argocd", applicationNamespaces, 10, 10, appClientset, &fakeAppsLister{clientset: appClientset}, argoSettings, &fakeSettingsSrc{}, cache.NewCache(
 		cacheClient,
 		1*time.Minute,
 		1*time.Minute,
@@ -1209,6 +1209,7 @@ func TestHandleEvent(t *testing.T) {
 			appClientset.AddReactor("patch", "applications", reaction)
 
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -1467,6 +1468,7 @@ func Test_storePreviouslyCachedManifests(t *testing.T) {
 			mockDB.EXPECT().GetRepository(mock.Anything, mock.Anything, mock.Anything).Return(&v1alpha1.Repository{}, nil).Maybe()
 
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -2049,10 +2051,10 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 		cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
 		// created outside the bubble: go-cache starts a janitor goroutine that never exits
 		synctest.Test(t, func(t *testing.T) {
-			var patched bool
+			var patched atomic.Bool
 			reaction := func(action kubetesting.Action) (handled bool, ret runtime.Object, err error) {
 				if action.GetVerb() == "patch" {
-					patched = true
+					patched.Store(true)
 				}
 				return true, nil, nil
 			}
@@ -2066,6 +2068,7 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 			appClientset.AddReactor("patch", "applications", reaction)
 
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -2089,27 +2092,24 @@ func TestWebhookRefreshWithJitter(t *testing.T) {
 				hydrateType:  nil,
 			}
 
-			startTime := time.Now()
-			h.refreshQueue.AddAfter(req, 500*time.Millisecond)
-
-			// Wait for processing
-			time.Sleep(800 * time.Millisecond)
+			h.refreshAfter(req, 500*time.Millisecond)
+			time.Sleep(499 * time.Millisecond)
+			synctest.Wait()
+			assert.False(t, patched.Load(), "refresh should not run before the delay")
+			time.Sleep(2 * time.Millisecond)
+			synctest.Wait()
+			assert.True(t, patched.Load())
 			h.Shutdown()
-
-			elapsed := time.Since(startTime)
-			// Verify delay was applied
-			assert.GreaterOrEqual(t, elapsed.Milliseconds(), int64(500))
-			// Verify app was actually patched (refresh processed)
-			assert.True(t, patched, "app should be patched after jitter delay")
 		})
 	})
 
 	t.Run("no jitter applied when threshold not exceeded", func(t *testing.T) {
 		cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
 		// created outside the bubble: go-cache starts a janitor goroutine that never exits
-		synctest.Test(t, func(_ *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
 			appClientset := appclientset.NewSimpleClientset(&app)
 			h := NewHandler(
+				t.Context(),
 				"argocd",
 				[]string{},
 				10,
@@ -3172,7 +3172,15 @@ func TestHandleEvent_AzureDevOpsChangedFiles(t *testing.T) {
 }
 
 func TestShutdownCancelsAzureDevOpsChangedFilesLookup(t *testing.T) {
-	h := newMockHandler(nil, []string{}, int64(50)*1024*1024, newMockDBWithADORepository(), newADOWebhookSettings(), newADOTestApp("app-with-paths", "apps/my-app"))
+	var mu sync.Mutex
+	var refreshed []string
+	reaction := func(action kubetesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		refreshed = append(refreshed, action.(kubetesting.PatchAction).GetName())
+		return true, nil, nil
+	}
+	h := newMockHandler(&reactorDef{"patch", "applications", reaction}, []string{}, int64(50)*1024*1024, newMockDBWithADORepository(), newADOWebhookSettings(), newADOTestApp("app-with-paths", "apps/my-app"))
 	started := make(chan struct{})
 	var startedOnce sync.Once
 	requestErr := make(chan error, 1)
@@ -3209,6 +3217,10 @@ func TestShutdownCancelsAzureDevOpsChangedFilesLookup(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the webhook handler did not shut down")
 	}
+	// Without the changed files, the application must still be refreshed rather than skipped.
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"app-with-paths"}, refreshed)
 }
 
 func TestLookupRepositoryIgnoringUsername(t *testing.T) {
@@ -3752,4 +3764,149 @@ func TestADOHTTPClientCache(t *testing.T) {
 		require.Len(t, c.clients, adoHTTPClientCacheLimit)
 		requireKeepAlivesEnabled(t, client, false)
 	})
+}
+
+func TestShutdownDrainsOnContextCancel(t *testing.T) {
+	const jitter = time.Hour
+
+	expectedApps := []string{"app-1", "app-2", "app-3"}
+	makeApps := func() []runtime.Object {
+		objs := make([]runtime.Object, len(expectedApps))
+		for i, name := range expectedApps {
+			objs[i] = &v1alpha1.Application{
+				Name:      name,
+				Namespace: "argocd",
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/test/repo",
+						TargetRevision: "main",
+					},
+				},
+			}
+		}
+		return objs
+	}
+
+	newPushReq := func(t *testing.T) *http.Request {
+		t.Helper()
+		payload := `{"ref":"refs/heads/main","repository":{"html_url":"https://github.com/test/repo","default_branch":"main"},"commits":[{"added":["app.yaml"]}]}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", strings.NewReader(payload))
+		req.Header.Set("X-GitHub-Event", "push")
+		return req
+	}
+
+	tests := []struct {
+		name               string
+		blockDuringPayload bool
+	}{
+		{
+			name:               "cancel while payload is being handled",
+			blockDuringPayload: true,
+		},
+		{
+			name:               "cancel while refreshes are waiting out jitter",
+			blockDuringPayload: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// created outside the bubble: go-cache starts a janitor goroutine that never exits
+			cacheClient := cacheutil.NewCache(cacheutil.NewInMemoryCache(1 * time.Hour))
+			synctest.Test(t, func(t *testing.T) {
+				appClientset := appclientset.NewSimpleClientset(makeApps()...)
+				defaultReactor := appClientset.ReactionChain[0]
+				appClientset.ReactionChain = nil
+
+				listStarted := make(chan struct{})
+				releaseList := make(chan struct{})
+				var listOnce sync.Once
+				appClientset.AddReactor("list", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+					if tt.blockDuringPayload {
+						listOnce.Do(func() { close(listStarted) })
+						<-releaseList
+					}
+					return defaultReactor.React(action)
+				})
+
+				var mu sync.Mutex
+				var patchedApps []string
+				appClientset.AddReactor("patch", "applications", func(action kubetesting.Action) (bool, runtime.Object, error) {
+					if patchAction, ok := action.(kubetesting.PatchAction); ok {
+						mu.Lock()
+						patchedApps = append(patchedApps, patchAction.GetName())
+						mu.Unlock()
+					}
+					return true, nil, nil
+				})
+
+				mockDB := &mocks.ArgoDB{}
+				mockDB.EXPECT().ListRepositories(mock.Anything).Return([]*v1alpha1.Repository{}, nil).Maybe()
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				h := NewHandler(
+					ctx,
+					"argocd",
+					[]string{},
+					2,
+					3,
+					appClientset,
+					&fakeAppsLister{clientset: appClientset},
+					&settings.ArgoCDSettings{},
+					&fakeSettingsSrc{},
+					cache.NewCache(cacheClient, 1*time.Minute, 1*time.Minute, 10*time.Second),
+					servercache.NewCache(appstate.NewCache(cacheClient, time.Minute), time.Minute, time.Minute),
+					mockDB,
+					int64(50)*1024*1024,
+					jitter,
+					0,
+					&fakeProjectNamespaceLister{clientset: appClientset, namespace: "argocd"},
+				)
+
+				start := time.Now()
+
+				w := httptest.NewRecorder()
+				h.Handler(w, newPushReq(t))
+				require.Equal(t, http.StatusOK, w.Code)
+
+				if tt.blockDuringPayload {
+					<-listStarted
+					cancel()
+					synctest.Wait()
+
+					mu.Lock()
+					assert.Empty(t, patchedApps)
+					mu.Unlock()
+
+					wRejected := httptest.NewRecorder()
+					h.Handler(wRejected, newPushReq(t))
+					assert.Equal(t, http.StatusServiceUnavailable, wRejected.Code)
+
+					close(releaseList)
+				} else {
+					synctest.Wait()
+
+					mu.Lock()
+					assert.Empty(t, patchedApps, "refreshes should still be waiting out jitter before shutdown")
+					mu.Unlock()
+
+					cancel()
+				}
+
+				h.Wait()
+
+				assert.Zero(t, time.Since(start), "shutdown should drain without waiting out jitter")
+
+				mu.Lock()
+				assert.ElementsMatch(t, expectedApps, patchedApps)
+				mu.Unlock()
+
+				wAfter := httptest.NewRecorder()
+				h.Handler(wAfter, newPushReq(t))
+				assert.Equal(t, http.StatusServiceUnavailable, wAfter.Code)
+			})
+		})
+	}
 }

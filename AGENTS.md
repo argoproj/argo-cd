@@ -22,8 +22,6 @@ Never hand-edit generated files. Change the source, then run the generator:
 
 Generated files include: `*.pb.go`, `*.pb.gw.go`, `pkg/apis/application/v1alpha1/{zz_generated.deepcopy.go,openapi_generated.go,generated.proto}`, `pkg/client/`, `assets/swagger.json`, `manifests/install*.yaml`, `manifests/*-install*.yaml`, `manifests/crds/*-crd.yaml`, `**/mocks/*.go`, `docs/user-guide/commands/*.md`, `docs/operator-manual/resource_actions_builtin.md` and `ui/src/app/applications/components/resource-customizations.ts`. If your diff changes one of them, the change must come from the generator.
 
-`make openapigen` does not currently regenerate `openapi_generated.go`. Do not edit it by hand; if you change API types, say in the PR description that it was not regenerated.
-
 Before committing, run what CI's codegen job runs. It fails on any diff except `go.mod`, `go.sum` and `assets/swagger.json`; if the generators or `go mod tidy` change those, commit them too:
 
 ```bash
@@ -138,7 +136,7 @@ Say in the PR description which of these you did:
 If you are modifying or adding a feature, you must also update the corresponding documentation.
 * Write in clear, direct English.
 * Use GitHub style admonition blocks (e.g., `> [!NOTE]`, `> [!WARNING]`) compatible with MkDocs Material.
-* Code examples in documentation must be complete, accurate, and include the language identifier for syntax highlighting (e.g., ````yaml`).
+* Code examples in documentation must be complete, accurate, and include the language identifier for syntax highlighting (e.g., ```` ```yaml ````).
 
 ## Summary of Agent Workflow
 1. Verify an open issue exists.

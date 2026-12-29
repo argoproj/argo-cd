@@ -10,7 +10,7 @@ function pathKeyForSource(src: models.ApplicationSource | undefined): string {
     if (!src) {
         return '';
     }
-    return (src.chart || src.path || '') as string;
+    return src.chart || src.path || '';
 }
 
 export const CreatePanelSourceTypeParameters = (props: {formApi: FormApi; sourceIndex: number}) => {

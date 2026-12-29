@@ -88,7 +88,7 @@ export default {
                         if (!response.ok) {
                             const text = await response.text();
                             observer.error({status: response.status, statusText: response.statusText, body: text});
-                            onError.next({status: response.status, name: response.statusText, message: text} as agent.ResponseError);
+                            onError.next({status: response.status, name: response.statusText, message: text});
                         } else {
                             await response.body?.cancel();
                             observer.error(eventSourceError);

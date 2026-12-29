@@ -1,13 +1,14 @@
-import {DataLoader, DropDown, DropDownMenu, MenuItem, Tooltip} from 'argo-ui';
+import {DropDown, DropDownMenu, MenuItem, Tooltip} from 'argo-ui';
 import * as React from 'react';
 import {ReactNode, useContext} from 'react';
 import Moment from 'react-moment';
 
 import {Context, ContextApis} from '../../../shared/context';
+import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {History} from 'history';
 import {EmptyState} from '../../../shared/components';
 import {Application, ApplicationTree, HostResourceInfo, InfoItem, Node, Pod, ResourceName, ResourceNode, ResourceStatus} from '../../../shared/models';
-import {PodViewPreferences, services, ViewPreferences} from '../../../shared/services';
+import {PodViewPreferences, services} from '../../../shared/services';
 
 import {ResourceTreeNode} from '../application-resource-tree/application-resource-tree';
 import {ResourceIcon} from '../resource-icon';
@@ -48,254 +49,239 @@ export interface PodGroup extends Partial<ResourceNode> {
 
 export function PodView(props: PodViewProps) {
     const ctx = useContext(Context);
+    // Select each value, not the podView object: the parent ApplicationDetails mutates podView.sortMode in place from the URL,
+    // so the object never changes identity and anything memoized on it would keep the old sortMode.
+    const sortMode = useViewPreferences(pref => pref.appDetails.podView?.sortMode);
+    const sortOrder = useViewPreferences(pref => pref.appDetails.podView?.sortOrder);
+    const hideUnschedulable = useViewPreferences(pref => pref.appDetails.podView?.hideUnschedulable);
+    const groups = processTree(sortMode, props.tree.hosts || [], props.tree, props.app, props.nodeMenu, props.quickStarts) || [];
+
+    if (sortMode !== 'node' && sortOrder) {
+        // Sort the groups in place based on precomputed timestamps
+        groups.sort((a, b) => {
+            const timeA = Date.parse(a.createdAt || '0');
+            const timeB = Date.parse(b.createdAt || '0');
+            a.timestamp = timeA;
+            b.timestamp = timeB;
+
+            return sortOrder === 'asc' ? timeA - timeB : timeB - timeA;
+        });
+    }
 
     return (
-        <DataLoader load={() => services.viewPreferences.getPreferences()}>
-            {prefs => {
-                const podPrefs = prefs.appDetails.podView || ({} as PodViewPreferences);
-                const groups = processTree(podPrefs.sortMode, props.tree.hosts || [], props.tree, props.app, props.nodeMenu, props.quickStarts) || [];
-
-                if (podPrefs.sortMode !== 'node' && podPrefs.sortOrder) {
-                    // Sort the groups in place based on precomputed timestamps
-                    groups.sort((a, b) => {
-                        const timeA = Date.parse(a.createdAt || '0');
-                        const timeB = Date.parse(b.createdAt || '0');
-                        a.timestamp = timeA;
-                        b.timestamp = timeB;
-
-                        return podPrefs.sortOrder === 'asc' ? timeA - timeB : timeB - timeA;
-                    });
-                }
-
-                return (
-                    <>
-                        <div className='pod-view__settings'>
-                            <div className='pod-view__settings__section'>
-                                GROUP BY:&nbsp;
-                                <DropDownMenu
-                                    anchor={() => (
-                                        <button className='argo-button argo-button--base-o'>
-                                            {labelForSortMode[podPrefs.sortMode]}&nbsp;&nbsp;
-                                            <i className='fa fa-chevron-circle-down' />
-                                        </button>
-                                    )}
-                                    items={menuItemsFor(['node', 'parentResource', 'topLevelResource'], prefs, ctx)}
-                                />
-                            </div>
-                            {podPrefs.sortMode !== 'node' && (
-                                <div className='pod-view__settings__section'>
-                                    SORT BY AGE:&nbsp;
-                                    <DropDownMenu
-                                        anchor={() => (
-                                            <button className='argo-button argo-button--base-o'>
-                                                {labelForSortOrder[podPrefs.sortOrder || 'desc']}&nbsp;&nbsp;
-                                                <i className='fa fa-chevron-circle-down' />
-                                            </button>
-                                        )}
-                                        items={sortOrderItemsFor(['asc', 'desc'], prefs, ctx)}
-                                    />
-                                </div>
+        <>
+            <div className='pod-view__settings'>
+                <div className='pod-view__settings__section'>
+                    GROUP BY:&nbsp;
+                    <DropDownMenu
+                        anchor={() => (
+                            <button className='argo-button argo-button--base-o'>
+                                {labelForSortMode[sortMode]}&nbsp;&nbsp;
+                                <i className='fa fa-chevron-circle-down' />
+                            </button>
+                        )}
+                        items={menuItemsFor(['node', 'parentResource', 'topLevelResource'], sortMode, ctx)}
+                    />
+                </div>
+                {sortMode !== 'node' && (
+                    <div className='pod-view__settings__section'>
+                        SORT BY AGE:&nbsp;
+                        <DropDownMenu
+                            anchor={() => (
+                                <button className='argo-button argo-button--base-o'>
+                                    {labelForSortOrder[sortOrder || 'desc']}&nbsp;&nbsp;
+                                    <i className='fa fa-chevron-circle-down' />
+                                </button>
                             )}
-                            {podPrefs.sortMode === 'node' && (
-                                <div className='pod-view__settings__section'>
-                                    <button
-                                        className={`argo-button argo-button--base${podPrefs.hideUnschedulable ? '-o' : ''}`}
-                                        style={{border: 'none', width: '170px'}}
-                                        onClick={() =>
-                                            services.viewPreferences.updatePreferences({
-                                                appDetails: {...prefs.appDetails, podView: {...podPrefs, hideUnschedulable: !podPrefs.hideUnschedulable}}
-                                            })
-                                        }>
-                                        <i className={`fa fa-${podPrefs.hideUnschedulable ? 'eye-slash' : 'eye'}`} style={{width: '15px', marginRight: '5px'}} />
-                                        UNSCHEDULABLE
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                        {groups.length > 0 ? (
-                            <div className='pod-view__nodes-container'>
-                                {groups.map(group => {
-                                    if (group.type === 'node' && group.name === 'Unschedulable' && podPrefs.hideUnschedulable) {
-                                        return null;
-                                    }
-                                    return (
-                                        <div className={`pod-view__node white-box ${group.kind === 'node' && 'pod-view__node--large'}`} key={group.fullName || group.name}>
-                                            <div
-                                                className='pod-view__node__container--header'
-                                                onClick={() => props.onItemClick(group.fullName)}
-                                                style={group.kind === 'node' ? {} : {cursor: 'pointer'}}>
-                                                <div style={{display: 'flex', alignItems: 'center'}}>
-                                                    <div style={{marginRight: '10px'}}>
-                                                        <ResourceIcon group={group.group} kind={group.kind || 'Unknown'} />
-                                                        <br />
-                                                        {<div style={{textAlign: 'center'}}>{ResourceLabel({kind: group.kind})}</div>}
-                                                    </div>
-                                                    <div style={{lineHeight: '15px'}}>
-                                                        <b style={{wordWrap: 'break-word'}}>{group.name || 'Unknown'}</b>
-                                                        {group.resourceStatus && (
-                                                            <div>
-                                                                {group.resourceStatus.health && <HealthStatusIcon state={group.resourceStatus.health} />}
-                                                                &nbsp;
-                                                                {group.resourceStatus.status && (
-                                                                    <ComparisonStatusIcon status={group.resourceStatus.status} resource={group.resourceStatus} />
-                                                                )}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                    <div style={{marginLeft: 'auto'}}>
-                                                        {group.renderMenu && (
-                                                            <DropDown
-                                                                isMenu={true}
-                                                                anchor={() => (
-                                                                    <button className='argo-button argo-button--light argo-button--lg argo-button--short'>
-                                                                        <i className='fa fa-ellipsis-v' />
-                                                                    </button>
-                                                                )}>
-                                                                {() => group.renderMenu()}
-                                                            </DropDown>
-                                                        )}
-                                                    </div>
+                            items={sortOrderItemsFor(['asc', 'desc'], sortOrder, ctx)}
+                        />
+                    </div>
+                )}
+                {sortMode === 'node' && (
+                    <div className='pod-view__settings__section'>
+                        <button
+                            className={`argo-button argo-button--base${hideUnschedulable ? '-o' : ''}`}
+                            style={{border: 'none', width: '170px'}}
+                            onClick={() => updatePodView({hideUnschedulable: !hideUnschedulable})}>
+                            <i className={`fa fa-${hideUnschedulable ? 'eye-slash' : 'eye'}`} style={{width: '15px', marginRight: '5px'}} />
+                            UNSCHEDULABLE
+                        </button>
+                    </div>
+                )}
+            </div>
+            {groups.length > 0 ? (
+                <div className='pod-view__nodes-container'>
+                    {groups.map(group => {
+                        if (group.type === 'node' && group.name === 'Unschedulable' && hideUnschedulable) {
+                            return null;
+                        }
+                        return (
+                            <div className={`pod-view__node white-box ${group.kind === 'node' && 'pod-view__node--large'}`} key={group.fullName || group.name}>
+                                <div
+                                    className='pod-view__node__container--header'
+                                    onClick={() => props.onItemClick(group.fullName)}
+                                    style={group.kind === 'node' ? {} : {cursor: 'pointer'}}>
+                                    <div style={{display: 'flex', alignItems: 'center'}}>
+                                        <div style={{marginRight: '10px'}}>
+                                            <ResourceIcon group={group.group} kind={group.kind || 'Unknown'} />
+                                            <br />
+                                            {<div style={{textAlign: 'center'}}>{ResourceLabel({kind: group.kind})}</div>}
+                                        </div>
+                                        <div style={{lineHeight: '15px'}}>
+                                            <b style={{wordWrap: 'break-word'}}>{group.name || 'Unknown'}</b>
+                                            {group.resourceStatus && (
+                                                <div>
+                                                    {group.resourceStatus.health && <HealthStatusIcon state={group.resourceStatus.health} />}
+                                                    &nbsp;
+                                                    {group.resourceStatus.status && <ComparisonStatusIcon status={group.resourceStatus.status} resource={group.resourceStatus} />}
                                                 </div>
-                                                {group.type === 'node' ? (
-                                                    <div>
-                                                        <div className='pod-view__node__info--large'>
-                                                            {(group.info || []).map(item => (
-                                                                <Tooltip content={`${item.name}: ${item.value}`} key={item.name}>
-                                                                    <div className='pod-view__node__info--large__item'>
-                                                                        <div className='pod-view__node__info--large__item__name'>{item.name}:</div>
-                                                                        <div className='pod-view__node__info--large__item__value'>{item.value}</div>
+                                            )}
+                                        </div>
+                                        <div style={{marginLeft: 'auto'}}>
+                                            {group.renderMenu && (
+                                                <DropDown
+                                                    isMenu={true}
+                                                    anchor={() => (
+                                                        <button className='argo-button argo-button--light argo-button--lg argo-button--short'>
+                                                            <i className='fa fa-ellipsis-v' />
+                                                        </button>
+                                                    )}>
+                                                    {() => group.renderMenu()}
+                                                </DropDown>
+                                            )}
+                                        </div>
+                                    </div>
+                                    {group.type === 'node' ? (
+                                        <div>
+                                            <div className='pod-view__node__info--large'>
+                                                {(group.info || []).map(item => (
+                                                    <Tooltip content={`${item.name}: ${item.value}`} key={item.name}>
+                                                        <div className='pod-view__node__info--large__item'>
+                                                            <div className='pod-view__node__info--large__item__name'>{item.name}:</div>
+                                                            <div className='pod-view__node__info--large__item__value'>{item.value}</div>
+                                                        </div>
+                                                    </Tooltip>
+                                                ))}
+                                            </div>
+                                            {group.hostLabels && Object.keys(group.hostLabels).length > 0 ? (
+                                                <div className='pod-view__node__info--large'>
+                                                    {Object.keys(group.hostLabels || []).map(label => (
+                                                        <Tooltip content={`${label}: ${group.hostLabels[label]}`} key={label}>
+                                                            <div className='pod-view__node__info--large__item'>
+                                                                <div className='pod-view__node__info--large__item__name'>{label}:</div>
+                                                                <div className='pod-view__node__info--large__item__value'>{group.hostLabels[label]}</div>
+                                                            </div>
+                                                        </Tooltip>
+                                                    ))}
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    ) : (
+                                        <div className='pod-view__node__info'>
+                                            {group.createdAt ? (
+                                                <div>
+                                                    <Moment fromNow={true} ago={true}>
+                                                        {group.createdAt}
+                                                    </Moment>
+                                                </div>
+                                            ) : null}
+                                            {group.info?.map(infoItem => (
+                                                <div key={infoItem.name}>{infoItem.value}</div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                                <div className='pod-view__node__container'>
+                                    {(group.hostResourcesInfo || []).length > 0 && (
+                                        <div className='pod-view__node__container pod-view__node__container--stats'>{group.hostResourcesInfo.map(info => renderStats(info))}</div>
+                                    )}
+                                    <div className='pod-view__node__pod-container pod-view__node__container'>
+                                        <div className='pod-view__node__pod-container__pods'>
+                                            {group.pods.map(
+                                                pod =>
+                                                    props.nodeMenu && (
+                                                        <DropDown
+                                                            key={pod.uid}
+                                                            isMenu={true}
+                                                            anchor={() => (
+                                                                <Tooltip
+                                                                    content={<PodTooltip pod={pod} />}
+                                                                    popperOptions={{
+                                                                        modifiers: {
+                                                                            preventOverflow: {
+                                                                                enabled: true
+                                                                            },
+                                                                            hide: {
+                                                                                enabled: false
+                                                                            },
+                                                                            flip: {
+                                                                                enabled: false
+                                                                            }
+                                                                        }
+                                                                    }}
+                                                                    key={pod.metadata.name}>
+                                                                    <div style={{position: 'relative'}}>
+                                                                        {isYoungerThanXMinutes(pod, 30) && (
+                                                                            <i className='fas fa-circle pod-view__node__pod pod-view__node__pod__new-pod-icon' />
+                                                                        )}
+                                                                        <div className={`pod-view__node__pod pod-view__node__pod--${pod.health.toLowerCase()}`}>
+                                                                            <PodHealthIcon state={{status: pod.health, message: ''}} />
+                                                                        </div>
                                                                     </div>
                                                                 </Tooltip>
-                                                            ))}
-                                                        </div>
-                                                        {group.hostLabels && Object.keys(group.hostLabels).length > 0 ? (
-                                                            <div className='pod-view__node__info--large'>
-                                                                {Object.keys(group.hostLabels || []).map(label => (
-                                                                    <Tooltip content={`${label}: ${group.hostLabels[label]}`} key={label}>
-                                                                        <div className='pod-view__node__info--large__item'>
-                                                                            <div className='pod-view__node__info--large__item__name'>{label}:</div>
-                                                                            <div className='pod-view__node__info--large__item__value'>{group.hostLabels[label]}</div>
-                                                                        </div>
-                                                                    </Tooltip>
-                                                                ))}
-                                                            </div>
-                                                        ) : null}
-                                                    </div>
-                                                ) : (
-                                                    <div className='pod-view__node__info'>
-                                                        {group.createdAt ? (
-                                                            <div>
-                                                                <Moment fromNow={true} ago={true}>
-                                                                    {group.createdAt}
-                                                                </Moment>
-                                                            </div>
-                                                        ) : null}
-                                                        {group.info?.map(infoItem => (
-                                                            <div key={infoItem.name}>{infoItem.value}</div>
-                                                        ))}
-                                                    </div>
-                                                )}
-                                            </div>
-                                            <div className='pod-view__node__container'>
-                                                {(group.hostResourcesInfo || []).length > 0 && (
-                                                    <div className='pod-view__node__container pod-view__node__container--stats'>
-                                                        {group.hostResourcesInfo.map(info => renderStats(info))}
-                                                    </div>
-                                                )}
-                                                <div className='pod-view__node__pod-container pod-view__node__container'>
-                                                    <div className='pod-view__node__pod-container__pods'>
-                                                        {group.pods.map(
-                                                            pod =>
-                                                                props.nodeMenu && (
-                                                                    <DropDown
-                                                                        key={pod.uid}
-                                                                        isMenu={true}
-                                                                        anchor={() => (
-                                                                            <Tooltip
-                                                                                content={<PodTooltip pod={pod} />}
-                                                                                popperOptions={{
-                                                                                    modifiers: {
-                                                                                        preventOverflow: {
-                                                                                            enabled: true
-                                                                                        },
-                                                                                        hide: {
-                                                                                            enabled: false
-                                                                                        },
-                                                                                        flip: {
-                                                                                            enabled: false
-                                                                                        }
-                                                                                    }
-                                                                                }}
-                                                                                key={pod.metadata.name}>
-                                                                                <div style={{position: 'relative'}}>
-                                                                                    {isYoungerThanXMinutes(pod, 30) && (
-                                                                                        <i className='fas fa-circle pod-view__node__pod pod-view__node__pod__new-pod-icon' />
-                                                                                    )}
-                                                                                    <div className={`pod-view__node__pod pod-view__node__pod--${pod.health.toLowerCase()}`}>
-                                                                                        <PodHealthIcon state={{status: pod.health, message: ''}} />
-                                                                                    </div>
-                                                                                </div>
-                                                                            </Tooltip>
-                                                                        )}>
-                                                                        {() => props.nodeMenu(pod)}
-                                                                    </DropDown>
-                                                                )
-                                                        )}
-                                                    </div>
-                                                    <div className='pod-view__node__label'>PODS</div>
-                                                    {(podPrefs.sortMode === 'parentResource' || podPrefs.sortMode === 'topLevelResource') && (
-                                                        <div key={group.uid}>{group.renderQuickStarts()}</div>
-                                                    )}
-                                                </div>
-                                            </div>
+                                                            )}>
+                                                            {() => props.nodeMenu(pod)}
+                                                        </DropDown>
+                                                    )
+                                            )}
                                         </div>
-                                    );
-                                })}
+                                        <div className='pod-view__node__label'>PODS</div>
+                                        {(sortMode === 'parentResource' || sortMode === 'topLevelResource') && <div key={group.uid}>{group.renderQuickStarts()}</div>}
+                                    </div>
+                                </div>
                             </div>
-                        ) : (
-                            <EmptyState icon=' fa fa-th'>
-                                <h4>Your application has no pod groups</h4>
-                                <h5>Try switching to tree or list view</h5>
-                            </EmptyState>
-                        )}
-                    </>
-                );
-            }}
-        </DataLoader>
+                        );
+                    })}
+                </div>
+            ) : (
+                <EmptyState icon=' fa fa-th'>
+                    <h4>Your application has no pod groups</h4>
+                    <h5>Try switching to tree or list view</h5>
+                </EmptyState>
+            )}
+        </>
     );
 }
 
-function sortOrderItemsFor(orders: SortOrder[], prefs: ViewPreferences, ctx: ContextApis & {history: History}): MenuItem[] {
-    const podPrefs = prefs.appDetails.podView || ({} as PodViewPreferences);
+function updatePodView(change: Partial<PodViewPreferences>) {
+    const {appDetails} = services.viewPreferences.getCurrentPreferences();
+    services.viewPreferences.updatePreferences({appDetails: {...appDetails, podView: {...appDetails.podView, ...change}}});
+}
+
+function sortOrderItemsFor(orders: SortOrder[], current: SortOrder, ctx: ContextApis & {history: History}): MenuItem[] {
     return orders.map(order => ({
         title: (
             <>
-                {podPrefs.sortOrder === order && <i className='fa fa-check' />} {labelForSortOrder[order]}{' '}
+                {current === order && <i className='fa fa-check' />} {labelForSortOrder[order]}{' '}
             </>
         ),
         action: () => {
             ctx.navigation.goto('.', {podSortOrder: order});
-            services.viewPreferences.updatePreferences({
-                appDetails: {
-                    ...prefs.appDetails,
-                    podView: {...podPrefs, sortOrder: order}
-                }
-            });
+            updatePodView({sortOrder: order});
         }
     }));
 }
 
-function menuItemsFor(modes: PodGroupType[], prefs: ViewPreferences, ctx: ContextApis & {history: History}): MenuItem[] {
-    const podPrefs = prefs.appDetails.podView || ({} as PodViewPreferences);
+function menuItemsFor(modes: PodGroupType[], current: PodGroupType, ctx: ContextApis & {history: History}): MenuItem[] {
     return modes.map(mode => ({
         title: (
             <>
-                {podPrefs.sortMode === mode && <i className='fa fa-check' />} {labelForSortMode[mode]}{' '}
+                {current === mode && <i className='fa fa-check' />} {labelForSortMode[mode]}{' '}
             </>
         ),
         action: () => {
             ctx.navigation.goto('.', {podSortMode: mode});
-            services.viewPreferences.updatePreferences({appDetails: {...prefs.appDetails, podView: {...podPrefs, sortMode: mode}}});
+            updatePodView({sortMode: mode});
         }
     }));
 }
@@ -372,7 +358,7 @@ function processTree(
             metadata: {name: rnode.name},
             spec: {nodeName: 'Unknown'},
             health: rnode.health ? rnode.health.status : 'Unknown'
-        } as Pod;
+        };
 
         // Get node name for Pod
         rnode.info?.forEach(i => {

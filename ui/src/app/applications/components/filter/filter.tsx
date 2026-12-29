@@ -105,7 +105,7 @@ export const Filter = (props: FilterProps) => {
 
     const labels = props.labels || options.map(o => o.label);
 
-    const {cleanedValues, selectedKeys} = Object.entries(values).reduce(
+    const {cleanedValues, selectedKeys} = Object.entries(values).reduce<{cleanedValues: {[label: string]: boolean}; selectedKeys: string[]}>(
         (acc, [key, value]) => {
             if (value !== undefined) {
                 acc.cleanedValues[key] = value;
@@ -115,7 +115,7 @@ export const Filter = (props: FilterProps) => {
             }
             return acc;
         },
-        {cleanedValues: {} as {[label: string]: boolean}, selectedKeys: [] as string[]}
+        {cleanedValues: {}, selectedKeys: []}
     );
 
     const valuesNeedCleaning = Object.keys(cleanedValues).length !== Object.keys(values).length;
@@ -127,8 +127,8 @@ export const Filter = (props: FilterProps) => {
 
     const tags = props.field
         ? Object.keys(cleanedValues).map(v => {
-              if (options?.find(x => x.label === v)) return {label: v, count: options?.find(x => x.label === v).count} as CheckboxOption;
-              else return {label: v} as CheckboxOption;
+              if (options?.find(x => x.label === v)) return {label: v, count: options?.find(x => x.label === v).count};
+              else return {label: v};
           })
         : [];
 
@@ -144,7 +144,7 @@ export const Filter = (props: FilterProps) => {
     if (prevSelectedLength !== props.selected.length) {
         setPrevSelectedLength(props.selected.length);
         if (props.selected.length === 0) {
-            setValues({} as {[label: string]: boolean});
+            setValues({});
             setInput('');
         }
     }
@@ -159,7 +159,7 @@ export const Filter = (props: FilterProps) => {
                     <button
                         className='argo-button argo-button--base argo-button--sm argo-button--right'
                         onClick={() => {
-                            setValues({} as {[label: string]: boolean});
+                            setValues({});
                             setInput('');
                         }}>
                         <i className='fa fa-times-circle' /> CLEAR

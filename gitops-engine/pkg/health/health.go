@@ -12,6 +12,7 @@ import (
 )
 
 // Represents resource health status
+// +enum
 type HealthStatusCode string
 
 const (
