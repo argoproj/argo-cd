@@ -292,13 +292,28 @@ func NewValidateSettingsCommand(cmdCtx commandContext) *cobra.Command {
 #Validates all settings in the specified YAML file
 argocd admin settings validate --argocd-cm-path ./argocd-cm.yaml
 
-#Validates accounts and plugins settings in Kubernetes cluster of current kubeconfig context
-argocd admin settings validate --group accounts --group plugins --load-cluster-settings`,
-		Run: func(c *cobra.Command, _ []string) {
+#Validates accounts and general settings in Kubernetes cluster of current kubeconfig context
+argocd admin settings validate --group accounts --group general --load-cluster-settings`,
+		RunE: func(c *cobra.Command, _ []string) error {
 			ctx := c.Context()
 
+			var invalidGroups []string
+			for _, group := range groups {
+				if _, ok := validatorsByGroup[group]; !ok {
+					invalidGroups = append(invalidGroups, strconv.Quote(group))
+				}
+			}
+			if len(invalidGroups) > 0 {
+				return cmdutil.NewExitError(
+					errors.ErrorGeneric,
+					fmt.Sprintf("unsupported setting group(s): %s (supported: %s)", strings.Join(invalidGroups, ", "), strings.Join(allGroups, ", ")),
+				)
+			}
+
 			settingsManager, err := cmdCtx.createSettingsManager(ctx)
-			errors.CheckError(err)
+			if err != nil {
+				return cmdutil.NewExitError(errors.ErrorGeneric, err.Error())
+			}
 
 			if len(groups) == 0 {
 				groups = allGroups
@@ -326,6 +341,7 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 					_, _ = fmt.Fprint(os.Stdout, "\n")
 				}
 			}
+			return nil
 		},
 	}
 

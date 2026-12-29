@@ -19,8 +19,8 @@ argocd admin settings validate [flags]
 #Validates all settings in the specified YAML file
 argocd admin settings validate --argocd-cm-path ./argocd-cm.yaml
 
-#Validates accounts and plugins settings in Kubernetes cluster of current kubeconfig context
-argocd admin settings validate --group accounts --group plugins --load-cluster-settings
+#Validates accounts and general settings in Kubernetes cluster of current kubeconfig context
+argocd admin settings validate --group accounts --group general --load-cluster-settings
 ```
 
 ### Options

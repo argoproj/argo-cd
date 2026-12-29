@@ -7,7 +7,9 @@ import (
 	"sync"
 	"testing"
 
+	cmdutil "github.com/argoproj/argo-cd/v3/cmd/util"
 	"github.com/argoproj/argo-cd/v3/common"
+	"github.com/argoproj/argo-cd/v3/util/errors"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 
@@ -65,7 +67,9 @@ func newSettingsManager(ctx context.Context, data map[string]string) *settings.S
 }
 
 type fakeCmdContext struct {
-	mgr *settings.SettingsManager
+	mgr         *settings.SettingsManager
+	createErr   error
+	createCalls int
 }
 
 func newCmdContext(ctx context.Context, data map[string]string) *fakeCmdContext {
@@ -73,6 +77,10 @@ func newCmdContext(ctx context.Context, data map[string]string) *fakeCmdContext 
 }
 
 func (ctx *fakeCmdContext) createSettingsManager(context.Context) (*settings.SettingsManager, error) {
+	ctx.createCalls++
+	if ctx.createErr != nil {
+		return nil, ctx.createErr
+	}
 	return ctx.mgr, nil
 }
 
@@ -258,6 +266,118 @@ func TestValidateSettingsCommand_NoErrors(t *testing.T) {
 	for k := range validatorsByGroup {
 		assert.Contains(t, out, "✅ "+k)
 	}
+}
+
+func TestValidateSettingsCommand_UnsupportedGroup(t *testing.T) {
+	testCases := []struct {
+		name          string
+		args          []string
+		wantInMessage []string
+		notInOutput   string
+	}{
+		{
+			name:          "plugins",
+			args:          []string{"--group", "plugins"},
+			wantInMessage: []string{`"plugins"`, "accounts, general, kustomize, resource-overrides"},
+		},
+		{
+			name:          "arbitrary group",
+			args:          []string{"--group", "definitely-not-a-group"},
+			wantInMessage: []string{`"definitely-not-a-group"`, "accounts, general, kustomize, resource-overrides"},
+		},
+		{
+			name:          "empty group",
+			args:          []string{"--group", ""},
+			wantInMessage: []string{`""`, "accounts, general, kustomize, resource-overrides"},
+		},
+		{
+			name:          "mixed valid and invalid",
+			args:          []string{"--group", "accounts", "--group", "plugins"},
+			wantInMessage: []string{`"plugins"`, "accounts, general, kustomize, resource-overrides"},
+			notInOutput:   "✅ accounts",
+		},
+		{
+			name:          "multiple invalid groups",
+			args:          []string{"--group", "plugins", "--group", "unknown"},
+			wantInMessage: []string{`"plugins"`, `"unknown"`, "accounts, general, kustomize, resource-overrides"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdCtx := newCmdContext(t.Context(), map[string]string{})
+			cmd := NewValidateSettingsCommand(cmdCtx)
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+			cmd.SetArgs(tc.args)
+
+			var execErr error
+			out, err := captureStdout(func() {
+				execErr = cmd.Execute()
+			})
+			require.NoError(t, err)
+			require.Error(t, execErr)
+
+			var exitErr *cmdutil.ExitError
+			require.ErrorAs(t, execErr, &exitErr)
+			assert.Equal(t, errors.ErrorGeneric, exitErr.ExitCode())
+			for _, want := range tc.wantInMessage {
+				assert.Contains(t, exitErr.Message(), want)
+			}
+			assert.Equal(t, 0, cmdCtx.createCalls)
+			if tc.notInOutput != "" {
+				assert.NotContains(t, out, tc.notInOutput)
+			}
+		})
+	}
+}
+
+func TestValidateSettingsCommand_SupportedGroupsAndExample(t *testing.T) {
+	t.Run("help example uses supported groups", func(t *testing.T) {
+		cmd := NewValidateSettingsCommand(newCmdContext(t.Context(), map[string]string{}))
+		assert.Contains(t, cmd.Example, "--group accounts --group general")
+		assert.NotContains(t, cmd.Example, "plugins")
+	})
+
+	t.Run("example groups succeed", func(t *testing.T) {
+		cmd := NewValidateSettingsCommand(newCmdContext(t.Context(), map[string]string{}))
+		cmd.SetArgs([]string{"--group", "accounts", "--group", "general"})
+		out, err := captureStdout(func() {
+			require.NoError(t, cmd.Execute())
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ accounts")
+		assert.Contains(t, out, "✅ general")
+		assert.NotContains(t, out, "✅ kustomize")
+		assert.NotContains(t, out, "✅ resource-overrides")
+	})
+
+	for _, group := range []string{"accounts", "general", "kustomize", "resource-overrides"} {
+		t.Run("single group "+group, func(t *testing.T) {
+			cmd := NewValidateSettingsCommand(newCmdContext(t.Context(), map[string]string{}))
+			cmd.SetArgs([]string{"--group", group})
+			out, err := captureStdout(func() {
+				require.NoError(t, cmd.Execute())
+			})
+			require.NoError(t, err)
+			assert.Contains(t, out, "✅ "+group)
+		})
+	}
+
+	t.Run("createSettingsManager error returns ExitError", func(t *testing.T) {
+		cmdCtx := &fakeCmdContext{createErr: os.ErrNotExist}
+		cmd := NewValidateSettingsCommand(cmdCtx)
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+		cmd.SetArgs([]string{"--group", "accounts"})
+
+		err := cmd.Execute()
+		var exitErr *cmdutil.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		assert.Equal(t, errors.ErrorGeneric, exitErr.ExitCode())
+		assert.Contains(t, exitErr.Message(), os.ErrNotExist.Error())
+		assert.Equal(t, 1, cmdCtx.createCalls)
+	})
 }
 
 func TestResourceOverrideIgnoreDifferences(t *testing.T) {
