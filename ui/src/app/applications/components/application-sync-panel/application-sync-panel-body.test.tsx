@@ -1,4 +1,5 @@
 import {FormApi} from 'argo-ui';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {act, fireEvent, render, screen} from '@testing-library/react';
 import {createMemoryHistory} from 'history';
 import * as React from 'react';
@@ -56,12 +57,15 @@ const renderPanel = async (app = application()) => {
         navigation: {},
         baseHref: '/'
     } as unknown as React.ContextType<typeof Context>;
+    const queryClient = new QueryClient({defaultOptions: {queries: {retry: false}}});
     const panel = (a: models.Application) => (
-        <Context.Provider value={ctx}>
-            <ApplicationSyncPanelBody application={a} selectedResource='all' hide={jest.fn()} getApi={api => (formApi = api)} setPending={jest.fn()} />
-        </Context.Provider>
+        <QueryClientProvider client={queryClient}>
+            <Context.Provider value={ctx}>
+                <ApplicationSyncPanelBody application={a} selectedResource='all' hide={jest.fn()} getApi={api => (formApi = api)} setPending={jest.fn()} />
+            </Context.Provider>
+        </QueryClientProvider>
     );
-    // Awaiting act lets the DataLoader inside the sync options settle, otherwise it logs act() warnings.
+    // Awaiting act lets the settings query inside the sync options settle, otherwise it logs act() warnings.
     let view: ReturnType<typeof render>;
     await act(async () => {
         view = render(panel(app));
