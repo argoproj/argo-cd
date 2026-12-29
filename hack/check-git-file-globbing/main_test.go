@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCheck(t *testing.T) {
+func checkout(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -27,6 +29,11 @@ func TestCheck(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("env: example"), 0o600))
 	}
 	git("add", ".")
+	return root
+}
+
+func TestCheck(t *testing.T) {
+	root := checkout(t)
 	for _, tc := range []struct {
 		name, rules, want string
 	}{
@@ -50,4 +57,54 @@ func TestCheck(t *testing.T) {
 		require.Error(t, err, invalid)
 		require.Empty(t, out.String())
 	}
+}
+
+func TestRun(t *testing.T) {
+	root := checkout(t)
+	const changed = `[{"path":"apps/*.yaml"}]`
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		input      string
+		code       int
+		diagnostic string
+	}{
+		{"missing checkout", nil, "", 2, "usage:"},
+		{"extra argument", []string{root, root}, "", 2, "usage:"},
+		{"outside checkout", []string{t.TempDir()}, changed, 2, "expected the root"},
+		{"unchanged", []string{root}, `[{"path":"apps/dev.yaml"}]`, 0, ""},
+		{"changed", []string{root}, changed, 1, ""},
+		{"invalid glob", []string{root}, `[{"path":"apps/["}]`, 2, "doublestar matching"},
+		{"trailing input", []string{root}, changed + changed, 2, "one non-empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			require.Equal(t, tc.code, run(t.Context(), tc.args, strings.NewReader(tc.input), &stdout, &stderr))
+			if tc.diagnostic != "" {
+				require.Contains(t, stderr.String(), tc.diagnostic)
+			} else {
+				require.Empty(t, stderr.String())
+			}
+			if tc.code == 1 {
+				require.Equal(t, "removed \"apps/team/prod.yaml\"\nremoved \"apps/team/test.yaml\"\n", stdout.String())
+			} else {
+				require.Empty(t, stdout.String())
+			}
+		})
+	}
+}
+
+func TestCheckErrors(t *testing.T) {
+	root := checkout(t)
+	const rules = `[{"path":"apps/*.yaml"}]`
+	r, w := io.Pipe()
+	require.NoError(t, r.Close())
+	_, err := check(t.Context(), root, strings.NewReader(rules), w)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.NoError(t, w.Close())
+
+	// Git still lists an indexed file removed from the worktree.
+	require.NoError(t, os.Remove(filepath.Join(root, "apps", "dev.yaml")))
+	_, err = check(t.Context(), root, strings.NewReader(rules), io.Discard)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -24,18 +24,23 @@ type rule struct {
 
 func main() {
 	log.SetLevel(log.WarnLevel)
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: check-git-file-globbing REPO_ROOT < files.json")
-		os.Exit(2)
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, input io.Reader, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: check-git-file-globbing REPO_ROOT < files.json")
+		return 2
 	}
-	changed, err := check(context.Background(), os.Args[1], os.Stdin, os.Stdout)
+	changed, err := check(ctx, args[0], input, stdout)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		fmt.Fprintln(stderr, err)
+		return 2
 	}
 	if changed {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func check(ctx context.Context, root string, input io.Reader, out io.Writer) (bool, error) {
