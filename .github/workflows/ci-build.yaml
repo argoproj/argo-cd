@@ -560,6 +560,14 @@ jobs:
           # If we're on the master branch, set the codecov token so that we upload bundle analysis
           CODECOV_TOKEN: ${{ github.ref == 'refs/heads/master' && secrets.CODECOV_TOKEN || '' }}
         working-directory: ui/
+      - name: Install Chromium for UI browser tests
+        if: ${{ needs.changes.outputs.frontend == 'true' }}
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+        working-directory: ui/
+      - name: Run UI browser tests
+        if: ${{ needs.changes.outputs.frontend == 'true' }}
+        run: pnpm exec playwright test
+        working-directory: ui/
       - name: Run ESLint
         run: pnpm lint
         working-directory: ui/
