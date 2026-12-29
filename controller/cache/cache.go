@@ -636,6 +636,21 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 		return nil, fmt.Errorf("unable to handle cluster %s: cluster sharding is not configured", cluster.Server)
 	}
 
+	// The cluster passed by the caller may be stale: an app refresh resolves its destination cluster
+	// before generating manifests and only asks for the cluster cache afterwards. If the cluster secret
+	// is deleted in between, creating the cache from that object would resurrect the deleted cluster
+	// with its old credentials. Because the cache is keyed by server URL, a cluster registered later
+	// with the same URL (e.g. a re-used API server address) would then keep using the old CA and
+	// credentials until the controller restarts. Re-resolve the cluster before creating a cache entry.
+	// The cluster informer read here is not ordered with the cluster watch that drives the event
+	// handlers below, so this narrows the window from the duration of a refresh to the lag between
+	// the two informers rather than closing it.
+	latest, err := c.db.GetCluster(context.Background(), cluster.Server)
+	if err != nil {
+		return nil, fmt.Errorf("error getting cluster %s: %w", cluster.Server, err)
+	}
+	cluster = latest
+
 	if !c.canHandleCluster(cluster) {
 		return nil, fmt.Errorf("controller is configured to ignore cluster %s", cluster.Server)
 	}
