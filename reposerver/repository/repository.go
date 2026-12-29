@@ -3579,7 +3579,7 @@ func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCo
 }
 
 func (s *Service) gitRefreshPathsExist(ctx context.Context, gitClient git.Client, repo *v1alpha1.Repository, revision string, refreshPaths []string) (bool, error) {
-	if exists, err := s.cache.GetGitRefreshPathsExist(repo.Repo, revision, refreshPaths); err == nil {
+	if exists, err := s.cache.GetGitRefreshPathsExist(repo.Repo, revision, refreshPaths, repo.SparsePaths); err == nil {
 		return exists, nil
 	}
 
@@ -3592,19 +3592,15 @@ func (s *Service) gitRefreshPathsExist(ctx context.Context, gitClient git.Client
 	}
 	defer utilio.Close(closer)
 
-	exists := false
-	for _, refreshPath := range refreshPaths {
-		files, err := gitClient.LsFiles(ctx, refreshPath, false)
-		if err != nil {
-			return false, fmt.Errorf("unable to list refresh path %q in repository %s: %w", refreshPath, repo.Repo, err)
-		}
-		if len(files) > 0 {
-			exists = true
-			break
-		}
+	// Git pathspecs can match across directories. Use the same matcher as the changed-file check.
+	files, err := gitClient.LsFiles(ctx, ".", false)
+	if err != nil {
+		return false, fmt.Errorf("unable to list tracked files in repository %s: %w", repo.Repo, err)
 	}
+	// AppFilesHaveChanged treats an empty change list as unknown, but an empty checkout has no matches.
+	exists := len(files) > 0 && apppathutil.AppFilesHaveChanged(refreshPaths, files)
 
-	if err := s.cache.SetGitRefreshPathsExist(repo.Repo, revision, refreshPaths, exists); err != nil {
+	if err := s.cache.SetGitRefreshPathsExist(repo.Repo, revision, refreshPaths, repo.SparsePaths, exists); err != nil {
 		log.Warnf("Failed to cache refresh-path existence for %s at %s: %v", repo.Repo, revision, err)
 	}
 	return exists, nil

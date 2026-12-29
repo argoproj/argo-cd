@@ -634,24 +634,24 @@ func (c *Cache) GetCommitWithTrailer(repoURL, sinceRevision, revision, key, valu
 	return commit, err
 }
 
-func gitRefreshPathsExistKey(repoURL, revision string, paths []string) string {
+func gitRefreshPathsExistKey(repoURL, revision string, paths, sparsePaths []string) string {
 	normalizedPaths := slices.Clone(paths)
 	slices.Sort(normalizedPaths)
 	pathHash := sha256.Sum256([]byte(strings.Join(normalizedPaths, "\x00")))
-	return fmt.Sprintf("gitRefreshPathsExist|%s|%s|%x", repoURL, revision, pathHash)
+	return fmt.Sprintf("gitRefreshPathsExist|%s|%s|%x|sparse:%s", repoURL, revision, pathHash, git.ComputePathHash(sparsePaths))
 }
 
-func (c *Cache) SetGitRefreshPathsExist(repoURL, revision string, paths []string, exists bool) error {
+func (c *Cache) SetGitRefreshPathsExist(repoURL, revision string, paths, sparsePaths []string, exists bool) error {
 	return c.cache.SetItem(
-		gitRefreshPathsExistKey(repoURL, revision, paths),
+		gitRefreshPathsExistKey(repoURL, revision, paths, sparsePaths),
 		exists,
 		&cacheutil.CacheActionOpts{Expiration: c.repoCacheExpiration},
 	)
 }
 
-func (c *Cache) GetGitRefreshPathsExist(repoURL, revision string, paths []string) (bool, error) {
+func (c *Cache) GetGitRefreshPathsExist(repoURL, revision string, paths, sparsePaths []string) (bool, error) {
 	var exists bool
-	err := c.cache.GetItem(gitRefreshPathsExistKey(repoURL, revision, paths), &exists)
+	err := c.cache.GetItem(gitRefreshPathsExistKey(repoURL, revision, paths, sparsePaths), &exists)
 	return exists, err
 }
 

@@ -6391,6 +6391,19 @@ func TestUpdateRevisionForPaths_BypassesStaleRevisionCacheForInPathChange(t *tes
 }
 
 func TestUpdateRevisionForPaths_UnmatchedRefreshPathsFallbackToRefresh(t *testing.T) {
+	testRefreshPathExistence(t, "clusters/prod/app", nil, true)
+}
+
+func TestUpdateRevisionForPaths_NestedGlobDoesNotMatch(t *testing.T) {
+	testRefreshPathExistence(t, "shared/*-secret.yaml", []string{"shared/nested/app-secret.yaml"}, true)
+}
+
+func TestUpdateRevisionForPaths_DirectGlobMatch(t *testing.T) {
+	testRefreshPathExistence(t, "shared/*-secret.yaml", []string{"shared/app-secret.yaml"}, false)
+}
+
+func testRefreshPathExistence(t *testing.T, refreshPath string, trackedFiles []string, wantChanges bool) {
+	t.Helper()
 	s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
 		gitClient.EXPECT().Init().Return(nil)
 		gitClient.EXPECT().EnsureNotShallow(mock.Anything).Return(nil)
@@ -6409,14 +6422,14 @@ func TestUpdateRevisionForPaths_UnmatchedRefreshPathsFallbackToRefresh(t *testin
 		gitClient.EXPECT().ChangedFiles(mock.Anything, mock.Anything, mock.Anything).Return([]string{"Chart.yaml"}, nil)
 		gitClient.EXPECT().IsRevisionPresent(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0").Once().Return(true)
 		gitClient.EXPECT().Checkout(mock.Anything, "632039659e542ed7de0c170a4fcc1c571b288fc0", mock.Anything, mock.Anything).Once().Return("", nil)
-		gitClient.EXPECT().LsFiles(mock.Anything, "clusters/prod/app", false).Return([]string{}, nil)
+		gitClient.EXPECT().LsFiles(mock.Anything, ".", false).Once().Return(trackedFiles, nil)
 	}, ".")
 
 	got, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
 		Repo:           &v1alpha1.Repository{Repo: "a-url.com", Type: "git"},
 		Revision:       "HEAD",
 		SyncedRevision: "SYNCEDHEAD",
-		Paths:          []string{"clusters/prod/app"},
+		Paths:          []string{refreshPath},
 		ApplicationSource: &v1alpha1.ApplicationSource{
 			RepoURL:        "a-url.com",
 			TargetRevision: "HEAD",
@@ -6427,7 +6440,7 @@ func TestUpdateRevisionForPaths_UnmatchedRefreshPathsFallbackToRefresh(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, &apiclient.UpdateRevisionForPathsResponse{
 		Revision: "632039659e542ed7de0c170a4fcc1c571b288fc0",
-		Changes:  true,
+		Changes:  wantChanges,
 	}, got)
 }
 
@@ -6876,7 +6889,7 @@ func TestUpdateRevisionForPaths_SiblingPathChangesCacheMiss(t *testing.T) {
 		gitClient.EXPECT().LsRemote(syncedRevision).Return(syncedRevision, nil)
 		gitClient.EXPECT().Root().Return("")
 		gitClient.EXPECT().ChangedFiles(mock.Anything, mock.Anything, mock.Anything).Return([]string{"app/testargo2/values.yaml"}, nil)
-		gitClient.EXPECT().LsFiles(mock.Anything, "app/testargo1", false).Return([]string{"app/testargo1/Chart.yaml"}, nil)
+		gitClient.EXPECT().LsFiles(mock.Anything, ".", false).Once().Return([]string{"app/testargo1/Chart.yaml"}, nil)
 		paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
 		paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
 	}, ".")

@@ -1072,19 +1072,56 @@ func TestGitRefreshPathsExist(t *testing.T) {
 	t.Cleanup(fixtures.mockCache.StopRedisCallback)
 
 	paths := []string{"clusters/prod/app", "Chart.yaml"}
-	_, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths)
+	_, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths, nil)
 	require.ErrorIs(t, err, ErrCacheMiss)
 
-	require.NoError(t, fixtures.cache.SetGitRefreshPathsExist("test-repo", "test-revision", paths, true))
-	exists, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths)
+	require.NoError(t, fixtures.cache.SetGitRefreshPathsExist("test-repo", "test-revision", paths, nil, true))
+	exists, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths, nil)
 	require.NoError(t, err)
 	assert.True(t, exists)
 
 	// Path order does not affect the cache key.
-	exists, err = fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", []string{"Chart.yaml", "clusters/prod/app"})
+	exists, err = fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", []string{"Chart.yaml", "clusters/prod/app"}, nil)
 	require.NoError(t, err)
 	assert.True(t, exists)
 	fixtures.mockCache.AssertCacheCalledTimes(t, &mocks.CacheCallCounts{ExternalGets: 3, ExternalSets: 1})
+}
+
+func TestGitRefreshPathsExistSparsePathsIsolation(t *testing.T) {
+	t.Parallel()
+
+	type checkout struct {
+		sparsePaths []string
+		exists      bool
+	}
+	sparse := checkout{sparsePaths: []string{"clusters/prod"}, exists: false}
+	full := checkout{exists: true}
+	for _, tc := range []struct {
+		name  string
+		order []checkout
+	}{
+		{"sparse first", []checkout{sparse, full}},
+		{"full first", []checkout{full, sparse}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixtures := newFixtures()
+			t.Cleanup(fixtures.mockCache.StopRedisCallback)
+
+			paths := []string{"shared"}
+			for _, cfg := range tc.order {
+				_, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths, cfg.sparsePaths)
+				require.ErrorIs(t, err, ErrCacheMiss)
+				require.NoError(t, fixtures.cache.SetGitRefreshPathsExist("test-repo", "test-revision", paths, cfg.sparsePaths, cfg.exists))
+			}
+
+			// Both results must survive after the second checkout populates the cache.
+			for _, cfg := range tc.order {
+				exists, err := fixtures.cache.GetGitRefreshPathsExist("test-repo", "test-revision", paths, cfg.sparsePaths)
+				require.NoError(t, err)
+				assert.Equal(t, cfg.exists, exists)
+			}
+		})
+	}
 }
 
 func TestGetOciFiles(t *testing.T) {
