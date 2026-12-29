@@ -1460,6 +1460,34 @@ func TestSetAppOperationChecked(t *testing.T) {
 		assert.NotNil(t, app)
 		assert.Equal(t, "bad", seen)
 	})
+
+	t.Run("operation without sync is rejected without writing", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default", Status: argoappv1.ApplicationStatus{OperationState: &argoappv1.OperationState{}}}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		app, err := SetAppOperationChecked(appIf, "someapp", &argoappv1.Operation{}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Operation unspecified")
+		assert.Nil(t, app)
+		got, err := appIf.Get(t.Context(), "someapp", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, got.Operation)
+		assert.NotNil(t, got.Status.OperationState)
+	})
+
+	t.Run("nil operation is rejected without writing", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default", Status: argoappv1.ApplicationStatus{OperationState: &argoappv1.OperationState{}}}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		app, err := SetAppOperationChecked(appIf, "someapp", nil, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Operation unspecified")
+		assert.Nil(t, app)
+		got, err := appIf.Get(t.Context(), "someapp", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, got.Operation)
+		assert.NotNil(t, got.Status.OperationState)
+	})
 }
 
 func TestGetDestinationCluster(t *testing.T) {
