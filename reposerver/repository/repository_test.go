@@ -6335,6 +6335,69 @@ func TestUpdateRevisionForPaths_ExistingRefreshPathChangedFile(t *testing.T) {
 	assert.True(t, got.Changes, "a changed file under an existing refresh path must trigger a normal refresh")
 }
 
+func TestUpdateRevisionForPaths_RealGitRefreshPathExistence(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "remote")
+	const appPath = "clusters/prod/app"
+	appDir := filepath.Join(repoPath, filepath.FromSlash(appPath))
+	require.NoError(t, os.MkdirAll(appDir, 0o755))
+
+	gitCmd := func(args ...string) string {
+		t.Helper()
+		opts := []string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}
+		return strings.TrimSpace(runGit(t, repoPath, append(opts, args...)...))
+	}
+	gitCmd("init", "-b", "main")
+	chart := filepath.Join(repoPath, "Chart.yaml")
+	require.NoError(t, os.WriteFile(chart, []byte("version: 1.0.0\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "values.yaml"), []byte("replicas: 1\n"), 0o644))
+	gitCmd("add", ".")
+	gitCmd("commit", "-m", "initial app state")
+	syncedRevision := gitCmd("rev-parse", "HEAD")
+
+	require.NoError(t, os.WriteFile(chart, []byte("version: 1.0.1\n"), 0o644))
+	gitCmd("commit", "-m", "change chart outside the app", "--", "Chart.yaml")
+	revision := gitCmd("rev-parse", "HEAD")
+	require.Equal(t, "Chart.yaml", gitCmd("diff", "--name-only", syncedRevision, revision))
+
+	repoURL := "file:///" + filepath.ToSlash(repoPath)
+	for _, tc := range []struct {
+		name        string
+		refreshPath string
+		wantExists  bool
+		wantChanges bool
+	}{
+		{name: "existing path", refreshPath: appPath, wantExists: true, wantChanges: false},
+		{name: "missing path", refreshPath: "clusters/staging/app", wantExists: false, wantChanges: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cacheMocks := newCacheMocks()
+			t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+			s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
+			s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+
+			paths := []string{tc.refreshPath}
+			_, err := cacheMocks.cache.GetGitRefreshPathsExist(repoURL, revision, paths, nil)
+			require.ErrorIs(t, err, cache.ErrCacheMiss)
+
+			got, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
+				Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git"},
+				Revision:          revision,
+				SyncedRevision:    syncedRevision,
+				Paths:             paths,
+				ApplicationSource: &v1alpha1.ApplicationSource{RepoURL: repoURL, Path: appPath},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, revision, got.Revision)
+			assert.Equal(t, tc.wantChanges, got.Changes)
+
+			// Only a successful tracked-file listing populates the existence cache.
+			exists, err := cacheMocks.cache.GetGitRefreshPathsExist(repoURL, revision, paths, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantExists, exists)
+		})
+	}
+}
+
 func TestUpdateRevisionForPaths_BypassesStaleRevisionCacheForInPathChange(t *testing.T) {
 	repoPath := filepath.Join(t.TempDir(), "remote")
 	refreshPath := "clusters/prod/app"

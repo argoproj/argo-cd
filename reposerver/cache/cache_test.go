@@ -1104,6 +1104,7 @@ func TestGitRefreshPathsExistSparsePathsIsolation(t *testing.T) {
 		{"full first", []checkout{full, sparse}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fixtures := newFixtures()
 			t.Cleanup(fixtures.mockCache.StopRedisCallback)
 
