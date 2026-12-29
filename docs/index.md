@@ -75,7 +75,7 @@ For additional details, see [architecture overview](operator-manual/architecture
 * Rollback/Roll-anywhere to any application configuration committed in Git repository
 * Health status analysis of application resources
 * Automated configuration drift detection and visualization
-* Automated or manual syncing of applications to its desired state
+* Automated or manual syncing of applications to their desired states
 * Web UI which provides real-time view of application activity
 * CLI for automation and CI integration
 * Webhook integration (GitHub, BitBucket, GitLab)
@@ -83,7 +83,7 @@ For additional details, see [architecture overview](operator-manual/architecture
 * PreSync, Sync, PostSync hooks to support complex application rollouts (e.g. blue/green & canary upgrades)
 * Audit trails for application events and API calls
 * Prometheus metrics
-* Parameter overrides for overriding helm parameters in Git
+* Parameter overrides for Helm parameters defined in Git
 
 ## Development Status
 
@@ -91,4 +91,4 @@ Argo CD is being actively developed by the community. [Releases](https://github.
 
 ## Adoption
 
-A growing list of organizations(https://github.com/argoproj/argo-cd/blob/master/USERS.md) have officially adopted Argo CD.
+A growing list of [organizations](https://github.com/argoproj/argo-cd/blob/master/USERS.md) have officially adopted Argo CD.
