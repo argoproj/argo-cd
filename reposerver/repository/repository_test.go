@@ -30,6 +30,7 @@ import (
 
 	cacheutil "github.com/argoproj/argo-cd/v3/util/cache"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1859,6 +1860,36 @@ func TestListApps(t *testing.T) {
 	assert.Equal(t, expectedApps, res.Apps)
 }
 
+func TestGitFetchFailMetricUsesRepoURL(t *testing.T) {
+	revision := "632039659e542ed7de0c170a4fcc1c571b288fc0"
+	service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().LsRemote(revision).Return(revision, nil)
+		gitClient.EXPECT().Init().Return(nil)
+		gitClient.EXPECT().IsRevisionPresent(mock.Anything).Return(false)
+		gitClient.EXPECT().Fetch(mock.Anything, mock.Anything).Return(errors.New("fetch failed"))
+		gitClient.EXPECT().Root().Return("/tmp/_argocd-repo/6df2fbec")
+		gitClient.EXPECT().RepoURL().Return("https://git.example.com/test/repo")
+		paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
+		paths.EXPECT().GetPathIfExists(mock.Anything).Return(".")
+	}, ".")
+
+	_, err := service.GetAppDetails(t.Context(), &apiclient.RepoServerAppDetailsQuery{
+		Repo: &v1alpha1.Repository{Repo: "https://git.example.com/test/repo"},
+		Source: &v1alpha1.ApplicationSource{
+			Path:           ".",
+			TargetRevision: revision,
+		},
+	})
+	require.Error(t, err)
+
+	expected := `
+# HELP argocd_git_fetch_fail_total Number of git fetch requests failures by repo server
+# TYPE argocd_git_fetch_fail_total counter
+argocd_git_fetch_fail_total{repo="https://git.example.com/test/repo",revision="632039659e542ed7de0c170a4fcc1c571b288fc0"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(service.metricsServer.PrometheusRegistry, strings.NewReader(expected), "argocd_git_fetch_fail_total"))
+}
+
 func TestGetAppDetailsHelm(t *testing.T) {
 	service := newService(t, "../../util/helm/testdata/dependency")
 
@@ -3315,6 +3346,13 @@ func TestResolveRevisionNegativeScenarios(t *testing.T) {
 	assert.NotNil(t, resolveRevisionResponse.Revision)
 	require.Error(t, err)
 	assert.Equal(t, expectedResolveRevisionResponse, resolveRevisionResponse)
+
+	expected := `
+# HELP argocd_git_lsremote_fail_total Number of git ls-remote requests failures by repo server
+# TYPE argocd_git_lsremote_fail_total counter
+argocd_git_lsremote_fail_total{repo="https://github.com/argoproj/argo-cd",revision="v2.a.2"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(service.metricsServer.PrometheusRegistry, strings.NewReader(expected), "argocd_git_lsremote_fail_total"))
 }
 
 func TestDirectoryPermissionInitializer(t *testing.T) {
@@ -3726,6 +3764,7 @@ func Test_populateHelmAppDetailsWithRef(t *testing.T) {
 				client.EXPECT().Checkout(refSha, false, true).Return("", fmt.Errorf("%s", dummyErrMsg))
 				// one error is not enough: checkout falls back to fetch specific revision
 				client.EXPECT().Fetch(refSha, int64(0)).Return(fmt.Errorf("%s", dummyErrMsg))
+				client.EXPECT().RepoURL().Return(refRepoURL)
 				return &client, nil
 			},
 
@@ -5678,6 +5717,63 @@ func TestUpdateRevisionForPaths_SiblingPathChangesCacheMiss(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Changes, "sibling path changes must not be reported as application changes on cache miss")
 	assert.Equal(t, resolvedRevision, resp.Revision)
+}
+
+func TestUpdateRevisionForPaths_LsRemoteFailMetric(t *testing.T) {
+	s, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
+		gitClient.EXPECT().LsRemote("HEAD").Once().Return("632039659e542ed7de0c170a4fcc1c571b288fc0", nil)
+		gitClient.EXPECT().LsRemote("sadfsadf").Return("", errors.New("ah error"))
+		gitClient.EXPECT().Root().Maybe().Return("/tmp/_argocd-repo/6df2fbec")
+		paths.EXPECT().GetPath(mock.Anything).Return(".", nil)
+	}, ".")
+
+	_, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
+		Repo:           &v1alpha1.Repository{Repo: "https://git.example.com/test/repo", Type: "git"},
+		Revision:       "HEAD",
+		SyncedRevision: "sadfsadf",
+		Paths:          []string{"."},
+	})
+	require.ErrorContains(t, err, "unable to resolve git revision sadfsadf: ah error")
+
+	expected := `
+# HELP argocd_git_lsremote_fail_total Number of git ls-remote requests failures by repo server
+# TYPE argocd_git_lsremote_fail_total counter
+argocd_git_lsremote_fail_total{repo="https://git.example.com/test/repo",revision="sadfsadf"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(s.metricsServer.PrometheusRegistry, strings.NewReader(expected), "argocd_git_lsremote_fail_total"))
+}
+
+func TestUpdateRevisionForPaths_FetchFailMetric(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "remote")
+	repoURL := "file://" + repoPath
+	revision := initGitRepo(t, newGitRepoOptions{path: repoPath, createPath: true, remote: repoURL, addEmptyCommit: true})
+	syncedRevision := strings.Repeat("a", 40)
+
+	for _, depth := range []int64{0, 1} {
+		t.Run(fmt.Sprintf("depth=%d", depth), func(t *testing.T) {
+			cacheMocks := newCacheMocks()
+			t.Cleanup(cacheMocks.mockCache.StopRedisCallback)
+			s := NewService(metrics.NewMetricsServer(), cacheMocks.cache, RepoServerInitConstants{ParallelismLimit: 1}, &git.NoopCredsStore{}, t.TempDir())
+			s.gitRepoInitializer = func(_ string) goio.Closer { return utilio.NopCloser }
+
+			_, err := s.UpdateRevisionForPaths(t.Context(), &apiclient.UpdateRevisionForPathsRequest{
+				Repo:              &v1alpha1.Repository{Repo: repoURL, Type: "git", Depth: depth},
+				Revision:          revision,
+				SyncedRevision:    syncedRevision,
+				Paths:             []string{"."},
+				AppName:           "app",
+				ApplicationSource: &v1alpha1.ApplicationSource{RepoURL: repoURL, Path: "."},
+			})
+			require.ErrorContains(t, err, "unable to fetch git repo")
+
+			expected := fmt.Sprintf(`
+# HELP argocd_git_fetch_fail_total Number of git fetch requests failures by repo server
+# TYPE argocd_git_fetch_fail_total counter
+argocd_git_fetch_fail_total{repo=%q,revision=%q} 1
+`, repoURL, syncedRevision)
+			require.NoError(t, testutil.GatherAndCompare(s.metricsServer.PrometheusRegistry, strings.NewReader(expected), "argocd_git_fetch_fail_total"))
+		})
+	}
 }
 
 func TestConsistentManifestCacheKey(t *testing.T) {
