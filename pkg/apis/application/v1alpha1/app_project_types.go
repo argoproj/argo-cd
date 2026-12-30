@@ -171,7 +171,7 @@ func (proj *AppProject) ValidateJWTTokenID(roleName string, id string) error {
 //   - SourceNamespaces:
 //   - Must be unique
 //   - SourceRepos:
-//   - Rejects invalid wildcard formats like "!*"
+//   - Rejects invalid wildcard formats like "!*" and unparseable URL patterns
 //   - Must be unique
 //   - Roles:
 //   - Role names must be unique and valid
@@ -224,6 +224,11 @@ func (proj *AppProject) ValidateProject() error {
 	for _, src := range proj.Spec.SourceRepos {
 		if src == "!*" {
 			return status.Errorf(codes.InvalidArgument, "source repository has an invalid format, '!*'")
+		}
+
+		pattern := strings.TrimPrefix(src, "!")
+		if git.NormalizeGitURLPatternForMatching(pattern) == "" {
+			return status.Errorf(codes.InvalidArgument, "source repository has an invalid URL format, '%s'", src)
 		}
 
 		if _, ok := srcRepos[src]; ok {

@@ -1418,11 +1418,31 @@ func TestAppProject_ValidateSources(t *testing.T) {
 	require.NoError(t, err)
 	badSources := []string{
 		"!*",
+		"!",
+		"",
+		"://invalid",
+		"!https://github.com/org/bad%zz",
+		"https://github.com/org/bad%zz",
+		"!https://git-?[abc].example.com/**",
 	}
 	for _, badName := range badSources {
 		p.Spec.SourceRepos = []string{badName}
 		err = p.ValidateProject()
-		require.Error(t, err)
+		require.Error(t, err, "expected error for invalid source %q", badName)
+	}
+
+	goodSources := []string{
+		"*",
+		"foo",
+		"https://github.com/org/repo-?.git",
+		"!https://github.com/org/repo-?.git",
+		"git@git-?.example.com:org/**",
+		"!ssh://git@git.example.com:2222/**",
+	}
+	for _, goodName := range goodSources {
+		p.Spec.SourceRepos = []string{goodName}
+		err = p.ValidateProject()
+		require.NoError(t, err, "expected no error for valid source %q", goodName)
 	}
 
 	duplicateSources := []string{

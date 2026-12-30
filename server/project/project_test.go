@@ -627,6 +627,16 @@ p, role:admin, projects, update, *, allow`)
 		assert.Equal(t, expectedPolicy, projWithRole.Spec.Roles[0].Policies[0])
 	})
 
+	t.Run("TestValidateInvalidSourceRepoFailure", func(t *testing.T) {
+		projInvalid := existingProj.DeepCopy()
+		projInvalid.Spec.SourceRepos = []string{"*", "!https://github.com/org/bad%zz"}
+		argoDB := db.NewDB("default", settingsMgr, kubeclientset)
+		projectServer := NewServer("default", fake.NewSimpleClientset(), apps.NewSimpleClientset(projInvalid), enforcer, sync.NewKeyLock(), nil, policyEnf, projInformer, settingsMgr, argoDB, testEnableEventList)
+		request := &project.ProjectUpdateRequest{Project: projInvalid}
+		_, err := projectServer.Update(t.Context(), request)
+		assert.EqualError(t, err, "rpc error: code = InvalidArgument desc = source repository has an invalid URL format, '!https://github.com/org/bad%zz'")
+	})
+
 	t.Run("TestValidatePolicyDuplicatePolicyFailure", func(t *testing.T) {
 		action := "create"
 		object := "testApplication"
