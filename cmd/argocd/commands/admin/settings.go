@@ -303,6 +303,7 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 			if len(groups) == 0 {
 				groups = allGroups
 			}
+			hasErr := false
 			for i, group := range groups {
 				validator := validatorsByGroup[group]
 
@@ -310,6 +311,7 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 					summary, err := validator(settingsManager)
 
 					if err != nil {
+						hasErr = true
 						_, _ = fmt.Fprintf(os.Stdout, "❌ %s\n", group)
 						_, _ = fmt.Fprintf(os.Stdout, "%s\n", err.Error())
 					} else {
@@ -325,6 +327,9 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 				if i != len(groups)-1 {
 					_, _ = fmt.Fprint(os.Stdout, "\n")
 				}
+			}
+			if hasErr {
+				os.Exit(1)
 			}
 		},
 	}
