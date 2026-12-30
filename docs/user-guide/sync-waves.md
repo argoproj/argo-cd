@@ -38,6 +38,8 @@ During pruning, the wave order is reversed from the creation order. Resources in
 If pruning any resource in a wave fails, the operation is marked as failed, and resources in lower waves are not processed.
 This ensures that dependent resources are deleted in the correct order.
 
+Cascading deletion of an Application also uses the reverse wave order. See [Deletion Order](app_deletion.md#deletion-order).
+
 ## Hook lifecycle and cleanup
 
 Argo CD offers several methods to clean up hooks and decide how much history will be kept for previous runs.
