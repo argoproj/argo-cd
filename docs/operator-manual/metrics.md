@@ -317,7 +317,7 @@ Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 | `argocd_repo_parallelism_wait_duration_seconds` | histogram | Time spent waiting for the repo-server manifest generation parallelism semaphore (`--parallelismlimit`). Observed on every acquire attempt, including those that fail (e.g. context canceled). |
 | `argocd_repo_revision_resolution_duration_seconds` | histogram | Time spent resolving the source revision and referenced sources, labeled by bounded `source_kind` and `outcome` values. |
 | `argocd_repo_cache_checks_total`                |  counter  | Repository cache lookups and explicit bypasses, labeled by `cache` and `outcome`. A cache miss or bypass is not an error. |
-| `argocd_repo_lock_wait_duration_seconds`        | histogram | Time spent waiting for repository lock availability. Checkout and initialization time are excluded. |
+| `argocd_repo_lock_wait_duration_seconds`        | histogram | Time spent waiting for repository lock availability, including contention during another operation's initialization. The caller's own checkout and initialization are excluded. |
 | `argocd_repo_lock_waiters`                      |   gauge   | Current number of repository operations waiting for lock availability. |
 | `argocd_repo_checkout_duration_seconds`         | histogram | Time spent initializing, fetching, and checking out a repository revision, labeled by `outcome`. |
 | `argocd_repo_manifest_render_duration_seconds`  | histogram | Time spent detecting and rendering manifests, labeled by bounded `render_type` and `outcome` values. |

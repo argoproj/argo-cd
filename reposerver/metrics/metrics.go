@@ -128,7 +128,7 @@ func NewMetricsServer() *MetricsServer {
 	lockWaitHistogram := prometheus.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "argocd_repo_lock_wait_duration_seconds",
-			Help:    "Time spent waiting for repository lock availability, excluding checkout and initialization.",
+			Help:    "Time spent waiting for repository lock availability, excluding the caller's checkout and initialization.",
 			Buckets: repoOperationDurationBuckets,
 		},
 	)

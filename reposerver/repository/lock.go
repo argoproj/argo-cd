@@ -31,7 +31,8 @@ func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allo
 	r.lock.Lock()
 	state, ok := r.stateByKey[path]
 	if !ok {
-		state = &repositoryState{cond: &sync.Cond{L: &sync.Mutex{}}}
+		state = &repositoryState{}
+		state.cond = sync.NewCond(&state.mutex)
 		r.stateByKey[path] = state
 	}
 	r.lock.Unlock()
@@ -60,7 +61,14 @@ func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allo
 
 	var finishWait func()
 	for {
-		state.cond.L.Lock()
+		if observeWait == nil {
+			state.mutex.Lock()
+		} else if !state.mutex.TryLock() {
+			if finishWait == nil {
+				finishWait = observeWait()
+			}
+			state.mutex.Lock()
+		}
 		if state.revision == "" {
 			if finishWait != nil {
 				finishWait()
@@ -102,6 +110,7 @@ func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allo
 }
 
 type repositoryState struct {
+	mutex           sync.Mutex
 	cond            *sync.Cond
 	revision        string
 	lastRevision    string

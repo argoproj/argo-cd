@@ -80,8 +80,9 @@ adds no trace context and leaves inherited `TRACEPARENT` and `TRACESTATE` values
 
 Repo-server manifest-generation traces contain phase-level spans for revision resolution, manifest
 cache lookup, and repository lock waiting, alongside the existing checkout and manifest-rendering
-spans. Spans are emitted only for work that is attempted. Repository lock waiting excludes the
-checkout/initialization callback, so checkout time is not reported as lock contention.
+spans. Spans are emitted only for work that is attempted. Repository lock waiting includes contention
+while another operation initializes the repository, but excludes the caller's own checkout and
+initialization callback.
 
 Phase attributes use bounded values:
 
