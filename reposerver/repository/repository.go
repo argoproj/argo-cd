@@ -3012,7 +3012,7 @@ func (s *Service) newClientResolveRevision(repo *v1alpha1.Repository, revision s
 	}
 	commitSHA, err := gitClient.LsRemote(revision)
 	if err != nil {
-		s.metricsServer.IncGitLsRemoteFail(gitClient.Root(), revision)
+		s.metricsServer.IncGitLsRemoteFail(repo.Repo, revision)
 		return nil, "", err
 	}
 	return gitClient, commitSHA, nil
@@ -3102,7 +3102,7 @@ func (s *Service) checkoutRevision(ctx context.Context, gitClient git.Client, re
 	closer := s.gitRepoInitializer(gitClient.Root())
 	err := checkoutRevision(ctx, gitClient, revision, submoduleEnabled, depth, clean)
 	if err != nil {
-		s.metricsServer.IncGitFetchFail(gitClient.Root(), revision)
+		s.metricsServer.IncGitFetchFail(gitClient.RepoURL(), revision)
 	}
 	return closer, err
 }
@@ -3113,7 +3113,7 @@ func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisio
 	err := fetch(ctx, gitClient, targetRevisions, depth)
 	if err != nil {
 		for _, revision := range targetRevisions {
-			s.metricsServer.IncGitFetchFail(gitClient.Root(), revision)
+			s.metricsServer.IncGitFetchFail(gitClient.RepoURL(), revision)
 		}
 	}
 	return err
@@ -3463,11 +3463,12 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		return revision, syncedRevision, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
 	}
 
-	syncedRevision, err = gitClient.LsRemote(syncedRevision)
+	resolved, err := gitClient.LsRemote(syncedRevision)
 	if err != nil {
-		s.metricsServer.IncGitLsRemoteFail(gitClient.Root(), revision)
-		return revision, syncedRevision, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
+		s.metricsServer.IncGitLsRemoteFail(repo.Repo, syncedRevision)
+		return revision, resolved, true, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", syncedRevision, err)
 	}
+	syncedRevision = resolved
 
 	// No need to compare if it is the same revision
 	if revision == syncedRevision {
