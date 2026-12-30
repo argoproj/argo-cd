@@ -59,6 +59,27 @@ Argo CD performs [background cascading deletion](https://kubernetes.io/docs/conc
 When you invoke `argocd app delete` with `--cascade`, the finalizer is added automatically.
 You can set the propagation policy with `--propagation-policy <foreground|background>`.
 
+## Deletion Order
+
+A cascading delete follows [sync waves](sync-waves.md#how-do-i-configure-waves) in reverse order. Argo CD deletes the resources in the highest wave first, and waits until they are gone before it deletes the next wave.
+Resources without a sync wave are in wave 0, so by default there is no order between them. Resources that a cascading delete keeps, such as those with the [`Delete=false`](sync-options.md#no-resource-deletion) sync option, are not deleted in any wave.
+
+This matters when one resource needs another one to be deleted cleanly. For example, an operator often has to remove a finalizer from its custom resources. If the operator is deleted first, the custom resources can get stuck in deletion.
+To avoid this, put the custom resources in a higher wave than the operator:
+
+```yaml
+apiVersion: example.com/v1
+kind: Database
+metadata:
+  name: my-database
+  annotations:
+    # The operator is in wave 0, so it is still running while this resource is deleted
+    argocd.argoproj.io/sync-wave: "1"
+```
+
+Sync waves only order resources within the same Application. In an [App of Apps](../operator-manual/cluster-bootstrapping.md#cascading-deletion), you can set the wave on the child Applications.
+The child Applications also need the deletion finalizer. Without it, a child Application is removed without deleting its resources.
+
 ## Deleting Applications in the UI
 
 Argo CD provides a consistent deletion experience across different views in the UI. When deleting applications, you can access the delete functionality from:
