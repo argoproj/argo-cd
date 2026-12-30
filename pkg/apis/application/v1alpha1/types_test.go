@@ -571,6 +571,12 @@ func TestAppProject_IsSourcePermitted(t *testing.T) {
 			isPermitted: true,
 		},
 		{
+			name:        "allow pattern with query .git suffix matches literal source",
+			projSources: []string{"https://git.example.com/org/repo?ref=main.git"},
+			appSource:   "https://git.example.com/org/repo?ref=main.git",
+			isPermitted: true,
+		},
+		{
 			name:        "SCP allow pattern with ? in host matches SCP source",
 			projSources: []string{"git@git-?.example.com:org/**"},
 			appSource:   "git@git-a.example.com:org/repo.git",
@@ -659,6 +665,8 @@ func TestAppProject_IsNegatedSourcePermitted(t *testing.T) {
 		projSources: []string{"*", "!https://git-?.example.com/org/repo.git?ref=main"}, appSource: "https://git-a.example.com/org/repo.git?ref=main", isPermitted: false,
 	}, {
 		projSources: []string{"*", "!https://git.example.com/org/repo-?=prod.git"}, appSource: "https://git.example.com/org/repo-a=prod.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo?ref=main.git"}, appSource: "https://git.example.com/org/repo?ref=main.git", isPermitted: false,
 	}}
 
 	for _, data := range testData {

@@ -391,6 +391,11 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 			want: "https://git.example.com/org/repo?ref=main",
 		},
 		{
+			name: "query-bearing HTTPS pattern without path .git suffix preserves query .git",
+			in:   "https://git.example.com/org/repo?ref=main.git",
+			want: "https://git.example.com/org/repo?ref=main.git",
+		},
+		{
 			name: "host ? wildcard combined with query trims .git before query",
 			in:   "https://git-?.example.com/org/repo.git?ref=main",
 			want: "https://git-?.example.com/org/repo?ref=main",
