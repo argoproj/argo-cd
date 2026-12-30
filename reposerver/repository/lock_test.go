@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 )
@@ -240,7 +241,7 @@ func TestLockWithWaitObserverExcludesInitialization(t *testing.T) {
 	t.Parallel()
 	lock := NewRepositoryLock()
 	holder, err := lock.Lock("myRepo", "1", true, numberOfInits(new(int)))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	waitStarted := make(chan struct{})
 	waitFinished := make(chan struct{})
@@ -273,4 +274,63 @@ func TestLockWithWaitObserverExcludesInitialization(t *testing.T) {
 	close(allowInit)
 	closer := <-acquired
 	utilio.Close(closer)
+}
+
+func TestLockWithWaitObserverConcurrentSameRevision(t *testing.T) {
+	t.Parallel()
+	lock := NewRepositoryLock()
+	holder, err := lock.Lock("myRepo", "1", false, func(bool) (io.Closer, error) {
+		return utilio.NopCloser, nil
+	})
+	require.NoError(t, err)
+
+	type result struct {
+		closer io.Closer
+		err    error
+	}
+	started := make(chan struct{}, 2)
+	finished := make(chan struct{}, 2)
+	acquired := make(chan result, 2)
+	for range 2 {
+		go func() {
+			closer, err := lock.LockWithWaitObserver("myRepo", "2", true, func(bool) (io.Closer, error) {
+				return utilio.NopCloser, nil
+			}, func() func() {
+				started <- struct{}{}
+				return func() { finished <- struct{}{} }
+			})
+			acquired <- result{closer: closer, err: err}
+		}()
+	}
+
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			utilio.Close(holder)
+			t.Fatal("timed out waiting for lock contention")
+		}
+	}
+	utilio.Close(holder)
+
+	closers := make([]io.Closer, 0, 2)
+	for range 2 {
+		select {
+		case res := <-acquired:
+			require.NoError(t, res.err)
+			closers = append(closers, res.closer)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out acquiring shared revision")
+		}
+	}
+	for range 2 {
+		select {
+		case <-finished:
+		default:
+			t.Fatal("lock wait observer did not finish")
+		}
+	}
+	for _, closer := range closers {
+		utilio.Close(closer)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
@@ -65,19 +66,15 @@ func TestRepoPhaseMetrics(t *testing.T) {
 	assertHistogramSampleCount(t, m.lockWaitHistogram, 1)
 	assertHistogramSampleCount(t, m.checkoutHistogram.WithLabelValues("success"), 1)
 	assertHistogramSampleCount(t, m.manifestRenderHistogram.WithLabelValues("helm", "success"), 1)
-	assert.Equal(t, float64(1), testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "hit")))
-	assert.Equal(t, float64(1), testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "miss")))
-	assert.Equal(t, float64(1), testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "bypass")))
-	assert.Equal(t, float64(0), testutil.ToFloat64(m.lockWaitersGauge))
+	assert.InDelta(t, 1, testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "hit")), 0.001)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "miss")), 0.001)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.repoCacheCounter.WithLabelValues("manifest", "bypass")), 0.001)
+	assert.InDelta(t, 0, testutil.ToFloat64(m.lockWaitersGauge), 0.001)
 }
 
-func assertHistogramSampleCount(t *testing.T, observer interface {
-	Observe(float64)
-}, expected uint64) {
+func assertHistogramSampleCount(t *testing.T, observer prometheus.Observer, expected uint64) {
 	t.Helper()
-	metric, ok := observer.(interface {
-		Write(*dto.Metric) error
-	})
+	metric, ok := observer.(prometheus.Metric)
 	require.True(t, ok)
 	pb := &dto.Metric{}
 	require.NoError(t, metric.Write(pb))

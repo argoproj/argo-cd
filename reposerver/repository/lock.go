@@ -64,7 +64,6 @@ func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allo
 		if state.revision == "" {
 			if finishWait != nil {
 				finishWait()
-				finishWait = nil
 			}
 			// no in progress operation for that repo. Go ahead.
 			// clean is required when:
@@ -87,7 +86,6 @@ func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allo
 		} else if state.revision == revision && state.allowConcurrent && allowConcurrent {
 			if finishWait != nil {
 				finishWait()
-				finishWait = nil
 			}
 			// same revision already processing and concurrent processing allowed. Increment process count and go ahead.
 			state.processCount++
