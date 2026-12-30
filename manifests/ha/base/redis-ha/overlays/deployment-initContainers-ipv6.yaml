@@ -15,10 +15,8 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        command:
-        - sh
-        - -c
         args:
+        - -c
         - |
           sh /readonly/haproxy_init.sh || exit 1
           case "${POD_IP}" in

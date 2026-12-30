@@ -37349,6 +37349,7 @@ spec:
           seccompProfile:
             type: RuntimeDefault
       - args:
+        - -c
         - |
           sh /readonly/haproxy_init.sh || exit 1
           case "${POD_IP}" in
@@ -37356,7 +37357,6 @@ spec:
           esac
         command:
         - sh
-        - -c
         env:
         - name: POD_IP
           valueFrom:
