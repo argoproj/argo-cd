@@ -1,0 +1,25 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  generation: 7
+  name: nodepool
+spec:
+  disruption:
+    budgets:
+      - nodes: 10%
+    consolidateAfter: 10m
+    consolidationPolicy: WhenEmptyOrUnderutilized
+  limits:
+    cpu: 1000
+status:
+  conditions:
+    - message: ""
+      observedGeneration: 6
+      reason: NodeClassReady
+      status: "True"
+      type: NodeClassReady
+    - message: NodePool is ready
+      observedGeneration: 7
+      reason: Ready
+      status: "True"
+      type: Ready
