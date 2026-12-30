@@ -1,0 +1,15 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  generation: 7
+  name: ec2nodeclass
+spec:
+  amiFamily: AL2023
+  role: KarpenterInstanceProfile
+status:
+  conditions:
+    - message: EC2NodeClass is not ready
+      observedGeneration: 6
+      reason: NotReady
+      status: "False"
+      type: Ready
