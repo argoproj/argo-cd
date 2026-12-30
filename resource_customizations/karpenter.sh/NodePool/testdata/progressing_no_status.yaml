@@ -1,0 +1,13 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  generation: 1
+  name: nodepool
+spec:
+  disruption:
+    budgets:
+      - nodes: 10%
+    consolidateAfter: 10m
+    consolidationPolicy: WhenEmptyOrUnderutilized
+  limits:
+    cpu: 1000
