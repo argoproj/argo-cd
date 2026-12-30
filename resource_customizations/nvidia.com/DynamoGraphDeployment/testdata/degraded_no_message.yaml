@@ -1,0 +1,37 @@
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: vllm-agg
+  namespace: dynamo
+  generation: 1
+spec:
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+  - name: VllmDecodeWorker
+    type: worker
+    replicas: 1
+status:
+  state: failed
+  observedGeneration: 1
+  components:
+    Frontend:
+      componentKind: PodClique
+      componentNames:
+      - vllm-agg-0-frontend
+      replicas: 1
+      readyReplicas: 1
+      updatedReplicas: 1
+    VllmDecodeWorker:
+      componentKind: PodClique
+      componentNames:
+      - vllm-agg-0-worker
+      replicas: 1
+      readyReplicas: 0
+      updatedReplicas: 1
+  conditions:
+  - type: Ready
+    status: "False"
+    reason: component_crash_looping
+    lastTransitionTime: "2026-12-21T09:41:34Z"
