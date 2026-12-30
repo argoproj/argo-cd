@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {MemoryRouter, Route} from 'react-router';
 
@@ -21,7 +21,10 @@ jest.mock('../project-events/project-events', () => ({ProjectEvents: (): null =>
 
 jest.mock('../../../shared/services', () => ({
     services: {
+        clusters: {list: jest.fn(() => Promise.resolve([]))},
         projects: {
+            get: jest.fn(),
+            update: jest.fn(),
             getDetailed: jest.fn(),
             getLinks: jest.fn(() => Promise.resolve({items: []})),
             getSyncWindows: jest.fn(() => Promise.resolve({windows: []}))
@@ -62,6 +65,22 @@ describe('ProjectDetails', () => {
         expect(await screen.findByRole('link', {name: '3'})).toHaveAttribute('href', '/applications?proj=my-proj');
         expect(services.projects.getDetailed).toHaveBeenCalledWith('my-proj');
         expect(services.applications.list).toHaveBeenCalledWith(['my-proj'], 'application');
+    });
+
+    it('trims the destination server URL when saving a project', async () => {
+        const destination = {server: 'https://old.example.com', name: '', namespace: '*'};
+        const project = {...detailed.project, spec: {...detailed.project.spec, destinations: [destination]}};
+        jest.mocked(services.projects.getDetailed).mockResolvedValue({...detailed, project});
+        jest.mocked(services.projects.get).mockResolvedValue({...project});
+        renderDetails();
+
+        const panel = (await screen.findByText('DESTINATIONS')).parentElement!;
+        fireEvent.click(within(panel).getByText('Edit'));
+        fireEvent.change(screen.getByDisplayValue(destination.server), {target: {value: '  https://new.example.com  '}});
+        fireEvent.click(within(panel).getByText('Save'));
+
+        await waitFor(() => expect(services.projects.update).toHaveBeenCalled());
+        expect(jest.mocked(services.projects.update).mock.calls[0][0].spec.destinations).toEqual([{...destination, server: 'https://new.example.com'}]);
     });
 
     it('offers a retry when the project fails to load', async () => {
