@@ -242,6 +242,9 @@ func isRetriable(resp *http.Response) bool {
 }
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.maxRetries <= 0 {
+		return t.inner.RoundTrip(req)
+	}
 	var resp *http.Response
 	var err error
 	backoff := t.backoff
@@ -257,6 +260,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		clonedReq := req.Clone(req.Context())
 		if req.Body != nil {
 			clonedReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			clonedReq.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+			}
 		}
 		resp, err = t.inner.RoundTrip(clonedReq)
 		if i < int(t.maxRetries) && (err != nil || isRetriable(resp)) {

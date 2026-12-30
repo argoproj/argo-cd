@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -411,5 +412,121 @@ func TestRetryTransport(t *testing.T) {
 		assert.NotSame(t, req, receivedReqs[1])
 		assert.NotSame(t, req, receivedReqs[2])
 		assert.NotSame(t, receivedReqs[0], receivedReqs[1])
+	})
+
+	t.Run("updates clonedReq.GetBody to replay buffered bytes", func(t *testing.T) {
+		t.Parallel()
+
+		originalBody := &trackingReadCloser{reader: strings.NewReader("hello world")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", originalBody)
+		require.NoError(t, err)
+
+		originalGetBodyCalled := false
+		req.GetBody = func() (io.ReadCloser, error) {
+			originalGetBodyCalled = true
+			return nil, errors.New("original GetBody should not be called")
+		}
+
+		attempts := 0
+		var getBodyOutputs []string
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			require.NotNil(t, r.GetBody)
+			rc, getErr := r.GetBody()
+			require.NoError(t, getErr)
+			b, readErr := io.ReadAll(rc)
+			require.NoError(t, readErr)
+			require.NoError(t, rc.Close())
+			getBodyOutputs = append(getBodyOutputs, string(b))
+			if attempts == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(1, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		assert.False(t, originalGetBodyCalled, "caller GetBody must not be called on cloned request")
+		assert.True(t, originalBody.closed, "original request body must be closed")
+		assert.Equal(t, []string{"hello world", "hello world"}, getBodyOutputs)
+	})
+
+	t.Run("does not buffer request body when maxRetries is zero", func(t *testing.T) {
+		t.Parallel()
+
+		originalBody := &trackingReadCloser{reader: strings.NewReader("streamed")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", originalBody)
+		require.NoError(t, err)
+
+		var innerBody string
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			assert.Same(t, req, r)
+			assert.Same(t, originalBody, r.Body)
+			assert.False(t, originalBody.closed, "body must not be pre-read or closed before inner RoundTrip")
+			b, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			require.NoError(t, r.Body.Close())
+			innerBody = string(b)
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(0, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		assert.Equal(t, "streamed", innerBody)
+		assert.True(t, originalBody.closed)
+	})
+}
+
+func BenchmarkRetryTransportRoundTrip(b *testing.B) {
+	payload := []byte("benchmark request payload")
+
+	b.Run("maxRetries=0", func(b *testing.B) {
+		inner := roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		rt := WithRetry(0, time.Millisecond)(inner)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, "https://example.com/test", bytes.NewReader(payload))
+			if err != nil {
+				b.Fatal(err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				b.Fatal(err)
+			}
+			_ = resp.Body.Close()
+		}
+	})
+
+	b.Run("maxRetries=2", func(b *testing.B) {
+		inner := roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		rt := WithRetry(2, time.Millisecond)(inner)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, "https://example.com/test", bytes.NewReader(payload))
+			if err != nil {
+				b.Fatal(err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				b.Fatal(err)
+			}
+			_ = resp.Body.Close()
+		}
 	})
 }
