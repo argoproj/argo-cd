@@ -583,6 +583,30 @@ func TestAppProject_IsSourcePermitted(t *testing.T) {
 			isPermitted: true,
 		},
 		{
+			name:        "allow pattern with .git before ? wildcard and = trims path .git",
+			projSources: []string{"https://git.example.com/org/repo.git?x=prod.git"},
+			appSource:   "https://git.example.com/org/repo.gitax=prod.git",
+			isPermitted: true,
+		},
+		{
+			name:        "allow pattern with .git before query without = matches literal source",
+			projSources: []string{"https://git.example.com/org/repo.git?ref"},
+			appSource:   "https://git.example.com/org/repo.git?ref",
+			isPermitted: true,
+		},
+		{
+			name:        "allow pattern with .git before query without = does not match dash separator",
+			projSources: []string{"https://git.example.com/org/repo.git?ref"},
+			appSource:   "https://git.example.com/org/repo-ref",
+			isPermitted: false,
+		},
+		{
+			name:        "allow pattern with .git before key=value query matches normalized source",
+			projSources: []string{"https://git.example.com/org/repo.git?ref=main"},
+			appSource:   "https://git.example.com/org/repo?ref=main",
+			isPermitted: true,
+		},
+		{
 			name:        "SCP allow pattern with ? in host matches SCP source",
 			projSources: []string{"git@git-?.example.com:org/**"},
 			appSource:   "git@git-a.example.com:org/repo.git",
@@ -675,6 +699,12 @@ func TestAppProject_IsNegatedSourcePermitted(t *testing.T) {
 		projSources: []string{"*", "!https://git.example.com/org/repo?ref=main.git"}, appSource: "https://git.example.com/org/repo?ref=main.git", isPermitted: false,
 	}, {
 		projSources: []string{"*", "!https://git.example.com/org/repo-?x=prod.git"}, appSource: "https://git.example.com/org/repo-ax=prod.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?x=prod.git"}, appSource: "https://git.example.com/org/repo.gitax=prod.git", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref"}, appSource: "https://git.example.com/org/repo.git?ref", isPermitted: false,
+	}, {
+		projSources: []string{"*", "!https://git.example.com/org/repo.git?ref"}, appSource: "https://git.example.com/org/repo-ref", isPermitted: true,
 	}}
 
 	for _, data := range testData {

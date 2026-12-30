@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -172,7 +173,7 @@ func NormalizeGitURLForMatching(repo string) string {
 	return strings.TrimPrefix(NormalizeGitURL(repo), "ssh://")
 }
 
-func isQueryDelimiterAt(s string, idx, limit int, allowAmbiguous bool) bool {
+func isQueryDelimiterAt(s string, idx, limit int) bool {
 	segment := s[idx+1 : limit]
 	if sep := strings.IndexAny(segment, "/?"); sep != -1 {
 		segment = segment[:sep]
@@ -181,46 +182,60 @@ func isQueryDelimiterAt(s string, idx, limit int, allowAmbiguous bool) bool {
 	if eqIdx <= 0 {
 		return false
 	}
-	if allowAmbiguous {
-		return true
-	}
 	prefix := s[:idx]
-	// Without allowAmbiguous, treat '?' as a query delimiter only when the path before '?'
-	// already ends in a git repo suffix or the query carries ':'. Otherwise a pattern such
-	// as repo-?x=prod.git would be misclassified as a query string and retain ".git".
+	// Treat '?' as a query delimiter only when the path before '?' already ends in a git
+	// repo suffix or the query carries ':'.
 	return strings.HasSuffix(prefix, ".git") || strings.HasSuffix(prefix, "%2egit") || strings.Contains(segment[eqIdx:], ":")
 }
 
-func replaceWildcardQuestionMarks(lower, placeholder string, allowAmbiguousQuery bool) (string, int) {
+func patternAuthorityEnd(lower string) int {
+	if schemeIdx := strings.Index(lower, "://"); schemeIdx != -1 {
+		afterScheme := schemeIdx + 3
+		if slashRel := strings.IndexByte(lower[afterScheme:], '/'); slashRel != -1 {
+			return afterScheme + slashRel
+		}
+		return len(lower)
+	}
+	if yes, _ := IsSSHURL(lower); yes {
+		if sepRel := strings.IndexAny(lower, ":/"); sepRel != -1 {
+			return sepRel
+		}
+		return len(lower)
+	}
+	if sepIdx := strings.IndexAny(lower, ":/"); sepIdx != -1 {
+		return sepIdx
+	}
+	return 0
+}
+
+func replaceWildcardsBefore(lower, placeholder string, scanEnd int) (string, int) {
 	var b strings.Builder
 	b.Grow(len(lower))
-	fragIdx := strings.IndexByte(lower, '#')
-	limit := len(lower)
-	if fragIdx != -1 {
-		limit = fragIdx
-	}
 	count := 0
-	for i := range limit {
-		if lower[i] != '?' {
-			b.WriteByte(lower[i])
+	for i := range scanEnd {
+		if lower[i] == '?' {
+			b.WriteString(placeholder)
+			count++
 			continue
 		}
-		if isQueryDelimiterAt(lower, i, limit, allowAmbiguousQuery) {
-			// Preserve the query delimiter and remainder so query-bearing patterns strip ".git"
-			// from the path identically to literal source URLs.
-			b.WriteString(lower[i:])
-			return b.String(), count
-		}
-		b.WriteString(placeholder)
-		count++
+		b.WriteByte(lower[i])
 	}
-	if fragIdx != -1 {
-		b.WriteString(lower[fragIdx:])
-	}
+	b.WriteString(lower[scanEnd:])
 	return b.String(), count
 }
 
-func normalizePatternWithQueryMode(pattern, lower, unescaped string, allowAmbiguousQuery bool) string {
+func normalizePatternCandidate(lower, unescaped string, limit, splitIdx int, escapeDelimiter bool) string {
+	scanEnd := limit
+	if splitIdx >= 0 {
+		scanEnd = splitIdx
+	}
+	if !strings.Contains(lower[:scanEnd], "?") {
+		norm := NormalizeGitURLForMatching(lower)
+		if norm != "" && splitIdx >= 0 && escapeDelimiter {
+			return strings.Replace(norm, "?", `\?`, 1)
+		}
+		return norm
+	}
 	// Substitute wildcard '?' characters with a URL-safe lowercase token absent from the input
 	// (raw and decoded) whose distinct endpoints ('x'...'z') cannot overlap adjacent text.
 	mid := "0"
@@ -229,27 +244,34 @@ func normalizePatternWithQueryMode(pattern, lower, unescaped string, allowAmbigu
 		placeholder = "xqmark" + mid + "z"
 		if !strings.Contains(lower, placeholder) && !strings.Contains(unescaped, placeholder) {
 			var count int
-			replaced, count = replaceWildcardQuestionMarks(lower, placeholder, allowAmbiguousQuery)
-			if count == 0 {
-				return NormalizeGitURLForMatching(pattern)
-			}
+			replaced, count = replaceWildcardsBefore(lower, placeholder, scanEnd)
 			if strings.Count(replaced, placeholder) == count {
 				break
 			}
 		}
 		mid += "0"
 	}
-	return strings.ReplaceAll(NormalizeGitURLForMatching(replaced), placeholder, "?")
+	norm := NormalizeGitURLForMatching(replaced)
+	if norm == "" {
+		return ""
+	}
+	if splitIdx >= 0 && escapeDelimiter {
+		norm = strings.Replace(norm, "?", `\?`, 1)
+	}
+	return strings.ReplaceAll(norm, placeholder, "?")
 }
 
-func preparePatternLower(pattern string) (lower string, unescaped string) {
+func preparePatternLower(pattern string) (lower, unescaped string, limit int) {
 	lower = strings.ToLower(strings.TrimSpace(pattern))
-	var err error
-	unescaped, err = url.PathUnescape(lower)
-	if err != nil {
-		return lower, lower
+	limit = len(lower)
+	if fragIdx := strings.IndexByte(lower, '#'); fragIdx != -1 {
+		limit = fragIdx
 	}
-	return lower, strings.ToLower(unescaped)
+	decoded, err := url.PathUnescape(lower)
+	if err != nil {
+		return lower, lower, limit
+	}
+	return lower, strings.ToLower(decoded), limit
 }
 
 // NormalizeGitURLPatternForMatching normalizes an AppProject SourceRepos glob pattern
@@ -260,13 +282,21 @@ func NormalizeGitURLPatternForMatching(pattern string) string {
 	if !strings.Contains(pattern, "?") {
 		return NormalizeGitURLForMatching(pattern)
 	}
-	lower, unescaped := preparePatternLower(pattern)
-	return normalizePatternWithQueryMode(pattern, lower, unescaped, false)
+	lower, unescaped, limit := preparePatternLower(pattern)
+	splitIdx := -1
+	for i := range limit {
+		if lower[i] == '?' && isQueryDelimiterAt(lower, i, limit) {
+			splitIdx = i
+			break
+		}
+	}
+	return normalizePatternCandidate(lower, unescaped, limit, splitIdx, false)
 }
 
 // NormalizeGitURLPatternsForMatching returns all distinct normalized forms of an AppProject
-// SourceRepos glob pattern so patterns where '?' precedes 'key=value' match both path-wildcard
-// sources (".git" trimmed from path) and literal query-bearing sources (".git" kept in query).
+// SourceRepos glob pattern: an all-wildcard form plus one escaped-delimiter query form per '?'
+// between the authority and any '#' fragment so ambiguous patterns match both path-wildcard and
+// query-bearing repository URLs without allowing escaped query delimiters to match other characters.
 func NormalizeGitURLPatternsForMatching(pattern string) []string {
 	if !strings.Contains(pattern, "?") {
 		norm := NormalizeGitURLForMatching(pattern)
@@ -275,15 +305,19 @@ func NormalizeGitURLPatternsForMatching(pattern string) []string {
 		}
 		return []string{norm}
 	}
-	lower, unescaped := preparePatternLower(pattern)
-	wildcardNorm := normalizePatternWithQueryMode(pattern, lower, unescaped, false)
-	queryNorm := normalizePatternWithQueryMode(pattern, lower, unescaped, true)
+	lower, unescaped, limit := preparePatternLower(pattern)
 	var out []string
-	if wildcardNorm != "" {
+	if wildcardNorm := normalizePatternCandidate(lower, unescaped, limit, -1, false); wildcardNorm != "" {
 		out = append(out, wildcardNorm)
 	}
-	if queryNorm != "" && queryNorm != wildcardNorm {
-		out = append(out, queryNorm)
+	authorityEnd := patternAuthorityEnd(lower)
+	for i := authorityEnd; i < limit; i++ {
+		if lower[i] != '?' {
+			continue
+		}
+		if queryNorm := normalizePatternCandidate(lower, unescaped, limit, i, true); queryNorm != "" && !slices.Contains(out, queryNorm) {
+			out = append(out, queryNorm)
+		}
 	}
 	return out
 }

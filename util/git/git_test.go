@@ -443,24 +443,39 @@ func TestNormalizeGitURLPatternsForMatching(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "ambiguous path wildcard with text and = yields wildcard and query forms",
+			name: "ambiguous path wildcard with text and = yields wildcard and escaped-query forms",
 			in:   "https://git.example.com/org/repo-?x=prod.git",
-			want: []string{"https://git.example.com/org/repo-?x=prod", "https://git.example.com/org/repo-?x=prod.git"},
+			want: []string{"https://git.example.com/org/repo-?x=prod", `https://git.example.com/org/repo-\?x=prod.git`},
 		},
 		{
-			name: "ambiguous query-like pattern yields wildcard and query-preserving forms",
+			name: "ambiguous query-like pattern yields wildcard and escaped-query forms",
 			in:   "https://git.example.com/org/repo?ref=main.git",
-			want: []string{"https://git.example.com/org/repo?ref=main", "https://git.example.com/org/repo?ref=main.git"},
+			want: []string{"https://git.example.com/org/repo?ref=main", `https://git.example.com/org/repo\?ref=main.git`},
 		},
 		{
-			name: "path ? wildcard immediately before = returns single trimmed form",
+			name: "path ? wildcard immediately before = returns wildcard and escaped-query forms",
 			in:   "https://git.example.com/org/repo-?=prod.git",
-			want: []string{"https://git.example.com/org/repo-?=prod"},
+			want: []string{"https://git.example.com/org/repo-?=prod", `https://git.example.com/org/repo-\?=prod.git`},
 		},
 		{
-			name: "query after .git suffix returns single deduplicated form",
+			name: ".git before ?x=prod.git yields wildcard-trimmed and escaped-query forms",
+			in:   "https://git.example.com/org/repo.git?x=prod.git",
+			want: []string{"https://git.example.com/org/repo.git?x=prod", `https://git.example.com/org/repo\?x=prod.git`},
+		},
+		{
+			name: ".git before query without = yields wildcard and escaped-query forms",
+			in:   "https://git.example.com/org/repo.git?ref",
+			want: []string{"https://git.example.com/org/repo.git?ref", `https://git.example.com/org/repo\?ref`},
+		},
+		{
+			name: "query after .git suffix yields wildcard and escaped-query forms",
 			in:   "https://git.example.com/org/repo.git?ref=main",
-			want: []string{"https://git.example.com/org/repo?ref=main"},
+			want: []string{"https://git.example.com/org/repo.git?ref=main", `https://git.example.com/org/repo\?ref=main`},
+		},
+		{
+			name: "authority ? wildcard is excluded from query-delimiter expansion",
+			in:   "https://git-?.example.com/org/repo.git?ref=main",
+			want: []string{"https://git-?.example.com/org/repo.git?ref=main", `https://git-?.example.com/org/repo\?ref=main`},
 		},
 		{
 			name: "invalid host character class returns nil",
