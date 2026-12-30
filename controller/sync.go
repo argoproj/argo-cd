@@ -725,13 +725,14 @@ func delayBetweenSyncWaves(_ common.SyncPhase, _ int, finalWave bool) error {
 	return nil
 }
 
+// syncWindowPreventsSync requires the non-nil state of the current operation.
+// On the first reconcile, app.Status.OperationState may still describe the previous operation.
 func syncWindowPreventsSync(app *v1alpha1.Application, proj *v1alpha1.AppProject, state *v1alpha1.OperationState) (bool, error) {
 	window := proj.Spec.SyncWindows.Matches(app)
-	// On the first reconcile, app.Status.OperationState may still describe the previous operation.
 	isManual := !state.Operation.InitiatedBy.Automated
 	var operationStartTime *time.Time
-	if !state.StartedAt.IsZero() {
-		operationStartTime = &state.StartedAt.Time
+	if startedAt := state.StartedAt.Time; !startedAt.IsZero() {
+		operationStartTime = &startedAt
 	}
 	canSync, err := window.CanSync(isManual, operationStartTime)
 	if err != nil {
