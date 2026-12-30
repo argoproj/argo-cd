@@ -69,6 +69,29 @@ export const repoQueries = {
             queryKey: ['repos', 'oci-tags', repoURL, appProject ?? ''],
             queryFn: () => services.repos.ociTags(repoURL, appProject),
             meta: {silent: true}
+        }),
+    // Best-effort source type discovery for create panels: a failure falls back to Directory without an error notification.
+    appDetails: (source: models.ApplicationSource, appName: string, appProject: string, sourceIndex: number, versionId: number | null) =>
+        queryOptions({
+            queryKey: [
+                'repos',
+                'app-details',
+                source.repoURL,
+                source.targetRevision,
+                source.path ?? '',
+                source.chart ?? '',
+                appName ?? '',
+                appProject ?? '',
+                sourceIndex,
+                versionId
+            ],
+            queryFn: () =>
+                services.repos.appDetails(source, appName, appProject, sourceIndex, versionId).catch((): models.RepoAppDetails => ({
+                    type: 'Directory',
+                    path: source.path || '',
+                    directory: {}
+                })),
+            meta: {silent: true}
         })
 };
 

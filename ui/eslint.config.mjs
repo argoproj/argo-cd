@@ -53,7 +53,6 @@ export default [
         // Existing DataLoader users, to be migrated. Don't add to this list.
         files: [
             'src/app/applications/components/application-create-panel/application-create-panel.tsx',
-            'src/app/applications/components/application-create-panel/create-panel-source-type-parameters.tsx',
             'src/app/applications/components/application-create-panel/source-panel.tsx',
             'src/app/applications/components/application-deployment-history/application-deployment-history-details.tsx',
             'src/app/applications/components/application-deployment-history/revision-metadata-rows.tsx',
