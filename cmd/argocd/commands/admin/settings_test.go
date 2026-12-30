@@ -1,9 +1,14 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -467,4 +472,66 @@ func TestCreateSettingsManager_EmptyFiles(t *testing.T) {
 	mgr, err := opts.createSettingsManager(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, mgr)
+}
+
+const validateSettingsSubprocessArgsEnv = "TEST_VALIDATE_SETTINGS_SUBPROCESS_ARGS"
+
+// TestValidateSettingsCommandSubprocess runs "argocd admin settings validate"
+// in a subprocess so exit codes from os.Exit(1) can be asserted safely.
+func TestValidateSettingsCommandSubprocess(t *testing.T) {
+	args := os.Getenv(validateSettingsSubprocessArgsEnv)
+	if args == "" {
+		t.Skip("only runs as a subprocess of TestValidateSettingsCommand_ExitCode")
+	}
+	cmd := NewSettingsCommand()
+	cmd.SetArgs(append([]string{"validate"}, strings.Split(args, "\n")...))
+	_ = cmd.Execute()
+}
+
+func runValidateSettingsInSubprocess(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestValidateSettingsCommandSubprocess$")
+	cmd.Env = append(os.Environ(), validateSettingsSubprocessArgsEnv+"="+strings.Join(args, "\n"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return out.String(), exitErr.ExitCode()
+	}
+	require.NoError(t, err)
+	return out.String(), 0
+}
+
+func TestValidateSettingsCommand_ExitCode(t *testing.T) {
+	t.Run("invalid settings exit non-zero and still evaluate remaining groups", func(t *testing.T) {
+		cmFile := filepath.Join(t.TempDir(), "argocd-cm.yaml")
+		require.NoError(t, os.WriteFile(cmFile, []byte(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+data:
+  oidc.config: "clientID: ["
+`), 0o600))
+
+		out, code := runValidateSettingsInSubprocess(t, "--argocd-cm-path", cmFile, "--group", "general", "--group", "accounts")
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out, "❌ general")
+		assert.Contains(t, out, "invalid oidc.config")
+		assert.Contains(t, out, "✅ accounts")
+	})
+
+	t.Run("valid settings exit zero", func(t *testing.T) {
+		cmFile := filepath.Join(t.TempDir(), "argocd-cm.yaml")
+		require.NoError(t, os.WriteFile(cmFile, []byte(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+data:
+  url: https://argocd.example.com
+`), 0o600))
+
+		out, code := runValidateSettingsInSubprocess(t, "--argocd-cm-path", cmFile, "--group", "general")
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "✅ general")
+	})
 }
