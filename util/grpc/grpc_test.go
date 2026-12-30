@@ -48,7 +48,7 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	return conn, err
 }
 
-func startHealthServer(t *testing.T) *trackingListener {
+func startReconnectHealthServer(t *testing.T) *trackingListener {
 	t.Helper()
 
 	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -77,7 +77,7 @@ func startHealthServer(t *testing.T) *trackingListener {
 
 func TestBlockingNewClientReconnectsAfterConnectionClose(t *testing.T) {
 	clearProxyEnv(t)
-	lis := startHealthServer(t)
+	lis := startReconnectHealthServer(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
