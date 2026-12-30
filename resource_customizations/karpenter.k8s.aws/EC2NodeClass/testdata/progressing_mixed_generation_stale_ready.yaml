@@ -1,0 +1,20 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  generation: 7
+  name: ec2nodeclass
+spec:
+  amiFamily: AL2023
+  role: KarpenterInstanceProfile
+status:
+  conditions:
+    - message: ""
+      observedGeneration: 7
+      reason: SubnetsReady
+      status: "True"
+      type: SubnetsReady
+    - message: EC2NodeClass is ready
+      observedGeneration: 6
+      reason: Ready
+      status: "True"
+      type: Ready
