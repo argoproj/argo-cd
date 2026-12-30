@@ -29,5 +29,5 @@ func (c *clusterCache) stopWatching(gk schema.GroupKind, ns string) {
 }
 
 func (c *clusterCache) recordEvent(event watch.EventType, un *unstructured.Unstructured) {
-	watchEngineOf(c).recordEvent(event, un)
+	watchEngineOf(c).recordEvent(event, un, nil)
 }

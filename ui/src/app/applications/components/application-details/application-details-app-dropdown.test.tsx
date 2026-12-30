@@ -1,6 +1,9 @@
+import {QueryClientProvider} from '@tanstack/react-query';
 import * as React from 'react';
 import {fireEvent, render, screen} from '@testing-library/react';
 import {Context} from '../../../shared/context';
+import {newQueryClient} from '../../../shared/query-client';
+import {services} from '../../../shared/services';
 import * as models from '../../../shared/models';
 import {ApplicationsDetailsAppDropdown} from './application-details-app-dropdown';
 
@@ -35,9 +38,11 @@ const ctx = {baseHref: '/', navigation: {goto: jest.fn()}} as any;
 
 const renderDropdown = (props: {appName: string; objectListKind: string; application?: models.Application}) =>
     render(
-        <Context.Provider value={ctx}>
-            <ApplicationsDetailsAppDropdown {...props} />
-        </Context.Provider>
+        <QueryClientProvider client={newQueryClient({show: jest.fn()} as any)}>
+            <Context.Provider value={ctx}>
+                <ApplicationsDetailsAppDropdown {...props} />
+            </Context.Provider>
+        </QueryClientProvider>
     );
 
 describe('ApplicationsDetailsAppDropdown', () => {
@@ -78,5 +83,16 @@ describe('ApplicationsDetailsAppDropdown', () => {
         await screen.findByText('IN SET: guestbook-set');
         const link = await screen.findByRole('link', {name: /guestbook-set-b/});
         expect(link).toHaveAttribute('href', '/applications/argocd/guestbook-set-b');
+    });
+
+    it('loads the list on first open and reuses it when reopened', async () => {
+        renderDropdown({appName: 'guestbook', objectListKind: 'application'});
+        expect(services.applications.list).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText('guestbook'));
+        await screen.findByRole('link', {name: /guestbook-2/});
+        fireEvent.click(screen.getByText('guestbook'));
+        fireEvent.click(screen.getByText('guestbook'));
+        await screen.findByRole('link', {name: /guestbook-2/});
+        expect(services.applications.list).toHaveBeenCalledTimes(1);
     });
 });

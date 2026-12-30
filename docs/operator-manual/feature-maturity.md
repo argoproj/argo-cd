@@ -17,7 +17,6 @@ to indicate their stability and maturity. These are the statuses of non-stable f
 
 | Feature                                   | Introduced | Status |
 |-------------------------------------------|------------|--------|
-| [AppSet Progressive Syncs][2]             | v2.6.0     | Beta   |
 | [Proxy Extensions][3]                     | v2.7.0     | Beta   |
 | [Skip Application Reconcile][4]           | v2.7.0     | Alpha  |
 | [Cluster Sharding: round-robin][6]        | v2.8.0     | Alpha  |
@@ -43,19 +42,10 @@ to indicate their stability and maturity. These are the statuses of non-stable f
 | ----------------------------------- | ----------------------------------- | ------ |
 | [Service Account Impersonation][10] | `spec.destinationServiceAccounts.*` | Beta   |
 
-### ApplicationSet CRD
-
-| Feature                       | Property                     | Status |
-| ----------------------------- | ---------------------------- |--------|
-| [AppSet Progressive Syncs][2] | `spec.strategy.*`            | Beta   |
-| [AppSet Progressive Syncs][2] | `status.applicationStatus.*` | Beta   |
-
 ### Configuration
 
 | Feature                                   | Resource                                      | Property / Variable                                         | Status |
 | ----------------------------------------- | --------------------------------------------- | ----------------------------------------------------------- | ------ |
-| [AppSet Progressive Syncs][2]             | `ConfigMap/argocd-cmd-params-cm`              | `applicationsetcontroller.enable.progressive.syncs`         | Beta   |
-| [AppSet Progressive Syncs][2]             | `Deployment/argocd-applicationset-controller` | `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS` | Beta   |
 | [Proxy Extensions][3]                     | `ConfigMap/argocd-cmd-params-cm`              | `server.enable.proxy.extension`                             | Beta   |
 | [Proxy Extensions][3]                     | `Deployment/argocd-server`                    | `ARGOCD_SERVER_ENABLE_PROXY_EXTENSION`                      | Beta   |
 | [Proxy Extensions][3]                     | `ConfigMap/argocd-cm`                         | `extension.config`                                          | Beta   |
@@ -71,7 +61,6 @@ to indicate their stability and maturity. These are the statuses of non-stable f
 | [Source Hydrator][11]                     | `Deployment/argocd-server`                    | `ARGOCD_HYDRATOR_ENABLED`                                   | Beta   |
 | [Automatic SSO login][13]                 | `ConfigMap/argocd-cm`                         | `sso.autoLogin`                                             | Beta   |
 
-[2]: applicationset/Progressive-Syncs.md
 [3]: ../developer-guide/extensions/proxy-extensions.md
 [4]: ../user-guide/skip_reconcile.md
 [6]: ./high_availability.md#argocd-application-controller

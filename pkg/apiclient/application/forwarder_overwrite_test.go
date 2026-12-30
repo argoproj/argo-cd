@@ -438,14 +438,20 @@ func TestStreamApplicationListJSON_MatchesFieldFilter_AllFields(t *testing.T) {
 // master) keeps only the ancestor, so "spec" is written once, deterministically.
 func TestSelectAppFields_OverlappingFields(t *testing.T) {
 	// Inject descendant entries unless already present (master defines them).
-	overlapping := map[string]func(app *v1alpha1.Application) any{
-		"spec.destination": func(app *v1alpha1.Application) any { return app.Spec.Destination },
-		"spec.project":     func(app *v1alpha1.Application) any { return app.Spec.Project },
+	overlapping := map[string]appField{
+		"spec.destination": {
+			get:  func(app *v1alpha1.Application) any { return app.Spec.Destination },
+			copy: func(dst, src *v1alpha1.Application) { dst.Spec.Destination = src.Spec.Destination },
+		},
+		"spec.project": {
+			get:  func(app *v1alpha1.Application) any { return app.Spec.Project },
+			copy: func(dst, src *v1alpha1.Application) { dst.Spec.Project = src.Spec.Project },
+		},
 	}
 	var injected []string
-	for field, fn := range overlapping {
+	for field, f := range overlapping {
 		if _, exists := appFields[field]; !exists {
-			appFields[field] = fn
+			appFields[field] = f
 			injected = append(injected, field)
 		}
 	}

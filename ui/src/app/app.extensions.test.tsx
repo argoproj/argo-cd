@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {act, fireEvent, render, screen} from '@testing-library/react';
-import {Link} from 'react-router-dom';
+import {Link, RouteComponentProps} from 'react-router-dom';
 import {App, history} from './app';
 import {LayoutProps} from './shared/components/layout/layout';
 import {SystemLevelExtension} from './shared/services/extensions-service';
@@ -41,9 +41,36 @@ jest.mock('./shared/components/layout/layout', () => {
     };
 });
 
-jest.mock('./applications', () => ({__esModule: true, default: {component: () => <div>Applications page</div>}}));
+jest.mock('./applications', () => ({
+    __esModule: true,
+    default: {
+        component: ({location}: RouteComponentProps) => {
+            if (location.search === '?broken') {
+                throw new Error('Applications page failed');
+            }
+            return <div>Applications page</div>;
+        }
+    }
+}));
 jest.mock('./shared/components/version-info/version-info-panel', () => ({VersionPanel: () => null}));
 jest.mock('./ui-banner/ui-banner', () => ({Banner: ({children}: React.PropsWithChildren) => <>{children}</>}));
+
+it('keeps navigation mounted after a page crashes and recovers on navigation within the same route', async () => {
+    history.replace('/applications');
+    render(<App />, {onCaughtError: () => {}});
+    const page = await screen.findByText('Applications page');
+    const nav = screen.getByRole('navigation');
+    act(() => history.push('/applications?healthy'));
+    expect(screen.getByText('Applications page')).toBe(page);
+
+    act(() => history.push('/applications?broken'));
+    expect(screen.getByRole('heading', {name: /failed to load this page/i})).toBeInTheDocument();
+    expect(screen.getByRole('navigation')).toBe(nav);
+
+    fireEvent.click(screen.getByRole('link', {name: 'Applications'}));
+    expect(await screen.findByText('Applications page')).toBeInTheDocument();
+    expect(screen.getByRole('navigation')).toBe(nav);
+});
 
 it('updates memoized navigation and preserves routes when system extensions register after mount, including in a batch', async () => {
     history.replace('/applications');

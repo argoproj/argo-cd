@@ -64,10 +64,14 @@ spec:
     namespace: guestbook
 ```
 
-See [application.yaml](application.yaml) for additional fields. As long as you have completed the first step of [Getting Started](../getting_started.md#1-install-argo-cd), you can apply this with `kubectl apply -n argocd -f application.yaml` and Argo CD will start deploying the guestbook application.
+See [application.yaml](application.yaml) for additional fields. As long as you have completed the first step of [Getting Started](../getting_started.md#1-install-argo-cd), you can create the guestbook Application with `kubectl apply -n argocd -f application.yaml`.
 
 > [!NOTE]
 > The namespace must match the namespace of your Argo CD instance - typically this is `argocd`.
+
+> [!NOTE]
+> The guestbook example has no `Namespace` manifest, so the `guestbook` namespace must exist, or add the [`CreateNamespace=true`](../user-guide/sync-options.md#create-namespace) sync option.
+> Without an [automated sync policy](../user-guide/auto_sync.md), the application must be synced manually.
 
 > [!NOTE]
 > When creating an application from a Helm repository, the `chart` attribute must be specified instead of the `path` attribute within `spec.source`.
@@ -109,7 +113,7 @@ It is defined by the following key pieces of information:
 > **Projects which can deploy to the Argo CD namespace grant admin access**
 >
 > If a Project's `destinations` configuration allows deploying to the namespace in which Argo CD is installed, then
-> Applications under that project have admin-level access. [RBAC access](https://argo-cd.readthedocs.io/en/stable/operator-manual/rbac/)
+> Applications under that project have admin-level access. [RBAC access](rbac.md)
 > to admin-level Projects should be carefully restricted, and push access to allowed `sourceRepos` should be limited
 > to only admins.
 

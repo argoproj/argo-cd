@@ -158,9 +158,9 @@ func getTLSConfigCustomizer(minVersionStr, maxVersionStr, tlsCiphersStr, tlsCurv
 	}
 
 	if tlsCiphersStr == "list" {
-		fmt.Print("Supported TLS ciphers:\n")
+		fmt.Print("Supported TLS ciphers:\n") //nolint:forbidigo // --tlsciphers list prints to stdout and exits
 		for _, s := range tls.CipherSuites() {
-			fmt.Printf("* %s (TLS versions: %s)\n", tls.CipherSuiteName(s.ID), strings.Join(tlsVersionsToStr(s.SupportedVersions), ", "))
+			fmt.Printf("* %s (TLS versions: %s)\n", tls.CipherSuiteName(s.ID), strings.Join(tlsVersionsToStr(s.SupportedVersions), ", ")) //nolint:forbidigo // see above
 		}
 		os.Exit(0)
 	}

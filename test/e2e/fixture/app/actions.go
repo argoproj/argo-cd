@@ -67,6 +67,12 @@ func (a *Actions) PatchFile(file string, jsonPatch string) *Actions {
 	return a
 }
 
+func (a *Actions) PatchFileWithMessage(file string, jsonPatch string, message string) *Actions {
+	a.context.T().Helper()
+	fixture.PatchWithMessage(a.context.T(), a.context.path+"/"+file, jsonPatch, message)
+	return a
+}
+
 func (a *Actions) PatchDrySourceFile(file string, jsonPatch string) *Actions {
 	a.context.T().Helper()
 	fixture.Patch(a.context.T(), a.context.drySourcePath+"/"+file, jsonPatch)
@@ -100,6 +106,18 @@ func (a *Actions) AddFile(fileName, fileContents string) *Actions {
 func (a *Actions) AddSignedFile(fileName, fileContents string) *Actions {
 	a.context.T().Helper()
 	fixture.AddSignedFile(a.context.T(), a.context.path+"/"+fileName, fileContents)
+	return a
+}
+
+func (a *Actions) AddSignedSealCommit() *Actions {
+	a.context.T().Helper()
+	fixture.AddSignedSealCommit(a.context.T())
+	return a
+}
+
+func (a *Actions) RecreateGitRepository() *Actions {
+	a.context.T().Helper()
+	fixture.RecreateGitRepository(a.context.T())
 	return a
 }
 
@@ -363,6 +381,16 @@ func (a *Actions) prepareCreateAppArgs(args []string) []string {
 	if a.context.helmSkipTests {
 		args = append(args, "--helm-skip-tests")
 	}
+	if a.context.directoryRecurse {
+		args = append(args, "--directory-recurse")
+	}
+	if a.context.directoryExclude != "" {
+		args = append(args, "--directory-exclude", a.context.directoryExclude)
+	}
+	if a.context.directoryInclude != "" {
+		args = append(args, "--directory-include", a.context.directoryInclude)
+	}
+
 	return args
 }
 

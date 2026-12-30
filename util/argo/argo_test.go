@@ -1429,6 +1429,39 @@ func TestSetAppOperations(t *testing.T) {
 	})
 }
 
+func TestSetAppOperationChecked(t *testing.T) {
+	t.Parallel()
+	op := func() *argoappv1.Operation {
+		return &argoappv1.Operation{Sync: &argoappv1.SyncOperation{Revision: "aaa"}}
+	}
+	t.Run("check error leaves the application untouched", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default"}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		errStop := errors.New("stop")
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(*argoappv1.Application) error { return errStop })
+		require.ErrorIs(t, err, errStop)
+		assert.Nil(t, app)
+		got, err := appIf.Get(t.Context(), "someapp", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Nil(t, got.Operation)
+	})
+
+	t.Run("check sees the stored application", func(t *testing.T) {
+		t.Parallel()
+		a := argoappv1.Application{Name: "someapp", Namespace: "default", Status: argoappv1.ApplicationStatus{RolledBackRevision: "bad"}}
+		appIf := appclientset.NewSimpleClientset(&a).ArgoprojV1alpha1().Applications("default")
+		var seen string
+		app, err := SetAppOperationChecked(appIf, "someapp", op(), func(fresh *argoappv1.Application) error {
+			seen = fresh.Status.RolledBackRevision
+			return nil
+		})
+		require.NoError(t, err)
+		assert.NotNil(t, app)
+		assert.Equal(t, "bad", seen)
+	})
+}
+
 func TestGetDestinationCluster(t *testing.T) {
 	t.Parallel()
 	t.Run("Validate destination with server url", func(t *testing.T) {

@@ -44,6 +44,7 @@ import (
 	appclientset "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned"
 	"github.com/argoproj/argo-cd/v3/util/env"
 	"github.com/argoproj/argo-cd/v3/util/errors"
+	argoexec "github.com/argoproj/argo-cd/v3/util/exec"
 	grpcutil "github.com/argoproj/argo-cd/v3/util/grpc"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/settings"
@@ -1101,8 +1102,17 @@ func RunCli(args ...string) (string, error) {
 	return RunCliWithStdin("", false, args...)
 }
 
+// RunCliWithStderr executes an Argo CD CLI command and includes stderr in the output.
+func RunCliWithStderr(args ...string) (string, error) {
+	return runCliWithStdin("", false, true, args...)
+}
+
 // RunCliWithStdin executes an Argo CD CLI command with optional stdin input and authentication.
 func RunCliWithStdin(stdin string, isKubeConextOnlyCli bool, args ...string) (string, error) {
+	return runCliWithStdin(stdin, isKubeConextOnlyCli, false, args...)
+}
+
+func runCliWithStdin(stdin string, isKubeConextOnlyCli, captureStderr bool, args ...string) (string, error) {
 	if plainText {
 		args = append(args, "--plaintext")
 	}
@@ -1125,7 +1135,7 @@ func RunCliWithStdin(stdin string, isKubeConextOnlyCli bool, args ...string) (st
 		return strings.ReplaceAll(text, authTokenPattern, "--auth-token ******")
 	}
 
-	return RunWithStdinWithRedactor(stdin, "", "../../dist/argocd", redactor, args...)
+	return runWithStdin(stdin, "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor, CaptureStderr: captureStderr}, args...)
 }
 
 // RunCliWithToken executes an Argo CD CLI command using a specific auth token
@@ -1146,7 +1156,7 @@ func RunCliWithToken(authToken string, args ...string) (string, error) {
 		return strings.ReplaceAll(text, authTokenPattern, "--auth-token ******")
 	}
 
-	return RunWithStdinWithRedactor("", "", "../../dist/argocd", redactor, args...)
+	return runWithStdin("", "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor}, args...)
 }
 
 // RunCliWithConfigFile executes an Argo CD CLI command using a custom config file
@@ -1163,7 +1173,7 @@ func RunCliWithConfigFile(configPath string, args ...string) (string, error) {
 		return text
 	}
 
-	return RunWithStdinWithRedactor("", "", "../../dist/argocd", redactor, args...)
+	return runWithStdin("", "", "../../dist/argocd", argoexec.CmdOpts{Redactor: redactor}, args...)
 }
 
 // RunPluginCli executes an Argo CD CLI plugin with optional stdin input.
@@ -1217,6 +1227,25 @@ func GitChangedFiles(t *testing.T, before, after string) []string {
 	return strings.Split(output, "\n")
 }
 
+// RecreateGitRepository rewrites origin history in-place. Use after a depth=1
+// sync so the repo-server still has a shallow clone whose boundary no longer exists on origin.
+func RecreateGitRepository(t *testing.T) {
+	t.Helper()
+	log.Info("recreating git repository with new root history")
+
+	require.NoError(t, os.RemoveAll(filepath.Join(repoDirectory(), ".git")))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "init", "-b", "master"))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "config", "core.sharedRepository", "0666"))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "add", "."))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-q", "-m", "recreated initial commit"))
+	if IsRemote() {
+		// EnsureCleanState always re-adds origin after wiping .git.
+		_, _ = Run(repoDirectory(), "git", "remote", "remove", "origin")
+		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "remote", "add", "origin", os.Getenv("ARGOCD_E2E_GIT_SERVICE")))
+		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "origin", "master", "-f"))
+	}
+}
+
 func PushChanges(t *testing.T) {
 	t.Helper()
 	log.Info("pushing changes")
@@ -1262,10 +1291,16 @@ func WritePatch(t *testing.T, path, jsonPatch string) {
 
 func Patch(t *testing.T, path string, jsonPatch string) {
 	t.Helper()
+	PatchWithMessage(t, path, jsonPatch, "patch")
+}
+
+// PatchWithMessage applies a JSON patch to a file of the test repository and commits it with the given message
+func PatchWithMessage(t *testing.T, path string, jsonPatch string, message string) {
+	t.Helper()
 	WritePatch(t, path, jsonPatch)
 
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "diff"))
-	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", "patch"))
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "commit", "-am", message))
 	if IsRemote() {
 		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
 	}
@@ -1314,6 +1349,18 @@ func AddSignedFile(t *testing.T, path, contents string) {
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "add", "."))
 	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "-c", "user.signingkey="+GpgGoodKeyID, "commit", "-S", "-am", "add file"))
 	t.Setenv("GNUPGHOME", prevGnuPGHome)
+	if IsRemote() {
+		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
+	}
+}
+
+func AddSignedSealCommit(t *testing.T) {
+	t.Helper()
+
+	prevGnuPGHome := os.Getenv("GNUPGHOME")
+	t.Setenv("GNUPGHOME", TmpDir()+"/gpg")
+	defer t.Setenv("GNUPGHOME", prevGnuPGHome)
+	errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "-c", "user.signingkey="+GpgGoodKeyID, "commit", "-S", "--trailer=Argocd-gpg-seal: Trusting this now", "--allow-empty", "-m", "seal commit"))
 	if IsRemote() {
 		errors.NewHandler(t).FailOnErr(Run(repoDirectory(), "git", "push", "-f", "origin", "master"))
 	}

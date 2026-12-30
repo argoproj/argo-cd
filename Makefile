@@ -250,7 +250,6 @@ mockgen: codegen-go-tools-local
 
 .PHONY: gogen
 gogen:
-	export GO111MODULE=off
 	go generate ./...
 
 .PHONY: protogen
@@ -258,12 +257,10 @@ protogen: mod-download-local protogen-fast
 
 .PHONY: protogen-fast
 protogen-fast: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/generate-proto.sh
 
 .PHONY: openapigen
 openapigen: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/update-openapi.sh
 
 .PHONY: notification-catalog
@@ -282,7 +279,6 @@ notification-docs:
 
 .PHONY: clientgen
 clientgen: codegen-go-tools-local
-	export GO111MODULE=off
 	./hack/update-codegen.sh
 
 .PHONY: clidocsgen
@@ -298,10 +294,10 @@ resourceiconsgen:
 	hack/generate-icons-typescript.sh
 
 .PHONY: codegen-local
-codegen-local: mod-download-local gogen protogen clientgen openapigen clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local notification-docs notification-catalog
+codegen-local: mod-download-local gogen protogen clientgen openapigen clidocsgen mockgen actionsdocsgen resourceiconsgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen-local-fast
-codegen-local-fast: gogen protogen-fast clientgen openapigen clidocsgen mockgen manifests-local notification-docs notification-catalog
+codegen-local-fast: gogen protogen-fast clientgen openapigen clidocsgen mockgen manifests-local helm-rendering-local notification-docs notification-catalog
 
 .PHONY: codegen
 codegen: test-tools-image
@@ -342,6 +338,15 @@ manifests-local:
 .PHONY: manifests
 manifests: test-tools-image
 	$(call run-in-test-client,make manifests-local IMAGE_REGISTRY='${IMAGE_REGISTRY}' IMAGE_NAMESPACE='${IMAGE_NAMESPACE}' IMAGE_REPOSITORY='${IMAGE_REPOSITORY}' IMAGE_TAG='${IMAGE_TAG}')
+
+# Render the reference Helm charts in hack/helm-rendering with the bundled Helm version, to detect rendering
+# changes introduced by Helm upgrades. See hack/helm-rendering/README.md.
+.PHONY: helm-rendering-local
+helm-rendering-local:
+	./hack/helm-rendering/generate.sh
+.PHONY: helm-rendering
+helm-rendering: test-tools-image
+	$(call run-in-test-client,make helm-rendering-local)
 # consolidated binary for cli, util, server, repo-server, controller
 
 .PHONY: argocd-all
@@ -531,7 +536,6 @@ test-e2e:
 .PHONY: test-e2e-local
 test-e2e-local: cli-local
 	# NO_PROXY ensures all tests don't go out through a proxy if one is configured on the test system
-	export GO111MODULE=off
 	ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS=$${ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_PROGRESSIVE_SYNCS:-true}  DIST_DIR=${DIST_DIR} RERUN_FAILS=$(ARGOCD_E2E_RERUN_FAILS) ARGOCD_E2E_SHARD=$(ARGOCD_E2E_SHARD) ARGOCD_E2E_SHARD_COUNT=$(ARGOCD_E2E_SHARD_COUNT) PACKAGES="./test/e2e" ARGOCD_E2E_RECORD=${ARGOCD_E2E_RECORD} ARGOCD_CONFIG_DIR=$(HOME)/.config/argocd-e2e ARGOCD_GPG_ENABLED=true NO_PROXY=* ./hack/test.sh -timeout $(ARGOCD_E2E_TEST_TIMEOUT) -v -args -test.gocoverdir="$(PWD)/test-results"
 
 # Spawns a shell in the test server container for debugging purposes

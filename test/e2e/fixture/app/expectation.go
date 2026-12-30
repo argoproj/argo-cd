@@ -166,6 +166,17 @@ func HydrationPhaseIs(expected v1alpha1.HydrateOperationPhase) Expectation {
 	}
 }
 
+func HydrationDrySHAIs(expected string) Expectation {
+	return func(c *Consequences) (state, string) {
+		op := c.app().Status.SourceHydrator.CurrentOperation
+		actual := ""
+		if op != nil {
+			actual = op.DrySHA
+		}
+		return simple(actual == expected, fmt.Sprintf("hydration dry SHA to be %s, is %s", expected, actual))
+	}
+}
+
 func Condition(conditionType v1alpha1.ApplicationConditionType, conditionMessage string) Expectation {
 	return func(c *Consequences) (state, string) {
 		got := c.app().Status.Conditions
@@ -479,6 +490,72 @@ func Event(reason string, message string) Expectation {
 
 func NamespacedEvent(namespace string, reason string, message string) Expectation {
 	return event(namespace, reason, message)
+}
+
+func resourceEvent(resourceNamespace, resourceName, reason, message string) Expectation {
+	return func(_ *Consequences) (state, string) {
+		if err := AssertResourceEventExists(resourceNamespace, resourceName, reason, message); err != nil {
+			return failed, err.Error()
+		}
+		return succeeded, fmt.Sprintf("found event with reason=%s; message=%s on resource %s/%s", reason, message, resourceNamespace, resourceName)
+	}
+}
+
+// ResourceEvent asserts a Kubernetes Event exists for a managed workload resource.
+func ResourceEvent(resourceNamespace, resourceName, reason, message string) Expectation {
+	return resourceEvent(resourceNamespace, resourceName, reason, message)
+}
+
+// AssertResourceEventExists checks that an event exists for the given resource.
+func AssertResourceEventExists(resourceNamespace, resourceName, reason, message string) error {
+	fieldSelector := map[string]string{
+		"involvedObject.name": resourceName,
+	}
+	if resourceNamespace != "" {
+		fieldSelector["involvedObject.namespace"] = resourceNamespace
+	}
+	list, err := fixture.KubeClientset.CoreV1().Events(resourceNamespaceForEventList(resourceNamespace)).List(context.Background(), metav1.ListOptions{
+		FieldSelector: fields.SelectorFromSet(fieldSelector).String(),
+	})
+	if err != nil {
+		return err
+	}
+	for i := range list.Items {
+		event := list.Items[i]
+		if event.Reason == reason && strings.Contains(event.Message, message) {
+			return nil
+		}
+	}
+	return fmt.Errorf("unable to find event with reason=%s; message=%s on resource %s/%s", reason, message, resourceNamespace, resourceName)
+}
+
+// AssertResourceEventNotExists checks that no event with the given reason exists for the resource.
+func AssertResourceEventNotExists(resourceNamespace, resourceName, reason string) error {
+	fieldSelector := map[string]string{
+		"involvedObject.name": resourceName,
+	}
+	if resourceNamespace != "" {
+		fieldSelector["involvedObject.namespace"] = resourceNamespace
+	}
+	list, err := fixture.KubeClientset.CoreV1().Events(resourceNamespaceForEventList(resourceNamespace)).List(context.Background(), metav1.ListOptions{
+		FieldSelector: fields.SelectorFromSet(fieldSelector).String(),
+	})
+	if err != nil {
+		return err
+	}
+	for i := range list.Items {
+		if list.Items[i].Reason == reason {
+			return fmt.Errorf("found unexpected event with reason=%s on resource %s/%s", reason, resourceNamespace, resourceName)
+		}
+	}
+	return nil
+}
+
+func resourceNamespaceForEventList(resourceNamespace string) string {
+	if resourceNamespace == "" {
+		return metav1.NamespaceDefault
+	}
+	return resourceNamespace
 }
 
 // Success asserts that the last command was successful and that the output contains the given message.

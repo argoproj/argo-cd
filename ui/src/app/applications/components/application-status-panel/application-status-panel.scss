@@ -305,15 +305,26 @@
         display: -webkit-box;
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
+        overflow: hidden;
+        text-overflow: ellipsis;
         i {
             position: relative;
             top: -2px;
         }
         @include responsive-widths();
+
+        &--message {
+            margin: 0;
+            -webkit-line-clamp: 4;
+            line-clamp: 4;
+            overflow-wrap: anywhere;
+        }
     }
-    &__item-name {
-        overflow: hidden;
-        text-overflow: ellipsis;
+
+    &__message-tooltip {
+        max-height: 50vh;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
     }
 
     // Clip only horizontally: the .status-button ring is an inline border + padding,
@@ -322,5 +333,11 @@
     &__item-value {
         overflow-x: clip;
         overflow-y: visible;
+    }
+    &__resume-trailer {
+        margin-bottom: 0.5em;
+        font-family: monospace;
+        font-size: 12px;
+        white-space: nowrap;
     }
 }

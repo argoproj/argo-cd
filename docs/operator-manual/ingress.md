@@ -486,14 +486,27 @@ spec:
 ## AWS Application Load Balancers (ALBs) And Classic ELB (HTTP Mode)
 AWS ALBs can be used as an L7 Load Balancer for both UI and gRPC traffic, whereas Classic ELBs and NLBs can be used as L4 Load Balancers for both.
 
-When using an ALB, you'll want to create a second service for argocd-server. This is necessary because we need to tell the ALB to send the GRPC traffic to a different target group than the UI traffic, since the backend protocol is HTTP2 instead of HTTP1.
+Because `argocd-server` multiplexes HTTP/1.1 (UI, REST API, and `/healthz`) and gRPC (CLI) on the same port (`8080`) and rejects non-gRPC HTTP/2 requests, you must route UI and gRPC traffic to separate Target Groups:
+
+* `argocd-server` using `HTTP1` (controller default) with a `/healthz` health check returning `200`.
+* A second Service (`argogrpc`) using `GRPC` with a gRPC `/grpc.health.v1.Health/Check` health check (`0`).
+
+> [!IMPORTANT]
+> Do **not** place `alb.ingress.kubernetes.io/healthcheck-path` or `alb.ingress.kubernetes.io/success-codes` on the `Ingress` resource. The AWS Load Balancer Controller applies Ingress-level annotations to every backend Target Group in that Ingress (unless overridden on a `Service`). Setting `success-codes: '0'` on the `Ingress` forces an HTTP matcher of `'0'` onto the `HTTP1` `argocd-server` Target Group, causing reconciliation to fail with:
+> `ValidationError: Health check matcher HTTP code '0' must be within '200-499' inclusive.`
+
+First, create the `argogrpc` Service with gRPC protocol and health-check annotations scoped directly to it:
 
 ```yaml
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    alb.ingress.kubernetes.io/backend-protocol-version: GRPC # This tells AWS to send traffic from the ALB using GRPC. Plain HTTP2 can be used, but the health checks won't be available because argo currently downgrades non-grpc calls to HTTP1
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    alb.ingress.kubernetes.io/backend-protocol-version: GRPC # Plain HTTP2 breaks /healthz because argocd-server rejects non-gRPC HTTP/2 traffic
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-path: /grpc.health.v1.Health/Check
+    alb.ingress.kubernetes.io/success-codes: '0'
   labels:
     app: argogrpc
   name: argogrpc
@@ -507,51 +520,88 @@ spec:
   selector:
     app.kubernetes.io/name: argocd-server
   sessionAffinity: None
-  type: NodePort
+  type: ClusterIP # For new target-type: ip setups; retain existing spec.type (e.g., NodePort or LoadBalancer) on existing Services
 ```
 
-Once we create this service, we can configure the Ingress to conditionally route all `application/grpc` traffic to the new HTTP2 backend, using the `alb.ingress.kubernetes.io/conditions` annotation, as seen below. Note: The value after the . in the condition annotation _must_ be the same name as the service that you want traffic to route to - and will be applied on any path with a matching serviceName.
+> [!NOTE]
+> If you already have `argogrpc` deployed (for example as `type: NodePort` or `LoadBalancer`), patch only its `metadata.annotations` or retain its existing `spec.type` in the manifest—do **not** apply `type: ClusterIP` to an existing `NodePort` or `LoadBalancer` Service while an `instance`-target `Ingress` or existing consumers depend on it.
 
-Also note that we can configure the health check to return the gRPC health status code `OK - 0` from the argocd-server by setting the health check path to `/grpc.health.v1.Health/Check`. By default, the ALB health check for gRPC returns the status code `UNIMPLEMENTED - 12` on health check path `/AWS.ALB/healthcheck`.
+Next, annotate the existing `argocd-server` Service with its HTTP/1 health-check settings. Because the `Ingress` sets `alb.ingress.kubernetes.io/target-type: ip`, `argocd-server` keeps its existing `Service` type (`ClusterIP`, `NodePort`, or `LoadBalancer`—omitting `spec.type` avoids replacing an existing `LoadBalancer` Service). Save the following merge patch as `argocd-server-alb.patch.yaml`:
 
 ```yaml
-  apiVersion: networking.k8s.io/v1
-  kind: Ingress
-  metadata:
-    annotations:
-      alb.ingress.kubernetes.io/backend-protocol: HTTPS
-      # Use this annotation (which must match a service name) to route traffic to HTTP2 backends.
-      alb.ingress.kubernetes.io/conditions.argogrpc: |
-        [{"field":"http-header","httpHeaderConfig":{"httpHeaderName": "Content-Type", "values":["application/grpc"]}}]
-      alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
-      # Use this annotation to receive OK - 0 instead of UNIMPLEMENTED - 12 for gRPC health check.
-      alb.ingress.kubernetes.io/healthcheck-path: /grpc.health.v1.Health/Check
-      alb.ingress.kubernetes.io/success-codes: '0'
-    name: argocd
-    namespace: argocd
-  spec:
-    rules:
-    - host: argocd.argoproj.io
-      http:
-        paths:
-        - path: /
-          backend:
-            service:
-              name: argogrpc # The grpc service must be placed before the argocd-server for the listening rules to be created in the correct order
-              port:
-                number: 443
-          pathType: Prefix
-        - path: /
-          backend:
-            service:
-              name: argocd-server
-              port:
-                number: 443
-          pathType: Prefix
-    tls:
-    - hosts:
-      - argocd.argoproj.io
+metadata:
+  annotations:
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/success-codes: '200'
 ```
+
+Apply the patch to the existing Service:
+
+```bash
+kubectl -n argocd patch service argocd-server --type merge --patch-file argocd-server-alb.patch.yaml
+```
+
+If your cluster requires `target-type: instance` instead of `target-type: ip`, set `spec.type` to `NodePort` only when `argocd-server` is currently `ClusterIP`; omit `spec.type` when it is already `NodePort` or `LoadBalancer` (and verify port `443` has a `nodePort` assigned—if `spec.allocateLoadBalancerNodePorts` is `false`, allocate a `nodePort` on port `443` while keeping `type: LoadBalancer`) so you do not remove an existing load balancer. For a Service managed by Helm or another deployment tool, set these annotations (and `spec.type` if needed) in that tool's configuration so they persist across upgrades.
+
+> [!NOTE]
+> By default, `argocd-server` serves TLS on port `8080` and redirects plain HTTP requests to HTTPS (`307`), so both Services require `backend-protocol: HTTPS` and `healthcheck-protocol: HTTPS`. Only change these annotations to `HTTP` if you run `argocd-server` with TLS disabled (`--insecure` or `server.insecure: "true"` in `argocd-cmd-params-cm`).
+>
+> The unauthenticated gRPC health-check fix ([#30474](https://github.com/argoproj/argo-cd/pull/30474)) first shipped in [v3.4.13](https://github.com/argoproj/argo-cd/releases/tag/v3.4.13), [v3.5.7](https://github.com/argoproj/argo-cd/releases/tag/v3.5.7), and [v3.6.0](https://github.com/argoproj/argo-cd/releases/tag/v3.6.0) for the 3.4, 3.5, and 3.6 release lines, respectively. These releases and later patches can use `success-codes: '0'` on `argogrpc` as shown above; the `0,16` workaround is no longer needed. On earlier releases, `/grpc.health.v1.Health/Check` returns gRPC status `16` (`Unauthenticated`) when authentication is enabled. For those releases, either set `alb.ingress.kubernetes.io/success-codes: '0,16'` on `argogrpc` (which logs each probe) or omit `healthcheck-path` and `success-codes` on `argogrpc` to use the AWS LBC default (`/AWS.ALB/healthcheck` expecting `12`).
+
+Finally, configure the `Ingress` to conditionally route `Content-Type: application/grpc` traffic to `argogrpc` using `alb.ingress.kubernetes.io/conditions.<service-name>` (where the suffix after `.` must match the target `Service` name):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    # Required annotations
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    # Route gRPC requests to the argogrpc Service; the suffix must match the Service name.
+    alb.ingress.kubernetes.io/conditions.argogrpc: |
+      [{"field":"http-header","httpHeaderConfig":{"httpHeaderName": "Content-Type", "values":["application/grpc"]}}]
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    # Recommended on EKS (routes directly to pod IPs so Services can stay ClusterIP; remove if using target-type: instance)
+    alb.ingress.kubernetes.io/target-type: ip
+    # Optional / environment-specific annotations (uncomment as needed)
+    # alb.ingress.kubernetes.io/scheme: internet-facing # Controller default is internal
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/<id> # Otherwise discovered via spec.tls.hosts
+    # Replace listen-ports above with '[{"HTTP":80},{"HTTPS":443}]' if enabling ssl-redirect:
+    # alb.ingress.kubernetes.io/ssl-redirect: '443'
+  name: argocd
+  namespace: argocd
+spec:
+  ingressClassName: alb
+  rules:
+  - host: argocd.argoproj.io
+    http:
+      paths:
+      - path: /
+        backend:
+          service:
+            name: argogrpc # Must precede argocd-server so the gRPC listener rule has higher priority
+            port:
+              number: 443
+        pathType: Prefix
+      - path: /
+        backend:
+          service:
+            name: argocd-server
+            port:
+              number: 443
+        pathType: Prefix
+  tls:
+  - hosts:
+    - argocd.argoproj.io
+```
+
+### Usage and Prerequisites
+
+* **HTTPS Listener & ACM Certificate:** AWS ALB `GRPC` target groups require an `HTTPS` listener (`443`) with a valid ACM certificate (matched automatically from `spec.tls.hosts` or explicitly via `alb.ingress.kubernetes.io/certificate-arn`).
+* **UI & CLI Access:** Access the Web UI at `https://<host>` and log in with the `argocd` CLI via `argocd login <host>` (which uses gRPC over HTTP/2 on port `443`). If needed, `argocd login <host> --grpc-web` sends `Content-Type: application/grpc-web+proto` over HTTP/1.1, which falls through to the `argocd-server` Service.
+* **Target Type vs. Service Type:** The `Ingress` above sets `alb.ingress.kubernetes.io/target-type: ip`, which is preferred on EKS (where pods have VPC-routable IPs) and works with `ClusterIP`, `NodePort`, and `LoadBalancer` Services without opening NodePorts or altering an existing Service's `spec.type`. If your cluster does not support pod-IP routing and uses the controller default `target-type: instance`, remove `alb.ingress.kubernetes.io/target-type: ip` and ensure both `argogrpc` and `argocd-server` have a `nodePort` on port `443`: set `argogrpc` (or `argocd-server`) to `type: NodePort` only when it is `ClusterIP`; for an existing `LoadBalancer` Service, keep `type: LoadBalancer`, verify port `443` has a `nodePort` assigned (for example via `kubectl -n argocd get svc <service-name> -o jsonpath='{.spec.ports}'`), and allocate one if needed—such as when `spec.allocateLoadBalancerNodePorts` is `false`.
 
 ## [Istio](https://www.istio.io)
 You can put Argo CD behind Istio using the following configuration. This example serves Argo CD behind Istio and uses a subpath (for example, `/argocd`).

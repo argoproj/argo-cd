@@ -27,13 +27,16 @@ type options struct {
 	ignoreMutationWebhook bool
 }
 
+// defaultLogger is used when no logger option is given.
+var defaultLogger = textlogger.NewLogger(textlogger.NewConfig())
+
 func applyOptions(opts []Option) options {
 	o := options{
 		ignoreAggregatedRoles: false,
 		ignoreMutationWebhook: true,
 		normalizer:            GetNoopNormalizer(),
 		skipFullNormalize:     false,
-		log:                   textlogger.NewLogger(textlogger.NewConfig()),
+		log:                   defaultLogger,
 	}
 	for _, opt := range opts {
 		opt(&o)

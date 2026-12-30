@@ -1,5 +1,5 @@
 import * as models from '../../../shared/models';
-import {HealthPriority, SyncPriority, SyncStatusCode} from '../../../shared/models';
+import {HealthPriority, SyncPriority} from '../../../shared/models';
 import {createdOrNodeKey} from '../utils';
 
 export type ApplicationResourceSortKey = 'name' | 'group-kind' | 'syncOrder' | 'namespace' | 'createdAt' | 'status';
@@ -27,8 +27,8 @@ export function compareApplicationResource(a: models.ResourceStatus, b: models.R
         case 'status': {
             const healthA = a.health?.status ?? 'Unknown';
             const healthB = b.health?.status ?? 'Unknown';
-            const syncA = (a.status as SyncStatusCode) ?? 'Unknown';
-            const syncB = (b.status as SyncStatusCode) ?? 'Unknown';
+            const syncA = a.status ?? 'Unknown';
+            const syncB = b.status ?? 'Unknown';
             let compare = HealthPriority[healthA] - HealthPriority[healthB];
             if (compare === 0) {
                 compare = SyncPriority[syncA] - SyncPriority[syncB];

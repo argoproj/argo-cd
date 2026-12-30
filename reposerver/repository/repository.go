@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -33,7 +34,6 @@ import (
 	textutils "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/text"
 	"github.com/argoproj/pkg/v2/sync"
 	jsonpatch "github.com/evanphx/json-patch"
-	gogit "github.com/go-git/go-git/v5"
 	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/google/go-jsonnet"
 	"github.com/google/uuid"
@@ -113,6 +113,8 @@ type Service struct {
 type RepoServerInitConstants struct {
 	OCIMediaTypes                                []string
 	ParallelismLimit                             int64
+	ParallelismLimitFailFast                     bool
+	MaxConcurrentGRPCRequests                    int64
 	PauseGenerationAfterFailedGenerationAttempts int
 	PauseGenerationOnFailureForMinutes           int
 	PauseGenerationOnFailureForRequests          int
@@ -204,15 +206,60 @@ func (s *Service) Init() error {
 		}
 		fullPath := filepath.Join(s.rootDir, file.Name())
 		closer := s.gitRepoInitializer(fullPath)
-		if repo, err := gogit.PlainOpen(fullPath); err == nil {
-			if remotes, err := repo.Remotes(); err == nil && len(remotes) > 0 && len(remotes[0].Config().URLs) > 0 {
-				s.gitRepoPaths.Add(git.NormalizeGitURL(remotes[0].Config().URLs[0]), fullPath)
+		// Read the remote URL with the git CLI rather than go-git's PlainOpen:
+		// PlainOpen rejects the sparse-checkout workdirs this loop must recover
+		// (extensions.worktreeConfig at repositoryformatversion 0), which would
+		// orphan them on every restart and force a fresh clone per repo.
+		if remoteURL, err := getRemoteURLFromRepo(context.Background(), fullPath); err == nil && remoteURL != "" {
+			sparsePaths, err := getSparseCheckoutPathsFromRepo(context.Background(), fullPath)
+			if err != nil {
+				// Non-sparse repos will fail here; that's normal, not worth a warning.
+				log.Debugf("No sparse checkout configured for %s: %v", fullPath, err)
 			}
+			key := repoPathKey(v1alpha1.Repository{Repo: remoteURL, SparsePaths: sparsePaths})
+			s.gitRepoPaths.Add(key, fullPath)
 		}
 		utilio.Close(closer)
 	}
 	// remove read permissions since no-one should be able to list the directories
 	return os.Chmod(s.rootDir, 0o300)
+}
+
+// getRemoteURLFromRepo reads the origin remote URL from a git repository's config file.
+// Reading the file directly (--file) avoids git's repository discovery, which would walk
+// up to a parent repository when the directory is not a valid repo.
+func getRemoteURLFromRepo(ctx context.Context, repoPath string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--file", filepath.Join(repoPath, ".git", "config"), "--get", "remote.origin.url")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// getSparseCheckoutPathsFromRepo reads the sparse checkout configuration from a git repository
+func getSparseCheckoutPathsFromRepo(ctx context.Context, repoPath string) ([]string, error) {
+	// core.quotePath=false: git otherwise C-quotes non-ASCII paths, which would not hash like the configured ones.
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "-c", "core.quotePath=false", "sparse-checkout", "list")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("%w: %s", err, msg)
+		}
+		return nil, err
+	}
+
+	var paths []string
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			paths = append(paths, line)
+		}
+	}
+
+	return paths, nil
 }
 
 // ListOCITags List a subset of the refs (currently, branches and tags) of a git repo
@@ -267,13 +314,19 @@ func (s *Service) ListRefs(_ context.Context, q *apiclient.ListRefsRequest) (*ap
 	return &res, nil
 }
 
-// ListApps lists the contents of a GitHub repo
+// ListApps lists the contents of a Git repo
 func (s *Service) ListApps(ctx context.Context, q *apiclient.ListAppsRequest) (*apiclient.AppList, error) {
 	gitClient, commitSHA, err := s.newClientResolveRevision(q.Repo, q.Revision)
 	if err != nil {
 		return nil, fmt.Errorf("error setting up git client and resolving given revision: %w", err)
 	}
-	if apps, err := s.cache.ListApps(q.Repo.Repo, commitSHA); err == nil {
+
+	var pathsSHA string
+	if len(q.Repo.SparsePaths) > 0 {
+		pathsSHA = git.ComputePathHash(q.Repo.SparsePaths)
+	}
+
+	if apps, err := s.cache.ListApps(q.Repo.Repo, commitSHA, pathsSHA); err == nil {
 		log.Infof("cache hit: %s/%s", q.Repo.Repo, q.Revision)
 		return &apiclient.AppList{Apps: apps}, nil
 	}
@@ -282,7 +335,7 @@ func (s *Service) ListApps(ctx context.Context, q *apiclient.ListAppsRequest) (*
 	defer s.metricsServer.DecPendingRepoRequest(q.Repo.Repo)
 
 	closer, err := s.repoLock.Lock(gitClient.Root(), commitSHA, true, func(clean bool) (goio.Closer, error) {
-		return s.checkoutRevision(ctx, gitClient, commitSHA, s.initConstants.SubmoduleEnabled, q.Repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, commitSHA, s.initConstants.SubmoduleEnabled, q.Repo.Depth, q.Repo.SparsePaths, clean)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error acquiring repository lock: %w", err)
@@ -293,7 +346,7 @@ func (s *Service) ListApps(ctx context.Context, q *apiclient.ListAppsRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("error discovering applications: %w", err)
 	}
-	err = s.cache.SetApps(q.Repo.Repo, commitSHA, apps)
+	err = s.cache.SetApps(q.Repo.Repo, commitSHA, pathsSHA, apps)
 	if err != nil {
 		log.Warnf("cache set error %s/%s: %v", q.Repo.Repo, commitSHA, err)
 	}
@@ -323,9 +376,41 @@ func (s *Service) ListPlugins(_ context.Context, _ *empty.Empty) (*apiclient.Plu
 
 type operationSettings struct {
 	sem             *semaphore.Weighted
+	semLimit        int64
+	semFailFast     bool
 	noCache         bool
 	noRevisionCache bool
 	allowConcurrent bool
+}
+
+// acquireParallelismSlot acquires a slot from the parallelism-limit semaphore, returning a release
+// function that must always be called once the caller is done (it is a no-op when no semaphore is
+// configured). When settings.semFailFast is true it returns a ResourceExhausted error immediately
+// if the semaphore is already full, so that clients can retry on a different replica (graceful
+// scale-out). Otherwise it blocks until a slot is free or ctx is cancelled, preserving the original
+// blocking behaviour. In the blocking case the time spent waiting is reported via observeWait
+// (which may be nil), including on failed acquisitions such as a cancelled context.
+func acquireParallelismSlot(ctx context.Context, settings operationSettings, observeWait func(time.Duration)) (release func(), err error) {
+	if settings.sem == nil {
+		return func() {}, nil
+	}
+	if settings.semFailFast {
+		if !settings.sem.TryAcquire(1) {
+			return nil, status.Errorf(codes.ResourceExhausted,
+				"repo-server manifest generation is at capacity (parallelismLimit=%d); retry with backoff",
+				settings.semLimit)
+		}
+	} else {
+		acquireStart := time.Now()
+		err := settings.sem.Acquire(ctx, 1)
+		if observeWait != nil {
+			observeWait(time.Since(acquireStart))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return func() { settings.sem.Release(1) }, nil
 }
 
 // operationContext contains request values which are generated by runRepoOperation (on demand) by a call to the
@@ -380,7 +465,11 @@ func (s *Service) runRepoOperation(
 	case source.IsOCI():
 		ociClient, revision, err = s.newOCIClientResolveRevision(ctx, repo, revision, settings.noCache || settings.noRevisionCache)
 	case source.IsHelm():
-		helmClient, revision, err = s.newHelmClientResolveRevision(ctx, repo, revision, source.Chart, settings.noCache || settings.noRevisionCache)
+		var opts []helm.ClientOpts
+		if sourceintegrity.HasCriteria(sourceIntegrity, *source) {
+			opts = append(opts, helm.WithProvenance())
+		}
+		helmClient, revision, err = s.newHelmClientResolveRevision(ctx, repo, revision, source.Chart, settings.noCache || settings.noRevisionCache, opts...)
 	default:
 		gitRepoURL = source.RepoURL
 		gitClient, revision, err = s.newClientResolveRevision(repo, revision, gitClientOpts, git.WithTagPrefix(source.TagPrefix))
@@ -419,15 +508,11 @@ func (s *Service) runRepoOperation(
 	s.metricsServer.IncPendingRepoRequest(repo.Repo)
 	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
 
-	if settings.sem != nil {
-		acquireStart := time.Now()
-		err = settings.sem.Acquire(ctx, 1)
-		s.metricsServer.ObserveParallelismWaitDuration(time.Since(acquireStart))
-		if err != nil {
-			return err
-		}
-		defer settings.sem.Release(1)
+	release, err := acquireParallelismSlot(ctx, settings, s.metricsServer.ObserveParallelismWaitDuration)
+	if err != nil {
+		return err
 	}
+	defer release()
 
 	if source.IsOCI() {
 		if settings.noCache {
@@ -501,11 +586,15 @@ func (s *Service) runRepoOperation(
 			}
 		}
 		return operation(chartPath, revision, revision, func() (*operationContext, error) {
-			return &operationContext{chartPath, "", nil}, nil
+			sourceIntegrityResult, err := verifyHelmProvenance(ctx, sourceIntegrity, source, chartPath, path.Base(source.Chart), revision)
+			if err != nil {
+				return nil, err
+			}
+			return &operationContext{chartPath, "", sourceIntegrityResult}, nil
 		}, repoRefs)
 	}
 	closer, err := s.repoLock.Lock(gitClient.Root(), revision, settings.allowConcurrent, func(clean bool) (goio.Closer, error) {
-		return s.checkoutRevision(ctx, gitClient, revision, s.initConstants.SubmoduleEnabled, repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, revision, s.initConstants.SubmoduleEnabled, repo.Depth, repo.SparsePaths, clean)
 	})
 	if err != nil {
 		return err
@@ -582,6 +671,18 @@ func (s *Service) runRepoOperation(
 
 		return &operationContext{appPath, verificationResult, sourceIntegrityResult}, nil
 	}, repoRefs)
+}
+
+// verifyHelmProvenance checks a chart extracted to extractedPath, with the digest and .prov saved
+// next to it (see helm.ChartProvenance), against the project's Helm provenance policy.
+func verifyHelmProvenance(ctx context.Context, sourceIntegrity *v1alpha1.SourceIntegrity, source *v1alpha1.ApplicationSource, extractedPath, chartName, chartVersion string) (*v1alpha1.SourceIntegrityCheckResult, error) {
+	return sourceintegrity.VerifyHelm(ctx, sourceIntegrity, source.RepoURL, chartName, chartVersion, func() (string, string, error) {
+		chartDigest, provPath, err := helm.ChartProvenance(extractedPath)
+		if err == nil && chartDigest == "" {
+			err = fmt.Errorf("%s is not a Helm chart", source.RepoURL)
+		}
+		return chartDigest, provPath, err
+	})
 }
 
 func getRepoSanitizerRegex(rootDir string) *regexp.Regexp {
@@ -687,7 +788,7 @@ func (s *Service) GenerateManifest(ctx context.Context, q *apiclient.ManifestReq
 		return nil
 	}
 
-	settings := operationSettings{sem: s.parallelismLimitSemaphore, noCache: q.NoCache, noRevisionCache: q.NoRevisionCache, allowConcurrent: q.ApplicationSource.AllowsConcurrentProcessing()}
+	settings := operationSettings{sem: s.parallelismLimitSemaphore, semLimit: s.initConstants.ParallelismLimit, semFailFast: s.initConstants.ParallelismLimitFailFast, noCache: q.NoCache, noRevisionCache: q.NoRevisionCache, allowConcurrent: q.ApplicationSource.AllowsConcurrentProcessing()}
 	err = s.runRepoOperation(ctx, q.Revision, q.Repo, q.ApplicationSource, q.SourceIntegrity, cacheFn, operation, settings, q.HasMultipleSources, q.RefSources)
 
 	// If tarDoneCh fired, the cmp-server is generating the manifests and
@@ -912,6 +1013,9 @@ func (s *Service) runManifestGenAsync(ctx context.Context, repoRoot, commitSHA, 
 	manifestKey := cache.NewManifestKey(revision, appSourceCopy, q.GetRefSources(), q.GetNamespace(), q.GetTrackingMethod(),
 		q.GetAppLabelKey(), q.GetAppName(), q.GetInstallationID(), q.GetSourceIntegrity(), q, refSourceCommitSHAs,
 	)
+	if q.Repo != nil {
+		manifestKey.SparsePaths = q.Repo.SparsePaths
+	}
 	logCtx := log.WithFields(log.Fields{
 		"application":  q.AppName,
 		"appNamespace": q.Namespace,
@@ -987,6 +1091,9 @@ func (s *Service) getManifestCacheEntry(revision string, q *apiclient.ManifestRe
 	cacheKey := cache.NewManifestKey(revision, q.ApplicationSource, q.GetRefSources(), q.GetNamespace(), q.GetTrackingMethod(),
 		q.GetAppLabelKey(), q.GetAppName(), q.GetInstallationID(), q.GetSourceIntegrity(), q, refSourceCommitSHAs,
 	)
+	if q.Repo != nil {
+		cacheKey.SparsePaths = q.Repo.SparsePaths
+	}
 	logCtx := log.WithFields(log.Fields{
 		"application":  q.AppName,
 		"appNamespace": q.Namespace,
@@ -2274,7 +2381,7 @@ func (s *Service) GetAppDetails(ctx context.Context, q *apiclient.RepoServerAppD
 		}
 		// Key the entry by the resolved ref revisions (as the manifest cache does) so that moving a
 		// referenced tag or changing a ref revision cannot return stale parameters from the cache.
-		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		_ = s.cache.SetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
 		return nil
 	}
 
@@ -2303,7 +2410,7 @@ func toUserInputStatusError(err error) error {
 
 func (s *Service) createGetAppDetailsCacheHandler(res *apiclient.RepoAppDetailsResponse, q *apiclient.RepoServerAppDetailsQuery) func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
 	return func(revision string, refSourceCommitSHAs cache.ResolvedRevisions, _ bool) (bool, error) {
-		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs)
+		err := s.cache.GetAppDetails(revision, q.Source, q.RefSources, res, v1alpha1.TrackingMethod(q.TrackingMethod), refSourceCommitSHAs, q.Repo.SparsePaths)
 		if err == nil {
 			log.Infof("app details cache hit: %s/%s", revision, q.Source.Path)
 			return true, nil
@@ -2549,7 +2656,7 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 	if err == nil {
 		// The SourceIntegrity criteria could have changed since this was cached - it could have been added, removed, or changed.
 		// If present in request or the cached version, treat this as a cache miss.
-		sourceIntegrity := q.SourceIntegrity != nil || metadata.SourceIntegrityResult != nil
+		sourceIntegrity := (q.SourceIntegrity != nil && q.SourceIntegrity.Git != nil) || metadata.SourceIntegrityResult != nil
 		// TODO: Remove deprecated https://github.com/argoproj/argo-cd/issues/27695
 		signatureChecking := q.CheckSignature || metadata.SignatureInfo != "" // nolint:staticcheck
 		if !sourceIntegrity && !signatureChecking {
@@ -2574,7 +2681,7 @@ func (s *Service) GetRevisionMetadata(ctx context.Context, q *apiclient.RepoServ
 	defer s.metricsServer.DecPendingRepoRequest(q.Repo.Repo)
 
 	closer, err := s.repoLock.Lock(gitClient.Root(), q.Revision, true, func(clean bool) (goio.Closer, error) {
-		return s.checkoutRevision(ctx, gitClient, q.Revision, s.initConstants.SubmoduleEnabled, q.Repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, q.Revision, s.initConstants.SubmoduleEnabled, q.Repo.Depth, q.Repo.SparsePaths, clean)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error acquiring repo lock: %w", err)
@@ -2706,8 +2813,19 @@ func fileParameters(q *apiclient.RepoServerAppDetailsQuery) []v1alpha1.HelmFileP
 	return q.Source.Helm.FileParameters
 }
 
+// repoPathKey builds the cache key used to look up repository checkout paths.
+// The key encodes both the normalized URL and (when sparse paths are configured) a
+// hash of those paths so that each sparse-path permutation gets its own checkout.
+func repoPathKey(repo v1alpha1.Repository) string {
+	var pathsSHA string
+	if len(repo.SparsePaths) > 0 {
+		pathsSHA = git.ComputePathHash(repo.SparsePaths)
+	}
+	return git.NormalizeGitURL(repo.Repo) + "|" + pathsSHA
+}
+
 func (s *Service) newClient(repo *v1alpha1.Repository, opts ...git.ClientOpts) (git.Client, error) {
-	repoPath, err := s.gitRepoPaths.GetPath(git.NormalizeGitURL(repo.Repo))
+	repoPath, err := s.gitRepoPaths.GetPath(repoPathKey(*repo))
 	if err != nil {
 		return nil, err
 	}
@@ -2747,9 +2865,9 @@ func (s *Service) newOCIClientResolveRevision(ctx context.Context, repo *v1alpha
 	return ociClient, digest, nil
 }
 
-func (s *Service) newHelmClientResolveRevision(ctx context.Context, repo *v1alpha1.Repository, revision string, chart string, noRevisionCache bool) (helm.Client, string, error) {
+func (s *Service) newHelmClientResolveRevision(ctx context.Context, repo *v1alpha1.Repository, revision string, chart string, noRevisionCache bool, extraOpts ...helm.ClientOpts) (helm.Client, string, error) {
 	enableOCI := repo.EnableOCI || helm.IsHelmOciRepo(repo.Repo)
-	opts := []helm.ClientOpts{helm.WithIndexCache(s.cache), helm.WithChartPaths(s.chartPaths)}
+	opts := append([]helm.ClientOpts{helm.WithIndexCache(s.cache), helm.WithChartPaths(s.chartPaths)}, extraOpts...)
 	if repo.InsecureOCIForceHttp {
 		opts = append(opts, helm.WithPlainHTTP())
 	}
@@ -2810,12 +2928,12 @@ func directoryPermissionInitializer(rootPath string) goio.Closer {
 
 // checkoutRevision is a convenience function to initialize a repo, fetch, and checkout a revision
 // Returns the 40 character commit SHA after the checkout has been performed
-func (s *Service) checkoutRevision(ctx context.Context, gitClient git.Client, revision string, submoduleEnabled bool, depth int64, clean bool) (_ goio.Closer, retErr error) {
+func (s *Service) checkoutRevision(ctx context.Context, gitClient git.Client, revision string, submoduleEnabled bool, depth int64, paths []string, clean bool) (_ goio.Closer, retErr error) {
 	ctx, span := tracer.Start(ctx, "reposerver.checkoutRevision")
 	span.SetAttributes(attribute.String("argocd.revision", revision))
 	defer func() { traceutil.EndSpan(span, retErr) }()
 	closer := s.gitRepoInitializer(gitClient.Root())
-	err := checkoutRevision(ctx, gitClient, revision, submoduleEnabled, depth, clean)
+	err := checkoutRevision(ctx, gitClient, revision, submoduleEnabled, depth, paths, clean)
 	if err != nil {
 		s.metricsServer.IncGitFetchFail(gitClient.Root(), revision)
 	}
@@ -2824,8 +2942,8 @@ func (s *Service) checkoutRevision(ctx context.Context, gitClient git.Client, re
 
 // fetch is a convenience function to fetch revisions
 // We assumed that the caller has already initialized the git repo, i.e. gitClient.Init() has been called
-func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64) error {
-	err := fetch(ctx, gitClient, targetRevisions, depth)
+func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64, usePartialClone bool) error {
+	err := fetch(ctx, gitClient, targetRevisions, depth, usePartialClone)
 	if err != nil {
 		for _, revision := range targetRevisions {
 			s.metricsServer.IncGitFetchFail(gitClient.Root(), revision)
@@ -2834,7 +2952,13 @@ func (s *Service) fetch(ctx context.Context, gitClient git.Client, targetRevisio
 	return err
 }
 
-func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64) error {
+func (s *Service) fetchSyncedRevision(ctx context.Context, gitClient git.Client, revision string, depth int64, usePartialClone bool) error {
+	syncedRevisionFetchLock.Lock(gitClient.Root())
+	defer syncedRevisionFetchLock.Unlock(gitClient.Root())
+	return s.fetch(ctx, gitClient, []string{revision}, depth, usePartialClone)
+}
+
+func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, depth int64, usePartialClone bool) error {
 	revisionPresent := true
 	for _, revision := range targetRevisions {
 		revisionPresent = gitClient.IsRevisionPresent(ctx, revision)
@@ -2849,26 +2973,46 @@ func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, 
 	if depth > 0 {
 		for _, revision := range targetRevisions {
 			if !gitClient.IsRevisionPresent(ctx, revision) {
-				if err := gitClient.Fetch(ctx, revision, depth); err != nil {
+				if err := gitClient.Fetch(ctx, revision, depth, usePartialClone); err != nil {
 					return status.Errorf(codes.Internal, "Failed to fetch revision %s: %v", revision, err)
 				}
 			}
 		}
 		return nil
 	}
+	// Like checkoutRevision: a default-refspec partial fetch pulls every branch's commits and trees,
+	// so try the explicit revisions first and fall back only if the server refuses them.
+	if usePartialClone {
+		var err error
+		for _, revision := range targetRevisions {
+			if !gitClient.IsRevisionPresent(ctx, revision) {
+				if err = gitClient.Fetch(ctx, revision, 0, true); err != nil {
+					break
+				}
+				// A ref name only lands in FETCH_HEAD.
+				if !gitClient.IsRevisionPresent(ctx, revision) {
+					err = fmt.Errorf("revision %s not present after explicit fetch", revision)
+					break
+				}
+			}
+		}
+		if err == nil {
+			return nil
+		}
+		log.Infof("Explicit partial fetch failed, falling back to default refspec: %v", err)
+	}
 	// Fetching with no revision first. Fetching with an explicit version can cause repo bloat. https://github.com/argoproj/argo-cd/issues/8845
-	err := gitClient.Fetch(ctx, "", 0)
+	err := gitClient.Fetch(ctx, "", 0, usePartialClone)
 	if err != nil {
 		return err
 	}
 	for _, revision := range targetRevisions {
 		if !gitClient.IsRevisionPresent(ctx, revision) {
-			// When fetching with no revision, only refs/heads/* and refs/remotes/origin/* are fetched. If fetch fails
-			// for the given revision, try explicitly fetching it.
-			log.Infof("Failed to fetch revision %s: %v", revision, err)
-			log.Infof("Fallback to fetching specific revision %s. ref might not have been in the default refspec fetched.", revision)
+			// When fetching with no revision, only refs/heads/* and refs/remotes/origin/* are fetched. If the
+			// revision is not present after the default fetch, try explicitly fetching it.
+			log.Infof("Revision %s not found after default fetch, fetching explicitly. Ref might not have been in the default refspec.", revision)
 
-			if err := gitClient.Fetch(ctx, revision, 0); err != nil {
+			if err := gitClient.Fetch(ctx, revision, 0, usePartialClone); err != nil {
 				return status.Errorf(codes.Internal, "Failed to fetch revision %s: %v", revision, err)
 			}
 		}
@@ -2876,29 +3020,89 @@ func fetch(ctx context.Context, gitClient git.Client, targetRevisions []string, 
 	return nil
 }
 
-func checkoutRevision(ctx context.Context, gitClient git.Client, revision string, submoduleEnabled bool, depth int64, cleanState bool) error {
+func checkoutRevision(ctx context.Context, gitClient git.Client, revision string, submoduleEnabled bool, depth int64, sparsePaths []string, cleanState bool) error {
 	err := gitClient.Init()
 	if err != nil {
 		return status.Errorf(codes.Internal, "Failed to initialize git repo: %v", err)
 	}
 
+	if depth == 0 {
+		err = gitClient.EnsureNotShallow(ctx)
+		if err != nil {
+			return status.Errorf(codes.Internal, "Failed to ensure repo is not shallow: %v", err)
+		}
+	}
+
 	revisionPresent := gitClient.IsRevisionPresent(ctx, revision)
 
 	log.WithFields(map[string]any{
-		"skipFetch": revisionPresent,
+		"skipFetch":        revisionPresent,
+		"sparseCheckout":   len(sparsePaths) > 0,
+		"sparsePathsCount": len(sparsePaths),
 	}).Debugf("Checking out revision %v", revision)
+
+	// Reconcile sparse-checkout state on every invocation, in both directions, not
+	// just when revisionPresent==false: a re-used workdir (e.g. after an Init()
+	// recovery hash mismatch between user-supplied and git-normalized paths) may
+	// carry stale sparse state, and a non-sparse checkout would then silently
+	// generate manifests from the leftover truncated tree.
+	useSparse := len(sparsePaths) > 0
+	if useSparse {
+		// Fail rather than fall back to a full fetch of what is presumably a large
+		// mono-repo, which is what the user configured sparse paths to avoid.
+		// Only invalid paths are the user's error; git failures (e.g. index.lock) are internal.
+		if _, err := git.NormalizeSparsePaths(sparsePaths); err != nil {
+			return status.Errorf(codes.InvalidArgument, "Failed to configure sparse checkout: %v", err)
+		}
+		if err := gitClient.ConfigureSparseCheckout(sparsePaths); err != nil {
+			return status.Errorf(codes.Internal, "Failed to configure sparse checkout: %v", err)
+		}
+	} else if err := gitClient.DisableSparseCheckout(); err != nil {
+		// Failing open here would silently generate manifests from a truncated tree,
+		// which with auto-sync + prune deletes live resources.
+		return status.Errorf(codes.Internal, "Failed to disable stale sparse-checkout state: %v", err)
+	}
 
 	// Fetching can be skipped if the revision is already present locally.
 	if !revisionPresent {
-		if depth > 0 {
-			err = gitClient.Fetch(ctx, revision, depth)
-		} else {
+		switch {
+		case useSparse:
+			// Use partial clone (--filter=blob:none) for minimal network transfer.
+			// When depth > 0, both flags are combined for maximum bandwidth savings
+			// (no blobs + limited history).
+			log.Infof("Using partial clone with %d sparse paths for revision %s", len(sparsePaths), revision)
+			if revision != "" {
+				err = gitClient.Fetch(ctx, revision, depth, true)
+				if err != nil {
+					// Some git servers reject fetches for unadvertised objects
+					// (uploadpack.allowReachableSHA1InWant disabled), so an explicit
+					// fetch of a resolved SHA can fail where a default-refspec fetch
+					// succeeds — the same reason the non-sparse path fetches "" by
+					// default (see #8845). Fall back rather than failing permanently.
+					log.Infof("Failed to fetch revision %s explicitly, falling back to default refspec fetch: %v", revision, err)
+					err = gitClient.Fetch(ctx, "", depth, true)
+				}
+			} else {
+				err = gitClient.Fetch(ctx, "", depth, true)
+			}
+		case depth > 0:
+			err = gitClient.Fetch(ctx, revision, depth, false)
+		default:
 			// Fetching with no revision first. Fetching with an explicit version can cause repo bloat. https://github.com/argoproj/argo-cd/issues/8845
-			err = gitClient.Fetch(ctx, "", depth)
+			err = gitClient.Fetch(ctx, "", depth, false)
 		}
 
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to fetch default: %v", err)
+		}
+	}
+
+	// For partial clone repos, pre-fetch blobs for sparse paths in a single batch request
+	// before checkout. Without this, git checkout lazy-fetches blobs individually which is
+	// extremely slow (100+ seconds for directories with many files).
+	if useSparse {
+		if prefetchErr := gitClient.FetchSparseBlobs(revision, sparsePaths); prefetchErr != nil {
+			log.Warnf("Sparse blob pre-fetch failed (checkout will still work via lazy fetch): %v", prefetchErr)
 		}
 	}
 
@@ -2908,9 +3112,20 @@ func checkoutRevision(ctx context.Context, gitClient git.Client, revision string
 		// for the given revision, try explicitly fetching it.
 		log.Infof("Failed to checkout revision %s: %v", revision, err)
 		log.Infof("Fallback to fetching specific revision %s. ref might not have been in the default refspec fetched.", revision)
-		err = gitClient.Fetch(ctx, revision, depth)
+
+		if useSparse {
+			err = gitClient.Fetch(ctx, revision, depth, true)
+		} else {
+			err = gitClient.Fetch(ctx, revision, depth, false)
+		}
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to checkout revision %s: %v", revision, err)
+		}
+		if useSparse {
+			// The fetched commit may only be reachable through FETCH_HEAD.
+			if prefetchErr := gitClient.FetchSparseBlobs("FETCH_HEAD", sparsePaths); prefetchErr != nil {
+				log.Warnf("Sparse blob pre-fetch failed (checkout will still work via lazy fetch): %v", prefetchErr)
+			}
 		}
 
 		_, err = gitClient.Checkout(ctx, "FETCH_HEAD", submoduleEnabled, cleanState)
@@ -3041,8 +3256,13 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 		return nil, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
 	}
 
+	var pathsSHA string
+	if len(repo.SparsePaths) > 0 {
+		pathsSHA = git.ComputePathHash(repo.SparsePaths)
+	}
+
 	// check the cache and return the results if present
-	if cachedFiles, err := s.cache.GetGitFiles(repo.Repo, revision, gitPath); err == nil {
+	if cachedFiles, err := s.cache.GetGitFiles(repo.Repo, revision, pathsSHA, gitPath); err == nil {
 		log.Debugf("cache hit for repo: %s revision: %s pattern: %s", repo.Repo, revision, gitPath)
 		return &apiclient.GitFilesResponse{
 			Map: cachedFiles,
@@ -3054,7 +3274,7 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 
 	// cache miss, generate the results
 	closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
-		return s.checkoutRevision(ctx, gitClient, revision, request.GetSubmoduleEnabled(), repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, revision, request.GetSubmoduleEnabled(), repo.Depth, repo.SparsePaths, clean)
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
@@ -3090,7 +3310,7 @@ func (s *Service) GetGitFiles(ctx context.Context, request *apiclient.GitFilesRe
 		res[filePath] = fileContents
 	}
 
-	err = s.cache.SetGitFiles(repo.Repo, revision, gitPath, res)
+	err = s.cache.SetGitFiles(repo.Repo, revision, pathsSHA, gitPath, res)
 	if err != nil {
 		log.Warnf("error caching git files for repo %s with revision %s pattern %s: %v", repo.Repo, revision, gitPath, err)
 	}
@@ -3113,8 +3333,13 @@ func (s *Service) GetGitDirectories(ctx context.Context, request *apiclient.GitD
 		return nil, status.Errorf(codes.Internal, "unable to resolve git revision %s: %v", revision, err)
 	}
 
+	var pathsSHA string
+	if len(repo.SparsePaths) > 0 {
+		pathsSHA = git.ComputePathHash(repo.SparsePaths)
+	}
+
 	// check the cache and return the results if present
-	if cachedPaths, err := s.cache.GetGitDirectories(repo.Repo, revision); err == nil {
+	if cachedPaths, err := s.cache.GetGitDirectories(repo.Repo, revision, pathsSHA); err == nil {
 		log.Debugf("cache hit for repo: %s revision: %s", repo.Repo, revision)
 		return &apiclient.GitDirectoriesResponse{
 			Paths: cachedPaths,
@@ -3126,7 +3351,7 @@ func (s *Service) GetGitDirectories(ctx context.Context, request *apiclient.GitD
 
 	// cache miss, generate the results
 	closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
-		return s.checkoutRevision(ctx, gitClient, revision, request.GetSubmoduleEnabled(), repo.Depth, clean)
+		return s.checkoutRevision(ctx, gitClient, revision, request.GetSubmoduleEnabled(), repo.Depth, repo.SparsePaths, clean)
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, revision, err)
@@ -3153,7 +3378,7 @@ func (s *Service) GetGitDirectories(ctx context.Context, request *apiclient.GitD
 	}
 
 	log.Debugf("found %d git paths from %s", len(paths), repo.Repo)
-	err = s.cache.SetGitDirectories(repo.Repo, revision, paths)
+	err = s.cache.SetGitDirectories(repo.Repo, revision, pathsSHA, paths)
 	if err != nil {
 		log.Warnf("error caching git directories for repo %s with revision %s: %v", repo.Repo, revision, err)
 	}
@@ -3189,50 +3414,16 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 		return revision, syncedRevision, false, nil
 	}
 
-	// compared is false when syncedRevision could not be compared (e.g. the server refuses to serve it
-	// by SHA, or it was force-pushed away); the caller then treats the source as changed.
-	getGitFilesChanges := func() (files []string, compared bool, err error) {
-		s.metricsServer.IncPendingRepoRequest(repo.Repo)
-		defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
-
-		closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
-			return s.checkoutRevision(ctx, gitClient, revision, false, repo.Depth, clean)
-		})
-		if err != nil {
-			return nil, false, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, revision, err)
-		}
-		defer utilio.Close(closer)
-
-		// Concurrent holders of the shared lock above may all miss syncedRevision; parallel shallow
-		// fetches into one repo fail on .git/shallow.lock. Later holders find it present and skip.
-		// Checked before locking so callers don't queue when it is already present.
-		if !gitClient.IsRevisionPresent(ctx, syncedRevision) {
-			syncedRevisionFetchLock.Lock(gitClient.Root())
-			err = s.fetch(ctx, gitClient, []string{syncedRevision}, repo.Depth)
-			syncedRevisionFetchLock.Unlock(gitClient.Root())
-			if err != nil {
-				log.Warnf("Unable to fetch synced revision %s of repo %s, treating source as changed: %v", syncedRevision, repo.Repo, err)
-				return nil, false, nil
-			}
-		}
-
-		files, err = gitClient.ChangedFiles(ctx, syncedRevision, revision)
-		if err != nil {
-			log.Warnf("Unable to get changed files for repo %s from %s to %s, treating source as changed: %v", repo.Repo, syncedRevision, revision, err)
-			return nil, false, nil
-		}
-		return files, true, nil
-	}
-
 	files, err := s.cache.GetGitFilesChanges(repo.Repo, revision, syncedRevision)
 	if err != nil {
-		var compared bool
-		files, compared, err = getGitFilesChanges()
+		var compareErr error
+		files, compareErr, err = s.gitFilesChanges(ctx, gitClient, repo, revision, syncedRevision)
 		if err != nil {
 			return revision, syncedRevision, true, err
 		}
-		if !compared {
+		if compareErr != nil {
 			// Not cached: an empty file list would read as "no changes" on the next lookup.
+			log.Warnf("%v, treating source as changed", compareErr)
 			return revision, syncedRevision, true, nil
 		}
 	}
@@ -3247,6 +3438,130 @@ func (s *Service) gitSourceHasChanges(ctx context.Context, repo *v1alpha1.Reposi
 	}
 
 	return revision, syncedRevision, changed, nil
+}
+
+func (s *Service) gitFilesChanges(ctx context.Context, gitClient git.Client, repo *v1alpha1.Repository, revision, syncedRevision string) (files []string, compareErr error, err error) {
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, revision, false, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, revision, err)
+	}
+	defer utilio.Close(closer)
+
+	// Concurrent holders of the shared lock above may all miss syncedRevision; parallel shallow
+	// fetches into one repo fail on .git/shallow.lock. Later holders find it present and skip.
+	// Checked before locking so callers don't queue when it is already present.
+	if !gitClient.IsRevisionPresent(ctx, syncedRevision) {
+		err = s.fetchSyncedRevision(ctx, gitClient, syncedRevision, repo.Depth, len(repo.SparsePaths) > 0)
+		if err != nil {
+			return nil, fmt.Errorf("unable to fetch synced revision %s of repo %s: %w", syncedRevision, repo.Repo, err), nil
+		}
+	}
+
+	files, err = gitClient.ChangedFiles(ctx, syncedRevision, revision)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get changed files for repo %s from %s to %s: %w", repo.Repo, syncedRevision, revision, err), nil
+	}
+	return files, nil, nil
+}
+
+// HasPathChanges reports whether any file under the requested paths differs between two commits. Unlike the path
+// check that decides whether to regenerate manifests, it fails when the commits cannot be compared, so a caller that
+// waits for a change keeps waiting instead of treating the paths as changed.
+func (s *Service) HasPathChanges(ctx context.Context, q *apiclient.HasPathChangesRequest) (*apiclient.HasPathChangesResponse, error) {
+	repo := q.GetRepo()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if !git.IsCommitSHA(q.SinceRevision) || !git.IsCommitSHA(q.Revision) {
+		return nil, status.Errorf(codes.InvalidArgument, "revisions must be commit SHAs, got %q and %q", q.SinceRevision, q.Revision)
+	}
+	if len(q.Paths) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "must pass at least one path")
+	}
+	if q.SinceRevision == q.Revision {
+		return &apiclient.HasPathChangesResponse{}, nil
+	}
+
+	files, err := s.cache.GetGitFilesChanges(repo.Repo, q.Revision, q.SinceRevision)
+	if err != nil {
+		gitClient, err := s.newClient(repo)
+		if err != nil {
+			return nil, err
+		}
+		var compareErr error
+		files, compareErr, err = s.gitFilesChanges(ctx, gitClient, repo, q.Revision, q.SinceRevision)
+		if err != nil {
+			return nil, err
+		}
+		if compareErr != nil {
+			return nil, status.Error(codes.Internal, compareErr.Error())
+		}
+		if err := s.cache.SetGitFilesChanges(repo.Repo, q.Revision, q.SinceRevision, files); err != nil {
+			log.Warnf("Failed to store git files changes for `%s` repo in `%s...%s` with: %v", repo.Repo, q.Revision, q.SinceRevision, err)
+		}
+	}
+
+	return &apiclient.HasPathChangesResponse{Changed: len(files) > 0 && apppathutil.AppFilesHaveChanged(q.Paths, files)}, nil
+}
+
+// FindCommitWithTrailer returns the newest commit that is reachable from the requested revision but not from
+// sinceRevision and carries the requested commit message trailer. The response carries an empty revision when no
+// commit in that range has the trailer.
+func (s *Service) FindCommitWithTrailer(ctx context.Context, q *apiclient.FindCommitWithTrailerRequest) (*apiclient.FindCommitWithTrailerResponse, error) {
+	repo := q.GetRepo()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if !git.IsCommitSHA(q.SinceRevision) || !git.IsCommitSHA(q.Revision) {
+		return nil, status.Errorf(codes.InvalidArgument, "revisions %q and %q must be resolved", q.SinceRevision, q.Revision)
+	}
+
+	commit, err := s.cache.GetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err == nil {
+		return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
+	}
+	if !errors.Is(err, cache.ErrCacheMiss) {
+		log.Warnf("commit trailer cache error %s %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+	}
+
+	gitClient, err := s.newClient(repo)
+	if err != nil {
+		return nil, err
+	}
+
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), q.Revision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, q.Revision, false, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to checkout git repo %s with revision %s: %v", repo.Repo, q.Revision, err)
+	}
+	defer utilio.Close(closer)
+
+	if !gitClient.IsRevisionPresent(ctx, q.SinceRevision) {
+		err = s.fetchSyncedRevision(ctx, gitClient, q.SinceRevision, repo.Depth, len(repo.SparsePaths) > 0)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "unable to fetch revision %s of repo %s: %v", q.SinceRevision, repo.Repo, err)
+		}
+	}
+
+	commit, err = gitClient.FindCommitWithTrailer(ctx, q.SinceRevision, q.Revision, q.Key, q.Value)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "unable to search commits of repo %s: %v", repo.Repo, err)
+	}
+	if commit != "" {
+		if err := s.cache.SetCommitWithTrailer(repo.Repo, q.SinceRevision, q.Revision, q.Key, q.Value, commit); err != nil {
+			log.Warnf("Failed to store the commit trailer search of repo %s for %s..%s: %v", repo.Repo, q.SinceRevision, q.Revision, err)
+		}
+	}
+	return &apiclient.FindCommitWithTrailerResponse{Revision: commit}, nil
 }
 
 // UpdateRevisionForPaths compares git revisions for single and multi-source applications
@@ -3442,6 +3757,10 @@ func (s *Service) updateCachedRevision(logCtx *log.Entry, oldRev string, newRev 
 	newKey := cache.NewManifestKey(newRev, request.ApplicationSource, request.GetRefSources(), request.GetNamespace(),
 		request.GetTrackingMethod(), request.GetAppLabelKey(), request.GetAppName(), request.GetInstallationID(),
 		request.GetSourceIntegrity(), request, newRepoRefs)
+	if repo := request.GetRepo(); repo != nil {
+		oldKey.SparsePaths = repo.SparsePaths
+		newKey.SparsePaths = repo.SparsePaths
+	}
 
 	logCtx = logCtx.WithFields(log.Fields{
 		"old_cacheKey": oldKey.String(),
@@ -3606,4 +3925,66 @@ func (s *Service) ociClientStandardOpts() []oci.ClientOpts {
 		oci.WithDisableManifestMaxExtractedSize(s.initConstants.DisableOCIManifestMaxExtractedSize),
 		oci.WithEventHandlers(metrics.NewOCIClientEventHandlers(s.metricsServer)),
 	}
+}
+
+func (s *Service) InspectGitSourceIntegrity(ctx context.Context, request *apiclient.InspectGitSourceIntegrityRequest) (*apiclient.InspectGitSourceIntegrityResponse, error) {
+	repo := request.GetRepo()
+	policy := request.GetPolicy()
+	if repo == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid repo")
+	}
+	if policy == nil || policy.GPG == nil {
+		return nil, status.Error(codes.InvalidArgument, "must pass a valid git source integrity policy")
+	}
+	gitClient, resolvedRevision, err := s.newClientResolveRevision(repo, request.GetRevision(), git.WithTagPrefix(request.GetTagPrefix()))
+	if err != nil {
+		return nil, err
+	}
+
+	revision := request.GetRevision()
+	if revision == "" {
+		revision = resolvedRevision
+	}
+
+	s.metricsServer.IncPendingRepoRequest(repo.Repo)
+	defer s.metricsServer.DecPendingRepoRequest(repo.Repo)
+
+	closer, err := s.repoLock.Lock(gitClient.Root(), resolvedRevision, true, func(clean bool) (goio.Closer, error) {
+		return s.checkoutRevision(ctx, gitClient, resolvedRevision, s.initConstants.SubmoduleEnabled, repo.Depth, repo.SparsePaths, clean)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("error acquiring repo lock: %w", err)
+	}
+	defer utilio.Close(closer)
+
+	// passing original revision so we can resolve tags
+	signatures, _, err := gitClient.LsSignatures(ctx, revision, policy.GPG.Mode == v1alpha1.SourceIntegrityGitPolicyGPGModeStrict)
+	if err != nil {
+		return nil, fmt.Errorf("error listing signatures: %w", err)
+	}
+
+	commits := make([]*apiclient.GitCommitInfo, 0, len(signatures))
+
+	for _, signature := range signatures {
+		verificationResult, valid := sourceintegrity.VerifyGPGSignatureInfo(policy.GPG, signature)
+
+		if valid {
+			// only report problematic signatures
+			continue
+		}
+
+		commits = append(commits, &apiclient.GitCommitInfo{
+			Revision:           signature.Revision,
+			Author:             signature.AuthorIdentity,
+			Date:               signature.Date,
+			Subject:            signature.Subject,
+			KeyId:              signature.SignatureKeyID,
+			VerificationResult: verificationResult,
+		})
+	}
+
+	return &apiclient.InspectGitSourceIntegrityResponse{
+		ResolvedRevision: resolvedRevision,
+		Commits:          commits,
+	}, nil
 }

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/diff"
@@ -21,6 +24,7 @@ import (
 
 	"k8s.io/utils/ptr"
 
+	argocommon "github.com/argoproj/argo-cd/v3/common"
 	applicationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/application"
 	applicationmocks "github.com/argoproj/argo-cd/v3/pkg/apiclient/application/mocks"
 	settingspkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/settings"
@@ -1412,5 +1416,144 @@ func TestNewNormalizeTargetManifestsProvider(t *testing.T) {
 		labels := result[0].GetLabels()
 		assert.NotNil(t, labels)
 		assert.Equal(t, "test-app", labels["app.kubernetes.io/instance"])
+	})
+}
+
+func TestGetLocalObjectsString_SetsInstallationID(t *testing.T) {
+	// Resources with an explicit namespace are not touched by NormalizeTargetObjects later on, so the
+	// installation ID must already be set when the local manifests are generated.
+	localDir := t.TempDir()
+	role := `apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: my-role
+  namespace: explicit-namespace
+rules: []
+`
+	require.NoError(t, os.WriteFile(filepath.Join(localDir, "role.yaml"), []byte(role), 0o644))
+
+	app := createTestApp("test-app", "argocd", v1alpha1.ApplicationSource{
+		RepoURL:        "https://example.com/repo.git",
+		Path:           ".",
+		TargetRevision: "HEAD",
+	})
+	proj := &v1alpha1.AppProject{
+		Name: "default",
+		Spec: v1alpha1.AppProjectSpec{SourceRepos: []string{"*"}},
+	}
+	clusterInfo := &v1alpha1.ClusterInfo{ServerVersion: "1.30"}
+
+	for _, tc := range []struct {
+		name           string
+		installationID string
+	}{
+		{name: "with installation ID", installationID: "my-instance"},
+		{name: "without installation ID", installationID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := &settingspkg.Settings{
+				AppLabelKey:         "app.kubernetes.io/instance",
+				TrackingMethod:      string(v1alpha1.TrackingMethodAnnotation),
+				InstallationID:      tc.installationID,
+				ControllerNamespace: "argocd",
+			}
+
+			manifests := getLocalObjectsString(t.Context(), app, proj, localDir, localDir, settings, clusterInfo)
+			require.Len(t, manifests, 1)
+
+			obj := &unstructured.Unstructured{}
+			require.NoError(t, json.Unmarshal([]byte(manifests[0]), obj))
+			assert.Equal(t, "explicit-namespace", obj.GetNamespace())
+			if tc.installationID == "" {
+				assert.NotContains(t, obj.GetAnnotations(), argocommon.AnnotationInstallationID)
+			} else {
+				assert.Equal(t, tc.installationID, obj.GetAnnotations()[argocommon.AnnotationInstallationID])
+			}
+		})
+	}
+}
+
+func TestCheckPrintDiffError(t *testing.T) {
+	exitCode1Err := exec.CommandContext(t.Context(), "sh", "-c", "exit 1").Run()
+	exitCode2Err := exec.CommandContext(t.Context(), "sh", "-c", "exit 2").Run()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, exitCode1Err, &exitErr)
+	require.ErrorAs(t, exitCode2Err, &exitErr)
+
+	tests := []struct {
+		name      string
+		err       error
+		wantError bool
+	}{
+		{
+			name:      "nil error",
+			err:       nil,
+			wantError: false,
+		},
+		{
+			name:      "diff exit code 1 is ignored",
+			err:       exitCode1Err,
+			wantError: false,
+		},
+		{
+			name:      "diff exit code 2 is returned",
+			err:       exitCode2Err,
+			wantError: true,
+		},
+		{
+			name:      "exec error is returned",
+			err:       &exec.Error{Name: "diff-does-not-exist", Err: exec.ErrNotFound},
+			wantError: true,
+		},
+		{
+			name:      "generic error is returned",
+			err:       errors.New("EOF found when expecting closing quote"),
+			wantError: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkPrintDiffError(tc.err)
+			if tc.wantError {
+				assert.ErrorIs(t, err, tc.err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestPrintResourceDiff(t *testing.T) {
+	live := createTestUnstructured(&corev1.ConfigMap{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "my-config",
+		Data:       map[string]string{"key": "live"},
+	})
+	target := createTestUnstructured(&corev1.ConfigMap{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "my-config",
+		Data:       map[string]string{"key": "target"},
+	})
+
+	t.Run("missing external diff executable returns error", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff-does-not-exist")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, exec.ErrNotFound)
+	})
+
+	t.Run("malformed KUBECTL_EXTERNAL_DIFF returns error", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "diff 'unterminated")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		require.Error(t, err)
+	})
+
+	t.Run("default diff with differences returns nil", func(t *testing.T) {
+		t.Setenv("KUBECTL_EXTERNAL_DIFF", "")
+		err := printResourceDiff("", "ConfigMap", "default", "my-config", live, target)
+		assert.NoError(t, err)
 	})
 }

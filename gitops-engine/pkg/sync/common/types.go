@@ -76,6 +76,7 @@ const (
 	SyncPhaseSyncFail = "SyncFail"
 )
 
+// +enum
 type OperationPhase string
 
 const (
@@ -106,6 +107,7 @@ func (os OperationPhase) Failed() bool {
 	return os == OperationFailed
 }
 
+// +enum
 type ResultCode string
 
 const (
@@ -115,6 +117,7 @@ const (
 	ResultCodePruneSkipped ResultCode = "PruneSkipped"
 )
 
+// +enum
 type HookType string
 
 const (
