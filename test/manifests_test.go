@@ -112,8 +112,9 @@ func TestRedisHABinds(t *testing.T) {
 }
 
 // TestRedisHAProxyConfigInit runs the config-init container of the HAProxy Deployment and checks the config it writes.
-// HAProxy must listen on IPv6 when the pod IP is IPv6, otherwise its probes fail. It must not do so when the pod IP is
-// IPv4, because HAProxy does not start if it cannot bind to [::] on a node where IPv6 is disabled.
+// HAProxy must listen on IPv6 when the pod has an IPv6 address, otherwise its probes fail on IPv6-only clusters. It must
+// not do so when the pod only has an IPv4 address, because HAProxy does not start if it cannot bind to [::] on a node
+// where IPv6 is disabled.
 func TestRedisHAProxyConfigInit(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
@@ -124,8 +125,8 @@ func TestRedisHAProxyConfigInit(t *testing.T) {
 	ipv6Binds := []string{"[::]:8888 v4v6", "[::]:6379 v4v6", "[::]:9101 v4v6"}
 	testCases := []struct {
 		name string
-		// podIP is the primary IP of the pod
-		podIP string
+		// podIPs are the IPs of the pod, starting with the primary IP
+		podIPs []string
 		// announceIPs are the addresses of the argocd-redis-ha-announce-<index> services
 		announceIPs []string
 		// customize changes the haproxy.cfg from the manifest, as a user's kustomize overlay could
@@ -133,20 +134,32 @@ func TestRedisHAProxyConfigInit(t *testing.T) {
 		expectedBinds []string
 	}{
 		{
-			name:          "IPv4 pod IP",
-			podIP:         "10.244.1.7",
+			name:          "IPv4-only pod",
+			podIPs:        []string{"10.244.1.7"},
 			announceIPs:   []string{"10.96.0.10", "10.96.0.11", "10.96.0.12"},
 			expectedBinds: ipv4Binds,
 		},
 		{
-			name:          "IPv6 pod IP",
-			podIP:         "fd00:10:244:1::7",
+			name:          "IPv6-only pod",
+			podIPs:        []string{"fd00:10:244:1::7"},
 			announceIPs:   []string{"fd00:10:96::a", "fd00:10:96::b", "fd00:10:96::c"},
 			expectedBinds: ipv6Binds,
 		},
 		{
-			name:        "IPv6 pod IP and binds that are already IPv6",
-			podIP:       "fd00:10:244:2::8",
+			name:          "dual-stack pod with a primary IPv4 address",
+			podIPs:        []string{"10.244.4.11", "fd00:10:244:4::b"},
+			announceIPs:   []string{"10.96.0.20", "10.96.0.21", "10.96.0.22"},
+			expectedBinds: ipv6Binds,
+		},
+		{
+			name:          "dual-stack pod with a primary IPv6 address",
+			podIPs:        []string{"fd00:10:244:5::c", "10.244.5.12"},
+			announceIPs:   []string{"fd00:10:96::2a", "fd00:10:96::2b", "fd00:10:96::2c"},
+			expectedBinds: ipv6Binds,
+		},
+		{
+			name:        "IPv6-only pod and binds that are already IPv6",
+			podIPs:      []string{"fd00:10:244:2::8"},
 			announceIPs: []string{"fd00:10:96::1a", "fd00:10:96::1b", "fd00:10:96::1c"},
 			customize: func(config string) string {
 				return regexp.MustCompile(`bind :(\d+)`).ReplaceAllString(config, "bind [::]:$1 v4v6")
@@ -174,7 +187,7 @@ func TestRedisHAProxyConfigInit(t *testing.T) {
 						config = tc.customize(config)
 					}
 
-					actual, err := runHAProxyConfigInit(t, initContainers[i], config, cm.Data["haproxy_init.sh"], tc.podIP, tc.announceIPs)
+					actual, err := runHAProxyConfigInit(t, initContainers[i], config, cm.Data["haproxy_init.sh"], tc.podIPs, tc.announceIPs)
 					require.NoError(t, err)
 
 					assert.Equal(t, tc.expectedBinds, binds(actual))
@@ -190,7 +203,7 @@ func TestRedisHAProxyConfigInit(t *testing.T) {
 			// HAProxy must not start with a config in which the announce addresses are missing.
 			t.Run("announce services cannot be resolved", func(t *testing.T) {
 				t.Parallel()
-				_, err := runHAProxyConfigInit(t, initContainers[i], cm.Data["haproxy.cfg"], cm.Data["haproxy_init.sh"], "10.244.3.9", nil)
+				_, err := runHAProxyConfigInit(t, initContainers[i], cm.Data["haproxy.cfg"], cm.Data["haproxy_init.sh"], []string{"10.244.3.9"}, nil)
 				require.ErrorContains(t, err, "Could not resolve the announce address for argocd-redis-ha-announce-0")
 			})
 		})
@@ -199,7 +212,7 @@ func TestRedisHAProxyConfigInit(t *testing.T) {
 
 // runHAProxyConfigInit runs the command of the config-init container against temporary directories instead of its volume
 // mounts, and returns the haproxy.cfg it writes. If the command fails, the error contains its output.
-func runHAProxyConfigInit(t *testing.T, container corev1.Container, config, initScript, podIP string, announceIPs []string) (string, error) {
+func runHAProxyConfigInit(t *testing.T, container corev1.Container, config, initScript string, podIPs, announceIPs []string) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	readonlyDir, dataDir, binDir := filepath.Join(dir, "readonly"), filepath.Join(dir, "data"), filepath.Join(dir, "bin")
@@ -229,8 +242,8 @@ func runHAProxyConfigInit(t *testing.T, container corev1.Container, config, init
 	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
 	cmd.Env = []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")}
 	for _, env := range container.Env {
-		if env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP" {
-			cmd.Env = append(cmd.Env, env.Name+"="+podIP)
+		if env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIPs" {
+			cmd.Env = append(cmd.Env, env.Name+"="+strings.Join(podIPs, ","))
 		}
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {

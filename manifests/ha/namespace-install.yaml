@@ -2525,16 +2525,16 @@ spec:
         - -c
         - |
           sh /readonly/haproxy_init.sh || exit 1
-          case "${POD_IP}" in
+          case "${POD_IPS}" in
             *:*) sed -i -E 's/^([[:space:]]*bind[[:space:]]+):([0-9]+)/\1[::]:\2 v4v6/' /data/haproxy.cfg ;;
           esac
         command:
         - sh
         env:
-        - name: POD_IP
+        - name: POD_IPS
           valueFrom:
             fieldRef:
-              fieldPath: status.podIP
+              fieldPath: status.podIPs
         image: public.ecr.aws/docker/library/haproxy:3.0.8-alpine
         imagePullPolicy: IfNotPresent
         name: config-init

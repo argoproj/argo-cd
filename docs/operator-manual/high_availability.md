@@ -10,8 +10,8 @@ run Argo CD in a highly available manner. This runs more containers, and runs Re
 > The HA installation will require at least three different nodes due to pod anti-affinity rule in the
 > specs.
 
-Redis and Sentinel listen on IPv4 and, when available, on IPv6. HAProxy also listens on IPv6 when its pod's primary
-IP is IPv6, so the HA manifests work on IPv4-only, dual-stack and IPv6-only clusters.
+Redis and Sentinel listen on IPv4 and, when available, on IPv6. HAProxy also listens on IPv6 when its pod has an IPv6
+address, so the HA manifests work on IPv4-only, dual-stack and IPv6-only clusters.
 
 ## Scaling Up
 

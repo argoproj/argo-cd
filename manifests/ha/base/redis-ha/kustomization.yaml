@@ -300,7 +300,7 @@ patches:
       kind: Role
       name: argocd-redis-ha-haproxy
   path: overlays/haproxy-role.yaml
-# listen on IPv6 when the pod's primary IP is IPv6
+# listen on IPv6 when the pod has an IPv6 address
 - target:
     group: apps
     version: v1
