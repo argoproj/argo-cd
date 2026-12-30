@@ -391,11 +391,6 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 			want: "https://git.example.com/org/repo?ref=main",
 		},
 		{
-			name: "query-bearing HTTPS pattern without path .git suffix preserves query .git",
-			in:   "https://git.example.com/org/repo?ref=main.git",
-			want: "https://git.example.com/org/repo?ref=main.git",
-		},
-		{
 			name: "host ? wildcard combined with query trims .git before query",
 			in:   "https://git-?.example.com/org/repo.git?ref=main",
 			want: "https://git-?.example.com/org/repo?ref=main",
@@ -416,6 +411,11 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 			want: "https://git.example.com/org/repo-?=prod",
 		},
 		{
+			name: "path ? wildcard followed by text and = trims .git suffix",
+			in:   "https://git.example.com/org/repo-?x=prod.git",
+			want: "https://git.example.com/org/repo-?x=prod",
+		},
+		{
 			name: "host character class after ? wildcard is still rejected",
 			in:   "https://git-?[abc].example.com/**",
 			want: "",
@@ -431,6 +431,48 @@ func TestNormalizeGitURLPatternForMatching(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, NormalizeGitURLPatternForMatching(tt.in))
+		})
+	}
+}
+
+func TestNormalizeGitURLPatternsForMatching(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "ambiguous path wildcard with text and = yields wildcard and query forms",
+			in:   "https://git.example.com/org/repo-?x=prod.git",
+			want: []string{"https://git.example.com/org/repo-?x=prod", "https://git.example.com/org/repo-?x=prod.git"},
+		},
+		{
+			name: "ambiguous query-like pattern yields wildcard and query-preserving forms",
+			in:   "https://git.example.com/org/repo?ref=main.git",
+			want: []string{"https://git.example.com/org/repo?ref=main", "https://git.example.com/org/repo?ref=main.git"},
+		},
+		{
+			name: "path ? wildcard immediately before = returns single trimmed form",
+			in:   "https://git.example.com/org/repo-?=prod.git",
+			want: []string{"https://git.example.com/org/repo-?=prod"},
+		},
+		{
+			name: "query after .git suffix returns single deduplicated form",
+			in:   "https://git.example.com/org/repo.git?ref=main",
+			want: []string{"https://git.example.com/org/repo?ref=main"},
+		},
+		{
+			name: "invalid host character class returns nil",
+			in:   "https://git-?[abc].example.com/**",
+			want: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NormalizeGitURLPatternsForMatching(tt.in))
 		})
 	}
 }

@@ -172,17 +172,26 @@ func NormalizeGitURLForMatching(repo string) string {
 	return strings.TrimPrefix(NormalizeGitURL(repo), "ssh://")
 }
 
-func isQueryDelimiterAt(s string, idx, limit int) bool {
+func isQueryDelimiterAt(s string, idx, limit int, allowAmbiguous bool) bool {
 	segment := s[idx+1 : limit]
 	if sep := strings.IndexAny(segment, "/?"); sep != -1 {
 		segment = segment[:sep]
 	}
-	// Treat '?' as a query delimiter only when a non-empty parameter key precedes '='
-	// (preserving path wildcards such as repo-?=prod.git where '=' starts the segment).
-	return strings.IndexByte(segment, '=') > 0
+	eqIdx := strings.IndexByte(segment, '=')
+	if eqIdx <= 0 {
+		return false
+	}
+	if allowAmbiguous {
+		return true
+	}
+	prefix := s[:idx]
+	// Without allowAmbiguous, treat '?' as a query delimiter only when the path before '?'
+	// already ends in a git repo suffix or the query carries ':'. Otherwise a pattern such
+	// as repo-?x=prod.git would be misclassified as a query string and retain ".git".
+	return strings.HasSuffix(prefix, ".git") || strings.HasSuffix(prefix, "%2egit") || strings.Contains(segment[eqIdx:], ":")
 }
 
-func replaceWildcardQuestionMarks(lower, placeholder string) (string, int) {
+func replaceWildcardQuestionMarks(lower, placeholder string, allowAmbiguousQuery bool) (string, int) {
 	var b strings.Builder
 	b.Grow(len(lower))
 	fragIdx := strings.IndexByte(lower, '#')
@@ -196,7 +205,7 @@ func replaceWildcardQuestionMarks(lower, placeholder string) (string, int) {
 			b.WriteByte(lower[i])
 			continue
 		}
-		if isQueryDelimiterAt(lower, i, limit) {
+		if isQueryDelimiterAt(lower, i, limit, allowAmbiguousQuery) {
 			// Preserve the query delimiter and remainder so query-bearing patterns strip ".git"
 			// from the path identically to literal source URLs.
 			b.WriteString(lower[i:])
@@ -211,21 +220,7 @@ func replaceWildcardQuestionMarks(lower, placeholder string) (string, int) {
 	return b.String(), count
 }
 
-// NormalizeGitURLPatternForMatching normalizes an AppProject SourceRepos glob pattern
-// for matching without treating '?' single-character wildcards as URL query delimiters,
-// while preserving real query strings (?key=value) so trailing ".git" suffixes and SCP
-// host:path colons normalize consistently with literal repository URLs.
-func NormalizeGitURLPatternForMatching(pattern string) string {
-	if !strings.Contains(pattern, "?") {
-		return NormalizeGitURLForMatching(pattern)
-	}
-	lower := strings.ToLower(strings.TrimSpace(pattern))
-	unescaped, err := url.PathUnescape(lower)
-	if err != nil {
-		unescaped = lower
-	} else {
-		unescaped = strings.ToLower(unescaped)
-	}
+func normalizePatternWithQueryMode(pattern, lower, unescaped string, allowAmbiguousQuery bool) string {
 	// Substitute wildcard '?' characters with a URL-safe lowercase token absent from the input
 	// (raw and decoded) whose distinct endpoints ('x'...'z') cannot overlap adjacent text.
 	mid := "0"
@@ -234,7 +229,7 @@ func NormalizeGitURLPatternForMatching(pattern string) string {
 		placeholder = "xqmark" + mid + "z"
 		if !strings.Contains(lower, placeholder) && !strings.Contains(unescaped, placeholder) {
 			var count int
-			replaced, count = replaceWildcardQuestionMarks(lower, placeholder)
+			replaced, count = replaceWildcardQuestionMarks(lower, placeholder, allowAmbiguousQuery)
 			if count == 0 {
 				return NormalizeGitURLForMatching(pattern)
 			}
@@ -245,6 +240,52 @@ func NormalizeGitURLPatternForMatching(pattern string) string {
 		mid += "0"
 	}
 	return strings.ReplaceAll(NormalizeGitURLForMatching(replaced), placeholder, "?")
+}
+
+func preparePatternLower(pattern string) (lower string, unescaped string) {
+	lower = strings.ToLower(strings.TrimSpace(pattern))
+	var err error
+	unescaped, err = url.PathUnescape(lower)
+	if err != nil {
+		return lower, lower
+	}
+	return lower, strings.ToLower(unescaped)
+}
+
+// NormalizeGitURLPatternForMatching normalizes an AppProject SourceRepos glob pattern
+// for matching without treating '?' single-character wildcards as URL query delimiters,
+// while preserving explicit query boundaries so trailing ".git" suffixes and SCP
+// host:path colons normalize consistently with literal repository URLs.
+func NormalizeGitURLPatternForMatching(pattern string) string {
+	if !strings.Contains(pattern, "?") {
+		return NormalizeGitURLForMatching(pattern)
+	}
+	lower, unescaped := preparePatternLower(pattern)
+	return normalizePatternWithQueryMode(pattern, lower, unescaped, false)
+}
+
+// NormalizeGitURLPatternsForMatching returns all distinct normalized forms of an AppProject
+// SourceRepos glob pattern so patterns where '?' precedes 'key=value' match both path-wildcard
+// sources (".git" trimmed from path) and literal query-bearing sources (".git" kept in query).
+func NormalizeGitURLPatternsForMatching(pattern string) []string {
+	if !strings.Contains(pattern, "?") {
+		norm := NormalizeGitURLForMatching(pattern)
+		if norm == "" {
+			return nil
+		}
+		return []string{norm}
+	}
+	lower, unescaped := preparePatternLower(pattern)
+	wildcardNorm := normalizePatternWithQueryMode(pattern, lower, unescaped, false)
+	queryNorm := normalizePatternWithQueryMode(pattern, lower, unescaped, true)
+	var out []string
+	if wildcardNorm != "" {
+		out = append(out, wildcardNorm)
+	}
+	if queryNorm != "" && queryNorm != wildcardNorm {
+		out = append(out, queryNorm)
+	}
+	return out
 }
 
 // IsSSHURL returns true if supplied URL is SSH URL

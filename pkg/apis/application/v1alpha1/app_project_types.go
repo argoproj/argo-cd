@@ -227,7 +227,7 @@ func (proj *AppProject) ValidateProject() error {
 		}
 
 		pattern := strings.TrimPrefix(src, "!")
-		if git.NormalizeGitURLPatternForMatching(pattern) == "" {
+		if len(git.NormalizeGitURLPatternsForMatching(pattern)) == 0 {
 			return status.Errorf(codes.InvalidArgument, "source repository has an invalid URL format, '%s'", src)
 		}
 
@@ -463,27 +463,36 @@ func globMatch(pattern string, val string, allowNegation bool, separators ...run
 func (proj AppProject) IsSourcePermitted(src ApplicationSource) bool {
 	srcNormalized := git.NormalizeGitURLForMatching(src.RepoURL)
 
-	var normalized string
 	anySourceMatched := false
 
 	for _, repoURL := range proj.Spec.SourceRepos {
 		if isDenyPattern(repoURL) {
-			denyPattern := git.NormalizeGitURLPatternForMatching(strings.TrimPrefix(repoURL, "!"))
-			if denyPattern == "" {
+			denyPatterns := git.NormalizeGitURLPatternsForMatching(strings.TrimPrefix(repoURL, "!"))
+			if len(denyPatterns) == 0 {
 				// Fail closed if a deny pattern cannot be normalized instead of passing "!"
 				// to globMatch (which inverts "" into a wildcard allow).
 				return false
 			}
-			normalized = "!" + denyPattern
-		} else {
-			normalized = git.NormalizeGitURLPatternForMatching(repoURL)
+			for _, denyPattern := range denyPatterns {
+				if !globMatch("!"+denyPattern, srcNormalized, true, '/') {
+					return false
+				}
+			}
+			anySourceMatched = true
+			continue
 		}
 
-		matched := globMatch(normalized, srcNormalized, true, '/')
-		if matched {
-			anySourceMatched = true
-		} else if !matched && isDenyPattern(normalized) {
-			return false
+		allowPatterns := git.NormalizeGitURLPatternsForMatching(repoURL)
+		if len(allowPatterns) == 0 {
+			// Preserve matching normalized="" allow entries only against sources that also
+			// normalize to "", without loosening normal non-empty source matching or deny rules.
+			allowPatterns = []string{""}
+		}
+		for _, allowPattern := range allowPatterns {
+			if globMatch(allowPattern, srcNormalized, true, '/') {
+				anySourceMatched = true
+				break
+			}
 		}
 	}
 
