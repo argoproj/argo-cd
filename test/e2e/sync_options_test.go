@@ -229,6 +229,64 @@ func TestSyncWithForceReplace(t *testing.T) {
 		Expect(HealthIs(health.HealthStatusHealthy))
 }
 
+// TestSyncWithReplaceDisabledOnResource verifies that a resource with Replace=false is
+// applied when the application has Replace=true. A replace drops everything that is not
+// in the manifest, such as a finalizer added by another controller.
+func TestSyncWithReplaceDisabledOnResource(t *testing.T) {
+	ctx := Given(t)
+	getConfigMap := func() *corev1.ConfigMap {
+		cm, err := KubeClientset.CoreV1().ConfigMaps(ctx.DeploymentNamespace()).Get(t.Context(), "my-map", metav1.GetOptions{})
+		require.NoError(t, err)
+		return cm
+	}
+	t.Cleanup(func() {
+		// remove finalizer to ensure easy cleanup
+		_, err := Run("", "kubectl", "patch", "configmap", "my-map", "-n", ctx.DeploymentNamespace(), "-p", `{"metadata":{"finalizers":[]}}`, "--type=merge")
+		require.NoError(t, err)
+	})
+
+	ctx.
+		Path("config-map").
+		When().
+		PatchFile("config-map.yaml", `[{"op": "add", "path": "/metadata/annotations", "value": {"argocd.argoproj.io/sync-options": "Replace=false"}}]`).
+		CreateApp("--sync-option", "Replace=true").
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		When().
+		And(func() {
+			_, err := Run("", "kubectl", "patch", "configmap", "my-map", "-n", ctx.DeploymentNamespace(), "-p", fmt.Sprintf(`{"metadata":{"finalizers":[%q]}}`, TestFinalizer), "--type=merge")
+			require.NoError(t, err)
+		}).
+		PatchFile("config-map.yaml", `[{"op": "replace", "path": "/data/foo", "value": "applied"}]`).
+		Refresh(RefreshTypeNormal).
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			assert.Equal(t, "configmap/my-map configured", app.Status.OperationState.SyncResult.Resources[0].Message)
+			cm := getConfigMap()
+			assert.Equal(t, "applied", cm.Data["foo"])
+			assert.Equal(t, []string{TestFinalizer}, cm.Finalizers)
+		}).
+		// without the option in git the same resource is replaced and loses the finalizer
+		When().
+		PatchFile("config-map.yaml", `[{"op": "remove", "path": "/metadata/annotations"}, {"op": "replace", "path": "/data/foo", "value": "replaced"}]`).
+		Refresh(RefreshTypeNormal).
+		Sync().
+		Then().
+		Expect(OperationPhaseIs(OperationSucceeded)).
+		Expect(SyncStatusIs(SyncStatusCodeSynced)).
+		And(func(app *Application) {
+			assert.Equal(t, "configmap/my-map replaced", app.Status.OperationState.SyncResult.Resources[0].Message)
+			cm := getConfigMap()
+			assert.Equal(t, "replaced", cm.Data["foo"])
+			assert.Empty(t, cm.Finalizers)
+		})
+}
+
 // TestSyncWithForceAndServerSideApply verifies that a force sync of an application
 // that uses ServerSideApply=true succeeds. kubectl rejects --force together with
 // --server-side, so before the fix every resource failed in the apply phase with
