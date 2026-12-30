@@ -503,7 +503,7 @@ func (s *Service) resolveGitRefSource(ctx context.Context, req refSourceResolveR
 		return repoRef{}, nil, fmt.Errorf("cannot reference a different revision of the same repository (%s references %q which resolves to %q while the application references %q which resolves to %q)", req.refVar, refSourceMapping.TargetRevision, referencedCommitSHA, req.appRevision, req.commitSHA)
 	}
 
-	closer, err := s.repoLock.Lock(gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
+	closer, err := s.lockRepository(ctx, gitClient.Root(), referencedCommitSHA, true, func(clean bool) (goio.Closer, error) {
 		// Use the referenced source's own depth instead of the primary source's depth.
 		// For multi-source Applications where the primary source is a Helm/OCI artifact,
 		// q.Repo.Depth is unset (0), which would otherwise force a full fetch of the

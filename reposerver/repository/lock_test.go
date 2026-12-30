@@ -235,3 +235,42 @@ func TestLock_CleanOnRevisionChange(t *testing.T) {
 	assert.False(t, cleanValues[2])
 	utilio.Close(closer)
 }
+
+func TestLockWithWaitObserverExcludesInitialization(t *testing.T) {
+	t.Parallel()
+	lock := NewRepositoryLock()
+	holder, err := lock.Lock("myRepo", "1", true, numberOfInits(new(int)))
+	assert.NoError(t, err)
+
+	waitStarted := make(chan struct{})
+	waitFinished := make(chan struct{})
+	initStarted := make(chan struct{})
+	allowInit := make(chan struct{})
+	acquired := make(chan io.Closer)
+	go func() {
+		closer, lockErr := lock.LockWithWaitObserver("myRepo", "2", true, func(_ bool) (io.Closer, error) {
+			close(initStarted)
+			<-allowInit
+			return utilio.NopCloser, nil
+		}, func() func() {
+			close(waitStarted)
+			return func() {
+				close(waitFinished)
+			}
+		})
+		assert.NoError(t, lockErr)
+		acquired <- closer
+	}()
+
+	<-waitStarted
+	utilio.Close(holder)
+	<-initStarted
+	select {
+	case <-waitFinished:
+	default:
+		t.Fatal("lock wait did not finish before initialization")
+	}
+	close(allowInit)
+	closer := <-acquired
+	utilio.Close(closer)
+}

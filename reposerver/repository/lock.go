@@ -23,6 +23,11 @@ type repositoryLock struct {
 // clean is also set to true when revision being checked out differs from the last completed revision so that
 // untracked files left by the previous run are removed before the new revision is processed.
 func (r *repositoryLock) Lock(path string, revision string, allowConcurrent bool, init func(clean bool) (io.Closer, error)) (io.Closer, error) {
+	return r.LockWithWaitObserver(path, revision, allowConcurrent, init, nil)
+}
+
+// LockWithWaitObserver acquires the repository lock and reports actual lock waiting separately from initialization.
+func (r *repositoryLock) LockWithWaitObserver(path string, revision string, allowConcurrent bool, init func(clean bool) (io.Closer, error), observeWait func() func()) (io.Closer, error) {
 	r.lock.Lock()
 	state, ok := r.stateByKey[path]
 	if !ok {
@@ -53,9 +58,14 @@ func (r *repositoryLock) Lock(path string, revision string, allowConcurrent bool
 		return nil
 	})
 
+	var finishWait func()
 	for {
 		state.cond.L.Lock()
 		if state.revision == "" {
+			if finishWait != nil {
+				finishWait()
+				finishWait = nil
+			}
 			// no in progress operation for that repo. Go ahead.
 			// clean is required when:
 			//   - the previous operation was non-concurrent (it may have left exclusive state), OR
@@ -75,10 +85,17 @@ func (r *repositoryLock) Lock(path string, revision string, allowConcurrent bool
 			state.cond.L.Unlock()
 			return closer, nil
 		} else if state.revision == revision && state.allowConcurrent && allowConcurrent {
+			if finishWait != nil {
+				finishWait()
+				finishWait = nil
+			}
 			// same revision already processing and concurrent processing allowed. Increment process count and go ahead.
 			state.processCount++
 			state.cond.L.Unlock()
 			return closer, nil
+		}
+		if finishWait == nil && observeWait != nil {
+			finishWait = observeWait()
 		}
 		state.cond.Wait()
 		// wait when all in-flight processes of this revision complete and try again

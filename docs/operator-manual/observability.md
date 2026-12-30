@@ -76,6 +76,32 @@ same trace as the repo server request. These variables replace any trace context
 inherited. A sidecar without an OTLP address (`--otlp-address` or `ARGOCD_CMP_SERVER_OTLP_ADDRESS`)
 adds no trace context and leaves inherited `TRACEPARENT` and `TRACESTATE` values unchanged.
 
+### Repo-server phase spans
+
+Repo-server manifest-generation traces contain phase-level spans for revision resolution, manifest
+cache lookup, and repository lock waiting, alongside the existing checkout and manifest-rendering
+spans. Spans are emitted only for work that is attempted. Repository lock waiting excludes the
+checkout/initialization callback, so checkout time is not reported as lock contention.
+
+Phase attributes use bounded values:
+
+| Attribute | Values |
+| --- | --- |
+| `argocd.outcome` | `success`, `error`, `cancelled`, `timeout`, or `unknown` |
+| `argocd.source.kind` | `git`, `helm_repository`, `oci`, or `unknown` |
+| `argocd.render.type` | `helm`, `kustomize`, `directory`, `plugin`, or `unknown` |
+| `argocd.cache.outcome` | `hit`, `miss`, `bypass`, or `error` |
+| `argocd.cache.stage` | `initial` or `after_lock` |
+
+Repository URLs, revisions, manifests, credentials, raw errors, and command arguments are not
+added as labels to the phase metrics. Phase error spans use bounded outcome values rather than raw
+error descriptions. Existing generic repository URL and revision attributes may still appear on
+pre-existing spans according to the component's configured sanitization rules.
+
+Queueing and controller work are asynchronous. These phase spans explain work within the repo
+server; they do not by themselves prove an end-to-end parent-child relationship between an external
+refresh request, a coalesced reconciliation, sync, and workload readiness.
+
 ## Pushing metrics via OTLP
 
 Every component keeps serving its metrics at `/metrics` for scraping. For environments without a
