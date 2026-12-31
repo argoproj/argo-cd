@@ -19,3 +19,7 @@ tests:
       status: Healthy
       message: ''
     inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Degraded
+      message: 'one or more namespaces failed'
+    inputPath: testdata/ready-false.yaml

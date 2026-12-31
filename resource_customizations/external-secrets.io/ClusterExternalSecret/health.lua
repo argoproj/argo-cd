@@ -8,6 +8,11 @@ if obj.status ~= nil then
       hs.message = lastStatus.message
       return hs
     end
+    if lastStatus.type == "Ready" and lastStatus.status == "False" then
+      hs.status = "Degraded"
+      hs.message = lastStatus.message
+      return hs
+    end
     if lastStatus.type == "PartiallyReady" and lastStatus.status == "True" then
       hs.status = "Degraded"
       hs.message = lastStatus.message
