@@ -55,10 +55,12 @@ func ParsePushEvent(payload any) *PushEventInfo {
 		info.SHAAfter = ParseRevision(payload.After)
 		info.SHABefore = ParseRevision(payload.Before)
 		info.TouchedHead = payload.Project.DefaultBranch == info.Revision
-		for _, commit := range payload.Commits {
-			info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
-			info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)
-			info.ChangedFiles = append(info.ChangedFiles, commit.Removed...)
+		if payload.TotalCommitsCount <= int64(len(payload.Commits)) {
+			for _, commit := range payload.Commits {
+				info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
+				info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)
+				info.ChangedFiles = append(info.ChangedFiles, commit.Removed...)
+			}
 		}
 	case gitlab.TagEventPayload:
 		// See: https://docs.gitlab.com/ee/user/project/integrations/webhooks.html
@@ -69,10 +71,12 @@ func ParsePushEvent(payload any) *PushEventInfo {
 		// A tag push never moves the default branch, so it only affects sources
 		// whose revision names or matches the tag.
 		info.TouchedHead = false
-		for _, commit := range payload.Commits {
-			info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
-			info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)
-			info.ChangedFiles = append(info.ChangedFiles, commit.Removed...)
+		if payload.TotalCommitsCount <= int64(len(payload.Commits)) {
+			for _, commit := range payload.Commits {
+				info.ChangedFiles = append(info.ChangedFiles, commit.Added...)
+				info.ChangedFiles = append(info.ChangedFiles, commit.Modified...)
+				info.ChangedFiles = append(info.ChangedFiles, commit.Removed...)
+			}
 		}
 	case bitbucket.RepoPushPayload:
 		// See: https://confluence.atlassian.com/bitbucket/event-payloads-740262817.html#EventPayloads-Push

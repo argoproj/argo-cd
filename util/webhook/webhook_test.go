@@ -2808,3 +2808,53 @@ func TestShutdownDrainsOnContextCancel(t *testing.T) {
 		})
 	}
 }
+
+func TestGitLabPushEventManifestGeneratePaths(t *testing.T) {
+	tests := []struct {
+		name         string
+		totalCommits int
+		listed       int
+		changedFile  string
+		wantRefresh  bool
+	}{
+		{name: "more commits than listed", totalCommits: 21, listed: 20, changedFile: "app-b/cm.yaml", wantRefresh: true},
+		{name: "all commits listed and none matches", totalCommits: 20, listed: 20, changedFile: "app-b/cm.yaml", wantRefresh: false},
+		{name: "all commits listed and one matches", totalCommits: 20, listed: 20, changedFile: "app-a/cm.yaml", wantRefresh: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refreshed := false
+			reaction := func(_ kubetesting.Action) (bool, runtime.Object, error) {
+				refreshed = true
+				return true, nil, nil
+			}
+			h := NewMockHandler(&reactorDef{"patch", "applications", reaction}, []string{}, &v1alpha1.Application{
+				Name:        "app-a",
+				Namespace:   "argocd",
+				Annotations: map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{RepoURL: "https://gitlab.com/group/name.git", Path: "app-a", TargetRevision: "main"},
+				},
+			})
+			commits := make([]map[string]any, tt.listed)
+			for i := range commits {
+				commits[i] = map[string]any{"modified": []string{tt.changedFile}}
+			}
+			body, err := json.Marshal(map[string]any{
+				"object_kind":         "push",
+				"ref":                 "refs/heads/main",
+				"project":             map[string]any{"web_url": "https://gitlab.com/group/name", "default_branch": "main"},
+				"commits":             commits,
+				"total_commits_count": tt.totalCommits,
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(body))
+			req.Header.Set("X-Gitlab-Event", "Push Hook")
+			w := httptest.NewRecorder()
+			h.Handler(w, req)
+			h.Shutdown()
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, tt.wantRefresh, refreshed)
+		})
+	}
+}

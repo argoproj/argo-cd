@@ -71,6 +71,50 @@ func TestParsePushEvent(t *testing.T) {
 			},
 		},
 		{
+			name: "GitLab push listing only the newest commits has unknown changed files",
+			payload: gitlab.PushEventPayload{
+				Ref:               "refs/heads/main",
+				Project:           gitlab.Project{WebURL: "https://gitlab.com/group/name", DefaultBranch: "main"},
+				Commits:           []gitlab.Commit{{Modified: []string{"app-b/cm.yaml"}}},
+				TotalCommitsCount: 2,
+			},
+			want: &PushEventInfo{
+				WebURLs:     []string{"https://gitlab.com/group/name"},
+				Revision:    "main",
+				TouchedHead: true,
+			},
+		},
+		{
+			name: "GitLab tag push listing only the newest commits has unknown changed files",
+			payload: gitlab.TagEventPayload{
+				Ref:               "refs/tags/v1.0.0",
+				Project:           gitlab.Project{WebURL: "https://gitlab.com/group/name", DefaultBranch: "main"},
+				Commits:           []gitlab.Commit{{Modified: []string{"app-b/cm.yaml"}}},
+				TotalCommitsCount: 2,
+			},
+			want: &PushEventInfo{
+				WebURLs:  []string{"https://gitlab.com/group/name"},
+				Revision: "v1.0.0",
+			},
+		},
+		{
+			name: "GitLab tag push listing every commit reports the changed files",
+			payload: gitlab.TagEventPayload{
+				Ref:     "refs/tags/v1.0.0",
+				Project: gitlab.Project{WebURL: "https://gitlab.com/group/name", DefaultBranch: "main"},
+				Commits: []gitlab.Commit{
+					{Added: []string{"app-a/new.yaml"}, Modified: []string{"app-a/cm.yaml"}},
+					{Removed: []string{"app-b/old.yaml"}},
+				},
+				TotalCommitsCount: 2,
+			},
+			want: &PushEventInfo{
+				WebURLs:      []string{"https://gitlab.com/group/name"},
+				Revision:     "v1.0.0",
+				ChangedFiles: []string{"app-a/new.yaml", "app-a/cm.yaml", "app-b/old.yaml"},
+			},
+		},
+		{
 			name: "GitLab tag named like the default branch does not touch HEAD",
 			payload: gitlab.TagEventPayload{
 				Ref:     "refs/tags/main",
