@@ -48,4 +48,23 @@ describe('renderResourceButtons', () => {
         expect(services.accounts.canI).toHaveBeenCalledTimes(1);
         expect(services.accounts.canI).toHaveBeenCalledWith('logs', 'get', 'default/argocd/guestbook');
     });
+
+    it('gives each quick-start tooltip a DOM element to attach to', async () => {
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const apis = {navigation: {goto: jest.fn()}, queryClient: new QueryClient()} as unknown as ContextApis;
+            const p = pod('tooltip-pod');
+            const tree = {nodes: [p]} as unknown as ApplicationTree;
+            const {container} = render(<div>{renderResourceButtons(p, app, tree, apis, new BehaviorSubject(app))}</div>);
+
+            await waitFor(() => expect(container.querySelectorAll('.pod-view__node__quick-start-actions .action-button')).toHaveLength(2));
+
+            const wrappers = container.querySelectorAll('.pod-view__node__quick-start-actions > div');
+            expect(wrappers).toHaveLength(2);
+            wrappers.forEach(wrapper => expect(wrapper.querySelector(':scope > .action-button')).not.toBeNull());
+            expect(errorSpy.mock.calls.flat().join(' ')).not.toContain('Function components cannot be given refs');
+        } finally {
+            errorSpy.mockRestore();
+        }
+    });
 });
