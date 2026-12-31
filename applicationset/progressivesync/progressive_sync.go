@@ -34,6 +34,7 @@ const (
 	revisionAndSpecChangedMsg = "Application has pending changes (revision and spec differ), setting status to Waiting"
 	revisionChangedMsg        = "Application has pending changes, setting status to Waiting"
 	specChangedMsg            = "Application has pending changes (spec differs), setting status to Waiting"
+	operationInitiator        = "applicationset-controller"
 )
 
 type deleteInOrder struct {
@@ -150,6 +151,10 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 	// the transition time that will be set in the current reconcile loop
 	previousWaitingTime := GetLatestWaitingTransitionTimeOfAppset(&appset)
 
+	// Capture the Pending applications whose sync already started BEFORE updating status, so they
+	// are not synced again in this reconcile loop, including the one that moves them to Progressing
+	appsWithSyncStarted := getAppsWithSyncStarted(&appset, applications)
+
 	_, err := m.UpdateApplicationSetApplicationStatus(ctx, logCtx, &appset, applications, desiredApplications, appStepMap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset app status: %w", err)
@@ -178,6 +183,12 @@ func (m *Manager) PerformProgressiveSyncs(ctx context.Context, logCtx *log.Entry
 	_, err = m.UpdateApplicationSetApplicationStatusProgress(ctx, logCtx, &appset, appsToSync, appStepMap, applications)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update applicationset application status progress: %w", err)
+	}
+
+	// Triggering the sync again once the application controller clears the operation would sync these applications twice
+	for appName := range appsWithSyncStarted {
+		logCtx.Debugf("not triggering sync for application: %v, its sync already started", appName)
+		delete(appsToSync, appName)
 	}
 
 	progressingCondition := m.getProgressingCondition(&appset)
@@ -694,9 +705,10 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			// The target revision is the same, so we need to evaluate the current revision progress
 			if currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending {
 				// No need to evaluate status health further if the application did not change since our last transition
-				if app.Status.ReconciledAt == nil || (newAppStatus.LastTransitionTime != nil && app.Status.ReconciledAt.After(newAppStatus.LastTransitionTime.Time)) {
-					// Validate that at least one sync was triggered after the pending transition time
-					if app.Status.OperationState != nil && app.Status.OperationState.StartedAt.After(currentAppStatus.LastTransitionTime.Time) {
+				syncStarted := syncStartedSincePending(app, currentAppStatus)
+				if app.Status.ReconciledAt == nil || (newAppStatus.LastTransitionTime != nil && app.Status.ReconciledAt.After(newAppStatus.LastTransitionTime.Time)) || (syncStarted && reconciledSinceSync(app)) {
+					// Validate that at least one sync was triggered since the pending transition time
+					if syncStarted {
 						statusLogCtx = statusLogCtx.WithField("app.operation", app.Status.OperationState.Phase)
 						newAppStatus.LastTransitionTime = &now
 						newAppStatus.Status = argov1alpha1.ProgressiveSyncProgressing
@@ -804,6 +816,23 @@ func getAppsToSync(applicationSet argov1alpha1.ApplicationSet, appDependencyList
 	return appSyncMap
 }
 
+// getAppsWithSyncStarted returns the Pending applications whose sync the ApplicationSet already started. A sync that
+// someone else started doesn't count, since it can use other revisions or skip the hooks.
+func getAppsWithSyncStarted(applicationSet *argov1alpha1.ApplicationSet, applications []argov1alpha1.Application) map[string]bool {
+	appsWithSyncStarted := map[string]bool{}
+	for _, app := range applications {
+		idx := utils.FindApplicationStatusIndex(applicationSet.Status.ApplicationStatus, app.Name)
+		if idx == -1 {
+			continue
+		}
+		appStatus := applicationSet.Status.ApplicationStatus[idx]
+		if appStatus.Status == argov1alpha1.ProgressiveSyncPending && syncStartedSincePending(app, appStatus) && startedByApplicationSet(app) {
+			appsWithSyncStarted[app.Name] = true
+		}
+	}
+	return appsWithSyncStarted
+}
+
 func IsRollingSyncStrategy(appset *argov1alpha1.ApplicationSet) bool {
 	// It's only RollingSync if the type specifically sets it
 	return appset.Spec.Strategy != nil && appset.Spec.Strategy.Type == "RollingSync" && appset.Spec.Strategy.RollingSync != nil
@@ -863,6 +892,59 @@ func GetLatestWaitingTransitionTimeOfAppset(appset *argov1alpha1.ApplicationSet)
 
 func hasPendingChanges(appStatus argov1alpha1.ApplicationSetApplicationStatus) bool {
 	return appStatus.Message == revisionChangedMsg || appStatus.Message == revisionAndSpecChangedMsg || appStatus.Message == specChangedMsg
+}
+
+// syncStartedSincePending returns true if the Application's operation started since appStatus became Pending.
+// Both times are stored with second precision, so an operation from the same second may have started before the
+// transition. It only counts if the ApplicationSet started it to sync the target revisions.
+func syncStartedSincePending(app argov1alpha1.Application, appStatus argov1alpha1.ApplicationSetApplicationStatus) bool {
+	if appStatus.LastTransitionTime == nil || app.Status.OperationState == nil {
+		return false
+	}
+	startedAt := app.Status.OperationState.StartedAt
+	return startedAt.After(appStatus.LastTransitionTime.Time) ||
+		(startedAt.Equal(appStatus.LastTransitionTime) && startedByApplicationSet(app) && operationSyncsTargets(app, appStatus.TargetRevisions))
+}
+
+// startedByApplicationSet returns true if the ApplicationSet started the Application's operation. A user can have the
+// same name, but Automated is only set by the controllers.
+func startedByApplicationSet(app argov1alpha1.Application) bool {
+	initiatedBy := app.Status.OperationState.Operation.InitiatedBy
+	return initiatedBy.Automated && initiatedBy.Username == operationInitiator
+}
+
+// operationSyncsTargets returns true if the operation, started by the ApplicationSet, syncs the target revisions with the
+// Application's current sources. The result of the sync goes first, because a retry with refresh clears the requested
+// revisions. Without target revisions, the sync is not pinned to a revision, so only the sources are compared.
+func operationSyncsTargets(app argov1alpha1.Application, targetRevisions []string) bool {
+	var revisions []string
+	opState := app.Status.OperationState
+	switch {
+	case opState.SyncResult != nil && app.Spec.HasMultipleSources():
+		if !reflect.DeepEqual(app.Spec.Sources, opState.SyncResult.Sources) {
+			return false
+		}
+		revisions = opState.SyncResult.Revisions
+	case opState.SyncResult != nil:
+		if !reflect.DeepEqual(app.Spec.GetSource(), opState.SyncResult.Source) {
+			return false
+		}
+		revisions = []string{opState.SyncResult.Revision}
+	case opState.Operation.Sync == nil:
+		return false
+	case app.Spec.HasMultipleSources():
+		revisions = opState.Operation.Sync.Revisions
+	default:
+		revisions = []string{opState.Operation.Sync.Revision}
+	}
+	return len(targetRevisions) == 0 || slices.Equal(revisions, targetRevisions)
+}
+
+// reconciledSinceSync returns true if the Application was reconciled since its last operation finished. That is enough
+// to move on from Pending, even when both happened in the same second as the transition.
+func reconciledSinceSync(app argov1alpha1.Application) bool {
+	return app.Status.OperationState.FinishedAt != nil && app.Status.ReconciledAt != nil &&
+		!app.Status.ReconciledAt.Before(app.Status.OperationState.FinishedAt)
 }
 
 // addRefreshAnnotationToApplications adds the refresh annotation to all Applications owned by the ApplicationSet
@@ -1237,7 +1319,7 @@ func (m *Manager) SyncDesiredApplications(logCtx *log.Entry, applicationSet *arg
 func syncApplication(application argov1alpha1.Application, opts progressiveSyncOptions, revisions []string) argov1alpha1.Application {
 	operation := argov1alpha1.Operation{
 		InitiatedBy: argov1alpha1.OperationInitiator{
-			Username:  "applicationset-controller",
+			Username:  operationInitiator,
 			Automated: true,
 		},
 		Info: []*argov1alpha1.Info{
