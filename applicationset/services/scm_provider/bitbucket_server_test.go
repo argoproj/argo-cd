@@ -687,3 +687,73 @@ func TestBitbucketServerHasPath(t *testing.T) {
 	_, err = provider.RepoHasPath(t.Context(), repo, "unauthorized-response")
 	require.Error(t, err)
 }
+
+func TestListReposNameDiffersFromSlug(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body string
+		switch r.URL.Path {
+		case "/rest/api/1.0/projects/PROJECT/repos":
+			body = `{
+				"size": 2,
+				"limit": 100,
+				"isLastPage": true,
+				"values": [
+					{
+						"id": 1,
+						"slug": "payment-service",
+						"name": "Payment Service",
+						"project": {"key": "PROJECT"},
+						"links": {"clone": [{"href": "ssh://git@bitbucket.example.com/project/payment-service.git", "name": "ssh"}]}
+					},
+					{
+						"id": 2,
+						"slug": "frontend",
+						"name": "Frontend",
+						"project": {"key": "PROJECT"},
+						"links": {"clone": [{"href": "ssh://git@bitbucket.example.com/project/frontend.git", "name": "ssh"}]}
+					}
+				],
+				"start": 0
+			}`
+		case "/rest/api/1.0/projects/PROJECT/repos/payment-service/branches/default":
+			body = `{"id": "refs/heads/main", "displayId": "main", "latestCommit": "1111111111111111111111111111111111111111"}`
+		case "/rest/api/1.0/projects/PROJECT/repos/payment-service/branches":
+			body = `{
+				"size": 2,
+				"limit": 100,
+				"isLastPage": true,
+				"values": [
+					{"id": "refs/heads/main", "displayId": "main", "latestCommit": "1111111111111111111111111111111111111111"},
+					{"id": "refs/heads/dev", "displayId": "dev", "latestCommit": "3333333333333333333333333333333333333333"}
+				],
+				"start": 0
+			}`
+		case "/rest/api/1.0/projects/PROJECT/repos/Frontend/branches/default":
+			body = `{"id": "refs/heads/main", "displayId": "main", "latestCommit": "2222222222222222222222222222222222222222"}`
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			body = `{"errors": [{"message": "Repository PROJECT/` + r.URL.Path + ` does not exist."}]}`
+		}
+		_, err := io.WriteString(w, body)
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	provider, err := NewBitbucketServerProviderNoAuth(t.Context(), ts.URL, "PROJECT", true, "", false, nil, "", "")
+	require.NoError(t, err)
+	repos, err := provider.ListRepos(t.Context(), "ssh")
+	require.NoError(t, err)
+	require.Len(t, repos, 2)
+
+	assert.Equal(t, "payment-service", repos[0].Repository)
+	assert.Equal(t, "ssh://git@bitbucket.example.com/project/payment-service.git", repos[0].URL)
+	assert.Equal(t, "main", repos[0].Branch)
+	assert.Equal(t, "1111111111111111111111111111111111111111", repos[0].SHA)
+	assert.Equal(t, "Frontend", repos[1].Repository)
+
+	branches, err := provider.GetBranches(t.Context(), repos[0])
+	require.NoError(t, err)
+	require.Len(t, branches, 2)
+	assert.Equal(t, "dev", branches[1].Branch)
+}

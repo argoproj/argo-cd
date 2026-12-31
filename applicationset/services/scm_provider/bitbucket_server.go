@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	bitbucketv1 "github.com/gfleury/go-bitbucket-v1"
 	log "github.com/sirupsen/logrus"
@@ -87,6 +88,9 @@ func (b *BitbucketServerProvider) ListRepos(_ context.Context, cloneProtocol str
 
 			org := bitbucketRepo.Project.Key
 			repo := bitbucketRepo.Name
+			if bitbucketRepo.Slug != "" && !strings.EqualFold(repo, bitbucketRepo.Slug) {
+				repo = bitbucketRepo.Slug
+			}
 			// Bitbucket doesn't return the default branch in the repo query, fetch it here
 			branch, err := b.getDefaultBranch(org, repo)
 			if err != nil {
