@@ -55,11 +55,11 @@ if (obj.metadata.labels ~= nil and obj.metadata.labels["workflows.argoproj.io/co
 end
 workflow.metadata.annotations["workflows.argoproj.io/scheduled-time"] = os.date("!%Y-%m-%dT%H:%M:%SZ")
 
-workflow.finalizers = {}
 -- add all finalizers from obj.spec.workflowMetadata.finalizers
 if (obj.spec.workflowMetadata ~= nil and obj.spec.workflowMetadata.finalizers ~= nil) then
+    workflow.metadata.finalizers = {}
     for i, finalizer in ipairs(obj.spec.workflowMetadata.finalizers) do
-        workflow.finalizers[i] = finalizer
+        workflow.metadata.finalizers[i] = finalizer
     end
 end
 

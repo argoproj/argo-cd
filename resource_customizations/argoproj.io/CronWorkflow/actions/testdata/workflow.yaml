@@ -3,6 +3,7 @@
     apiVersion: argoproj.io/v1alpha1
     kind: Workflow
     metadata:
+      finalizers: [test-finalizer]
       annotations:
         another-example: another-test
       labels:
@@ -15,7 +16,6 @@
         - apiVersion: argoproj.io/v1alpha1
           kind: CronWorkflow
           name: hello-world
-    finalizers: [test-finalizer]
     spec:
       entrypoint: whalesay
       templates:

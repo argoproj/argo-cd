@@ -358,6 +358,37 @@ func TestCronWorkflowCreateWorkflowScheduledTime(t *testing.T) {
 	assert.False(t, scheduledTime.After(after), "scheduled-time %s is after %s", scheduledTime, after)
 }
 
+func TestCronWorkflowCreateWorkflowFinalizers(t *testing.T) {
+	testCases := []struct {
+		name       string
+		finalizers []any
+		expected   []string
+	}{
+		{name: "none", finalizers: nil, expected: nil},
+		{name: "several", finalizers: []any{"example.com/first", "example.com/second"}, expected: []string{"example.com/first", "example.com/second"}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := VM{}
+			obj := getObj(t, "../../resource_customizations/argoproj.io/CronWorkflow/actions/testdata/cronworkflow.yaml")
+			unstructured.RemoveNestedField(obj.Object, "spec", "workflowMetadata", "finalizers")
+			if tc.finalizers != nil {
+				require.NoError(t, unstructured.SetNestedSlice(obj.Object, tc.finalizers, "spec", "workflowMetadata", "finalizers"))
+			}
+			action, err := vm.GetResourceAction(obj, "create-workflow")
+			require.NoError(t, err)
+
+			impactedResources, err := vm.ExecuteResourceAction(obj, action.ActionLua, nil)
+			require.NoError(t, err)
+			require.Len(t, impactedResources, 1)
+
+			workflow := impactedResources[0].UnstructuredObj
+			assert.Equal(t, tc.expected, workflow.GetFinalizers())
+			assert.NotContains(t, workflow.Object, "finalizers")
+		})
+	}
+}
+
 // Handling backward compatibility.
 // The old-style actions return a single object in the expected output from testdata, so will wrap them in a list
 func getExpectedObjectList(t *testing.T, path string) *unstructured.UnstructuredList {
