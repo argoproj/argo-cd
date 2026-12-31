@@ -144,7 +144,7 @@ func (g *GitlabProvider) ListRepos(_ context.Context, cloneProtocol string) ([]*
 				RepositoryId: gitlabRepo.ID,
 			})
 		}
-		if resp.CurrentPage >= resp.TotalPages {
+		if resp.NextPage == 0 {
 			break
 		}
 		opt.Page = resp.NextPage

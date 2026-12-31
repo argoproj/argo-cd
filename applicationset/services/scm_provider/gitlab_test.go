@@ -2217,3 +2217,48 @@ func TestNewGitlabProvider_Proxy(t *testing.T) {
 
 	assert.Positive(t, proxyCalled, "Proxy should have been called")
 }
+
+func TestGitlabListReposPaginationWithoutTotals(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v4/groups/group/projects" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Per-Page", "100")
+		var body string
+		switch r.URL.Query().Get("page") {
+		case "", "1":
+			w.Header().Set("X-Page", "1")
+			w.Header().Set("X-Next-Page", "2")
+			body = `[{"id":1,"path":"first","namespace":{"full_path":"group"}}]`
+		case "2":
+			w.Header().Set("X-Page", "2")
+			w.Header().Set("X-Next-Page", "3")
+			body = `[{"id":2,"path":"second","namespace":{"full_path":"group"}}]`
+		case "3":
+			w.Header().Set("X-Page", "3")
+			w.Header().Set("X-Next-Page", "")
+			body = `[{"id":3,"path":"third","namespace":{"full_path":"group"}}]`
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, err := io.WriteString(w, body)
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	provider, err := NewGitlabProvider("group", "", ts.URL, false, true, true, false, false, "", "", nil, "", "")
+	require.NoError(t, err)
+	repos, err := provider.ListRepos(t.Context(), "https")
+	require.NoError(t, err)
+
+	names := []string{}
+	for _, repo := range repos {
+		names = append(names, repo.Repository)
+	}
+	assert.Equal(t, []string{"first", "second", "third"}, names)
+}
