@@ -867,19 +867,19 @@ export function renderResourceButtons(
             {items => (
                 <div className='pod-view__node__quick-start-actions'>
                     {items.map((item, i) => (
-                        <ActionButton
-                            disabled={item.disabled}
-                            key={i}
-                            action={(e: React.MouseEvent) => {
-                                e.stopPropagation();
-                                if (!item.disabled) {
-                                    item.action();
-                                    document.body.click();
-                                }
-                            }}
-                            icon={item.iconClassName}
-                            tooltip={item.title.toString().charAt(0).toUpperCase() + item.title.toString().slice(1)}
-                        />
+                        <Tooltip content={item.title.toString().charAt(0).toUpperCase() + item.title.toString().slice(1)} key={i}>
+                            <ActionButton
+                                disabled={item.disabled}
+                                action={(e: React.MouseEvent) => {
+                                    e.stopPropagation();
+                                    if (!item.disabled) {
+                                        item.action();
+                                        document.body.click();
+                                    }
+                                }}
+                                icon={item.iconClassName}
+                            />
+                        </Tooltip>
                     ))}
                 </div>
             )}
