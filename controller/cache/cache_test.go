@@ -314,6 +314,19 @@ func TestGetCluster_RecreatesCacheFromClusterRegisteredAgain(t *testing.T) {
 	db.AssertExpectations(t)
 }
 
+func TestGetCluster_UsesPassedClusterWhenReResolveFails(t *testing.T) {
+	t.Parallel()
+	cluster := &appv1.Cluster{Server: "https://mycluster", Namespaces: []string{"passed"}}
+	c, db := newStaleRefreshTestCache(t, cluster)
+	db.EXPECT().GetCluster(mock.Anything, cluster.Server).Return(nil, status.Error(codes.Internal, "informer error")).Once()
+
+	clusterCache, err := c.getCluster(cluster)
+
+	require.NoError(t, err, "an error other than NotFound must not fail the refresh")
+	assert.Equal(t, cluster.Namespaces, engineField(t, clusterCache, "namespaces").Interface(), "the cache must be built from the cluster passed by the caller")
+	db.AssertExpectations(t)
+}
+
 func TestHandleAddEvent_ClusterExcluded(t *testing.T) {
 	t.Parallel()
 	db := &dbmocks.ArgoDB{}

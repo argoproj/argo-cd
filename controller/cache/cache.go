@@ -23,6 +23,8 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/semaphore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -644,12 +646,17 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 	// credentials until the controller restarts. Re-resolve the cluster before creating a cache entry.
 	// The cluster informer read here is not ordered with the cluster watch that drives the event
 	// handlers below, so this narrows the window from the duration of a refresh to the lag between
-	// the two informers rather than closing it.
+	// the two informers rather than closing it. Only a cluster that is no longer registered is
+	// rejected: on any other error the cluster passed by the caller is used, as before.
 	latest, err := c.db.GetCluster(context.Background(), cluster.Server)
-	if err != nil {
+	switch {
+	case err == nil:
+		cluster = latest
+	case status.Code(err) == codes.NotFound:
 		return nil, fmt.Errorf("error getting cluster %s: %w", cluster.Server, err)
+	default:
+		log.Warnf("Failed to re-resolve cluster %s, using the cluster passed by the caller: %v", cluster.Server, err)
 	}
-	cluster = latest
 
 	if !c.canHandleCluster(cluster) {
 		return nil, fmt.Errorf("controller is configured to ignore cluster %s", cluster.Server)
