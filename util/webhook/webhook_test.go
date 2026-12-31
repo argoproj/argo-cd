@@ -2808,3 +2808,58 @@ func TestShutdownDrainsOnContextCancel(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleEventTagPrefix(t *testing.T) {
+	tests := []struct {
+		name           string
+		tagPrefix      string
+		targetRevision string
+		ref            string
+		wantRefresh    bool
+	}{
+		{name: "prefixed tag satisfies the constraint", tagPrefix: "app1/", targetRevision: "v1.0.*", ref: "refs/tags/app1/v1.0.1", wantRefresh: true},
+		{name: "prefixed tag equals the exact version", tagPrefix: "app1/", targetRevision: "v1.0.1", ref: "refs/tags/app1/v1.0.1", wantRefresh: true},
+		{name: "nested prefix", tagPrefix: "app1/cluster1/prod/", targetRevision: "v1.*", ref: "refs/tags/app1/cluster1/prod/v1.2.0", wantRefresh: true},
+		{name: "prefixed tag outside the constraint", tagPrefix: "app1/", targetRevision: "v1.0.*", ref: "refs/tags/app1/v2.0.0", wantRefresh: false},
+		{name: "tag of another prefix", tagPrefix: "app1/", targetRevision: "v1.0.*", ref: "refs/tags/app2/v1.0.1", wantRefresh: false},
+		{name: "unprefixed tag", tagPrefix: "app1/", targetRevision: "v1.0.*", ref: "refs/tags/v1.0.1", wantRefresh: false},
+		{name: "branch target with a prefix", tagPrefix: "app1/", targetRevision: "main", ref: "refs/heads/main", wantRefresh: true},
+		{name: "HEAD target with a prefix", tagPrefix: "app1/", targetRevision: "HEAD", ref: "refs/heads/main", wantRefresh: true},
+		{name: "empty target with a prefix", tagPrefix: "app1/", targetRevision: "", ref: "refs/heads/main", wantRefresh: true},
+		{name: "unprefixed tag without a prefix", targetRevision: "v1.0.*", ref: "refs/tags/v1.0.1", wantRefresh: true},
+		{name: "prefixed tag without a prefix", targetRevision: "v1.0.*", ref: "refs/tags/app1/v1.0.1", wantRefresh: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refreshed := false
+			reaction := func(_ kubetesting.Action) (bool, runtime.Object, error) {
+				refreshed = true
+				return true, nil, nil
+			}
+			h := NewMockHandler(&reactorDef{"patch", "applications", reaction}, []string{}, &v1alpha1.Application{
+				Name:      "app1",
+				Namespace: "argocd",
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/jessesuen/test-repo",
+						Path:           "app1",
+						TargetRevision: tt.targetRevision,
+						TagPrefix:      tt.tagPrefix,
+					},
+				},
+			})
+			body, err := json.Marshal(map[string]any{
+				"ref":        tt.ref,
+				"repository": map[string]any{"html_url": "https://github.com/jessesuen/test-repo", "default_branch": "main"},
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhook", bytes.NewReader(body))
+			req.Header.Set("X-GitHub-Event", "push")
+			w := httptest.NewRecorder()
+			h.Handler(w, req)
+			h.Shutdown()
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, tt.wantRefresh, refreshed)
+		})
+	}
+}

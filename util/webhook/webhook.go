@@ -409,7 +409,7 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 
 			// iterate over all sources and check if any files specified in refresh paths have changed
 			for _, source := range sources {
-				if RevisionHasChanged(source.TargetRevision, revision, touchedHead) && RepoURLMatches(source.RepoURL, repoRegexp) {
+				if sourceRevisionHasChanged(source, revision, touchedHead) && RepoURLMatches(source.RepoURL, repoRegexp) {
 					refreshPaths := path.GetSourceRefreshPaths(&app, source)
 					if path.AppFilesHaveChanged(refreshPaths, changedFiles) {
 						var hydrateType *v1alpha1.HydrateType
@@ -618,6 +618,16 @@ func RevisionHasChanged(targetRevision string, revision string, touchedHead bool
 	}
 
 	return CompareRevisions(revision, targetRevision)
+}
+
+func sourceRevisionHasChanged(source v1alpha1.ApplicationSource, revision string, touchedHead bool) bool {
+	if source.TagPrefix != "" {
+		if _, err := semver.NewConstraint(source.TargetRevision); err == nil {
+			version, hasPrefix := strings.CutPrefix(revision, source.TagPrefix)
+			return hasPrefix && CompareRevisions(version, source.TargetRevision)
+		}
+	}
+	return RevisionHasChanged(source.TargetRevision, revision, touchedHead)
 }
 
 func CompareRevisions(revision string, targetRevision string) bool {
