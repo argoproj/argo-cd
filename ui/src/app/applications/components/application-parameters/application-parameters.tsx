@@ -76,6 +76,19 @@ function processPath(path: string) {
     return '';
 }
 
+export function validateHelmValues(values: string | undefined): string | null {
+    if (!values) {
+        return null;
+    }
+    try {
+        const parsedValues = jsYaml.load(values);
+        const isMap = parsedValues !== null && typeof parsedValues === 'object' && !Array.isArray(parsedValues);
+        return isMap ? null : 'Values must be a map';
+    } catch {
+        return 'Values must be valid YAML';
+    }
+}
+
 // An image string without a tag, digest or new name is just the bare image name and carries no override
 function isImageOverride(item: string | null | undefined): boolean {
     return item !== null && item !== undefined && /[:=@]/.test(item);
@@ -155,6 +168,7 @@ export const ApplicationParameters = (props: {
     details?: models.RepoAppDetails;
     save?: (application: models.Application, query: {validate?: boolean}) => Promise<any>;
     noReadonlyMode?: boolean;
+    onValidationChange?: (valid: boolean) => void;
     pageNumber?: number;
     setPageNumber?: (x: number) => any;
     collapsedSources?: boolean[];
@@ -173,7 +187,9 @@ export const ApplicationParameters = (props: {
     const collapsible = props.collapsedSources !== undefined && props.handleCollapse !== undefined;
     const [createApi, setCreateApi] = React.useState(null);
     const [isAddingSource, setIsAddingSource] = React.useState(false);
+    const [sourceDraftKey, setSourceDraftKey] = React.useState(0);
     const [isSavingSource, setIsSavingSource] = React.useState(false);
+    const [sourceParametersValid, setSourceParametersValid] = React.useState(true);
     const [appParamsDeletedState, setAppParamsDeletedState] = React.useState([]);
 
     if (app.spec.sources?.length > 0 && !props.details) {
@@ -212,7 +228,7 @@ export const ApplicationParameters = (props: {
                             <button
                                 key={'source_panel_save_button'}
                                 className='argo-button argo-button--base'
-                                disabled={isSavingSource}
+                                disabled={isSavingSource || !sourceParametersValid}
                                 onClick={() => createApi && createApi.submitForm(null)}>
                                 <Spinner show={isSavingSource} style={{marginRight: '5px'}} />
                                 Save
@@ -222,6 +238,9 @@ export const ApplicationParameters = (props: {
                                 onClick={() => {
                                     setIsAddingSource(false);
                                     setIsSavingSource(false);
+                                    setCreateApi(null);
+                                    setSourceParametersValid(true);
+                                    setSourceDraftKey(key => key + 1);
                                 }}
                                 className='argo-button argo-button--base-o'>
                                 Cancel
@@ -229,7 +248,9 @@ export const ApplicationParameters = (props: {
                         </div>
                     }>
                     <SourcePanel
+                        key={sourceDraftKey}
                         appCurrent={props.application}
+                        onValidationChange={setSourceParametersValid}
                         getFormApi={api => {
                             setCreateApi(api);
                         }}
@@ -416,8 +437,12 @@ export const ApplicationParameters = (props: {
                                 }
                             }
                             if (updatedSrc && updatedSrc.helm?.valuesObject) {
-                                updatedSrc.helm.valuesObject = jsYaml.load(updatedSrc.helm.values); // Deserialize json
-                                updatedSrc.helm.values = '';
+                                try {
+                                    updatedSrc.helm.valuesObject = jsYaml.load(updatedSrc.helm.values); // Deserialize json
+                                    updatedSrc.helm.values = '';
+                                } catch {
+                                    // ignore, should be caught by validation
+                                }
                             }
                             await props.save(input, {});
                             setRemovedOverrides(new Array<boolean>());
@@ -433,9 +458,8 @@ export const ApplicationParameters = (props: {
                         }
 
                         const helmSrc = isMulti ? updatedApp.spec.sources[ind] : updatedApp.spec.source;
-                        if (helmSrc?.helm?.values) {
-                            const parsedValues = jsYaml.load(helmSrc.helm.values);
-                            errors[helmValuesPath] = typeof parsedValues === 'object' ? null : 'Values must be a map';
+                        if (helmSrc?.helm?.values !== undefined) {
+                            errors[helmValuesPath] = validateHelmValues(helmSrc.helm.values);
                         }
 
                         return errors;
@@ -449,6 +473,7 @@ export const ApplicationParameters = (props: {
                     title={repoAppDetails?.type?.toLocaleUpperCase()}
                     items={items}
                     noReadonlyMode={props.noReadonlyMode}
+                    onValidationChange={props.onValidationChange}
                     hasMultipleSources={false}
                 />
             </div>
@@ -563,8 +588,12 @@ export const ApplicationParameters = (props: {
                             appSrc.plugin.parameters = params;
                         }
                         if (appSrc.helm && appSrc.helm.valuesObject) {
-                            appSrc.helm.valuesObject = jsYaml.load(appSrc.helm.values); // Deserialize json
-                            appSrc.helm.values = '';
+                            try {
+                                appSrc.helm.valuesObject = jsYaml.load(appSrc.helm.values); // Deserialize json
+                                appSrc.helm.values = '';
+                            } catch {
+                                // ignore, should be caught by validation
+                            }
                         }
 
                         await props.save(input, {});
@@ -591,9 +620,8 @@ export const ApplicationParameters = (props: {
                         errors[fieldPath] = invalid.length > 0 ? 'All fields must have name' : null;
                     }
 
-                    if (updatedApp.spec.sources[ind].helm?.values) {
-                        const parsedValues = jsYaml.load(updatedApp.spec.sources[ind].helm.values);
-                        errors['spec.sources[' + ind + '].helm.values'] = typeof parsedValues === 'object' ? null : 'Values must be a map';
+                    if (updatedApp.spec.sources[ind].helm?.values !== undefined) {
+                        errors['spec.sources[' + ind + '].helm.values'] = validateHelmValues(updatedApp.spec.sources[ind].helm.values);
                     }
 
                     return errors;

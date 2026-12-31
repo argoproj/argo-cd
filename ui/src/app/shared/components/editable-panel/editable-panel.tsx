@@ -76,6 +76,7 @@ export interface EditablePanelProps<T> {
     floatingTitle?: string | ReactNode;
     values: T;
     validate?: (values: T) => any;
+    onValidationChange?: (valid: boolean) => void;
     save?: (input: T, query: {validate?: boolean}) => Promise<any>;
     items: EditablePanelContent[];
     onModeSwitch?: () => any;
@@ -94,6 +95,7 @@ function EditablePanel<T extends {} = {}>({
     floatingTitle,
     values,
     validate,
+    onValidationChange,
     save,
     items,
     onModeSwitch: onModeSwitchProp,
@@ -110,7 +112,7 @@ function EditablePanel<T extends {} = {}>({
     const [isCollapsed, setIsCollapsed] = useState<boolean>(collapsedProp);
     const [prevCollapsedProp, setPrevCollapsedProp] = useState<boolean>(collapsedProp);
     const ctx = useContext(Context);
-    const {formApiRef, onFormDidUpdate} = useAutoSaveForm(values, noReadonlyMode, save);
+    const {formApiRef, onFormDidUpdate} = useAutoSaveForm(values, noReadonlyMode, save, validate, onValidationChange);
 
     // Sync the collapsed state when the controlling prop changes, adjusting
     // during render instead of in an effect to avoid a cascading re-render.
