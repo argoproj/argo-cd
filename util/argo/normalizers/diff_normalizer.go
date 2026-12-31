@@ -93,8 +93,14 @@ func (np *jqNormalizerPatch) Apply(data []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("JQ patch returned error: %w", err)
 	}
-	_, ok = iter.Next()
+	second, ok := iter.Next()
 	if ok {
+		if err, isErr := second.(error); isErr {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%w (%v)", ErrJQExecutionTimeout, np.jqExecutionTimeout.String())
+			}
+			return nil, fmt.Errorf("JQ patch returned error: %w", err)
+		}
 		return nil, errors.New("JQ patch returned multiple objects")
 	}
 

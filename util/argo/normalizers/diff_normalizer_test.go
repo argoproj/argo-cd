@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/itchyny/gojq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -363,5 +364,42 @@ func TestIgnoreNormalizerFailOnJQTimeout(t *testing.T) {
 		err = normalizer.Normalize(deployment)
 		require.ErrorIs(t, err, ErrJQExecutionTimeout)
 		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+func TestJQNormalizerPatchSecondObjectTimeout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deadline exceeded while reading the second object returns ErrJQExecutionTimeout", func(t *testing.T) {
+		t.Parallel()
+		query, err := gojq.Parse("., until(false; .)")
+		require.NoError(t, err)
+		code, err := gojq.Compile(query)
+		require.NoError(t, err)
+
+		patch := &jqNormalizerPatch{
+			code:               code,
+			jqExecutionTimeout: 50 * time.Millisecond,
+		}
+
+		_, err = patch.Apply([]byte(`{"kind":"Deployment"}`))
+		require.ErrorIs(t, err, ErrJQExecutionTimeout)
+		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("genuine second object still reports multiple objects", func(t *testing.T) {
+		t.Parallel()
+		query, err := gojq.Parse("., .")
+		require.NoError(t, err)
+		code, err := gojq.Compile(query)
+		require.NoError(t, err)
+
+		patch := &jqNormalizerPatch{
+			code:               code,
+			jqExecutionTimeout: 50 * time.Millisecond,
+		}
+
+		_, err = patch.Apply([]byte(`{"kind":"Deployment"}`))
+		require.ErrorContains(t, err, "JQ patch returned multiple objects")
 	})
 }
