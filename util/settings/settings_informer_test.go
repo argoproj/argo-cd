@@ -253,8 +253,7 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		assert.Zero(t, count)
 	})
 
-	// argocd-secret and argocd-server-tls are read by name, so they must notify
-	// even when they do not carry the app.kubernetes.io/part-of=argocd label.
+	// These Secrets are read by name, so they must notify without the part-of label.
 	for _, name := range []string{common.ArgoCDSecretName, externalServerTLSSecretName} {
 		unlabelledSecret := func(creation time.Time, resourceVersion string) *corev1.Secret {
 			return &corev1.Secret{

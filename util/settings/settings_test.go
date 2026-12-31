@@ -313,9 +313,8 @@ func TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated(t *testi
 }
 
 // TestSettingsManager_NotifiesWhenUnlabelledArgoCDSecretIsUpdated covers
-// https://github.com/argoproj/argo-cd/issues/32073: argocd-secret is read by name, so
-// changing it must deliver the new values to settings subscribers even when it does
-// not have the app.kubernetes.io/part-of=argocd label.
+// https://github.com/argoproj/argo-cd/issues/32073: subscribers must receive changes to
+// argocd-secret even when it does not have the app.kubernetes.io/part-of=argocd label.
 func TestSettingsManager_NotifiesWhenUnlabelledArgoCDSecretIsUpdated(t *testing.T) {
 	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
 		secret.Labels = nil
