@@ -94,7 +94,7 @@ argocd login cd.argoproj.io --core`,
 				server = args[0]
 				errors.CheckError(argocdclient.CheckServerAddr(server))
 
-				if !skipTestTLS {
+				if !skipTestTLS && !clientOpts.PlainText {
 					dialTime := 30 * time.Second
 					tlsTestResult, err := grpc_util.TestTLS(server, dialTime)
 					errors.CheckError(err)
