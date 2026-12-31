@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -414,23 +415,86 @@ func TestRetryTransport(t *testing.T) {
 		assert.NotSame(t, receivedReqs[0], receivedReqs[1])
 	})
 
-	t.Run("updates clonedReq.GetBody to replay buffered bytes", func(t *testing.T) {
+	t.Run("reuses caller GetBody without buffering", func(t *testing.T) {
 		t.Parallel()
 
 		originalBody := &trackingReadCloser{reader: strings.NewReader("hello world")}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", originalBody)
 		require.NoError(t, err)
 
-		originalGetBodyCalled := false
+		getBodyCalls := 0
 		req.GetBody = func() (io.ReadCloser, error) {
-			originalGetBodyCalled = true
-			return nil, errors.New("original GetBody should not be called")
+			getBodyCalls++
+			return io.NopCloser(strings.NewReader("hello world")), nil
 		}
+
+		attempts := 0
+		var attemptBodies []string
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				assert.Same(t, originalBody, r.Body, "first attempt should stream caller body without buffering")
+				assert.Equal(t, 0, getBodyCalls, "GetBody should not be called on first attempt")
+			}
+			b, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			attemptBodies = append(attemptBodies, string(b))
+			if attempts == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(1, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		assert.Equal(t, 1, getBodyCalls, "GetBody should be called once for the retry")
+		assert.True(t, originalBody.closed, "original request body must be closed")
+		assert.Same(t, originalBody, req.Body, "caller request body must not be mutated")
+		assert.Equal(t, []string{"hello world", "hello world"}, attemptBodies)
+	})
+
+	t.Run("propagates GetBody error on retry", func(t *testing.T) {
+		t.Parallel()
+
+		getBodyErr := errors.New("getBody failed")
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", strings.NewReader("hello world"))
+		require.NoError(t, err)
+		req.GetBody = func() (io.ReadCloser, error) {
+			return nil, getBodyErr
+		}
+
+		attempts := 0
+		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			_, _ = io.ReadAll(r.Body)
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(1, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.ErrorIs(t, err, getBodyErr)
+		assert.Nil(t, resp)
+		assert.Equal(t, 1, attempts)
+	})
+
+	t.Run("sets clonedReq.GetBody when buffering nil GetBody", func(t *testing.T) {
+		t.Parallel()
+
+		originalBody := &trackingReadCloser{reader: strings.NewReader("hello world")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/test", originalBody)
+		require.NoError(t, err)
+		req.GetBody = nil
 
 		attempts := 0
 		var getBodyOutputs []string
 		inner := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			attempts++
+			assert.Equal(t, int64(len("hello world")), r.ContentLength)
 			require.NotNil(t, r.GetBody)
 			rc, getErr := r.GetBody()
 			require.NoError(t, getErr)
@@ -451,9 +515,33 @@ func TestRetryTransport(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 		require.NoError(t, resp.Body.Close())
 
-		assert.False(t, originalGetBodyCalled, "caller GetBody must not be called on cloned request")
 		assert.True(t, originalBody.closed, "original request body must be closed")
 		assert.Equal(t, []string{"hello world", "hello world"}, getBodyOutputs)
+	})
+
+	t.Run("fails fast on canceled context without buffering", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		pipeReader, pipeWriter := io.Pipe()
+		t.Cleanup(func() { _ = pipeWriter.Close() })
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.com/test", pipeReader)
+		require.NoError(t, err)
+		require.Nil(t, req.GetBody)
+
+		called := false
+		inner := roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+			called = true
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+
+		rt := WithRetry(1, time.Millisecond)(inner)
+		resp, err := rt.RoundTrip(req)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, resp)
+		assert.False(t, called)
 	})
 
 	t.Run("does not buffer request body when maxRetries is zero", func(t *testing.T) {
