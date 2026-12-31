@@ -1,9 +1,11 @@
 package normalizers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -326,4 +328,40 @@ func TestNormalizeFailureLogIncludesResourceContext(t *testing.T) {
 	assert.Contains(t, out, "Failed to apply normalization patch")
 	assert.Contains(t, out, "kind=ConfigMap")
 	assert.Contains(t, out, "name=my-configmap")
+}
+
+func TestIgnoreNormalizerFailOnJQTimeout(t *testing.T) {
+	t.Parallel()
+
+	ignore := []v1alpha1.ResourceIgnoreDifferences{{
+		Group:             "apps",
+		Kind:              "Deployment",
+		JQPathExpressions: []string{"until(true==false; [.] + [1])"},
+	}}
+
+	t.Run("default ignores timeout", func(t *testing.T) {
+		t.Parallel()
+		normalizer, err := NewIgnoreNormalizer(ignore, nil, IgnoreNormalizerOpts{
+			JQExecutionTimeout: 50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		deployment := test.NewDeployment()
+		err = normalizer.Normalize(deployment)
+		require.NoError(t, err)
+	})
+
+	t.Run("opt-in returns ErrJQExecutionTimeout without wrapping DeadlineExceeded", func(t *testing.T) {
+		t.Parallel()
+		normalizer, err := NewIgnoreNormalizer(ignore, nil, IgnoreNormalizerOpts{
+			JQExecutionTimeout: 50 * time.Millisecond,
+			FailOnJQTimeout:    true,
+		})
+		require.NoError(t, err)
+
+		deployment := test.NewDeployment()
+		err = normalizer.Normalize(deployment)
+		require.ErrorIs(t, err, ErrJQExecutionTimeout)
+		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
 }

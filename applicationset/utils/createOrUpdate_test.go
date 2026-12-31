@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -364,4 +366,111 @@ func TestCreateOrUpdateDoesNotRevertIgnoredKustomizeImagesMultiSource(t *testing
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
 	require.NotNil(t, persisted.Spec.Sources[1].Kustomize, "the ignored kustomize.images override must survive in the cluster")
 	require.Equal(t, live.Spec.Sources[1].Kustomize.Images, persisted.Spec.Sources[1].Kustomize.Images)
+}
+
+func TestCreateOrUpdateAbortsOnJQTimeout(t *testing.T) {
+	t.Parallel()
+
+	newApp := func(automated *v1alpha1.SyncPolicyAutomated, targetRevision string) *v1alpha1.Application {
+		var syncPolicy *v1alpha1.SyncPolicy
+		if automated != nil {
+			syncPolicy = &v1alpha1.SyncPolicy{Automated: automated}
+		}
+		return &v1alpha1.Application{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: "argoproj.io/v1alpha1",
+				Kind:       "Application",
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "demo-app",
+				Namespace: "argocd",
+			},
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+					Path:           "guestbook",
+					TargetRevision: targetRevision,
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server:    "https://kubernetes.default.svc",
+					Namespace: "guestbook",
+				},
+				SyncPolicy: syncPolicy,
+			},
+		}
+	}
+
+	boolPtr := func(b bool) *bool { return &b }
+	testCases := []struct {
+		name               string
+		liveAutomated      *v1alpha1.SyncPolicyAutomated
+		generatedAutomated *v1alpha1.SyncPolicyAutomated
+	}{
+		{
+			name:               "live_side_timeout",
+			liveAutomated:      &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(true), SelfHeal: boolPtr(true)},
+			generatedAutomated: nil,
+		},
+		{
+			name:               "generated_side_timeout",
+			liveAutomated:      nil,
+			generatedAutomated: &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(true), SelfHeal: boolPtr(true)},
+		},
+		{
+			name:               "both_sides_timeout",
+			liveAutomated:      &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(true), SelfHeal: boolPtr(true)},
+			generatedAutomated: &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(false), SelfHeal: boolPtr(false)},
+		},
+	}
+
+	ignore := v1alpha1.ApplicationSetIgnoreDifferences{
+		{
+			JQPathExpressions: []string{
+				`.spec.syncPolicy.automated | select(. != null) | until(true==false; [.] + [1])`,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+			live := newApp(tc.liveAutomated, "v1")
+			generated := newApp(tc.generatedAutomated, "v2")
+			generated.Spec = *argo.NormalizeApplicationSpec(&generated.Spec)
+
+			diffConfig, err := BuildIgnoreDiffConfig(ignore, normalizers.IgnoreNormalizerOpts{
+				JQExecutionTimeout: 50 * time.Millisecond,
+				FailOnJQTimeout:    true,
+			})
+			require.NoError(t, err)
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live.DeepCopy()).Build()
+			obj := live.DeepCopy()
+			op, err := CreateOrUpdate(t.Context(), log.NewEntry(log.New()), c, diffConfig, obj, func() error {
+				obj.Spec = generated.Spec
+				return nil
+			})
+
+			require.ErrorIs(t, err, normalizers.ErrJQExecutionTimeout)
+			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, controllerutil.OperationResultNone, op)
+
+			persisted := &v1alpha1.Application{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), persisted))
+			if tc.liveAutomated == nil {
+				if persisted.Spec.SyncPolicy != nil {
+					assert.Nil(t, persisted.Spec.SyncPolicy.Automated)
+				}
+			} else {
+				require.NotNil(t, persisted.Spec.SyncPolicy)
+				assert.Equal(t, tc.liveAutomated, persisted.Spec.SyncPolicy.Automated)
+			}
+			assert.Equal(t, "v1", persisted.Spec.Source.TargetRevision)
+		})
+	}
 }

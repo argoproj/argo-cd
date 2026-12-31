@@ -755,7 +755,7 @@ func resolveRateLimiterConfig(cfg *ratelimiter.AppControllerRateLimiterConfig) *
 func (r *ApplicationSetReconciler) createOrUpdateInCluster(ctx context.Context, logCtx *log.Entry, applicationSet argov1alpha1.ApplicationSet, desiredApplications []argov1alpha1.Application) error {
 	// Build the diff config once per reconcile.
 	// Diff config is per applicationset, so generate it once for all applications
-	diffConfig, err := utils.BuildIgnoreDiffConfig(applicationSet.Spec.IgnoreApplicationDifferences, normalizers.IgnoreNormalizerOpts{})
+	diffConfig, err := utils.BuildIgnoreDiffConfig(applicationSet.Spec.IgnoreApplicationDifferences, normalizers.IgnoreNormalizerOpts{FailOnJQTimeout: true})
 	if err != nil {
 		return fmt.Errorf("failed to build ignore diff config: %w", err)
 	}
@@ -874,6 +874,25 @@ func (r *ApplicationSetReconciler) createOrUpdateInCluster(ctx context.Context, 
 
 	if err := g.Wait(); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if r.Recorder != nil {
+		var timeoutCount int
+		var firstTimeoutApp string
+		for appName, appErr := range appErrors {
+			if errors.Is(appErr, normalizers.ErrJQExecutionTimeout) {
+				timeoutCount++
+				if firstTimeoutApp == "" || appName < firstTimeoutApp {
+					firstTimeoutApp = appName
+				}
+			}
+		}
+		switch timeoutCount {
+		case 0:
+		case 1:
+			r.Recorder.Eventf(&applicationSet, corev1.EventTypeWarning, "JQNormalizationTimeout", "Aborted updating Application %q due to JQ normalization timeout", firstTimeoutApp)
+		default:
+			r.Recorder.Eventf(&applicationSet, corev1.EventTypeWarning, "JQNormalizationTimeout", "Aborted updating %d Applications (first: %q) due to JQ normalization timeout", timeoutCount, firstTimeoutApp)
+		}
 	}
 	return firstAppError(appErrors)
 }

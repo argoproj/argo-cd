@@ -24,6 +24,9 @@ const (
 	DefaultJQExecutionTimeout = 1 * time.Second
 )
 
+// ErrJQExecutionTimeout is returned when a JQ normalization patch exceeds its execution timeout.
+var ErrJQExecutionTimeout = errors.New("JQ patch execution timed out")
+
 type normalizerPatch interface {
 	GetGroupKind() schema.GroupKind
 	GetNamespace() string
@@ -86,7 +89,7 @@ func (np *jqNormalizerPatch) Apply(data []byte) ([]byte, error) {
 	}
 	if err, ok = first.(error); ok {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("JQ patch execution timed out (%v)", np.jqExecutionTimeout.String())
+			return nil, fmt.Errorf("%w (%v)", ErrJQExecutionTimeout, np.jqExecutionTimeout.String())
 		}
 		return nil, fmt.Errorf("JQ patch returned error: %w", err)
 	}
@@ -103,11 +106,13 @@ func (np *jqNormalizerPatch) Apply(data []byte) ([]byte, error) {
 }
 
 type ignoreNormalizer struct {
-	patches []normalizerPatch
+	patches         []normalizerPatch
+	failOnJQTimeout bool
 }
 
 type IgnoreNormalizerOpts struct {
 	JQExecutionTimeout time.Duration
+	FailOnJQTimeout    bool
 }
 
 func (opts *IgnoreNormalizerOpts) getJQExecutionTimeout() time.Duration {
@@ -174,7 +179,10 @@ func NewIgnoreNormalizer(ignore []v1alpha1.ResourceIgnoreDifferences, overrides 
 			})
 		}
 	}
-	return &ignoreNormalizer{patches: patches}, nil
+	return &ignoreNormalizer{
+		patches:         patches,
+		failOnJQTimeout: opts.FailOnJQTimeout,
+	}, nil
 }
 
 // Normalize removes fields from supplied resource using json paths from matching items of specified resources ignored differences list
@@ -212,6 +220,9 @@ func (n *ignoreNormalizer) Normalize(un *unstructured.Unstructured) error {
 					"name":      un.GetName(),
 					"namespace": un.GetNamespace(),
 				}).Debugf("Failed to apply normalization patch: %v", err)
+			}
+			if n.failOnJQTimeout && errors.Is(err, ErrJQExecutionTimeout) {
+				return err
 			}
 			continue
 		}
