@@ -6140,11 +6140,9 @@ func TestCreateOrUpdateInClusterJQTimeoutEmitsWarningAndContinuesSiblings(t *tes
 	boolPtr := func(b bool) *bool { return &b }
 
 	appSet := v1alpha1.ApplicationSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-appset",
-			Namespace: "argocd",
-			UID:       "test-uid",
-		},
+		Name:      "test-appset",
+		Namespace: "argocd",
+		UID:       "test-uid",
 		Spec: v1alpha1.ApplicationSetSpec{
 			IgnoreApplicationDifferences: v1alpha1.ApplicationSetIgnoreDifferences{
 				{
@@ -6162,14 +6160,10 @@ func TestCreateOrUpdateInClusterJQTimeoutEmitsWarningAndContinuesSiblings(t *tes
 			syncPolicy = &v1alpha1.SyncPolicy{Automated: automated}
 		}
 		return v1alpha1.Application{
-			TypeMeta: metav1.TypeMeta{
-				APIVersion: "argoproj.io/v1alpha1",
-				Kind:       "Application",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: "argocd",
-			},
+			APIVersion: "argoproj.io/v1alpha1",
+			Kind:       "Application",
+			Name:       name,
+			Namespace:  "argocd",
 			Spec: v1alpha1.ApplicationSpec{
 				Project: "default",
 				Source: &v1alpha1.ApplicationSource{
@@ -6208,7 +6202,7 @@ func TestCreateOrUpdateInClusterJQTimeoutEmitsWarningAndContinuesSiblings(t *tes
 	err := r.createOrUpdateInCluster(t.Context(), logCtx, appSet, []v1alpha1.Application{desiredA, desiredB, desiredC})
 
 	require.ErrorIs(t, err, normalizers.ErrJQExecutionTimeout)
-	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 
 	for _, live := range []v1alpha1.Application{liveA, liveC} {
 		persisted := &v1alpha1.Application{}

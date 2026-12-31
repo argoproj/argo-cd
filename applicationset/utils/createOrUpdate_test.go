@@ -377,14 +377,10 @@ func TestCreateOrUpdateAbortsOnJQTimeout(t *testing.T) {
 			syncPolicy = &v1alpha1.SyncPolicy{Automated: automated}
 		}
 		return &v1alpha1.Application{
-			TypeMeta: metav1.TypeMeta{
-				APIVersion: "argoproj.io/v1alpha1",
-				Kind:       "Application",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "demo-app",
-				Namespace: "argocd",
-			},
+			APIVersion: "argoproj.io/v1alpha1",
+			Kind:       "Application",
+			Name:       "demo-app",
+			Namespace:  "argocd",
 			Spec: v1alpha1.ApplicationSpec{
 				Project: "default",
 				Source: &v1alpha1.ApplicationSource{
@@ -457,7 +453,7 @@ func TestCreateOrUpdateAbortsOnJQTimeout(t *testing.T) {
 			})
 
 			require.ErrorIs(t, err, normalizers.ErrJQExecutionTimeout)
-			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, context.DeadlineExceeded)
 			assert.Equal(t, controllerutil.OperationResultNone, op)
 
 			persisted := &v1alpha1.Application{}

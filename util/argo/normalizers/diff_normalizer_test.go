@@ -363,7 +363,7 @@ func TestIgnoreNormalizerFailOnJQTimeout(t *testing.T) {
 		deployment := test.NewDeployment()
 		err = normalizer.Normalize(deployment)
 		require.ErrorIs(t, err, ErrJQExecutionTimeout)
-		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 
