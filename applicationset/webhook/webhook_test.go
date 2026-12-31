@@ -286,6 +286,7 @@ func TestWebhookHandler(t *testing.T) {
 				fakeAppWithAzureDevOpsPullRequestGenerator("pull-request-azure-devops", namespace, "DefaultCollection", "Fabrikam"),
 				fakeAppWithAzureDevOpsPullRequestGenerator("pull-request-azure-devops-project-case", namespace, "defaultcollection", "Fabrikam"),
 				fakeAppWithAzureDevOpsPullRequestGenerator("pull-request-azure-devops-repo-case", namespace, "DefaultCollection", "fABRIKAM"),
+				fakeAppWithAzureDevOpsPullRequestGenerator("pull-request-azure-devops-nomatch", namespace, "DefaultCollection", "OtherRepo"),
 				fakeAppWithPluginGenerator("plugin", namespace),
 				fakeAppWithOciGenerator("oci-ghcr", namespace, "oci://ghcr.io/org/image", "1.0.0"),
 				fakeAppWithMatrixAndGitGenerator("matrix-git-github", namespace, "https://github.com/org/repo"),
