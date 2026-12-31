@@ -1899,7 +1899,7 @@ func TestTerminalHandlerGetsCopiesOfApplications(t *testing.T) {
 	testApp := newTestApp()
 	appServer := newTestAppServer(t, testApp)
 
-	handler := NewHandler(appServer.sharedAppLister, testNamespace, nil, nil, nil, nil, nil, &TerminalOptions{})
+	handler := NewHandler(appServer.sharedAppLister, nil, testNamespace, nil, nil, nil, nil, nil, nil, &TerminalOptions{})
 
 	cached, err := appServer.sharedAppLister.Applications(testApp.Namespace).Get(testApp.Name)
 	require.NoError(t, err)
