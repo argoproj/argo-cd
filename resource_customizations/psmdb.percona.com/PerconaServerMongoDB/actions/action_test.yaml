@@ -16,3 +16,11 @@ discoveryTests:
       - name: unpause
         disabled: false
         iconClass: fa fa-fw fa-play-circle
+
+actionTests:
+  - action: pause
+    inputPath: testdata/ready.yaml
+    expectedOutputPath: testdata/ready_pause.yaml
+  - action: unpause
+    inputPath: testdata/paused.yaml
+    expectedOutputPath: testdata/paused_unpause.yaml

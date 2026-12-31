@@ -237,6 +237,8 @@ func TestLuaResourceActionsScript(t *testing.T) {
 				require.NoError(t, err)
 				for i := range result {
 					assert.Contains(t, test.Result, result[i])
+					_, err := vm.GetResourceAction(obj, result[i].Name)
+					require.NoError(t, err, "action %q is discovered but has no script", result[i].Name)
 				}
 			})
 		}

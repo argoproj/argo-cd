@@ -88,6 +88,7 @@
 - [promoter.argoproj.io/PromotionStrategy/rollback-environment](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/promoter.argoproj.io/PromotionStrategy/actions/rollback-environment/action.lua)
 - [promoter.argoproj.io/PullRequest/merge](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/promoter.argoproj.io/PullRequest/actions/merge/action.lua)
 - [promoter.argoproj.io/RestoreActiveCommit/release-environment-block](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/promoter.argoproj.io/RestoreActiveCommit/actions/release-environment-block/action.lua)
+- [psmdb.percona.com/PerconaServerMongoDB/pause](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/psmdb.percona.com/PerconaServerMongoDB/actions/pause/action.lua)
 - [psmdb.percona.com/PerconaServerMongoDB/unpause](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/psmdb.percona.com/PerconaServerMongoDB/actions/unpause/action.lua)
 - [source.toolkit.fluxcd.io/Bucket/reconcile](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/source.toolkit.fluxcd.io/Bucket/actions/reconcile/action.lua)
 - [source.toolkit.fluxcd.io/Bucket/resume](https://github.com/argoproj/argo-cd/blob/master/resource_customizations/source.toolkit.fluxcd.io/Bucket/actions/resume/action.lua)
