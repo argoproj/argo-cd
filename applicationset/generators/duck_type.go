@@ -163,6 +163,8 @@ func (g *DuckTypeGenerator) GenerateParams(appSetGenerator *argoprojiov1alpha1.A
 			"server": cluster.Server,
 		}
 
+		addClusterMetadataParams(appSet.Spec.GoTemplate, params, cluster.Labels, cluster.Annotations)
+
 		for key, value := range clusterDecision.(map[string]any) {
 			params[key] = fmt.Sprintf("%v", value)
 		}
