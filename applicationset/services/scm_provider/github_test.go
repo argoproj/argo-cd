@@ -757,3 +757,14 @@ func TestGithubGetBranches(t *testing.T) {
 		assert.Len(t, repos, 2)
 	}
 }
+
+func TestGithubGetBranchesConnectionError(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(githubMockHandler(t)))
+	provider, err := NewGithubProvider("argoproj", "", ts.URL, false, false)
+	require.NoError(t, err)
+	ts.Close()
+	repos, err := provider.GetBranches(t.Context(), &Repository{Organization: "argoproj", Repository: "argo-cd", Branch: "master"})
+	require.ErrorContains(t, err, "error listing branches for argoproj/argo-cd")
+	assert.Empty(t, repos)
+}

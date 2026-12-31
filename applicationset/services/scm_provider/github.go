@@ -132,7 +132,7 @@ func (g *GithubProvider) listBranches(ctx context.Context, repo *Repository) ([]
 	if !g.allBranches {
 		defaultBranch, resp, err := g.client.Repositories.GetBranch(ctx, repo.Organization, repo.Repository, repo.Branch, 0)
 		if err != nil {
-			if resp.StatusCode == http.StatusNotFound {
+			if resp != nil && resp.StatusCode == http.StatusNotFound {
 				// Default branch doesn't exist, so the repo is empty.
 				return []github.Branch{}, nil
 			}

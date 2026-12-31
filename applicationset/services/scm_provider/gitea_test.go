@@ -917,3 +917,14 @@ func TestNewGiteaProvider_Proxy(t *testing.T) {
 
 	assert.Positive(t, proxyCalled, "Proxy should have been called")
 }
+
+func TestGiteaGetBranchesConnectionError(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(giteaMockHandler(t)))
+	provider, err := NewGiteaProvider("test-argocd", "", ts.URL, false, false, false, "", "")
+	require.NoError(t, err)
+	ts.Close()
+	repos, err := provider.GetBranches(t.Context(), &Repository{Organization: "test-argocd", Repository: "pr-test", Branch: "main"})
+	require.Error(t, err)
+	assert.Empty(t, repos)
+}
