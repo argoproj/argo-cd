@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
@@ -364,6 +365,32 @@ func (s *Server) GetGlobalProjects(ctx context.Context, q *project.ProjectQuery)
 	return res, nil
 }
 
+// resourceListsNeedClusterPermission reports whether an update changes any resource restriction.
+func resourceListsNeedClusterPermission(old, updated v1alpha1.AppProjectSpec) bool {
+	// A nil namespaced allowlist permits everything, while an empty one permits nothing.
+	equalPreservingNil := func(a, b []metav1.GroupKind) bool {
+		return (a == nil) == (b == nil) && slices.Equal(a, b)
+	}
+	return resourceListChanged(old.ClusterResourceAllowlist, old.ClusterResourceWhitelist, updated.ClusterResourceAllowlist, updated.ClusterResourceWhitelist, slices.Equal) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.ClusterResourceDenylist, old.ClusterResourceBlacklist, updated.ClusterResourceDenylist, updated.ClusterResourceBlacklist, slices.Equal) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.NamespaceResourceAllowlist, old.NamespaceResourceWhitelist, updated.NamespaceResourceAllowlist, updated.NamespaceResourceWhitelist, equalPreservingNil) || //nolint:staticcheck // legacy field kept for backward compatibility
+		resourceListChanged(old.NamespaceResourceDenylist, old.NamespaceResourceBlacklist, updated.NamespaceResourceDenylist, updated.NamespaceResourceBlacklist, slices.Equal) //nolint:staticcheck // legacy field kept for backward compatibility
+}
+
+// resourceListChanged compares both spellings, because older components enforce only the legacy field.
+// Storing the effective list in the legacy field alone is not a change: every version then enforces
+// the policy that is already in effect.
+func resourceListChanged[T comparable](oldAlias, oldLegacy, newAlias, newLegacy []T, equal func(a, b []T) bool) bool {
+	if slices.Equal(newAlias, oldAlias) && equal(newLegacy, oldLegacy) {
+		return false
+	}
+	effective := oldLegacy
+	if len(oldAlias) > 0 {
+		effective = oldAlias
+	}
+	return len(newAlias) > 0 || !equal(newLegacy, effective)
+}
+
 // Update updates a project
 func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*v1alpha1.AppProject, error) {
 	if q.Project == nil {
@@ -374,6 +401,10 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 	}
 	q.Project.NormalizePolicies()
 	q.Project.NormalizeJWTTokens()
+	// Match the Kubernetes client encoding before comparing the requested restrictions.
+	if len(q.Project.Spec.NamespaceResourceWhitelist) == 0 { //nolint:staticcheck // legacy field kept for backward compatibility
+		q.Project.Spec.NamespaceResourceWhitelist = nil //nolint:staticcheck // legacy field kept for backward compatibility
+	}
 	err := validateProject(q.Project)
 	if err != nil {
 		return nil, err
@@ -398,11 +429,7 @@ func (s *Server) Update(ctx context.Context, q *project.ProjectUpdateRequest) (*
 		}
 	}
 
-	clusterResourceWhitelistsEqual := reflect.DeepEqual(q.Project.Spec.ClusterResourceWhitelist, oldProj.Spec.ClusterResourceWhitelist)
-	clusterResourceBlacklistsEqual := reflect.DeepEqual(q.Project.Spec.ClusterResourceBlacklist, oldProj.Spec.ClusterResourceBlacklist)
-	namespacesResourceBlacklistsEqual := reflect.DeepEqual(q.Project.Spec.NamespaceResourceBlacklist, oldProj.Spec.NamespaceResourceBlacklist)
-	namespacesResourceWhitelistsEqual := reflect.DeepEqual(q.Project.Spec.NamespaceResourceWhitelist, oldProj.Spec.NamespaceResourceWhitelist)
-	if !clusterResourceWhitelistsEqual || !clusterResourceBlacklistsEqual || !namespacesResourceBlacklistsEqual || !namespacesResourceWhitelistsEqual {
+	if resourceListsNeedClusterPermission(oldProj.Spec, q.Project.Spec) {
 		for _, cluster := range q.Project.Spec.DestinationClusters() {
 			if err := s.enf.EnforceErr(ctx.Value("claims"), rbac.ResourceClusters, rbac.ActionUpdate, cluster); err != nil {
 				return nil, err

@@ -29,6 +29,35 @@ func TestProjectOpts_ResourceLists(t *testing.T) {
 	assert.ElementsMatch(t, []v1alpha1.ClusterResourceRestrictionItem{{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}}, opts.GetDeniedClusterResources())
 }
 
+func TestEditProjectResourceListWritesLegacyField(t *testing.T) {
+	replacement := []metav1.GroupKind{{Group: "apps", Kind: "Deployment"}}
+	legacy := []metav1.GroupKind{{Kind: "ConfigMap"}}
+
+	EditProjectResourceList(&replacement, &legacy, func(list *[]metav1.GroupKind) {
+		*list = append(*list, metav1.GroupKind{Kind: "Service"})
+	})
+
+	assert.Equal(t, []metav1.GroupKind{{Group: "apps", Kind: "Deployment"}, {Kind: "Service"}}, legacy)
+	assert.Nil(t, replacement)
+}
+
+func TestProjectOpts_SetProjSpecOptionsWritesLegacyResourceList(t *testing.T) {
+	spec := &v1alpha1.AppProjectSpec{
+		NamespaceResourceDenylist:  []metav1.GroupKind{{Kind: "ConfigMap"}},
+		NamespaceResourceBlacklist: []metav1.GroupKind{{Kind: "Service"}}, //nolint:staticcheck
+	}
+	opts := ProjectOpts{deniedNamespacedResources: []string{"apps/DaemonSet"}}
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.StringArrayVar(&opts.deniedNamespacedResources, "deny-namespaced-resource", []string{}, "")
+	require.NoError(t, flags.Set("deny-namespaced-resource", "apps/DaemonSet"))
+
+	visited := SetProjSpecOptions(flags, spec, &opts)
+
+	assert.Equal(t, 1, visited)
+	assert.Equal(t, []metav1.GroupKind{{Group: "apps", Kind: "DaemonSet"}}, spec.NamespaceResourceBlacklist) //nolint:staticcheck
+	assert.Nil(t, spec.NamespaceResourceDenylist)
+}
+
 func TestProjectOpts_GetDestinationServiceAccounts(t *testing.T) {
 	t.Parallel()
 	opts := ProjectOpts{

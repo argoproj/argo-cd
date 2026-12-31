@@ -117,6 +117,12 @@ It is defined by the following key pieces of information:
 > to admin-level Projects should be carefully restricted, and push access to allowed `sourceRepos` should be limited
 > to only admins.
 
+> [!NOTE]
+> This example includes both the 3.x allowlist/denylist aliases and equivalent legacy fields.
+> Keeping both spellings in Git is recommended while rollback to a version that does not
+> recognize the aliases is required. See [Projects](../user-guide/projects.md) for downgrade
+> behavior.
+
 An example spec is as follows:
 
 ```yaml
@@ -138,10 +144,20 @@ spec:
   - namespace: guestbook
     server: https://kubernetes.default.svc
   # Deny all cluster-scoped resources from being created, except for Namespace
+  clusterResourceAllowlist:
+  - group: ''
+    kind: Namespace
   clusterResourceWhitelist:
   - group: ''
     kind: Namespace
   # Allow all namespaced-scoped resources to be created, except for ResourceQuota, LimitRange, NetworkPolicy
+  namespaceResourceDenylist:
+  - group: ''
+    kind: ResourceQuota
+  - group: ''
+    kind: LimitRange
+  - group: ''
+    kind: NetworkPolicy
   namespaceResourceBlacklist:
   - group: ''
     kind: ResourceQuota
@@ -150,6 +166,11 @@ spec:
   - group: ''
     kind: NetworkPolicy
   # Deny all namespaced-scoped resources from being created, except for Deployment and StatefulSet
+  namespaceResourceAllowlist:
+  - group: 'apps'
+    kind: Deployment
+  - group: 'apps'
+    kind: StatefulSet
   namespaceResourceWhitelist:
   - group: 'apps'
     kind: Deployment
@@ -175,7 +196,7 @@ spec:
     - iat: 1535390316
 ```
 
-`namespaceResourceWhitelist` also determines which child resources are visible in the Application resource tree in the UI. To observe workload children such as `Pod` and `apps/ReplicaSet` under a `Deployment`, those GroupKinds must be included in the whitelist. See [Projects](../user-guide/projects.md) for details.
+`namespaceResourceAllowlist` also determines which child resources are visible in the Application resource tree in the UI. To observe workload children such as `Pod` and `apps/ReplicaSet` under a `Deployment`, those GroupKinds must be included in the allowlist. See [Projects](../user-guide/projects.md) for details.
 
 ## Repositories
 

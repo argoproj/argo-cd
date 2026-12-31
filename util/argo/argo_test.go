@@ -1789,10 +1789,10 @@ func TestGetGlobalProjects(t *testing.T) {
 		defaultX := &argoappv1.AppProject{
 			Name: "default-x", Namespace: namespace,
 			Spec: argoappv1.AppProjectSpec{
-				ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{
+				ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 					{Group: "*", Kind: "*"},
 				},
-				ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{
+				ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 					{Kind: "Volume"},
 				},
 			},
@@ -1801,7 +1801,7 @@ func TestGetGlobalProjects(t *testing.T) {
 		defaultNonX := &argoappv1.AppProject{
 			Name: "default-non-x", Namespace: namespace,
 			Spec: argoappv1.AppProjectSpec{
-				ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{
+				ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{ //nolint:staticcheck
 					{Group: "*", Kind: "*"},
 				},
 			},
@@ -1845,8 +1845,8 @@ func TestGetGlobalProjects(t *testing.T) {
 func Test_mergeVirtualProject(t *testing.T) {
 	proj := &argoappv1.AppProject{
 		Spec: argoappv1.AppProjectSpec{
-			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace"}},
-			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}},
+			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace"}},                            //nolint:staticcheck
+			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}}, //nolint:staticcheck
 			DestinationServiceAccounts: []argoappv1.ApplicationDestinationServiceAccount{
 				{
 					Server:                "test",
@@ -1855,8 +1855,8 @@ func Test_mergeVirtualProject(t *testing.T) {
 				},
 			},
 			Destinations:               []argoappv1.ApplicationDestination{{Server: "test", Namespace: "test"}},
-			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "", Kind: "Service"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "", Kind: "Pod"}},
+			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "", Kind: "Service"}}, //nolint:staticcheck
+			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "", Kind: "Pod"}},     //nolint:staticcheck
 			SourceRepos:                []string{"http://some/where"},
 			SyncWindows: argoappv1.SyncWindows{
 				{
@@ -1873,8 +1873,8 @@ func Test_mergeVirtualProject(t *testing.T) {
 
 	globalProj := &argoappv1.AppProject{
 		Spec: argoappv1.AppProjectSpec{
-			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
-			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
+			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 			DestinationServiceAccounts: []argoappv1.ApplicationDestinationServiceAccount{
 				{
 					Server:                "*",
@@ -1883,8 +1883,8 @@ func Test_mergeVirtualProject(t *testing.T) {
 				},
 			},
 			Destinations:               []argoappv1.ApplicationDestination{{Server: "*", Namespace: "*"}},
-			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "*", Kind: "*"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "*", Kind: "*"}},
+			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "*", Kind: "*"}}, //nolint:staticcheck
+			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 			SourceRepos:                []string{"http://some/where/else"},
 			SyncWindows: argoappv1.SyncWindows{
 				{
@@ -1901,8 +1901,8 @@ func Test_mergeVirtualProject(t *testing.T) {
 
 	expected := &argoappv1.AppProject{
 		Spec: argoappv1.AppProjectSpec{
-			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace"}, {Group: "*", Kind: "*"}},
-			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}, {Group: "*", Kind: "*"}},
+			ClusterResourceBlacklist: []argoappv1.ClusterResourceRestrictionItem{{Group: "", Kind: "Namespace"}, {Group: "*", Kind: "*"}},                            //nolint:staticcheck
+			ClusterResourceWhitelist: []argoappv1.ClusterResourceRestrictionItem{{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}, {Group: "*", Kind: "*"}}, //nolint:staticcheck
 			DestinationServiceAccounts: []argoappv1.ApplicationDestinationServiceAccount{
 				{
 					Server:                "test",
@@ -1916,8 +1916,8 @@ func Test_mergeVirtualProject(t *testing.T) {
 				},
 			},
 			Destinations:               []argoappv1.ApplicationDestination{{Server: "test", Namespace: "test"}, {Server: "*", Namespace: "*"}},
-			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "", Kind: "Service"}, {Group: "*", Kind: "*"}},
-			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "", Kind: "Pod"}, {Group: "*", Kind: "*"}},
+			NamespaceResourceBlacklist: []metav1.GroupKind{{Group: "", Kind: "Service"}, {Group: "*", Kind: "*"}}, //nolint:staticcheck
+			NamespaceResourceWhitelist: []metav1.GroupKind{{Group: "", Kind: "Pod"}, {Group: "*", Kind: "*"}},     //nolint:staticcheck
 			SourceRepos:                []string{"http://some/where", "http://some/where/else"},
 			SyncWindows: argoappv1.SyncWindows{
 				{

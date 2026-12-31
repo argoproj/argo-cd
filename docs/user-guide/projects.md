@@ -7,6 +7,18 @@ Projects provide a logical grouping of applications, which is useful when Argo C
 * restrict what kinds of objects may or may not be deployed (e.g. RBAC, CRDs, DaemonSets, NetworkPolicy etc...)
 * defining project roles to provide application RBAC (bound to OIDC groups and/or JWT tokens)
 
+> [!WARNING]
+> The `*Allowlist` and `*Denylist` fields are optional additions in Argo CD 3.x. Older Argo CD
+> versions ignore them, so downgrading a project that relies on an alias can change its
+> effective policy. An alias-only cluster allowlist can block cluster-scoped syncs; alias-only
+> namespaced allowlists default to allowing all namespaced resources, and alias-only deny
+> lists can leave resources permitted when an older version ignores them. If you need to roll
+> back, keep equivalent `*Whitelist` and `*Blacklist` fields in your GitOps manifests until
+> every version you may roll back to understands the aliases, and check that they are present on
+> the live AppProjects before rolling back. API servers and CLIs that predate the aliases also
+> drop them when they save a project, for example when creating a project token. Argo CD's UI and
+> CLI resource list editors continue to write the legacy field names in 3.x.
+
 ### The Default Project
 
 Every application belongs to a single project. If unspecified, an application belongs to the `default` project, which is created automatically and by default, permits deployments from any source repo, to any cluster, and all resource Kinds. When initially created, it's specification is configured to be the most permissive:
@@ -36,7 +48,7 @@ spec:
   sourceRepos: []
   sourceNamespaces: []
   destinations: []
-  namespaceResourceBlacklist:
+  namespaceResourceDenylist:
   - group: '*'
     kind: '*'
 ```
@@ -59,6 +71,20 @@ Permitted source Git repositories are managed using commands:
 argocd proj add-source <PROJECT> <REPO>
 argocd proj remove-source <PROJECT> <REPO>
 ```
+
+> [!NOTE]
+> The `clusterResourceWhitelist`, `clusterResourceBlacklist`, `namespaceResourceWhitelist`, and
+> `namespaceResourceBlacklist` fields remain accepted but are deprecated. A non-empty
+> `Allowlist` or `Denylist` field takes precedence over its legacy counterpart; an empty alias
+> does not override a legacy value.
+
+> [!WARNING]
+> To deny all namespaced resources, use a namespaced denylist with `group: '*'` and `kind: '*'`.
+> Do not rely on an explicitly empty `namespaceResourceWhitelist: []`. It denies all namespaced
+> resources only until the project is saved through the Argo CD API, for example by the UI, the
+> CLI, or creating a project token. Saving drops the empty list, which permits all namespaced
+> resources that are not denied. Removing the last entry of a namespaced allowlist in the UI or
+> CLI has the same effect.
 
 We can also do negations of sources (i.e. do _not_ use this repo).
 
@@ -187,7 +213,7 @@ argocd proj deny-cluster-resource <PROJECT> <GROUP> <KIND>
 argocd proj deny-namespace-resource <PROJECT> <GROUP> <KIND> [<NAME>]
 ```
 
-When a project uses `namespaceResourceWhitelist`, the whitelist also controls which child resources appear in the Application resource tree in the UI. Any child resource whose GroupKind is not permitted by the project is omitted from the tree, even if it exists and is healthy in the cluster. For example, if the whitelist includes only `apps/Deployment` and `Service`, the Deployment node is shown but its `ReplicaSet` and `Pod` children are hidden until `apps/ReplicaSet` and `Pod` are added to the whitelist. This filtering does not affect sync permissions for resources already deployed; it only affects observability in the resource tree.
+When a project uses `namespaceResourceAllowlist`, the allowlist also controls which child resources appear in the Application resource tree in the UI. Any child resource whose GroupKind is not permitted by the project is omitted from the tree, even if it exists and is healthy in the cluster. For example, if the allowlist includes only `apps/Deployment` and `Service`, the Deployment node is shown but its `ReplicaSet` and `Pod` children are hidden until `apps/ReplicaSet` and `Pod` are added to the allowlist. This filtering does not affect sync permissions for resources already deployed; it only affects observability in the resource tree.
 
 #### Restrict Cluster-Scoped Resources by Name
 
@@ -199,7 +225,7 @@ config allows only namespaces starting with `team1-`:
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 spec:
-  clusterResourceWhitelist:
+  clusterResourceAllowlist:
   - group: ''
     kind: Namespace
     name: team1-*
@@ -211,7 +237,7 @@ It is also possible to deny specific names of cluster-scoped resources.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 spec:
-  clusterResourceBlacklist:
+  clusterResourceDenylist:
   - group: ''
     kind: Namespace
     name: kube-*
@@ -346,10 +372,10 @@ Global projects can be configured to provide configurations that other projects 
 
 Projects, which match `matchExpressions` specified in `argocd-cm` ConfigMap, inherit the following fields from the global project:
 
-* namespaceResourceBlacklist
-* namespaceResourceWhitelist
-* clusterResourceBlacklist
-* clusterResourceWhitelist
+* namespaceResourceDenylist
+* namespaceResourceAllowlist
+* clusterResourceDenylist
+* clusterResourceAllowlist
 * syncWindows
 * sourceRepos
 * destinations

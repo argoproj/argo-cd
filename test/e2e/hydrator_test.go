@@ -27,7 +27,7 @@ func restrictedDefaultProjectSpec() AppProjectSpec {
 	return AppProjectSpec{
 		SourceRepos:              []string{"https://example.com/not-the-repo"},
 		Destinations:             []ApplicationDestination{{Server: "*", Namespace: "*"}},
-		ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+		ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 	}
 }
 
@@ -35,7 +35,7 @@ func permissiveDefaultProjectSpec() AppProjectSpec {
 	return AppProjectSpec{
 		SourceRepos:              []string{"*"},
 		Destinations:             []ApplicationDestination{{Server: "*", Namespace: "*"}},
-		ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}},
+		ClusterResourceWhitelist: []ClusterResourceRestrictionItem{{Group: "*", Kind: "*"}}, //nolint:staticcheck
 	}
 }
 
