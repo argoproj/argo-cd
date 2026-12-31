@@ -168,11 +168,11 @@ type Client interface {
 	LsRemote(revision string) (string, error)
 	LsFiles(ctx context.Context, path string, enableNewGitFileGlobbing bool) ([]string, error)
 	CommitSHA(ctx context.Context) (string, error)
+	GetRevisionType(ctx context.Context, revision string) (string, error)
+	GetSymbolicFullName(ctx context.Context, revision string) (string, error)
 	RevisionMetadata(ctx context.Context, revision string) (*RevisionMetadata, error)
 	// Deprecated: To be removed in the next major version when Signature verification is replaced with Source Integrity.
 	VerifyCommitSignature(ctx context.Context, revision string) (string, error)
-	// IsAnnotatedTag determines if the revision is, or resolves to an annotated tag.
-	IsAnnotatedTag(ctx context.Context, revision string) bool
 	// LsSignatures gets a list of revisions including their GPG signature info.
 	// If revision is an annotated tag or a semantic constraint matching an annotated tag, its signature is reported as well
 	// If deep==true, list the commits backwards in history until a signed "seal commit" or repo init commit. The listing includes those seal commits.
@@ -2019,7 +2019,7 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 
 	// Partial-clone fetches omit --tags, so an annotated-tag revision may have no
 	// local ref here: VerifyCommitSignature would run against an unknown name and
-	// IsAnnotatedTag would return false, silently verifying the commit's signature
+	// GetRevisionType would not report "tag", silently verifying the commit's signature
 	// instead of the tag's. When the name doesn't resolve locally, fault the tag
 	// ref in before either check. Failure is non-fatal: for branch/SHA revisions
 	// there is no such tag and the checks below behave as before.
@@ -2039,7 +2039,12 @@ func (m *nativeGitClient) LsSignatures(ctx context.Context, unresolvedRevision s
 	}
 
 	var signatures []RevisionSignatureInfo
-	if m.IsAnnotatedTag(ctx, unresolvedRevision) {
+	revType, err := m.GetRevisionType(ctx, unresolvedRevision)
+	if err != nil {
+		log.Debugf("cannot determine the git object type of %q, err: %v", unresolvedRevision, err)
+	}
+
+	if revType == "tag" {
 		signature, err := m.tagSignature(ctx, tagName)
 		if err != nil {
 			return nil, "", err
@@ -2253,18 +2258,27 @@ func (m *nativeGitClient) resolvesLocally(revision string) bool {
 	return err == nil
 }
 
-// IsAnnotatedTag returns true if the revision is an annotated tag existing in the repository, and false for everything else.
+// GetRevisionType returns the type of the git object the revision resolves to: "commit", "tag", "blob" or "tree"
 // GIT_NO_LAZY_FETCH=1 prevents partial clone repos from triggering an
 // uncredentialed lazy fetch when the object is not present locally.
-func (m *nativeGitClient) IsAnnotatedTag(ctx context.Context, revision string) bool {
+func (m *nativeGitClient) GetRevisionType(ctx context.Context, revision string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "cat-file", "-t", revision)
 	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
 	out, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
-	// a lightweight tag returns "commit" - makes sense in the git world
-	if err == nil && out == "tag" {
-		return true
+	if err != nil {
+		return "", err
 	}
-	return false
+	return strings.TrimSpace(out), nil
+}
+
+// GetSymbolicFullName returns the full name of the reference the revision resolves to
+func (m *nativeGitClient) GetSymbolicFullName(ctx context.Context, revision string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--symbolic-full-name", revision)
+	out, err := m.runCmdOutput(cmd, runOpts{SkipErrorLogging: true})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // ChangedFiles returns a list of files changed between two revisions
