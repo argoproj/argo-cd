@@ -372,7 +372,7 @@ spec:
   - pullRequest:
       # ...
       # Include any pull request branch ending with "argocd" 
-      # and pull request title starting with "feat:". (optional)
+      # or pull request title starting with "feat:". (optional)
       filters:
       - branchMatch: ".*-argocd"
       - titleMatch: "^feat:"
@@ -383,8 +383,16 @@ spec:
 * `branchMatch`: A regexp matched against source branch names.
 * `targetBranchMatch`: A regexp matched against target branch names.
 * `titleMatch`: A regexp matched against Pull Request title. 
+* `createdWithin`: A duration filtering PRs that are created within the specified time range.
+* `updatedWithin`: A duration filtering PRs that are updated within the specified time range.
+
+> [!NOTE]
+> `createdWithin` and `updatedWithin` use the [Go duration format](https://pkg.go.dev/time#ParseDuration), for example `72h`. Days are not supported, so use `168h` for 7 days. The duration must be greater than zero.
+> A PR created or updated exactly at the threshold is included. A PR whose time the SCM provider does not return fails the `createdWithin` or `updatedWithin` filters condition.
 
 [GitHub](#github), [GitLab](#gitlab), [Gitea](#gitea) and [Azure DevOps](#azure-devops) also support `labels` and `excludedLabels` filters.
+
+[Azure DevOps](#azure-devops) does **not** support the `updatedWithin` filter. If you set it, the generator returns an error.
 
 ## Repository not found
 
@@ -488,6 +496,8 @@ spec:
 * `head_short_sha_7`: This is the short SHA of the head of the pull request (7 characters long or the length of the head SHA if it's shorter).
 * `labels`: The array of pull request labels. (Supported only for Go Template ApplicationSet manifests.)
 * `author`: The author/creator of the pull request.
+* `created_at`: The time when the Pull Request was originally created/opened.
+* `updated_at`: The time when the Pull Request was last modified. Azure DevOps doesn't provide this value, so for Azure DevOps it is always `0001-01-01T00:00:00Z`.
 
 ## Webhook Configuration
 

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/ktrysmt/go-bitbucket"
+	log "github.com/sirupsen/logrus"
 )
 
 type BitbucketCloudService struct {
@@ -23,6 +25,8 @@ type BitbucketCloudPullRequest struct {
 	Source      BitbucketCloudPullRequestSource      `json:"source"`
 	Author      BitbucketCloudPullRequestAuthor      `json:"author"`
 	Destination BitbucketCloudPullRequestDestination `json:"destination"`
+	CreatedOn   string                               `json:"created_on"`
+	UpdatedOn   string                               `json:"updated_on"`
 }
 
 type BitbucketCloudPullRequestDestination struct {
@@ -162,8 +166,20 @@ func (b *BitbucketCloudService) List(_ context.Context) ([]*PullRequest, error) 
 			TargetBranch: pull.Destination.Branch.Name,
 			HeadSHA:      pull.Source.Commit.Hash,
 			Author:       pull.Author.Nickname,
+			CreatedAt:    parseBitbucketCloudTime(pull.CreatedOn),
+			UpdatedAt:    parseBitbucketCloudTime(pull.UpdatedOn),
 		})
 	}
 
 	return pullRequests, nil
+}
+
+// parseBitbucketCloudTime returns the zero time if value cannot be parsed.
+func parseBitbucketCloudTime(value string) time.Time {
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		log.Warnf("failed to parse Bitbucket Cloud pull request time %q: %v", value, err)
+		return time.Time{}
+	}
+	return t.UTC()
 }
