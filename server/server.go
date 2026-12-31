@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -26,7 +25,6 @@ import (
 	"strings"
 	gosync "sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/argoproj/notifications-engine/pkg/api"
@@ -641,11 +639,12 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 	grpcWebS := grpcweb.WrapServer(grpcS)
 	var httpS *http.Server
 	var httpsS *http.Server
+	var webhookHandler *webhook.ArgoCDWebhookHandler
 	if server.useTLS() {
 		httpS = newRedirectServer(server.ListenPort, server.RootPath)
-		httpsS = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
+		httpsS, webhookHandler = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
 	} else {
-		httpS = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
+		httpS, webhookHandler = server.newHTTPServer(ctx, server.ListenPort, grpcWebS, appResourceTreeFn, listeners.GatewayConn, metricsServ)
 	}
 	if server.RootPath != "" {
 		httpS.Handler = withRootPath(httpS.Handler, server)
@@ -711,13 +710,16 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 	go func() { server.checkServeErr("tcpm", tcpm.Serve()) }()
 	go func() { server.checkServeErr("metrics", metricsServ.Serve(listeners.Metrics)) }()
 	if !cache.WaitForCacheSync(ctx.Done(), server.projInformer.HasSynced, server.appInformer.HasSynced, server.clusterInformer.HasSynced) {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Fatal("Timed out waiting for project cache to sync")
 	}
 
 	shutdownFunc := func() {
 		log.Info("API Server shutdown initiated. Shutting down servers...")
 		server.available.Store(false)
-		shutdownCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		var wg gosync.WaitGroup
 
@@ -764,6 +766,8 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 			tcpm.Close()
 		})
 
+		wg.Go(webhookHandler.Shutdown)
+
 		c := make(chan struct{})
 		// This goroutine will wait for all servers to conclude the shutdown
 		// process
@@ -780,7 +784,6 @@ func (server *ArgoCDServer) Run(ctx context.Context, listeners *Listeners) {
 		}
 	}
 	server.Shutdown = shutdownFunc
-	signal.Notify(server.stopCh, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 	server.available.Store(true)
 
 	select {
@@ -852,6 +855,8 @@ func (server *ArgoCDServer) watchSettings() {
 	prevBitbucketServerSecret := server.settings.GetWebhookBitbucketServerSecret()
 	prevGogsSecret := server.settings.GetWebhookGogsSecret()
 	prevHarborSecret := server.settings.GetWebhookHarborSecret()
+	prevAzureDevOpsUsername := server.settings.GetWebhookAzureDevOpsUsername()
+	prevAzureDevOpsPassword := server.settings.GetWebhookAzureDevOpsPassword()
 	prevExtConfig := server.settings.ExtensionConfig
 	var prevCert, prevCertKey string
 	if server.settings.Certificate != nil && !server.Insecure {
@@ -911,6 +916,10 @@ func (server *ArgoCDServer) watchSettings() {
 			log.Infof("harbor secret modified. restarting")
 			break
 		}
+		if prevAzureDevOpsUsername != server.settings.GetWebhookAzureDevOpsUsername() || prevAzureDevOpsPassword != server.settings.GetWebhookAzureDevOpsPassword() {
+			log.Infof("azure devops credentials modified. restarting")
+			break
+		}
 		if !reflect.DeepEqual(prevExtConfig, server.settings.ExtensionConfig) {
 			prevExtConfig = server.settings.ExtensionConfig
 			log.Infof("extensions configs modified. Updating proxy registry...")
@@ -953,6 +962,9 @@ func (server *ArgoCDServer) rbacPolicyLoader(ctx context.Context) {
 		server.policyEnforcer.SetScopes(scopes)
 		return nil
 	})
+	if err != nil && ctx.Err() != nil {
+		return
+	}
 	errorsutil.CheckError(err)
 }
 
@@ -1245,9 +1257,9 @@ func registerSwaggerUI(mux *http.ServeMux, rootPath string, disableSwaggerUI boo
 	}
 }
 
-// newHTTPServer returns the HTTP server to serve HTTP/HTTPS requests. This is implemented
-// using grpc-gateway as a proxy to the gRPC server.
-func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWebHandler http.Handler, appResourceTreeFn application.AppResourceTreeFn, conn *grpc.ClientConn, metricsReg HTTPMetricsRegistry) *http.Server {
+// newHTTPServer returns the HTTP server to serve HTTP/HTTPS requests and the webhook handler
+// registered on it. This is implemented using grpc-gateway as a proxy to the gRPC server.
+func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWebHandler http.Handler, appResourceTreeFn application.AppResourceTreeFn, conn *grpc.ClientConn, metricsReg HTTPMetricsRegistry) (*http.Server, *webhook.ArgoCDWebhookHandler) {
 	endpoint := fmt.Sprintf("localhost:%d", port)
 	mux := http.NewServeMux()
 	httpS := http.Server{
@@ -1354,7 +1366,7 @@ func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWeb
 
 	// Webhook handler for git events (Note: cache timeouts are hardcoded because API server does not write to cache and not really using them)
 	argoDB := db.NewDB(server.Namespace, server.settingsMgr, server.KubeClientset)
-	acdWebhookHandler := webhook.NewHandler(server.Namespace, server.ApplicationNamespaces, server.WebhookParallelism, server.WebhookRefreshWorkers, server.AppClientset, server.appLister, server.settings, server.settingsMgr, server.RepoServerCache, server.Cache, argoDB, server.settingsMgr.GetMaxWebhookPayloadSize(), server.settingsMgr.GetWebhookRefreshJitter(), server.settingsMgr.GetWebhookRefreshJitterThreshold(), server.projLister)
+	acdWebhookHandler := webhook.NewHandler(ctx, server.Namespace, server.ApplicationNamespaces, server.WebhookParallelism, server.WebhookRefreshWorkers, server.AppClientset, server.appLister, server.settings, server.settingsMgr, server.RepoServerCache, server.Cache, argoDB, server.settingsMgr.GetMaxWebhookPayloadSize(), server.settingsMgr.GetWebhookRefreshJitter(), server.settingsMgr.GetWebhookRefreshJitterThreshold(), server.projLister)
 
 	mux.HandleFunc("/api/webhook", acdWebhookHandler.Handler)
 
@@ -1378,7 +1390,7 @@ func (server *ArgoCDServer) newHTTPServer(ctx context.Context, port int, grpcWeb
 		assetsHandler = compressHandler(assetsHandler)
 	}
 	mux.Handle("/", assetsHandler)
-	return &httpS
+	return &httpS, acdWebhookHandler
 }
 
 // withNoCacheHeaders marks responses as uncacheable. API responses may contain sensitive data, and without
@@ -1609,7 +1621,7 @@ func (server *ArgoCDServer) newStaticAssetsHandler() func(http.ResponseWriter, *
 			}
 			http.ServeContent(w, r, "index.html", modTime, utilio.NewByteReadSeeker(data))
 		} else {
-			if isMainJsBundle(r.URL) {
+			if isHashedJsBundle(r.URL) {
 				cacheControl := "public, max-age=31536000, immutable"
 				if !fileRequest {
 					cacheControl = "no-cache"
@@ -1621,11 +1633,14 @@ func (server *ArgoCDServer) newStaticAssetsHandler() func(http.ResponseWriter, *
 	}
 }
 
-var mainJsBundleRegex = regexp.MustCompile(`^main\.[0-9a-f]{20}\.js$`)
+// hashedJsBundleRegex matches the UI's content-hashed JavaScript files: the entry bundles webpack writes as
+// [name].[contenthash].js (main, vendors, runtime) and the lazily loaded [name].[contenthash].chunk.js. Their
+// content can't change without the name changing, so they can be cached for good.
+var hashedJsBundleRegex = regexp.MustCompile(`^[\w-]+\.[0-9a-f]{20}(\.chunk)?\.js$`)
 
-func isMainJsBundle(url *url.URL) bool {
+func isHashedJsBundle(url *url.URL) bool {
 	filename := path.Base(url.Path)
-	return mainJsBundleRegex.MatchString(filename)
+	return hashedJsBundleRegex.MatchString(filename)
 }
 
 type registerFunc func(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error
@@ -1823,6 +1838,15 @@ func (bf *bug21955Workaround) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	bf.handler.ServeHTTP(w, r)
 }
 
+// bug21955WorkaroundInterceptor is a gRPC unary server interceptor that complements bug21955Workaround.
+// Because the HTTP handler keeps URL path parameters in their escaped form (see
+// https://github.com/golang/go/issues/21955), repository URLs, repository credential URL patterns and
+// cluster IDs arrive in the request messages still query-escaped. This interceptor unescapes those fields in
+// place before invoking the handler, and returns an error if a value cannot be unescaped.
+//
+// This interceptor runs before authentication and must treat every request as untrusted: requests can
+// arrive over gRPC or gRPC-Web with arbitrary (including empty) messages, so optional sub-messages may
+// be nil and must be checked before they are dereferenced.
 func bug21955WorkaroundInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 	switch req := req.(type) {
 	case *repositorypkg.RepoQuery:
@@ -1838,17 +1862,21 @@ func bug21955WorkaroundInterceptor(ctx context.Context, req any, _ *grpc.UnarySe
 		}
 		req.Repo = repo
 	case *repositorypkg.RepoAppDetailsQuery:
-		repo, err := url.QueryUnescape(req.Source.RepoURL)
-		if err != nil {
-			return nil, err
+		if req.Source != nil {
+			repo, err := url.QueryUnescape(req.Source.RepoURL)
+			if err != nil {
+				return nil, err
+			}
+			req.Source.RepoURL = repo
 		}
-		req.Source.RepoURL = repo
 	case *repositorypkg.RepoUpdateRequest:
-		repo, err := url.QueryUnescape(req.Repo.Repo)
-		if err != nil {
-			return nil, err
+		if req.Repo != nil {
+			repo, err := url.QueryUnescape(req.Repo.Repo)
+			if err != nil {
+				return nil, err
+			}
+			req.Repo.Repo = repo
 		}
-		req.Repo.Repo = repo
 	case *repocredspkg.RepoCredsQuery:
 		pattern, err := url.QueryUnescape(req.Url)
 		if err != nil {

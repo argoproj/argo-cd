@@ -1,7 +1,6 @@
 package diff
 
 import (
-	"fmt"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -52,7 +51,7 @@ func NewIgnoreDiffConfig(ignores []v1alpha1.ResourceIgnoreDifferences, overrides
 func (i *IgnoreDiffConfig) HasIgnoreDifference(group, kind, name, namespace string) (bool, *IgnoreDifference) {
 	result := &IgnoreDifference{}
 	found := false
-	ro, ok := i.overrides[fmt.Sprintf("%s/%s", group, kind)]
+	ro, ok := i.overrides[group+"/"+kind]
 	if ok {
 		mergeIgnoreDifferences(overrideToIgnoreDifference(ro), result)
 		found = true

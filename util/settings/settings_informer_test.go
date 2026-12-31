@@ -252,4 +252,94 @@ func TestSettingsNotificationEventHandler(t *testing.T) {
 		})
 		assert.Zero(t, count)
 	})
+
+	unlabelledServerTLSSecret := func(creation time.Time, resourceVersion string) *corev1.Secret {
+		return &corev1.Secret{
+			Name:              externalServerTLSSecretName,
+			Namespace:         "argocd",
+			CreationTimestamp: metav1.NewTime(creation),
+			ResourceVersion:   resourceVersion,
+		}
+	}
+
+	t.Run("add of an unlabelled argocd-server-tls secret notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnAdd(unlabelledServerTLSSecret(now.Add(-time.Hour), "1"), false)
+		assert.Zero(t, count, "secrets created before the cutoff must not notify")
+
+		h.OnAdd(unlabelledServerTLSSecret(now.Add(time.Hour), "1"), false)
+		assert.Equal(t, 1, count)
+	})
+
+	t.Run("update of an unlabelled argocd-server-tls secret notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnUpdate(unlabelledServerTLSSecret(now, "1"), unlabelledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count)
+
+		h.OnUpdate(unlabelledServerTLSSecret(now, "2"), unlabelledServerTLSSecret(now, "2"))
+		assert.Equal(t, 1, count, "unchanged resource version must not notify")
+	})
+
+	t.Run("an unlabelled configmap named argocd-server-tls does not notify", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		cm := func(rv string) *corev1.ConfigMap {
+			return &corev1.ConfigMap{Name: externalServerTLSSecretName, Namespace: "argocd", CreationTimestamp: metav1.NewTime(now.Add(time.Hour)), ResourceVersion: rv}
+		}
+		h.OnAdd(cm("1"), false)
+		h.OnUpdate(cm("1"), cm("2"))
+		assert.Zero(t, count)
+	})
+
+	clusterCAConfigMap := func(labels map[string]string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			Name:      common.ArgoCDClusterCAConfigMapName,
+			Namespace: "argocd",
+			Labels:    labels,
+		}
+	}
+
+	t.Run("delete of the cluster CA configmap notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnDelete(clusterCAConfigMap(map[string]string{partOfLabel: "argocd"}))
+		h.OnDelete(clusterCAConfigMap(nil))
+		assert.Equal(t, 2, count, "deleting the cluster CA configmap, or removing its part-of label, must notify")
+	})
+
+	t.Run("delete tombstone of the cluster CA configmap notifies", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/" + common.ArgoCDClusterCAConfigMapName, Obj: clusterCAConfigMap(nil)})
+		assert.Equal(t, 1, count)
+	})
+
+	t.Run("delete of any other object does not notify", func(t *testing.T) {
+		now := time.Now()
+		count := 0
+		h := settingsNotificationEventHandler(now, func() { count++ })
+
+		sameNameSecret := &corev1.Secret{Name: common.ArgoCDClusterCAConfigMapName, Labels: map[string]string{partOfLabel: "argocd"}}
+		assert.NotPanics(t, func() {
+			h.OnDelete(settingsObject(now.Add(-time.Hour), "1"))
+			h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/argocd-secret", Obj: settingsObject(now, "1")})
+			h.OnDelete(&corev1.ConfigMap{Name: common.ArgoCDConfigMapName, Labels: map[string]string{partOfLabel: "argocd"}})
+			h.OnDelete(sameNameSecret)
+			h.OnDelete(cache.DeletedFinalStateUnknown{Key: "argocd/plain", Obj: &corev1.Secret{Name: "plain"}})
+			h.OnDelete("not-an-object")
+		})
+		assert.Zero(t, count)
+	})
 }

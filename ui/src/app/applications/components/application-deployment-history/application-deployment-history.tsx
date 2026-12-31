@@ -1,6 +1,6 @@
 import {DropDownMenu, Duration} from 'argo-ui';
 import {InitiatedBy} from './initiated-by';
-import * as moment from 'moment';
+import moment from 'moment';
 import * as React from 'react';
 import {Timestamp} from '../../../shared/components';
 import * as models from '../../../shared/models';

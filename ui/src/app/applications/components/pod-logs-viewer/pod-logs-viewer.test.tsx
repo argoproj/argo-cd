@@ -3,13 +3,13 @@ import {act} from 'react';
 import {createRoot, Root} from 'react-dom/client';
 import {EMPTY, of, Subject} from 'rxjs';
 import {LogEntry} from '../../../shared/models';
+import {services} from '../../../shared/services';
 import {PodsLogsViewer} from './pod-logs-viewer';
 
 const mockGetContainerLogs = jest.fn();
 const mockCopyLogsButton = jest.fn();
 
 jest.mock('argo-ui', () => ({
-    DataLoader: ({children}: {children: (data: any) => React.ReactNode}) => children({appDetails: {darkMode: false, wrapLines: false}}),
     Tooltip: ({children, content}: {children: React.ReactNode; content: string}) => {
         const React = require('react');
         return React.createElement('span', {'data-tooltip-content': content}, children);
@@ -29,16 +29,17 @@ jest.mock('ansi-to-react', () => ({
     }
 }));
 
-jest.mock('../../../shared/services', () => ({
-    services: {
-        applications: {
-            getContainerLogs: (...args: any[]) => mockGetContainerLogs(...args)
-        },
-        viewPreferences: {
-            getPreferences: jest.fn()
+jest.mock('../../../shared/services', () => {
+    const {ViewPreferencesService} = jest.requireActual('../../../shared/services/view-preferences-service');
+    return {
+        services: {
+            applications: {
+                getContainerLogs: (...args: any[]) => mockGetContainerLogs(...args)
+            },
+            viewPreferences: new ViewPreferencesService()
         }
-    }
-}));
+    };
+});
 
 jest.mock('./copy-logs-button', () => ({
     CopyLogsButton: ({logs}: {logs: LogEntry[]}) => {
@@ -89,12 +90,22 @@ const makeComponent = () => (
     />
 );
 
+const resetViewPreferences = () => {
+    window.localStorage.clear();
+    services.viewPreferences.init();
+    // init() keeps the in-memory preferences after the first test, so reset log viewer flags explicitly.
+    services.viewPreferences.updatePreferences({
+        appDetails: {...services.viewPreferences.getCurrentPreferences().appDetails, darkMode: false, wrapLines: false}
+    });
+};
+
 describe('PodsLogsViewer clear logs button', () => {
     let container: HTMLDivElement;
     let root: Root;
 
     beforeEach(() => {
         jest.clearAllMocks();
+        resetViewPreferences();
         container = document.createElement('div');
         document.body.appendChild(container);
         root = createRoot(container);
@@ -181,6 +192,7 @@ describe('PodsLogsViewer reconnect handling', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        resetViewPreferences();
         jest.useFakeTimers();
         stream = new Subject<LogEntry>();
         mockGetContainerLogs.mockReturnValue(stream);
@@ -265,5 +277,46 @@ describe('PodsLogsViewer reconnect handling', () => {
         });
 
         expect(container.textContent).toContain('Max pods to view logs are reached. Please provide more granular query.');
+    });
+});
+
+describe('PodsLogsViewer view preferences', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        resetViewPreferences();
+        mockGetContainerLogs.mockReturnValue(of(...logsFixture));
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+    });
+
+    afterEach(() => {
+        act(() => {
+            root.unmount();
+        });
+        container.remove();
+    });
+
+    it('reads initial preferences synchronously and updates when preferences change', () => {
+        act(() => {
+            root.render(makeComponent());
+        });
+
+        const viewer = container.querySelector('.pod-logs-viewer');
+        const firstLine = container.querySelector('.noscroll') as HTMLElement;
+        expect(viewer).not.toHaveClass('pod-logs-viewer--inverted');
+        expect(firstLine.style.whiteSpace).toBe('pre');
+
+        act(() => {
+            services.viewPreferences.updatePreferences({
+                appDetails: {...services.viewPreferences.getCurrentPreferences().appDetails, darkMode: true, wrapLines: true}
+            });
+        });
+
+        expect(viewer).toHaveClass('pod-logs-viewer--inverted');
+        expect(firstLine.style.whiteSpace).toBe('normal');
     });
 });

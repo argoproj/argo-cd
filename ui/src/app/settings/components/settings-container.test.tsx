@@ -1,7 +1,8 @@
 import * as React from 'react';
-import {render, screen} from '@testing-library/react';
+import {act, render, screen} from '@testing-library/react';
 import '@testing-library/jest-dom';
-import {MemoryRouter, Route} from 'react-router';
+import {createMemoryHistory} from 'history';
+import {MemoryRouter, Route, Router} from 'react-router';
 
 import {SettingsContainer} from './settings-container';
 
@@ -19,6 +20,12 @@ jest.mock('./repos-list/repos-list', () => {
     return {ReposList: () => ReactLib.createElement('div', null, 'repos list panel')};
 });
 
+jest.mock('./advanced-settings/advanced-settings', () => ({
+    AdvancedSettings: () => {
+        throw new Error('Advanced settings failed');
+    }
+}));
+
 const renderAt = (path: string) =>
     render(
         <MemoryRouter initialEntries={[path]}>
@@ -30,6 +37,19 @@ describe('SettingsContainer', () => {
     it('renders the settings overview panel', () => {
         renderAt('/settings');
 
+        expect(screen.getByText('settings overview panel')).toBeInTheDocument();
+    });
+
+    it('recovers from a failed settings page when navigating to another settings page', () => {
+        const history = createMemoryHistory({initialEntries: ['/settings/advanced']});
+        render(
+            <Router history={history}>
+                <Route path='/settings' component={SettingsContainer} />
+            </Router>,
+            {onCaughtError: () => {}}
+        );
+        expect(screen.getByRole('heading', {name: /failed to load this page/i})).toBeInTheDocument();
+        act(() => history.push('/settings'));
         expect(screen.getByText('settings overview panel')).toBeInTheDocument();
     });
 

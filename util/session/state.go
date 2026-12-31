@@ -108,12 +108,12 @@ func (storage *userStateStorage) loadRevokedTokensSafe() {
 func (storage *userStateStorage) loadRevokedTokens() error {
 	redisRevokedTokens := map[string]bool{}
 	iterator := storage.redis.Scan(context.Background(), 0, revokedTokenPrefix+"*", 10000).Iterator()
-	for iterator.Next(context.Background()) {
-		parts := strings.Split(iterator.Val(), "|")
+	for key := range iterator.Vals(context.Background()) {
+		parts := strings.Split(key, "|")
 		if len(parts) != 2 {
 			log.Warnf("Unexpected redis key prefixed with '%s'. Must have token id after the prefix but got: '%s'.",
 				revokedTokenPrefix,
-				iterator.Val())
+				key)
 			continue
 		}
 		redisRevokedTokens[parts[1]] = true

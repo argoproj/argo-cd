@@ -29,6 +29,7 @@ const (
 	ManifestCompressionS2Encode       ManifestCompressionType = "s2-encode"
 	ManifestCompressionS2EncodeBetter ManifestCompressionType = "s2-encodebetter"
 	ManifestCompressionZLib           ManifestCompressionType = "zlib"
+	ManifestCompressionZstd           ManifestCompressionType = "zstd"
 	ManifestCompressionNone           ManifestCompressionType = "none"
 
 	ManifestStorageJSON     ManifestStorageType = "json"
@@ -42,9 +43,10 @@ type manifestSerializer interface {
 	unmarshal(data []byte) (map[string]any, error)
 }
 
-// manifestCompressor handles compression and decompression of manifest bytes.
+// manifestCompressor handles compression and decompression of manifest bytes. compress is given
+// the byte format of data, for compressors that tune themselves to it.
 type manifestCompressor interface {
-	compress(data []byte) ([]byte, error)
+	compress(data []byte, storageType ManifestStorageType) ([]byte, error)
 	decompress(data []byte) ([]byte, error)
 }
 
@@ -62,6 +64,7 @@ var compressors = map[ManifestCompressionType]manifestCompressor{
 	ManifestCompressionS2Encode:       s2Compressor{better: false},
 	ManifestCompressionS2EncodeBetter: s2Compressor{better: true},
 	ManifestCompressionZLib:           zlibCompressor{},
+	ManifestCompressionZstd:           &zstdCompressor{},
 	ManifestCompressionNone:           noneCompressor{},
 }
 
@@ -73,7 +76,7 @@ func normalizeManifestCompressionType(ct ManifestCompressionType) ManifestCompre
 		return ManifestCompressionGZipBestSpeed
 	case ManifestCompressionGZipDefault, ManifestCompressionGZipBestSpeed,
 		ManifestCompressionS2Encode, ManifestCompressionS2EncodeBetter,
-		ManifestCompressionZLib, ManifestCompressionNone:
+		ManifestCompressionZLib, ManifestCompressionZstd, ManifestCompressionNone:
 		return ct
 	default:
 		return ManifestCompressionGZipBestSpeed
@@ -109,13 +112,14 @@ func deserializeManifestObject(data []byte, storageType ManifestStorageType) (ma
 	return s.unmarshal(data)
 }
 
-// compressManifestData compresses manifest bytes using the registered compressor.
-func compressManifestData(data []byte, compressionType ManifestCompressionType) ([]byte, error) {
+// compressManifestData compresses manifest bytes of the given storage type using the registered
+// compressor.
+func compressManifestData(data []byte, storageType ManifestStorageType, compressionType ManifestCompressionType) ([]byte, error) {
 	c, ok := compressors[compressionType]
 	if !ok {
 		return nil, fmt.Errorf("unknown compression type: %s", compressionType)
 	}
-	compressed, err := c.compress(data)
+	compressed, err := c.compress(data, storageType)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +219,7 @@ type gzipCompressor struct {
 	pool  sync.Pool
 }
 
-func (c *gzipCompressor) compress(data []byte) ([]byte, error) {
+func (c *gzipCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	var buf bytes.Buffer
 
 	var gz *gzip.Writer
@@ -257,7 +261,7 @@ func (*gzipCompressor) decompress(data []byte) ([]byte, error) {
 
 type s2Compressor struct{ better bool }
 
-func (c s2Compressor) compress(data []byte) ([]byte, error) {
+func (c s2Compressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	if c.better {
 		return s2.EncodeBetter(nil, data), nil
 	}
@@ -274,7 +278,7 @@ func (s2Compressor) decompress(data []byte) ([]byte, error) {
 
 type zlibCompressor struct{}
 
-func (zlibCompressor) compress(data []byte) ([]byte, error) {
+func (zlibCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
 	var buf bytes.Buffer
 	w := zlib.NewWriter(&buf)
 	if _, err := w.Write(data); err != nil {
@@ -301,8 +305,13 @@ func (zlibCompressor) decompress(data []byte) ([]byte, error) {
 
 type noneCompressor struct{}
 
-func (noneCompressor) compress(data []byte) ([]byte, error)   { return data, nil }
-func (noneCompressor) decompress(data []byte) ([]byte, error) { return data, nil }
+func (noneCompressor) compress(data []byte, _ ManifestStorageType) ([]byte, error) {
+	return data, nil
+}
+
+func (noneCompressor) decompress(data []byte) ([]byte, error) {
+	return data, nil
+}
 
 // normalizeManifestValue normalizes msgpack-decoded values to match
 // unstructured.Unstructured expectations: integers become int64 where possible,

@@ -256,7 +256,7 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	}
 	controllerClientset = client.NewDryRunClient(controllerClientset)
 
-	namespace, _, err := clientConfig.Namespace()
+	namespace, err := resolveNamespace(clientConfig, clientOpts.CoreNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("error getting namespace: %w", err)
 	}
@@ -313,7 +313,7 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	if err != nil {
 		return nil, fmt.Errorf("all retries failed: %w", err)
 	}
-	return srv.Shutdown, nil
+	return func() { go srv.Shutdown() }, nil
 }
 
 // NewClientOrDie creates a new API client from a set of config options, or fails fatally if the new client creation fails.
@@ -372,4 +372,12 @@ func resolveAndApplyKubeContext(opts *apiclient.ClientOptions, c *cobra.Command)
 	}
 
 	return ""
+}
+
+func resolveNamespace(clientConfig clientcmd.ClientConfig, coreNamespace string) (string, error) {
+	namespace, overridden, err := clientConfig.Namespace()
+	if coreNamespace == "" || (err == nil && overridden) {
+		return namespace, err
+	}
+	return coreNamespace, nil
 }

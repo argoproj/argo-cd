@@ -110,6 +110,76 @@ func TestHelmWrapper_OverridesConfigHomeRegardlessOfInvokedEnv(t *testing.T) {
 	}
 }
 
+// TestHelmWrapper_RefusesPostRenderer verifies the wrapper refuses any post-renderer flag, which a
+// kustomize helmCharts entry can smuggle into `helm template` through a `releaseName` beginning with
+// `-` (e.g. `--post-renderer=/bin/sh`). Helm 3's post-renderer executes an arbitrary binary with the
+// rendered chart on stdin, so the flag must never reach the real helm. See GHSA-43vj-mr2c-f2gw.
+func TestHelmWrapper_RefusesPostRenderer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("helm wrapper is a POSIX shell script, not supported on Windows")
+	}
+	wrapper := newFakeHelmWrapper(t, "/safe/fixed/data-home")
+
+	refusedArgs := [][]string{
+		{"template", "--post-renderer=/bin/sh", "/tmp/chart", "--name-template", "test"},
+		{"template", "--post-renderer", "/bin/sh", "/tmp/chart"},
+		{"template", "--post-renderer-args=-c id", "/tmp/chart"},
+		{"template", "--post-renderer-args", "-c id", "/tmp/chart"},
+	}
+	for _, args := range refusedArgs {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), wrapper, args...)
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err, "wrapper must refuse post-renderer; output: %s", string(out))
+			assert.Contains(t, string(out), "GHSA-43vj-mr2c-f2gw")
+			assert.NotContains(t, string(out), "ARG=[", "the real helm must never be invoked")
+		})
+	}
+}
+
+// TestHelmWrapper_RefusesInvalidReleaseName verifies the wrapper refuses a `helm template` release
+// name that helm would parse as a flag or as the chart path. Kustomize before v5.8.2 passes a
+// helmCharts entry's releaseName there unchecked. See GHSA-43vj-mr2c-f2gw.
+func TestHelmWrapper_RefusesInvalidReleaseName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("helm wrapper is a POSIX shell script, not supported on Windows")
+	}
+	wrapper := newFakeHelmWrapper(t, "/safe/fixed/data-home")
+
+	for _, releaseName := range []string{
+		"--set-file=x=/etc/passwd",
+		"--output-dir=/tmp/out",
+		"-f",
+		"/tmp/other-chart",
+		"../other-chart",
+	} {
+		t.Run(releaseName, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), wrapper, "template", releaseName, "/tmp/chart", "--name-template", "test")
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err, "wrapper must refuse release name; output: %s", string(out))
+			assert.Contains(t, string(out), "GHSA-43vj-mr2c-f2gw")
+			assert.NotContains(t, string(out), "ARG=[", "the real helm must never be invoked")
+		})
+	}
+
+	for _, releaseName := range []string{"my-release.v1", "--generate-name"} {
+		observed := runHelmWrapper(t, wrapper, nil, "template", releaseName, "/tmp/chart")
+		assert.Equal(t, []string{"template", releaseName, "/tmp/chart"}, observed.args)
+	}
+}
+
+// TestHelmWrapper_AllowsOrdinaryInflation guards against the post-renderer refusal regressing a
+// legitimate `helm template`/`helm pull` invocation (which never carries a post-renderer flag).
+func TestHelmWrapper_AllowsOrdinaryInflation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("helm wrapper is a POSIX shell script, not supported on Windows")
+	}
+	wrapper := newFakeHelmWrapper(t, "/safe/fixed/data-home")
+
+	observed := runHelmWrapper(t, wrapper, nil, "template", "myrelease", "/tmp/chart", "--name-template", "test")
+	assert.Equal(t, []string{"template", "myrelease", "/tmp/chart", "--name-template", "test"}, observed.args)
+}
+
 func TestWithHelmWrapper_PrependsPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("helm wrapper is a POSIX shell script, not supported on Windows")

@@ -1,5 +1,5 @@
 import {AutocompleteField, DataLoader, DropDownMenu, FormField} from 'argo-ui';
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import * as React from 'react';
 import {Form, FormApi, FormErrors, Text} from 'argo-ui';
 import {ApplicationParameters} from '../../../applications/components/application-parameters/application-parameters';

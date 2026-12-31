@@ -57,6 +57,8 @@ const usernameRegex = `[\w\.][\w\.-]{0,30}[\w\.\$-]?`
 
 const payloadQueueSize = 50000
 
+const bitbucketCloudAPIBaseURL = "https://api.bitbucket.org/2.0"
+
 const panicMsgServer = "panic while processing api-server webhook event"
 
 var (
@@ -87,7 +89,11 @@ type appRefreshRequest struct {
 }
 
 type ArgoCDWebhookHandler struct {
-	sync.WaitGroup                // for testing
+	sync.WaitGroup                // waits for refresh workers and drainOnDone
+	payloads                      sync.WaitGroup
+	intake                        sync.RWMutex
+	done                          <-chan struct{}
+	cancel                        context.CancelFunc
 	repoCache                     *cache.Cache
 	serverCache                   *servercache.Cache
 	db                            db.ArgoDB
@@ -100,7 +106,7 @@ type ArgoCDWebhookHandler struct {
 	settings                      *settings.ArgoCDSettings
 	settingsSrc                   settingsSource
 	queue                         chan any
-	refreshQueue                  workqueue.TypedDelayingInterface[*appRefreshRequest]
+	refreshQueue                  workqueue.TypedInterface[*appRefreshRequest]
 	maxWebhookPayloadSizeB        int64
 	webhookRefreshJitter          time.Duration
 	webhookRefreshJitterThreshold int
@@ -124,12 +130,15 @@ func ArgoCDParserOptions() ParserOptions {
 	}
 }
 
-func NewHandler(namespace string, applicationNamespaces []string, webhookParallelism int, webhookRefreshWorkers int, appClientset appclientset.Interface, appsLister alpha1.ApplicationLister, set *settings.ArgoCDSettings, settingsSrc settingsSource, repoCache *cache.Cache, serverCache *servercache.Cache, argoDB db.ArgoDB, maxWebhookPayloadSizeB int64, webhookRefreshJitter time.Duration, webhookRefreshJitterThreshold int, appProjectsLister alpha1.AppProjectNamespaceLister) *ArgoCDWebhookHandler {
+func NewHandler(ctx context.Context, namespace string, applicationNamespaces []string, webhookParallelism int, webhookRefreshWorkers int, appClientset appclientset.Interface, appsLister alpha1.ApplicationLister, set *settings.ArgoCDSettings, settingsSrc settingsSource, repoCache *cache.Cache, serverCache *servercache.Cache, argoDB db.ArgoDB, maxWebhookPayloadSizeB int64, webhookRefreshJitter time.Duration, webhookRefreshJitterThreshold int, appProjectsLister alpha1.AppProjectNamespaceLister) *ArgoCDWebhookHandler {
 	parsers := NewParsers(set, ArgoCDParserOptions())
 	log.Debugf("webhookRefreshJitter=%v", webhookRefreshJitter)
 	log.Debugf("webhookRefreshJitterThreshold=%d", webhookRefreshJitterThreshold)
 
+	ctx, cancel := context.WithCancel(ctx)
 	acdWebhook := ArgoCDWebhookHandler{
+		done:                          ctx.Done(),
+		cancel:                        cancel,
 		ns:                            namespace,
 		appNs:                         applicationNamespaces,
 		appClientset:                  appClientset,
@@ -140,7 +149,7 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		settings:                      set,
 		db:                            argoDB,
 		queue:                         make(chan any, payloadQueueSize),
-		refreshQueue:                  workqueue.NewTypedDelayingQueue[*appRefreshRequest](),
+		refreshQueue:                  workqueue.NewTyped[*appRefreshRequest](),
 		maxWebhookPayloadSizeB:        maxWebhookPayloadSizeB,
 		appsLister:                    appsLister,
 		appProjectsLister:             appProjectsLister,
@@ -148,8 +157,9 @@ func NewHandler(namespace string, applicationNamespaces []string, webhookParalle
 		webhookRefreshJitterThreshold: webhookRefreshJitterThreshold,
 	}
 
-	StartWorkers(&acdWebhook.WaitGroup, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
+	StartWorkers(&acdWebhook.payloads, webhookParallelism, acdWebhook.queue, acdWebhook.HandleEvent, "api-server-webhook", panicMsgServer)
 	acdWebhook.startRefreshWorkers(webhookRefreshWorkers)
+	acdWebhook.Go(acdWebhook.drainOnDone)
 
 	return &acdWebhook
 }
@@ -168,6 +178,17 @@ func (a *ArgoCDWebhookHandler) startRefreshWorkers(count int) {
 			}
 		})
 	}
+}
+
+// refreshAfter queues req after delay, or right away when the handler is shutting down
+func (a *ArgoCDWebhookHandler) refreshAfter(req *appRefreshRequest, delay time.Duration) {
+	a.payloads.Go(func() {
+		select {
+		case <-time.After(delay):
+		case <-a.done:
+		}
+		a.refreshQueue.Add(req)
+	})
 }
 
 // processAppRefresh processes a single app refresh request
@@ -244,7 +265,10 @@ func (a *ArgoCDWebhookHandler) addBitbucketChanges(info *PushEventInfo, payload 
 		log.Debugf("no bitbucket repository configured for URL %s, initializing with empty bearer token", info.WebURLs[0])
 		argoRepo = &v1alpha1.Repository{BearerToken: "", Repo: info.WebURLs[0]}
 	}
-	apiBaseURL := strings.ReplaceAll(payload.Repository.Links.Self.Href, "/repositories/"+payload.Repository.FullName, "")
+	// Bitbucket Cloud has a single API host. Don't derive it from the
+	// payload's self link: the payload is attacker-controlled, and the client
+	// carries the matching repository's stored credentials.
+	apiBaseURL := bitbucketCloudAPIBaseURL
 	bbClient, err := newBitbucketClient(ctx, argoRepo, apiBaseURL)
 	if err != nil {
 		log.Warnf("error creating Bitbucket client for repo %s: %v", payload.Repository.Name, err)
@@ -357,9 +381,25 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 		}
 
 		appCount := 0
+		enqueueRefresh := func(app *v1alpha1.Application, hydrateType *v1alpha1.HydrateType) {
+			appCount++
+			req := &appRefreshRequest{
+				appName:      app.Name,
+				appNamespace: app.Namespace,
+				hydrateType:  hydrateType,
+			}
+			// Apply jitter only if more than threshold apps are affected
+			if appCount > a.webhookRefreshJitterThreshold && a.webhookRefreshJitter != 0 {
+				jitter := time.Duration(float64(a.webhookRefreshJitter) * rand.Float64())
+				a.refreshAfter(req, jitter)
+			} else {
+				a.refreshQueue.Add(req)
+			}
+		}
 		// iterate over apps and check if any files specified in their sources have changed
 		for _, app := range filteredApps {
 			logCtx := log.WithFields(applog.GetAppLogFields(&app))
+			refreshAfterCacheWarm := false
 			// get all sources, including sync source and dry source if source hydrator is configured
 			sources := app.Spec.GetSources()
 			if app.Spec.SourceHydrator != nil {
@@ -386,29 +426,32 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 						if hydrateType != nil {
 							logCtx.Infof("webhook trigger refresh app to hydrate")
 						}
-						appCount++
-						req := &appRefreshRequest{
-							appName:      app.Name,
-							appNamespace: app.Namespace,
-							hydrateType:  hydrateType,
-						}
-						// Apply jitter only if more than threshold apps are affected
-						if appCount > a.webhookRefreshJitterThreshold && a.webhookRefreshJitter != 0 {
-							jitter := time.Duration(float64(a.webhookRefreshJitter) * rand.Float64())
-							a.refreshQueue.AddAfter(req, jitter)
-						} else {
-							a.refreshQueue.Add(req)
-						}
+						enqueueRefresh(&app, hydrateType)
+						refreshAfterCacheWarm = false
 						break // we don't need to check other sources
 					} else if change.shaBefore != "" && change.shaAfter != "" && !cacheWarmDisabled {
 						// update the cached manifests with the new revision cache key
-						if err := a.storePreviouslyCachedManifests(logCtx, &app, change, trackingMethod, appInstanceLabelKey, installationID, source); err != nil {
+						cacheWarmed, err := a.storePreviouslyCachedManifests(logCtx, &app, change, trackingMethod, appInstanceLabelKey, installationID, source)
+						if err != nil {
 							// Errors while updating the cache are non-fatal since the manifest will simply be regenerated on
 							// the next reconciliation.
 							logCtx.Warnf("Failed to store cached manifests of previous revision: %v", err)
+						} else if cacheWarmed && app.Spec.SourceHydrator != nil {
+							syncSource := app.Spec.GetSource()
+							if (&source).Equals(&syncSource) {
+								// Defer the normal refresh until all sources have been checked. If the same push also
+								// changes the dry source, its hydration request must take precedence.
+								refreshAfterCacheWarm = true
+							}
 						}
 					}
 				}
+			}
+			if refreshAfterCacheWarm {
+				// The no-op sync-source commit now has a warm manifest cache entry. Reconcile the app so its sync
+				// revision can advance without regenerating manifests or triggering hydration.
+				logCtx.Info("refreshing source-hydrated app after warming manifest cache")
+				enqueueRefresh(&app, nil)
 			}
 		}
 	}
@@ -458,10 +501,10 @@ func getURLRegex(originalURL string, regexpFormat string) (*regexp.Regexp, error
 	return repoRegexp, nil
 }
 
-func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry, app *v1alpha1.Application, change changeInfo, trackingMethod string, appInstanceLabelKey string, installationID string, source v1alpha1.ApplicationSource) error {
+func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry, app *v1alpha1.Application, change changeInfo, trackingMethod string, appInstanceLabelKey string, installationID string, source v1alpha1.ApplicationSource) (bool, error) {
 	destCluster, err := argo.GetDestinationCluster(context.Background(), app.Spec.Destination, a.db)
 	if err != nil {
-		return fmt.Errorf("error validating destination: %w", err)
+		return false, fmt.Errorf("error validating destination: %w", err)
 	}
 
 	var sourceIntegrity *v1alpha1.SourceIntegrity
@@ -469,7 +512,7 @@ func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry,
 	if app.Spec.Project != "" {
 		proj, err := a.appProjectsLister.Get(app.Spec.Project)
 		if err != nil {
-			return err
+			return false, err
 		}
 		sourceIntegrity = proj.EffectiveSourceIntegrity()
 	}
@@ -477,7 +520,7 @@ func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry,
 	var clusterInfo v1alpha1.ClusterInfo
 	err = a.serverCache.GetClusterInfo(destCluster.Server, &clusterInfo)
 	if err != nil {
-		return fmt.Errorf("error getting cluster info: %w", err)
+		return false, fmt.Errorf("error getting cluster info: %w", err)
 	}
 
 	var sources v1alpha1.ApplicationSources
@@ -489,14 +532,13 @@ func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry,
 
 	refSources, err := argo.GetRefSources(context.Background(), sources, app.Spec.Project, a.db.GetRepository, []string{})
 	if err != nil {
-		return fmt.Errorf("error getting ref sources: %w", err)
+		return false, fmt.Errorf("error getting ref sources: %w", err)
 	}
 
 	if len(refSources) != 0 {
 		// TODO: need to support multi source (calculate refSourceCommitSHAs for SetNewRevisionManifests)
-		return errors.New("moving manifest cache is currently not supported for multi-source applications")
+		return false, errors.New("moving manifest cache is currently not supported for multi-source applications")
 	}
-
 	oldManifestKey := cache.NewManifestKey(
 		change.shaBefore,
 		&source,
@@ -510,6 +552,13 @@ func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry,
 		&clusterInfo,
 		nil,
 	)
+	// Mirror the reposerver: cached manifests are keyed by the repo's SparsePaths,
+	// so the rename must target the same key. Look up the repo and copy the field
+	// through. A miss here is non-fatal — the cache RenameItem will simply not
+	// match the manifests stored under the sparse-suffixed key.
+	if repo, repoErr := a.db.GetRepository(context.Background(), source.RepoURL, app.Spec.Project); repoErr == nil && repo != nil {
+		oldManifestKey.SparsePaths = repo.SparsePaths
+	}
 	newManifestKey := oldManifestKey
 	newManifestKey.Revision = change.shaAfter
 
@@ -522,14 +571,14 @@ func (a *ArgoCDWebhookHandler) storePreviouslyCachedManifests(logCtx *log.Entry,
 		webhookStoreCacheAttemptsTotal.WithLabelValues(git.NormalizeGitURL(source.RepoURL), "false").Inc()
 		if errors.Is(err, cache.ErrCacheMiss) {
 			logEntry.Info("manifest cache miss while moving manifests cache to the new revision")
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("error setting new revision manifests: %w", err)
+		return false, fmt.Errorf("error setting new revision manifests: %w", err)
 	}
 
 	webhookStoreCacheAttemptsTotal.WithLabelValues(git.NormalizeGitURL(source.RepoURL), "true").Inc()
 	logEntry.Info("manifests cache moved")
-	return nil
+	return true, nil
 }
 
 // lookupRepository returns a repository with its credentials for a given URL. If there are no matching repository secret found,
@@ -836,12 +885,29 @@ func isBBServerHeadTouched(client *bitbucketv1.APIClient, projectKey, repoSlug, 
 }
 
 func (a *ArgoCDWebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
+	a.intake.RLock()
+	defer a.intake.RUnlock()
+	select {
+	case <-a.done:
+		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+		return
+	default:
+	}
 	HandleRequest(w, r, a.parsers, a.maxWebhookPayloadSizeB, a.queue)
+}
+
+func (a *ArgoCDWebhookHandler) drainOnDone() {
+	defer a.cancel()
+	<-a.done
+	a.intake.Lock()
+	close(a.queue)
+	a.intake.Unlock()
+	a.payloads.Wait()
+	a.refreshQueue.ShutDown()
 }
 
 // Shutdown gracefully shuts down the webhook handler by closing queues and waiting for workers
 func (a *ArgoCDWebhookHandler) Shutdown() {
-	close(a.queue)
-	a.refreshQueue.ShutDownWithDrain()
+	a.cancel()
 	a.Wait()
 }

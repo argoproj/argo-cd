@@ -50,6 +50,8 @@ func (ku *kubeUtil) CreateOrUpdateSecret(ns string, name string, update updateFn
 			Labels:      ku.labels,
 			Annotations: ku.annotations,
 		}
+	}
+	if s.Data == nil {
 		s.Data = make(map[string][]byte)
 	}
 

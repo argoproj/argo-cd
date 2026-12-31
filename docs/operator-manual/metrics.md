@@ -24,6 +24,9 @@ Metrics about applications. Scraped at the `argocd-metrics:8082/metrics` endpoin
 | `argocd_cluster_api_resource_objects`             |   gauge   | Number of k8s resource objects in the cache.                                                                                                                                                            |
 | `argocd_cluster_api_resources`                    |   gauge   | Number of monitored Kubernetes API resources.                                                                                                                                                           |
 | `argocd_cluster_cache_age_seconds`                |   gauge   | Cluster cache age in seconds.                                                                                                                                                                           |
+| `argocd_cluster_cache_relist_drift_total`         |  counter  | Number of resources a watch relist found differing from the cluster cache, labeled by `server`, `group`, `kind` and `type`. A series appears only once drift is seen for it; `argocd_cluster_cache_relists_total` has only the `server` label, so sum by `server` before dividing to get drift per relist: `sum by (server) (rate(argocd_cluster_cache_relist_drift_total[5m])) / sum by (server) (rate(argocd_cluster_cache_relists_total[5m]))`. `missing` and `stale` mean the cache had lost changes. Endpoints and APIs with non-numeric resource versions are not measured, and APIs served by aggregated API servers may report spurious drift. |
+| `argocd_cluster_cache_relist_newer_total`        |  counter  | Like `argocd_cluster_cache_relist_drift_total`, but for resources changed after the last event the cluster cache applied, which the watch may simply not have delivered yet. Labeled by `server`, `group`, `kind` and `type`. A few per relist are normal (changes made while the watch restarted, or events not yet applied); a jump suggests a watch that stalled without closing. Deletes are not counted. |
+| `argocd_cluster_cache_relists_total`             |  counter  | Number of watch relists checked for drift, labeled by `server`. Relists that are not measured (see above) are not counted. |
 | `argocd_cluster_connection_status`                |   gauge   | The k8s cluster current connection status.                                                                                                                                                              |
 | `argocd_cluster_events_total`                     |  counter  | Number of processes k8s resource events.                                                                                                                                                                |
 | `argocd_cluster_info`                             |   gauge   | Information about cluster.                                                                                                                                                                              |
@@ -297,8 +300,10 @@ For GRPC metrics to show up environment variable ARGOCD_ENABLE_GRPC_TIME_HISTOGR
 
 ## Repo Server Metrics
 
-Metrics about the Repo Server. The gRPC metrics are not exposed by default. Metrics can be enabled using
-`ARGOCD_ENABLE_GRPC_TIME_HISTOGRAM=true` environment variable.
+Metrics about the Repo Server. The gRPC handling-time histogram (`grpc_server_handling_seconds`) is not
+exposed by default; enable it with the `ARGOCD_ENABLE_GRPC_TIME_HISTOGRAM=true` environment variable. The
+standard `grpc_server_*` counters and `argocd_repo_server_active_requests` are always exposed and do not
+require that variable (the latter is meant to drive HPA scale-out).
 Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 
 | Metric                                          |   Type    | Description                                                                                                                                                                                    |
@@ -310,6 +315,7 @@ Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 | `argocd_redis_request_total`                    |  counter  | Number of redis requests executed during application reconciliation, labeled by `command` and `failed`.                                                                                        |
 | `argocd_repo_pending_request_total`             |   gauge   | Number of pending requests requiring repository lock                                                                                                                                           |
 | `argocd_repo_parallelism_wait_duration_seconds` | histogram | Time spent waiting for the repo-server manifest generation parallelism semaphore (`--parallelismlimit`). Observed on every acquire attempt, including those that fail (e.g. context canceled). |
+| `argocd_repo_server_active_requests`            |   gauge   | Number of in-flight gRPC requests admitted and counted by the concurrency limiter (`--max-concurrent-grpc-requests`). Health-check, client-streaming, and bidirectional-streaming RPCs (including `GenerateManifestWithFiles`) are excluded.                |
 | `argocd_oci_request_total`                      |  counter  | Number of OCI requests performed by repo server                                                                                                                                                |
 | `argocd_oci_request_duration_seconds`           | histogram | Duration of OCI requests performed by the repo server.                                                                                                                                         |
 | `argocd_oci_test_repo_fail_total`               |  counter  | Number of OCI test repo requests failures by repo server                                                                                                                                       |
@@ -317,6 +323,11 @@ Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 | `argocd_oci_digest_metadata_fail_total`         |  counter  | Number of OCI digest metadata failures by repo server                                                                                                                                          |
 | `argocd_oci_resolve_revision_fail_total`        |  counter  | Number of OCI resolve revision failures by repo server                                                                                                                                         |
 | `argocd_oci_extract_fail_total`                 |  counter  | Number of OCI extract requests failures by repo server                                                                                                                                         |
+
+> [!NOTE]
+> `argocd_repo_server_active_requests` counts only requests the concurrency limiter admits. Health-check,
+> client-streaming, and bidirectional-streaming RPCs (such as `GenerateManifestWithFiles`) are excluded, so an
+> HPA driven by this gauge may under-scale while those requests are in flight.
 
 ## Commit Server Metrics
 

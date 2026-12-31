@@ -59,6 +59,11 @@ const (
 	// ArgoCDTLSCertsConfigMapName contains TLS certificate data for connecting repositories. Will get mounted as volume to pods
 	ArgoCDTLSCertsConfigMapName = "argocd-tls-certs-cm"
 	ArgoCDGPGKeysConfigMapName  = "argocd-gpg-keys-cm"
+	// ArgoCDClusterCAConfigMapName contains the default CA bundle used to verify the Kubernetes API server of clusters
+	// that do not define their own tlsClientConfig.caData. It has no effect on repository connections.
+	ArgoCDClusterCAConfigMapName = "argocd-default-cluster-ca-cm"
+	// ArgoCDClusterCAConfigMapKey is the key in ArgoCDClusterCAConfigMapName holding the PEM encoded CA bundle
+	ArgoCDClusterCAConfigMapKey = "ca.crt"
 	// ArgoCDAppControllerShardConfigMapName contains the application controller to shard mapping
 	ArgoCDAppControllerShardConfigMapName = "argocd-app-controller-shard-cm"
 	ArgoCDCmdParamsConfigMapName          = "argocd-cmd-params-cm"
@@ -130,11 +135,15 @@ const (
 	AuthCookieName = "argocd.token"
 	// StateCookieName is the HTTP cookie name that holds temporary nonce tokens for CSRF protection
 	StateCookieName = "argocd.oauthstate"
+	// SSOAutoLoginPausedCookieName is the HTTP cookie name that tells the UI not to redirect to SSO after a logout
+	SSOAutoLoginPausedCookieName = "argocd.sso.autoLoginPaused"
 	// StateCookieMaxAge is the maximum age of the oauth state cookie
 	StateCookieMaxAge = time.Minute * 5
 
-	// ChangePasswordSSOTokenMaxAge is the max token age for password change operation
-	ChangePasswordSSOTokenMaxAge = time.Minute * 5
+	// DefaultChangePasswordSSOTokenMaxAge is the default max token age for password change operation
+	DefaultChangePasswordSSOTokenMaxAge = time.Minute * 5
+	// ChangePasswordSSOTokenMaxAgeLimit is the maximum allowed value for configurable SSO token max age
+	ChangePasswordSSOTokenMaxAgeLimit = time.Minute * 10
 	// GithubAppCredsExpirationDuration is the default time used to cache the GitHub app credentials
 	GithubAppCredsExpirationDuration = time.Minute * 60
 	// AzureServicePrincipalCredsExpirationDuration is the default time used to cache the Azure service principal credentials
@@ -361,6 +370,8 @@ const (
 	EnvServerSideDiff = "ARGOCD_APPLICATION_CONTROLLER_SERVER_SIDE_DIFF"
 	// EnvGRPCMaxSizeMB is the environment variable to look for a max GRPC message size
 	EnvGRPCMaxSizeMB = "ARGOCD_GRPC_MAX_SIZE_MB"
+	// EnvChangePasswordSSOTokenMaxAge is the environment variable to configure the max age of SSO tokens for password changes
+	EnvChangePasswordSSOTokenMaxAge = "ARGOCD_SSO_TOKEN_MAX_AGE"
 )
 
 // Config Management Plugin related constants
@@ -533,4 +544,28 @@ func SetOptionalRedisPasswordFromKubeConfig(ctx context.Context, kubeClient kube
 	}
 	redisOptions.Password = string(secret.Data[RedisInitialCredentialsKey])
 	return nil
+}
+
+// GetChangePasswordSSOTokenMaxAge returns the maximum age for SSO tokens when changing passwords.
+// It checks the environment variable ARGOCD_SSO_TOKEN_MAX_AGE first,
+// and falls back to the default value of 5 minutes if not set or invalid.
+func GetChangePasswordSSOTokenMaxAge() time.Duration {
+	if val := os.Getenv(EnvChangePasswordSSOTokenMaxAge); val != "" {
+		duration, err := time.ParseDuration(val)
+		if err != nil {
+			logrus.Warnf("failed to parse SSO token max age configuration from env %s, using default(5m)", EnvChangePasswordSSOTokenMaxAge)
+			return DefaultChangePasswordSSOTokenMaxAge
+		}
+		// Reject non-positive values to avoid unintentionally failing all password changes.
+		if duration <= 0 {
+			logrus.Warnf("invalid non-positive SSO token max age configured in %s, using default(5m)", EnvChangePasswordSSOTokenMaxAge)
+			return DefaultChangePasswordSSOTokenMaxAge
+		}
+		// Cap at maximum limit to prevent extreme values
+		if duration > ChangePasswordSSOTokenMaxAgeLimit {
+			return ChangePasswordSSOTokenMaxAgeLimit
+		}
+		return duration
+	}
+	return DefaultChangePasswordSSOTokenMaxAge
 }
