@@ -847,15 +847,21 @@ func fetchChangesFromBitbucketServer(client *bitbucketv1.APIClient, projectKey, 
 			if !ok {
 				continue
 			}
-			pathObj, ok := entry["path"].(map[string]any)
-			if !ok {
-				continue
+			pathKeys := []string{"path"}
+			if entry["type"] == "MOVE" {
+				pathKeys = append(pathKeys, "srcPath")
 			}
-			filePath, ok := pathObj["toString"].(string)
-			if !ok || filePath == "" {
-				continue
+			for _, pathKey := range pathKeys {
+				pathObj, ok := entry[pathKey].(map[string]any)
+				if !ok {
+					continue
+				}
+				filePath, ok := pathObj["toString"].(string)
+				if !ok || filePath == "" {
+					continue
+				}
+				changedFiles = append(changedFiles, filePath)
 			}
-			changedFiles = append(changedFiles, filePath)
 		}
 		isLastPage, _ := resp.Values["isLastPage"].(bool)
 		if isLastPage {

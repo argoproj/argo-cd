@@ -2567,6 +2567,54 @@ func TestFetchChangesFromBitbucketServerPaginated(t *testing.T) {
 	require.Equal(t, []string{"base/deployment.yaml", "base/service.yaml"}, changedFiles)
 }
 
+func TestFetchChangesFromBitbucketServerChangeTypes(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry string
+		want  []string
+	}{
+		{
+			name:  "move reports the new and the old path",
+			entry: `{"type": "MOVE", "path": {"toString": "app-b/cm.yaml"}, "srcPath": {"toString": "app-a/cm.yaml"}}`,
+			want:  []string{"app-b/cm.yaml", "app-a/cm.yaml"},
+		},
+		{
+			name:  "copy leaves its source unchanged",
+			entry: `{"type": "COPY", "path": {"toString": "app-b/cm.yaml"}, "srcPath": {"toString": "app-a/cm.yaml"}}`,
+			want:  []string{"app-b/cm.yaml"},
+		},
+		{
+			name:  "move without a source path",
+			entry: `{"type": "MOVE", "path": {"toString": "app-b/cm.yaml"}}`,
+			want:  []string{"app-b/cm.yaml"},
+		},
+		{
+			name:  "move with an unusable path still reports the old path",
+			entry: `{"type": "MOVE", "path": {"components": ["app-b", "cm.yaml"]}, "srcPath": {"toString": "app-a/cm.yaml"}}`,
+			want:  []string{"app-a/cm.yaml"},
+		},
+		{
+			name:  "delete",
+			entry: `{"type": "DELETE", "path": {"toString": "app-a/cm.yaml"}}`,
+			want:  []string{"app-a/cm.yaml"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+			httpmock.RegisterResponder("GET",
+				`=~^https://bitbucketserver/rest/api/1.0/projects/MYPROJECT/repos/test-repo/changes`,
+				httpmock.NewStringResponder(http.StatusOK, `{"isLastPage": true, "values": [`+tt.entry+`]}`).
+					HeaderSet(http.Header{"Content-Type": []string{"application/json"}}))
+			client := newBitbucketServerClient(t.Context(), &v1alpha1.Repository{}, "https://bitbucketserver")
+			changedFiles, err := fetchChangesFromBitbucketServer(client, "MYPROJECT", "test-repo", "abcdef", "ghijkl")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, changedFiles)
+		})
+	}
+}
+
 func TestIsBBServerHeadTouched(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
