@@ -312,6 +312,40 @@ func TestSettingsManager_NotifiesWhenUnlabelledServerTLSSecretIsUpdated(t *testi
 	}
 }
 
+// TestSettingsManager_NotifiesWhenUnlabelledArgoCDSecretIsUpdated covers
+// https://github.com/argoproj/argo-cd/issues/32073: subscribers must receive changes to
+// argocd-secret even when it does not have the app.kubernetes.io/part-of=argocd label.
+func TestSettingsManager_NotifiesWhenUnlabelledArgoCDSecretIsUpdated(t *testing.T) {
+	kubeClient, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) {
+		secret.Labels = nil
+		secret.ResourceVersion = "1"
+		secret.Data["server.secretkey"] = []byte("test-secret-key")
+		secret.Data["webhook.gitlab.secret"] = []byte("old-secret")
+	})
+
+	before, err := settingsManager.GetSettings()
+	require.NoError(t, err)
+	require.Equal(t, "old-secret", before.GetWebhookGitLabSecret())
+
+	updates := make(chan *ArgoCDSettings, 1)
+	settingsManager.Subscribe(updates)
+	defer settingsManager.Unsubscribe(updates)
+
+	rotated, err := kubeClient.CoreV1().Secrets("default").Get(t.Context(), common.ArgoCDSecretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	rotated.ResourceVersion = "2"
+	rotated.Data["webhook.gitlab.secret"] = []byte("new-secret")
+	_, err = kubeClient.CoreV1().Secrets("default").Update(t.Context(), rotated, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	select {
+	case got := <-updates:
+		assert.Equal(t, "new-secret", got.GetWebhookGitLabSecret())
+	case <-time.After(10 * time.Second):
+		t.Fatal("updating the unlabelled argocd-secret did not notify settings subscribers")
+	}
+}
+
 func TestGetSecretByName(t *testing.T) {
 	t.Run("data is never nil", func(t *testing.T) {
 		_, settingsManager := fixtures(t.Context(), nil, func(secret *corev1.Secret) { secret.Data = nil })

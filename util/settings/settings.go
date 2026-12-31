@@ -1540,13 +1540,12 @@ func isSettingsObject(obj any) bool {
 	return false
 }
 
-// isExternalServerTLSSecret reports whether obj is the argocd-server-tls Secret.
-// argocd-server reads it by name, and it is often created by tools such as
-// cert-manager that do not set app.kubernetes.io/part-of=argocd, so changes to it
-// must trigger a settings reload regardless of its labels.
-func isExternalServerTLSSecret(obj any) bool {
+// isNamedSettingsSecret reports whether obj is argocd-secret or argocd-server-tls. Both
+// are read by name, so they are in use even when the tool that created them (for example
+// cert-manager) did not set the app.kubernetes.io/part-of=argocd label.
+func isNamedSettingsSecret(obj any) bool {
 	secret, ok := obj.(*corev1.Secret)
-	return ok && secret.Name == externalServerTLSSecretName
+	return ok && (secret.Name == common.ArgoCDSecretName || secret.Name == externalServerTLSSecretName)
 }
 
 // isArgoCDConfigMap reports whether obj is the argocd-cm ConfigMap. Only argocd-cm
@@ -1637,21 +1636,20 @@ func (mgr *SettingsManager) clusterSecretEventHandler() cache.ResourceEventHandl
 	}
 }
 
-// settingsNotificationEventHandler returns the informer event handlers that notify
-// settings subscribers (via tryNotify) of changes. It is guarded by isSettingsObject so
-// that only changes to app.kubernetes.io/part-of=argocd objects (the documented contract
-// for secrets/configmaps that participate in ArgoCD settings) trigger a full
-// GetSettings() reload. The argocd-server-tls Secret is the one exception: it is read
-// by name and reloads regardless of its labels (see isExternalServerTLSSecret). AddFunc only notifies for objects created after now, and
-// UpdateFunc only when the resource version actually changed; this prevents spurious
-// reloads caused by the informer resync period delivering synthetic events. DeleteFunc
-// only notifies for the cluster CA ConfigMap, so deleting other settings objects keeps
-// taking effect on the next change or restart. Objects that do not implement the
-// expected metadata interfaces are ignored.
+// settingsNotificationEventHandler returns the informer event handlers that call tryNotify
+// when a change requires a full GetSettings() reload. Only objects labelled
+// app.kubernetes.io/part-of=argocd (see isSettingsObject) and Secrets read by name (see
+// isNamedSettingsSecret) are considered:
+//   - AddFunc notifies only for objects created after now, and UpdateFunc only when the
+//     resource version changed, so informer resyncs do not cause spurious reloads.
+//   - DeleteFunc notifies only for the cluster CA ConfigMap. Deleting any other settings
+//     object takes effect on the next change or restart.
+//
+// Objects that do not implement the expected metadata interfaces are ignored.
 func settingsNotificationEventHandler(now time.Time, tryNotify func()) cache.ResourceEventHandlerFuncs {
 	return cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			if isSettingsObject(obj) || isExternalServerTLSSecret(obj) {
+			if isSettingsObject(obj) || isNamedSettingsSecret(obj) {
 				if metaObj, ok := obj.(metav1.Object); ok {
 					if metaObj.GetCreationTimestamp().After(now) {
 						tryNotify()
@@ -1660,7 +1658,7 @@ func settingsNotificationEventHandler(now time.Time, tryNotify func()) cache.Res
 			}
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			if isSettingsObject(newObj) || isExternalServerTLSSecret(newObj) {
+			if isSettingsObject(newObj) || isNamedSettingsSecret(newObj) {
 				oldMeta, oldOk := oldObj.(metav1.Common)
 				newMeta, newOk := newObj.(metav1.Common)
 				if oldOk && newOk && oldMeta.GetResourceVersion() != newMeta.GetResourceVersion() {
