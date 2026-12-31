@@ -22,4 +22,16 @@ tests:
 - healthStatus:
     status: Healthy
     message: "Initialized --- Installation successful."
-  inputPath: testdata/initialized.yaml  
+  inputPath: testdata/initialized.yaml
+- healthStatus:
+    status: Progressing
+    message: "Initializing --- New Deployment detected, starting initialization."
+  inputPath: testdata/initializing.yaml
+- healthStatus:
+    status: Suspended
+    message: "Waiting --- Waiting for approval."
+  inputPath: testdata/waiting.yaml
+- healthStatus:
+    status: Suspended
+    message: "WaitingPromotion --- Waiting for approval."
+  inputPath: testdata/waiting_promotion.yaml
