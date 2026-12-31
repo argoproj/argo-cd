@@ -19,6 +19,11 @@ function getStatusFromConditions(obj, hs)
               end
             end
 
+            if condition.status == "True" and (condition.type == "NoMatchingInstance" or condition.type == "NoMatchingFolder" or condition.type == "InvalidSpec") then
+              hs.status = "Degraded"
+              return hs
+            end
+
             if condition.status == "False" then
               hs.status = "Degraded"
               return hs

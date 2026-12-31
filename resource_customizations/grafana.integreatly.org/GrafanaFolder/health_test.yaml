@@ -26,3 +26,18 @@ tests:
 
       - grafana-operator/grafana: inferred bar-folder
   inputPath: testdata/degraded-folder-uid-mismatch.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      EmptyAPIReply for NoMatchingInstance because None of the available Grafana instances matched the selector, skipping reconciliation
+  inputPath: testdata/degraded-no-matching-instance.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      ApplySuccessful for FolderSynchronized because Folder was successfully applied to 1 instances, NotFound for NoMatchingFolder because Folder with name baz not found in namespace grafana-operator
+  inputPath: testdata/degraded-no-matching-folder.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      CyclicParent for InvalidSpec because The value of parentFolderUID must not be the uid of the current folder
+  inputPath: testdata/degraded-invalid-spec.yaml

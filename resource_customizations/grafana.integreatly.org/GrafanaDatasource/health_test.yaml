@@ -11,3 +11,19 @@ tests:
     status: Degraded
     message: "can't find matching grafana instance"
   inputPath: testdata/degraded.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      getting referenced value: secrets "grafana-token" not found
+  inputPath: testdata/degraded-invalid-spec.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      Datasource failed to be applied for 1 out of 1 instances. Errors:
+
+      - grafana-operator/grafana: Get "https://grafana.example.com/api/datasources/uid/927b3c23-e25f-4cbe-a82f-effbb0bbbf40": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)
+  inputPath: testdata/degraded-apply-failed.yaml
+- healthStatus:
+    status: Healthy
+    message: ""
+  inputPath: testdata/healthy-conditions.yaml

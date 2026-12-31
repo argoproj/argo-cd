@@ -14,3 +14,23 @@ tests:
 
       - grafana-operator/grafana: Get "https://dashboards.grafana.com/api/search?limit=1000&page=1&type=dash-db": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)
   inputPath: testdata/degraded.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      EmptyAPIReply for NoMatchingInstance because None of the available Grafana instances matched the selector, skipping reconciliation
+  inputPath: testdata/degraded-no-matching-instance.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      ApplySuccessful for DashboardSynchronized because Dashboard was successfully applied to 1 instances, NotFound for NoMatchingFolder because Folder with name barfolder not found in namespace grafana-operator
+  inputPath: testdata/degraded-no-matching-folder.yaml
+- healthStatus:
+    status: Degraded
+    message: >-
+      InvalidModelResolution for InvalidSpec because spec.json contains "kind" indicating a v2 resource; GrafanaDashboard only accepts classic dashboard JSON, use GrafanaManifest for v2 resources
+  inputPath: testdata/degraded-invalid-spec.yaml
+- healthStatus:
+    status: Healthy
+    message: >-
+      ApplySuspended for Suspended because Resource changes are ignored
+  inputPath: testdata/healthy-suspended.yaml

@@ -21,7 +21,7 @@ function getStatusFromConditions(obj, hs)
 
             -- FolderUIDMismatch is a negative-polarity condition: False means
             -- the UIDs are consistent, not that the resource is unhealthy.
-            if condition.status == "True" and condition.type == "FolderUIDMismatch" then
+            if condition.status == "True" and (condition.type == "FolderUIDMismatch" or condition.type == "NoMatchingInstance" or condition.type == "NoMatchingFolder" or condition.type == "InvalidSpec") then
               hs.status = "Degraded"
               return hs
             end
