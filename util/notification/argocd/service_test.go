@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynfake "k8s.io/client-go/dynamic/fake"
@@ -12,6 +16,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
+	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient/mocks"
 )
 
@@ -105,4 +110,37 @@ func TestGetAppProject(t *testing.T) {
 		assert.Equal(t, "my-project", result.GetName())
 		assert.NotEmpty(t, dynamicClient.Actions(), "expected a live lookup on cache miss")
 	})
+}
+
+func TestGetAppDetails_EmptySourceTypeBlock(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://example.com/repo.git"
+
+	var sentSource *v1alpha1.ApplicationSource
+	repoClient := mocks.NewRepoServerServiceClient(t)
+	repoClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Run(func(_ context.Context, req *apiclient.RepoServerAppDetailsQuery, _ ...grpc.CallOption) {
+		sentSource = req.Source
+	}).Return(&apiclient.RepoAppDetailsResponse{Type: "Helm", Helm: &apiclient.HelmAppSpec{ValueFiles: []string{"values.yaml"}}}, nil)
+	k8sClient := fake.NewSimpleClientset(&corev1.ConfigMap{
+		Name:      "argocd-cm",
+		Namespace: "default",
+		Labels:    map[string]string{"app.kubernetes.io/part-of": "argocd"},
+	})
+	svc, err := NewArgoCDService(k8sClient, dynfake.NewSimpleDynamicClient(runtime.NewScheme()), "default", &mocks.Clientset{RepoServerServiceClient: repoClient})
+	require.NoError(t, err)
+	t.Cleanup(svc.Close)
+
+	details, err := svc.GetAppDetails(t.Context(), &v1alpha1.Application{
+		Name: "my-app",
+		Spec: v1alpha1.ApplicationSpec{
+			Project: "default",
+			Source:  &v1alpha1.ApplicationSource{RepoURL: repoURL, Path: "chart", Directory: &v1alpha1.ApplicationSourceDirectory{}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, sentSource)
+	assert.Equal(t, v1alpha1.ApplicationSource{RepoURL: repoURL, Path: "chart"}, *sentSource)
+	require.NotNil(t, details.Helm)
+	assert.Equal(t, []string{"values.yaml"}, details.Helm.HelmAppSpec.ValueFiles)
+	assert.Empty(t, details.Helm.HelmParameterOverrides)
 }

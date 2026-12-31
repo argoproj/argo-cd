@@ -564,7 +564,7 @@ func validateRepo(ctx context.Context,
 		}
 
 		// Verify only one source type is defined
-		_, err = source.ExplicitType()
+		_, err = NormalizedSource(&source).ExplicitType()
 		if err != nil {
 			return nil, fmt.Errorf("error verifying source type: %w", err)
 		}
@@ -996,7 +996,7 @@ func verifyGenerateManifests(
 			Revision:                        source.TargetRevision,
 			AppName:                         app.Name,
 			Namespace:                       app.Spec.Destination.Namespace,
-			ApplicationSource:               &source,
+			ApplicationSource:               NormalizedSource(&source),
 			AppLabelKey:                     appLabelKey,
 			KustomizeOptions:                kustomizeSettings,
 			KubeVersion:                     kubeVersion,
@@ -1060,7 +1060,6 @@ func SetAppOperationChecked(appIf v1alpha1.ApplicationInterface, appName string,
 		if err != nil {
 			return nil, fmt.Errorf("error getting application %q: %w", appName, err)
 		}
-		a = a.DeepCopy()
 		if a.Operation != nil {
 			return nil, ErrAnotherOperationInProgress
 		}
@@ -1069,9 +1068,18 @@ func SetAppOperationChecked(appIf v1alpha1.ApplicationInterface, appName string,
 				return nil, err
 			}
 		}
-		a.Operation = op
-		a.Status.OperationState = nil
-		a, err = appIf.Update(context.Background(), a, metav1.UpdateOptions{})
+		// A merge patch is used so that fields the user set to their zero value
+		// (e.g. spec.source.helm.ignoreMissingValueFiles: false) are not dropped when the
+		// application is re-serialized. The resourceVersion keeps the optimistic concurrency check.
+		patch, err := json.Marshal(map[string]any{
+			"metadata":  map[string]any{"resourceVersion": a.ResourceVersion},
+			"operation": op,
+			"status":    map[string]any{"operationState": nil},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling operation patch: %w", err)
+		}
+		a, err = appIf.Patch(context.Background(), appName, types.MergePatchType, patch, metav1.PatchOptions{})
 		if op.Sync == nil {
 			return nil, status.Errorf(codes.InvalidArgument, "Operation unspecified")
 		}
@@ -1178,6 +1186,11 @@ func NormalizeSource(source *argoappv1.ApplicationSource) *argoappv1.Application
 		}
 	}
 	return source
+}
+
+// NormalizedSource returns a normalized copy of source, for use in repo-server manifest requests.
+func NormalizedSource(source *argoappv1.ApplicationSource) *argoappv1.ApplicationSource {
+	return NormalizeSource(source.DeepCopy())
 }
 
 func GetPermittedReposCredentials(proj *argoappv1.AppProject, repoCreds []*argoappv1.RepoCreds) ([]*argoappv1.RepoCreds, error) {

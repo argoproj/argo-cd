@@ -1141,7 +1141,7 @@ async function getSourceFromAppSources(aSource: models.ApplicationSource, name: 
     try {
         return {details: applyExplicitSourceType(aSource, await services.repos.appDetails(aSource, name, project, index, version))};
     } catch (error) {
-        return {details: getExplicitSourceDetails(aSource), error};
+        return {details: getExplicitSourceDetails(withoutEmptySourceTypes(aSource)), error};
     }
 }
 
@@ -1162,7 +1162,18 @@ const SourceDetailsWarning = ({error}: {error?: Error}) =>
         </p>
     ) : null;
 
-function applyExplicitSourceType(source: models.ApplicationSource, details: models.RepoAppDetails): models.RepoAppDetails {
+function withoutEmptySourceTypes(source: models.ApplicationSource): models.ApplicationSource {
+    const isEmpty = (block?: object) => !block || Object.keys(block).length === 0;
+    return {
+        ...source,
+        helm: isEmpty(source.helm) ? undefined : source.helm,
+        kustomize: isEmpty(source.kustomize) ? undefined : source.kustomize,
+        directory: isEmpty(source.directory) ? undefined : source.directory
+    };
+}
+
+function applyExplicitSourceType(declaredSource: models.ApplicationSource, details: models.RepoAppDetails): models.RepoAppDetails {
+    const source = withoutEmptySourceTypes(declaredSource);
     const explicitDetails = getExplicitSourceDetails(source);
     if (!hasExplicitSourceType(source) || details.type === explicitDetails.type) {
         return details;

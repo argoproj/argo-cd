@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -892,6 +893,39 @@ func TestRepositoryServerGetAppDetails(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, expectedResp, *resp)
+	})
+	t.Run("Test_EmptySourceTypeBlockIsNotSent", func(t *testing.T) {
+		repoServerClient := &mocks.RepoServerServiceClient{}
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+		enforcer := newEnforcer(kubeclientset)
+		enforcer.SetDefaultRole("role:readonly")
+
+		url := "https://test"
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().ListHelmRepositories(mock.Anything).Return(nil, nil)
+		db.EXPECT().GetRepository(mock.Anything, url, "default").Return(&appsv1.Repository{Repo: url}, nil)
+		db.EXPECT().GetProjectRepositories("default").Return(nil, nil)
+		db.EXPECT().GetProjectClusters(mock.Anything, "default").Return(nil, nil)
+		expectedResp := apiclient.RepoAppDetailsResponse{Type: "Helm"}
+		var sentSource *appsv1.ApplicationSource
+		repoServerClient.EXPECT().GetAppDetails(mock.Anything, mock.Anything).Run(func(_ context.Context, req *apiclient.RepoServerAppDetailsQuery, _ ...grpc.CallOption) {
+			sentSource = req.Source
+		}).Return(&expectedResp, nil)
+		app := guestbookApp.DeepCopy()
+		app.Spec.Source.Directory = &appsv1.ApplicationSourceDirectory{}
+		appLister, projLister := newAppAndProjLister(defaultProj, app)
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projLister, testNamespace, settingsMgr, false)
+		resp, err := s.GetAppDetails(t.Context(), &repository.RepoAppDetailsQuery{
+			Source:     app.Spec.Source.DeepCopy(),
+			AppName:    "guestbook",
+			AppProject: "default",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, expectedResp, *resp)
+		require.NotNil(t, sentSource)
+		assert.Equal(t, url, sentSource.RepoURL)
+		assert.Nil(t, sentSource.Directory)
 	})
 	t.Run("Test_ExistingAppInOtherNamespaceUnqualifiedNameRequiresCreate", func(t *testing.T) {
 		// Without the namespace, the app cannot be found and it is treated as an app being created.

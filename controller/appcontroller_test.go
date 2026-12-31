@@ -1238,6 +1238,61 @@ func TestAutoSyncIndicateError(t *testing.T) {
 	assert.Nil(t, app.Operation)
 }
 
+func TestAutoSyncAfterFailedManualSyncWithEmptySourceBlock(t *testing.T) {
+	const revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name         string
+		change       func(source *v1alpha1.ApplicationSource)
+		expectedSync bool
+	}{
+		{"same source", func(_ *v1alpha1.ApplicationSource) {}, false},
+		{"changed source", func(source *v1alpha1.ApplicationSource) { source.Path = "changed" }, true},
+	}
+	for _, tt := range tests {
+		for _, multiSource := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, multiSource=%t", tt.name, multiSource), func(t *testing.T) {
+				app := newFakeApp()
+				source := app.Spec.GetSource()
+				source.Helm, source.Kustomize, source.Plugin = nil, nil, nil
+				source.Directory = &v1alpha1.ApplicationSourceDirectory{}
+				syncResult := &v1alpha1.SyncOperationResult{Revision: revision, Source: *source.DeepCopy()}
+				syncStatus := v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revision}
+				if multiSource {
+					syncResult = &v1alpha1.SyncOperationResult{Revisions: []string{revision}, Sources: v1alpha1.ApplicationSources{*source.DeepCopy()}}
+					syncStatus = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revisions: []string{revision}}
+				}
+				app.Status.OperationState = &v1alpha1.OperationState{
+					Operation:  v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}},
+					Phase:      synccommon.OperationFailed,
+					SyncResult: syncResult,
+				}
+				tt.change(&source)
+				if multiSource {
+					app.Spec.Source = nil
+					app.Spec.Sources = v1alpha1.ApplicationSources{source}
+				} else {
+					app.Spec.Source = &source
+				}
+				ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app}}, nil)
+
+				ctrl.normalizeApplication(app)
+				cond, _ := ctrl.autoSync(t.Context(), app, &syncStatus, []v1alpha1.ResourceStatus{{Name: "guestbook", Kind: kube.DeploymentKind, Status: v1alpha1.SyncStatusCodeOutOfSync}}, true)
+
+				app, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(test.FakeArgoCDNamespace).Get(t.Context(), "my-app", metav1.GetOptions{})
+				require.NoError(t, err)
+				if tt.expectedSync {
+					assert.Nil(t, cond)
+					assert.NotNil(t, app.Operation)
+					return
+				}
+				require.NotNil(t, cond)
+				assert.Equal(t, v1alpha1.ApplicationConditionSyncError, cond.Type)
+				assert.Nil(t, app.Operation)
+			})
+		}
+	}
+}
+
 func TestAutoSyncRollbackAware(t *testing.T) {
 	const badRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const fixedRevision = "cccccccccccccccccccccccccccccccccccccccc"
@@ -2909,6 +2964,30 @@ func TestNormalizeApplicationPatchesSpecOnly(t *testing.T) {
 			assert.Equal(t, []string{tc.expectedPatch}, patches)
 		})
 	}
+}
+
+// TestNormalizeApplicationDoesNotPersistDeclaredZeroValues verifies that zero-valued fields declared
+// by the user are normalized in memory only, and not removed from the live application
+func TestNormalizeApplicationDoesNotPersistDeclaredZeroValues(t *testing.T) {
+	app := newFakeApp()
+	app.Spec.Source.Directory = &v1alpha1.ApplicationSourceDirectory{Jsonnet: v1alpha1.ApplicationSourceJsonnet{}}
+	app.Spec.SyncPolicy = &v1alpha1.SyncPolicy{}
+	proj := defaultProj.DeepCopy()
+	ctrl := newFakeController(t.Context(), &fakeData{apps: []runtime.Object{app, proj}}, nil)
+
+	var patches []string
+	fakeAppCs := ctrl.applicationClientset.(*appclientset.Clientset)
+	fakeAppCs.ReactionChain = nil
+	fakeAppCs.AddReactor("patch", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		patches = append(patches, string(action.(kubetesting.PatchAction).GetPatch()))
+		return true, &v1alpha1.Application{}, nil
+	})
+
+	ctrl.normalizeApplication(app)
+
+	assert.Empty(t, patches)
+	assert.Nil(t, app.Spec.Source.Directory)
+	assert.Nil(t, app.Spec.SyncPolicy)
 }
 
 func TestHandleAppUpdated(t *testing.T) {
