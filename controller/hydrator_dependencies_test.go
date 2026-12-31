@@ -445,6 +445,7 @@ spec:
 			}
 			apps := appclientset.NewSimpleClientset(&app, proj)
 			keepSpecOnPatch(apps)
+			addV1beta1Reactors(apps)
 
 			ctx := t.Context()
 			repoServer, commitServer := &countingRepoServer{}, &countingCommitServer{}

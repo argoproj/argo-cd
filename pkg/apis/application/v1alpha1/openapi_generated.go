@@ -2666,6 +2666,13 @@ func schema_pkg_apis_application_v1alpha1_ApplicationStatus(ref common.Reference
 							Format:      "",
 						},
 					},
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the most recent generation the controller has reconciled. It is written via the v1beta1 status subresource (status-subresource writes do not bump metadata.generation, so this can converge with the generation); a value equal to metadata.generation indicates the controller has processed the latest spec changes.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 				},
 			},
 		},

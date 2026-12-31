@@ -67,6 +67,7 @@ import (
 // +genclient:noStatus
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:resource:path=applications,shortName=app;apps
+// +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="Sync Status",type=string,JSONPath=`.status.sync.status`
 // +kubebuilder:printcolumn:name="Health Status",type=string,JSONPath=`.status.health.status`
 // +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=`.status.sync.revision`,priority=10
@@ -1310,6 +1311,13 @@ type ApplicationStatus struct {
 	// recorded, automated sync resumes for a Git source only when a commit made after the rolled back revision
 	// carries the code in an Argocd-Resume trailer. It is set and cleared together with RolledBackRevision.
 	AutoSyncResumeCode string `json:"autoSyncResumeCode,omitempty" protobuf:"bytes,17,opt,name=autoSyncResumeCode"`
+	// ObservedGeneration is the most recent generation the controller has reconciled.
+	// It is written via the v1beta1 status subresource (status-subresource writes do
+	// not bump metadata.generation, so this can converge with the generation); a value
+	// equal to metadata.generation indicates the controller has processed the latest
+	// spec changes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty" protobuf:"varint,18,opt,name=observedGeneration"`
 }
 
 // SourceHydratorStatus contains information about the current state of source hydration
