@@ -2,7 +2,9 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -1351,13 +1353,37 @@ func parseFieldManagers(value string) sets.Set[string] {
 	return managers
 }
 
-// needsClientSideApplyMigration checks if a resource has fields managed by any of the specified managers
-// (a comma-separated list) with operation "Update" (client-side apply) that need to be migrated to server-side apply.
-// Client-side apply uses operation "Update", while server-side apply uses operation "Apply".
-// We only migrate managers with "Update" operation to avoid re-migrating already-migrated managers.
+// isCSAUpdateEntry reports whether entry is a non-subresource Update entry
+// owned by one of csaManagers (the entries csaupgrade operates on).
+func isCSAUpdateEntry(entry metav1.ManagedFieldsEntry, csaManagers sets.Set[string]) bool {
+	return csaManagers.Has(entry.Manager) &&
+		entry.Operation == metav1.ManagedFieldsOperationUpdate &&
+		entry.Subresource == ""
+}
+
+// csaMigrationTargetAPIVersion returns the apiVersion csaupgrade migrates into:
+// the existing non-subresource Apply entry for ssaManager when present, or the
+// first matching non-subresource CSA Update entry otherwise.
+func csaMigrationTargetAPIVersion(managedFields []metav1.ManagedFieldsEntry, csaManagers sets.Set[string], ssaManager string) (string, bool) {
+	for _, entry := range managedFields {
+		if entry.Manager == ssaManager && entry.Operation == metav1.ManagedFieldsOperationApply && entry.Subresource == "" {
+			return entry.APIVersion, true
+		}
+	}
+	for _, entry := range managedFields {
+		if isCSAUpdateEntry(entry, csaManagers) {
+			return entry.APIVersion, true
+		}
+	}
+	return "", false
+}
+
+// needsClientSideApplyMigration checks if a resource has non-subresource fields
+// managed by any of the specified managers (a comma-separated list) with operation
+// "Update" (client-side apply) whose apiVersion matches the migration target Apply entry.
 func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstructured, fieldManagers string) bool {
-	managers := parseFieldManagers(fieldManagers)
-	if liveObj == nil || managers.Len() == 0 {
+	csaManagers := parseFieldManagers(fieldManagers)
+	if liveObj == nil || csaManagers.Len() == 0 {
 		return false
 	}
 
@@ -1366,10 +1392,13 @@ func (sc *syncContext) needsClientSideApplyMigration(liveObj *unstructured.Unstr
 		return false
 	}
 
-	for _, field := range managedFields {
-		// Only consider managers with operation "Update" (client-side apply).
-		// Managers with operation "Apply" are already using server-side apply.
-		if managers.Has(field.Manager) && field.Operation == metav1.ManagedFieldsOperationUpdate {
+	targetAPIVersion, ok := csaMigrationTargetAPIVersion(managedFields, csaManagers, sc.serverSideApplyManager)
+	if !ok {
+		return false
+	}
+
+	for _, entry := range managedFields {
+		if isCSAUpdateEntry(entry, csaManagers) && entry.APIVersion == targetAPIVersion {
 			return true
 		}
 	}
@@ -1412,15 +1441,24 @@ func (sc *syncContext) performCSAUpgradeMigration(ctx context.Context, liveObj *
 			return nil
 		}
 
-		// Generate the migration patch using the csaupgrade package
-		// This unions the CSA manager's fields into the SSA manager and removes the CSA manager entry
-		patchData, patchErr := csaupgrade.UpgradeManagedFieldsPatch(
+		// Generate the migration patch using the csaupgrade package, preserving any
+		// Update entries whose apiVersion differs from the target Apply entry so
+		// ownership is not silently dropped.
+		patchData, preservedEntries, patchErr := buildCSAUpgradeMigrationPatch(
 			freshObj,
 			parseFieldManagers(csaFieldManager),
 			sc.serverSideApplyManager,
 		)
 		if patchErr != nil {
 			return fmt.Errorf("failed to generate csaupgrade migration patch: %w", patchErr)
+		}
+		for _, entry := range preservedEntries {
+			sc.log.WithValues(
+				"resource", kubeutil.GetResourceKey(liveObj),
+				"csaManager", entry.Manager,
+				"csaAPIVersion", entry.APIVersion,
+				"ssaManager", sc.serverSideApplyManager,
+			).V(1).Info("Preserving CSA Update managedFields entry with incompatible apiVersion")
 		}
 		if patchData == nil {
 			// No migration needed
@@ -1442,6 +1480,82 @@ func (sc *syncContext) performCSAUpgradeMigration(ctx context.Context, liveObj *
 			"Successfully migrated managed fields using csaupgrade")
 		return nil
 	})
+}
+
+// buildCSAUpgradeMigrationPatch computes a JSON patch to migrate CSA Update entries in
+// csaManagers to ssaManager. Because csaupgrade.UpgradeManagedFieldsPatch only unions
+// Update entries whose APIVersion matches the target Apply entry and discards all other
+// matching Update entries, any Update entry with a differing APIVersion is preserved
+// rather than silently dropped.
+func buildCSAUpgradeMigrationPatch(obj *unstructured.Unstructured, csaManagers sets.Set[string], ssaManager string) ([]byte, []metav1.ManagedFieldsEntry, error) {
+	if obj == nil || len(csaManagers) == 0 {
+		return nil, nil, nil
+	}
+
+	managedFields := obj.GetManagedFields()
+	if len(managedFields) == 0 {
+		return nil, nil, nil
+	}
+
+	targetAPIVersion, hasTargetAPIVersion := csaMigrationTargetAPIVersion(managedFields, csaManagers, ssaManager)
+	if !hasTargetAPIVersion {
+		return nil, nil, nil
+	}
+
+	migratableFields := make([]metav1.ManagedFieldsEntry, 0, len(managedFields))
+	var preservedEntries []metav1.ManagedFieldsEntry
+	hasMigratable := false
+	for _, entry := range managedFields {
+		if isCSAUpdateEntry(entry, csaManagers) {
+			if entry.APIVersion != targetAPIVersion {
+				preservedEntries = append(preservedEntries, entry)
+				continue
+			}
+			hasMigratable = true
+		}
+		migratableFields = append(migratableFields, entry)
+	}
+	if !hasMigratable {
+		return nil, preservedEntries, nil
+	}
+
+	if len(preservedEntries) == 0 {
+		patchData, err := csaupgrade.UpgradeManagedFieldsPatch(obj, csaManagers, ssaManager)
+		return patchData, nil, err
+	}
+
+	migratableObj := obj.DeepCopy()
+	migratableObj.SetManagedFields(migratableFields)
+	if err := csaupgrade.UpgradeManagedFields(migratableObj, csaManagers, ssaManager); err != nil {
+		return nil, preservedEntries, err
+	}
+
+	upgradedFields := migratableObj.GetManagedFields()
+	if reflect.DeepEqual(migratableFields, upgradedFields) {
+		return nil, preservedEntries, nil
+	}
+
+	resultFields := make([]metav1.ManagedFieldsEntry, 0, len(upgradedFields)+len(preservedEntries))
+	resultFields = append(resultFields, upgradedFields...)
+	resultFields = append(resultFields, preservedEntries...)
+
+	jsonPatch := []map[string]any{
+		{
+			"op":    "replace",
+			"path":  "/metadata/managedFields",
+			"value": resultFields,
+		},
+		{
+			"op":    "replace",
+			"path":  "/metadata/resourceVersion",
+			"value": obj.GetResourceVersion(),
+		},
+	}
+	patchData, err := json.Marshal(jsonPatch)
+	if err != nil {
+		return nil, preservedEntries, err
+	}
+	return patchData, preservedEntries, nil
 }
 
 func (sc *syncContext) applyObject(ctx context.Context, t *syncTask, dryRun, validate bool) (common.ResultCode, string) {
