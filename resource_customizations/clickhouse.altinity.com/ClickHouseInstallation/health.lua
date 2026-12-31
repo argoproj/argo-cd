@@ -1,10 +1,10 @@
 local hs = {}
 if obj.status ~= nil and obj.status.status ~= nil then
   -- The operator sets status.observedGeneration (0.28.1 and later) when a
-  -- reconcile ends. Until it reaches metadata.generation, status.status
-  -- describes an earlier spec.
+  -- reconcile ends. While it differs from metadata.generation, status.status
+  -- does not describe the current spec.
   local observed = obj.status.observedGeneration
-  if observed ~= nil and obj.metadata.generation ~= nil and observed < obj.metadata.generation then
+  if observed ~= nil and obj.metadata.generation ~= nil and observed ~= obj.metadata.generation then
     hs.status = "Progressing"
     hs.message = "Waiting for ClickHouse installation to reconcile generation " .. obj.metadata.generation
     return hs

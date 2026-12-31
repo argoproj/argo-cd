@@ -27,3 +27,7 @@ tests:
     status: Progressing
     message: Waiting for ClickHouse installation to reconcile generation 3
   inputPath: testdata/progressing_stale_aborted.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for ClickHouse installation to reconcile generation 2
+  inputPath: testdata/progressing_observed_ahead.yaml
