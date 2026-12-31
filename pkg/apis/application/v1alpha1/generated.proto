@@ -287,6 +287,9 @@ message ApplicationSetGenerator {
   optional PluginGenerator plugin = 10;
 
   optional OciGenerator oci = 11;
+
+  // ConfigMap generates a single set of parameters from the data of a referenced ConfigMap.
+  optional ConfigMapGenerator configMap = 12;
 }
 
 // ApplicationSetList contains a list of ApplicationSet
@@ -325,6 +328,9 @@ message ApplicationSetNestedGenerator {
   optional PluginGenerator plugin = 10;
 
   optional OciGenerator oci = 11;
+
+  // ConfigMap generates a single set of parameters from the data of a referenced ConfigMap.
+  optional ConfigMapGenerator configMap = 12;
 }
 
 // ApplicationSetResourceIgnoreDifferences configures how the ApplicationSet controller will ignore differences in live
@@ -463,6 +469,9 @@ message ApplicationSetTerminalGenerator {
   optional .k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelector selector = 8;
 
   optional OciGenerator oci = 9;
+
+  // ConfigMap generates a single set of parameters from the data of a referenced ConfigMap.
+  optional ConfigMapGenerator configMap = 10;
 }
 
 // ApplicationSetTree holds nodes which belongs to the application
@@ -1097,6 +1106,22 @@ message ConfigManagementPlugin {
   optional Command generate = 3;
 
   optional bool lockRepo = 4;
+}
+
+// ConfigMapGenerator generates a single set of parameters from the data of a referenced ConfigMap. Each key/value pair
+// in the ConfigMap's data is exposed as a parameter to the template. The ConfigMap must exist in the same namespace as
+// the ApplicationSet controller. This is useful for driving Applications from operator-managed configuration (for
+// example values exported into a ConfigMap by Crossplane, Cluster API, or other provisioning tools).
+message ConfigMapGenerator {
+  // ConfigMapRef is the name of the ConfigMap to read parameters from.
+  optional string configMapRef = 1;
+
+  // Template is an optional override for the ApplicationSet template, applied for this generator only.
+  optional ApplicationSetTemplate template = 2;
+
+  // Values contains key/value pairs which are passed directly as parameters to the template, in addition to the
+  // ConfigMap data.
+  map<string, string> values = 3;
 }
 
 // ConfigMapKeyRef struct for a reference to a configmap key.
