@@ -4243,6 +4243,24 @@ func TestSyncWindow_Active(t *testing.T) {
 		isErr          bool
 	}{
 		{
+			name:           "Deny-never-scheduled",
+			syncWindow:     syncWindow("deny", "0 0 31 2 *", "1h"),
+			currentTime:    time.Date(2026, time.March, 10, 12, 0, 0, 0, time.UTC),
+			expectedResult: false,
+		},
+		{
+			name:           "Allow-never-scheduled",
+			syncWindow:     syncWindow("allow", "0 0 31 2 *", "1h"),
+			currentTime:    time.Date(2026, time.March, 10, 12, 0, 0, 0, time.UTC),
+			expectedResult: false,
+		},
+		{
+			name:           "Deny-leap-day-active",
+			syncWindow:     syncWindow("deny", "0 0 29 2 *", "1h"),
+			currentTime:    time.Date(2028, time.February, 29, 0, 30, 0, 0, time.UTC),
+			expectedResult: true,
+		},
+		{
 			name:           "Allow-active",
 			syncWindow:     syncWindow("allow", "* 10 * * *", "2h"),
 			currentTime:    timeWithHour(11, time.UTC),

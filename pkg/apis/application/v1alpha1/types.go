@@ -3346,7 +3346,7 @@ func (w *InlineSyncWindow) isActiveAt(currentTime time.Time) (bool, error) {
 	// Offset the nextWindow time to consider the timeZone of the sync window
 	timeZoneOffsetDuration := w.scheduleOffsetByTimeZone(currentTime)
 	nextWindow := schedule.Next(currentTime.Add(timeZoneOffsetDuration - duration))
-	return nextWindow.Before(currentTime.Add(timeZoneOffsetDuration)), nil
+	return !nextWindow.IsZero() && nextWindow.Before(currentTime.Add(timeZoneOffsetDuration)), nil
 }
 
 // Active returns a list of sync windows that are currently active
