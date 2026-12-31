@@ -101,6 +101,12 @@ data:
   # Helpful when dex configured with two connectors for human users and for machines.
   dex.auth.connectorId: github
 
+  # Disable automatic offline_access scope injection by the Argo CD CLI
+  # for both external OIDC providers and Dex.
+  # Explicit offline_access entries in requestedScopes are still honored.
+  # Default is false.
+  # disableOfflineAccessScopeInjection: "true"
+
   # OIDC configuration as an alternative to dex (optional).
   oidc.config: |
     name: Okta

@@ -51,6 +51,7 @@ message Settings {
     bool resourceViewEnabled = 31;
     bool ssoAutoLogin = 32;
     bool rollbackAwareAutoSyncEnabled = 33;
+    bool disableOfflineAccessScopeInjection = 34;
 }
 
 message GoogleAnalyticsConfig {

@@ -430,6 +430,14 @@ configuration to the `argocd-cm` ConfigMap under the `oidc.config` key:
 ```yaml
 data:
   url: https://argocd.example.com
+  # Optional. Disables automatic offline_access scope injection by the Argo CD CLI
+  # for both external OIDC providers and Dex.
+  # Does not remove offline_access if it is explicitly included in requestedScopes.
+  # For Dex connectors that support refresh tokens, offline_access is required
+  # for Dex to issue one. If this setting is enabled and offline_access is not
+  # included in requestedScopes, CLI users must log in again when their token expires.
+  # Default is false.
+  # disableOfflineAccessScopeInjection: "true"
 
   oidc.config: |
     name: Okta
