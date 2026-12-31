@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	cmdutil "github.com/argoproj/argo-cd/v3/cmd/util"
 	"github.com/argoproj/argo-cd/v3/common"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/settings"
@@ -467,4 +468,42 @@ func TestCreateSettingsManager_EmptyFiles(t *testing.T) {
 	mgr, err := opts.createSettingsManager(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, mgr)
+}
+
+func TestValidateSettingsCommand_ExitCode(t *testing.T) {
+	t.Run("invalid settings return exit code 1 and still evaluate remaining groups", func(t *testing.T) {
+		cmd := NewValidateSettingsCommand(newCmdContext(t.Context(), map[string]string{
+			"oidc.config": "clientID: [",
+		}))
+		cmd.SetArgs([]string{"--group", "general", "--group", "accounts"})
+
+		var execErr error
+		out, captureErr := captureStdout(func() {
+			execErr = cmd.Execute()
+		})
+		require.NoError(t, captureErr)
+
+		var exitErr *cmdutil.ExitError
+		require.ErrorAs(t, execErr, &exitErr)
+		assert.Equal(t, 1, exitErr.ExitCode())
+		assert.Empty(t, exitErr.Message())
+		assert.Contains(t, out, "❌ general")
+		assert.Contains(t, out, "invalid oidc.config")
+		assert.Contains(t, out, "✅ accounts")
+	})
+
+	t.Run("valid settings return nil", func(t *testing.T) {
+		cmd := NewValidateSettingsCommand(newCmdContext(t.Context(), map[string]string{
+			"url": "https://argocd.example.com",
+		}))
+		cmd.SetArgs([]string{"--group", "general"})
+
+		var execErr error
+		out, captureErr := captureStdout(func() {
+			execErr = cmd.Execute()
+		})
+		require.NoError(t, captureErr)
+		require.NoError(t, execErr)
+		assert.Contains(t, out, "✅ general")
+	})
 }

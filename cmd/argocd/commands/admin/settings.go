@@ -294,7 +294,7 @@ argocd admin settings validate --argocd-cm-path ./argocd-cm.yaml
 
 #Validates accounts and plugins settings in Kubernetes cluster of current kubeconfig context
 argocd admin settings validate --group accounts --group plugins --load-cluster-settings`,
-		Run: func(c *cobra.Command, _ []string) {
+		RunE: func(c *cobra.Command, _ []string) error {
 			ctx := c.Context()
 
 			settingsManager, err := cmdCtx.createSettingsManager(ctx)
@@ -303,6 +303,7 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 			if len(groups) == 0 {
 				groups = allGroups
 			}
+			hasErr := false
 			for i, group := range groups {
 				validator := validatorsByGroup[group]
 
@@ -310,6 +311,7 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 					summary, err := validator(settingsManager)
 
 					if err != nil {
+						hasErr = true
 						_, _ = fmt.Fprintf(os.Stdout, "❌ %s\n", group)
 						_, _ = fmt.Fprintf(os.Stdout, "%s\n", err.Error())
 					} else {
@@ -326,6 +328,12 @@ argocd admin settings validate --group accounts --group plugins --load-cluster-s
 					_, _ = fmt.Fprint(os.Stdout, "\n")
 				}
 			}
+			if hasErr {
+				c.SilenceUsage = true
+				c.SilenceErrors = true
+				return cmdutil.NewPlainExitError(1, "")
+			}
+			return nil
 		},
 	}
 
