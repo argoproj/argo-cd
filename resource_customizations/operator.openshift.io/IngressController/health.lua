@@ -8,21 +8,22 @@ if obj.status ~= nil then
         hs.status = "Degraded"
         hs.message = condition.message
         return hs
-      elseif condition.type == "DeploymentReplicasAllAvailable" and condition.status == "False" then
+      elseif condition.type == "DeploymentReplicasAllAvailable" and condition.status == "False" and hs.status ~= "Progressing" then
         hs.status = "Progressing"
         hs.message =  condition.message
-        return hs
-      elseif condition.type == "Progressing" and condition.status == "True" then
+      elseif condition.type == "Progressing" and condition.status == "True" and hs.status ~= "Progressing" then
         hs.status = "Progressing"
         hs.message =  condition.reason
-        return hs
-      elseif condition.type == "Available" and condition.status == "True" then
+      elseif condition.type == "Available" and condition.status == "True" and hs.status == nil then
         hs.status = "Healthy"
         hs.message = "IngressController is available"
-        return hs
       end
     end
   end
+end
+
+if hs.status ~= nil then
+  return hs
 end
 
 -- default status when none of the previous condition matches

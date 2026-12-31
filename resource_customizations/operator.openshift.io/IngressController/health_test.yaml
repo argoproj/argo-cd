@@ -15,3 +15,15 @@ tests:
     status: Healthy
     message: "IngressController is available"
   inputPath: testdata/healthy.yaml
+- healthStatus:
+    status: Degraded
+    message: "One or more other status conditions indicate a degraded state: CanaryChecksSucceeding=False (CanaryChecksRepetitiveFailures: Canary route checks for the default ingress controller are failing)"
+  inputPath: testdata/degraded_available.yaml
+- healthStatus:
+    status: Degraded
+    message: "One or more other status conditions indicate a degraded state: DeploymentReplicasAllAvailable=False (DeploymentReplicasNotAvailable: 0/1 of replicas are available)"
+  inputPath: testdata/degraded_replicas_unavailable.yaml
+- healthStatus:
+    status: Progressing
+    message: "IngressControllerProgressing"
+  inputPath: testdata/progressing_available.yaml
