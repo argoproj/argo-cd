@@ -490,6 +490,73 @@
         }
       }
     },
+    "/api/v1/applications/{applicationName}/diff": {
+      "get": {
+        "tags": [
+          "ApplicationService"
+        ],
+        "summary": "GetApplicationDiff renders the application's cached resource comparisons as unified YAML diffs.",
+        "operationId": "ApplicationService_GetApplicationDiff",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "applicationName",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "appNamespace",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "project",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "group",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "kind",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "namespace",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "name": "name",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "Include all lines instead of two lines of context around each change.",
+            "name": "full",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/applicationApplicationDiffResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
     "/api/v1/applications/{applicationName}/managed-resources": {
       "get": {
         "tags": [
@@ -5228,6 +5295,17 @@
     "accountUpdatePasswordResponse": {
       "type": "object"
     },
+    "applicationApplicationDiffResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/applicationResourceUnifiedDiff"
+          }
+        }
+      }
+    },
     "applicationApplicationManifestQueryWithFiles": {
       "type": "object",
       "properties": {
@@ -5624,6 +5702,31 @@
           "items": {
             "$ref": "#/definitions/v1alpha1ResourceAction"
           }
+        }
+      }
+    },
+    "applicationResourceUnifiedDiff": {
+      "type": "object",
+      "properties": {
+        "changeType": {
+          "description": "One of modified, missing-live or live-only.",
+          "type": "string"
+        },
+        "diff": {
+          "description": "Unified YAML diff from normalized live to predicted live.",
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
         }
       }
     },

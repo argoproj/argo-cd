@@ -326,6 +326,33 @@ message ManagedResourcesResponse {
 	repeated github.com.argoproj.argo_cd.v3.pkg.apis.application.v1alpha1.ResourceDiff items = 1;
 }
 
+message ApplicationDiffQuery {
+	required string applicationName = 1;
+	optional string appNamespace = 2;
+	optional string project = 3;
+	optional string group = 4;
+	optional string kind = 5;
+	optional string namespace = 6;
+	optional string name = 7;
+	// Include all lines instead of two lines of context around each change.
+	optional bool full = 8;
+}
+
+message ResourceUnifiedDiff {
+	optional string group = 1;
+	required string kind = 2;
+	optional string namespace = 3;
+	required string name = 4;
+	// One of modified, missing-live or live-only.
+	required string changeType = 5;
+	// Unified YAML diff from normalized live to predicted live.
+	required string diff = 6;
+}
+
+message ApplicationDiffResponse {
+	repeated ResourceUnifiedDiff items = 1;
+}
+
 message ApplicationServerSideDiffQuery {
 	required string appName = 1;
 	optional string appNamespace = 2;
@@ -493,6 +520,11 @@ service ApplicationService {
 	// ManagedResources returns list of managed resources
 	rpc ManagedResources(ResourcesQuery) returns (ManagedResourcesResponse) {
 		option (google.api.http).get = "/api/v1/applications/{applicationName}/managed-resources";
+	}
+
+	// GetApplicationDiff renders the application's cached resource comparisons as unified YAML diffs.
+	rpc GetApplicationDiff(ApplicationDiffQuery) returns (ApplicationDiffResponse) {
+		option (google.api.http).get = "/api/v1/applications/{applicationName}/diff";
 	}
 
 	// ServerSideDiff performs server-side diff calculation using dry-run apply

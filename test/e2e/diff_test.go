@@ -106,6 +106,20 @@ data:
 		Then().
 		Expect(SyncStatusIs(SyncStatusCodeOutOfSync)).
 		And(func(app *Application) {
+			closer, client, err := fixture.ArgoCDClientset.NewApplicationClient()
+			require.NoError(t, err)
+			defer utilio.Close(closer)
+			for _, full := range []bool{false, true} {
+				result, err := client.GetApplicationDiff(t.Context(), &applicationpkg.ApplicationDiffQuery{
+					ApplicationName: &app.Name, AppNamespace: &app.Namespace, Kind: new("Secret"), Full: &full,
+				})
+				require.NoError(t, err)
+				require.Len(t, result.Items, 1)
+				assert.Contains(t, result.Items[0].GetDiff(), "username:")
+				assert.NotRegexp(t, sensitiveData, result.Items[0].GetDiff())
+				assert.NotContains(t, result.Items[0].GetDiff(), "TkVXU0VDUkVUVkFM")
+			}
+
 			// Normal diff should show a diff with the sensitive value masked
 			diff, err := fixture.RunCli("app", "diff", ctx.AppQualifiedName(), "--exit-code=false")
 			require.NoError(t, err)

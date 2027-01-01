@@ -53,3 +53,14 @@ is specified, and the specified Application does not exist, the API will return 
 Additionally, if the `project` query string parameter is specified and the Application exists but is not in 
 the given `project`, the API will return a `403` error. This is to prevent leaking information about the 
 existence of Applications to users who do not have access to them.
+
+#### Get a unified application diff
+
+Argo CD returns a unified YAML diff for each changed resource using the same cached comparison as the UI's DIFF tab.
+
+```bash
+curl -H "Authorization: Bearer $ARGOCD_TOKEN" \
+  "$ARGOCD_SERVER/api/v1/applications/payments/diff"
+```
+
+By default, each diff includes two lines of context around each change. Set `full=true` to include all lines of each changed resource.

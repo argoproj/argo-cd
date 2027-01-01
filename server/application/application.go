@@ -2071,6 +2071,41 @@ func (s *Server) ManagedResources(ctx context.Context, q *application.ResourcesQ
 	return res, nil
 }
 
+// GetApplicationDiff renders the same cached comparisons as the application DIFF tab.
+func (s *Server) GetApplicationDiff(ctx context.Context, q *application.ApplicationDiffQuery) (*application.ApplicationDiffResponse, error) {
+	if q.GetApplicationName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "application name is required")
+	}
+	resources, err := s.ManagedResources(ctx, &application.ResourcesQuery{
+		ApplicationName: q.ApplicationName, AppNamespace: q.AppNamespace, Project: q.Project,
+		Group: q.Group, Kind: q.Kind, Namespace: q.Namespace, Name: q.Name,
+	})
+	if err != nil {
+		if status.Code(err) == codes.Unknown {
+			return nil, status.Error(codes.Internal, "unable to load application comparison")
+		}
+		return nil, err
+	}
+	result := &application.ApplicationDiffResponse{}
+	sensitive := s.settingsMgr.GetSensitiveAnnotations()
+	for _, resource := range resources.Items {
+		if err := ctx.Err(); err != nil {
+			return nil, status.FromContextError(err).Err()
+		}
+		text, change, err := argodiff.UnifiedDiff(resource, q.GetFull(), sensitive)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "cannot render comparison for %s/%s", resource.Kind, resource.Name)
+		}
+		if text != "" {
+			result.Items = append(result.Items, &application.ResourceUnifiedDiff{
+				Group: &resource.Group, Kind: &resource.Kind, Namespace: &resource.Namespace,
+				Name: &resource.Name, ChangeType: &change, Diff: &text,
+			})
+		}
+	}
+	return result, nil
+}
+
 func (s *Server) PodLogs(q *application.ApplicationPodLogsQuery, ws application.ApplicationService_PodLogsServer) error {
 	if q.PodName != nil {
 		podKind := "Pod"
