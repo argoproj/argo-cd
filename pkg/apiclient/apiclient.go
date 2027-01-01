@@ -160,7 +160,7 @@ type ClientOptions struct {
 	RedisCompression     string
 	RepoServerName       string
 	PromptsEnabled       bool
-	// NoProxy dials ServerAddr without the ALL_PROXY proxy. Set it when this process listens on ServerAddr.
+	// NoProxy bypasses ALL_PROXY when dialing ServerAddr over gRPC, for listeners owned by this process.
 	NoProxy bool
 }
 

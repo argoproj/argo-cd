@@ -2377,24 +2377,25 @@ func TestGatewayReachesNonDefaultListenHost(t *testing.T) {
 	require.NoError(t, probe.Close())
 
 	s, closer := fakeServer(t)
-	defer closer()
+	t.Cleanup(closer)
 	s.ListenHost = listenHost
-	defer test.StartInformer(s.projInformer)()
-	defer test.StartInformer(s.appInformer)()
-	defer test.StartInformer(s.appsetInformer)()
-	defer test.StartInformer(s.clusterInformer)()
+	t.Cleanup(test.StartInformer(s.projInformer))
+	t.Cleanup(test.StartInformer(s.appInformer))
+	t.Cleanup(test.StartInformer(s.appsetInformer))
+	t.Cleanup(test.StartInformer(s.clusterInformer))
 
 	lns, err := s.Listen()
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = lns.Close() })
+
+	runCtx, runCancel := context.WithCancel(t.Context())
 	var wg gosync.WaitGroup
-	wg.Go(func() { s.Run(t.Context(), lns) })
-	defer func() {
-		s.stopCh <- syscall.SIGINT
+	wg.Go(func() { s.Run(runCtx, lns) })
+	t.Cleanup(func() {
+		runCancel()
 		wg.Wait()
-	}()
-	for !s.available.Load() {
-		time.Sleep(10 * time.Millisecond)
-	}
+	})
+	require.Eventually(t, s.available.Load, 5*time.Second, 10*time.Millisecond)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://%s/api/version", lns.Main.Addr()), http.NoBody)
 	require.NoError(t, err)

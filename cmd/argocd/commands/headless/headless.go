@@ -210,15 +210,9 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	if address == nil {
 		address = new("localhost")
 	}
-	if port == nil || *port == 0 {
-		addr := *address + ":0"
-		lc := &net.ListenConfig{}
-		ln, err := lc.Listen(ctx, "tcp", addr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to listen on %q: %w", addr, err)
-		}
-		port = &ln.Addr().(*net.TCPAddr).Port
-		utilio.Close(ln)
+	listenPort := 0
+	if port != nil {
+		listenPort = *port
 	}
 
 	restConfig, err := clientConfig.ClientConfig()
@@ -274,7 +268,7 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	srv := server.NewServer(ctx, server.ArgoCDServerOpts{
 		EnableGZip:              false,
 		Namespace:               namespace,
-		ListenPort:              *port,
+		ListenPort:              listenPort,
 		AppClientset:            appClientset,
 		DisableAuth:             true,
 		RedisClient:             redis.NewClient(redisOptions),
@@ -293,6 +287,9 @@ func MaybeStartLocalServer(ctx context.Context, clientOpts *apiclient.ClientOpti
 	lns, err := srv.Listen()
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen: %w", err)
+	}
+	if port != nil && *port == 0 {
+		*port = lns.Main.Addr().(*net.TCPAddr).Port
 	}
 	go srv.Run(ctx, lns)
 	clientOpts.ServerAddr = lns.Main.Addr().String()

@@ -94,7 +94,7 @@ func PortForward(targetPort int, namespace string, overrides *clientcmd.ConfigOv
 	out := new(bytes.Buffer)
 	errOut := new(bytes.Buffer)
 
-	// A literal address, not "localhost": that binds 127.0.0.1 and ::1 and silently skips whichever fails.
+	// Bind 127.0.0.1 explicitly: client-go expands "localhost" to 127.0.0.1 and ::1 and ignores whichever bind fails.
 	forwarder, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", targetPort)}, context.Background().Done(), readyChan, out, errOut)
 	if err != nil {
 		return "", err
