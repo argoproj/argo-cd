@@ -591,7 +591,10 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                     }
                 </AuthSettingsCtx.Consumer>
                 <EditablePanel
-                    save={item => saveProject(item)}
+                    save={item => {
+                        const destinations = item.spec.destinations?.map(dest => ({...dest, server: dest.server?.trim()}));
+                        return saveProject({...item, spec: {...item.spec, destinations}});
+                    }}
                     values={proj}
                     title={<React.Fragment>DESTINATIONS {helpTip('Cluster and namespaces where applications are permitted to be deployed to')}</React.Fragment>}
                     view={
