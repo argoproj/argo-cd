@@ -982,12 +982,15 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 		// Keep the checkout root literal, even if it contains glob metacharacters.
 		// The repo-server reads every match as a file.
 		pattern := filepath.ToSlash(filepath.Clean(strings.TrimLeft(path, "/")))
-		allFiles, err := doublestar.Glob(os.DirFS(realRoot), pattern, doublestar.WithFilesOnly())
+		allFiles, err := doublestar.Glob(os.DirFS(realRoot), pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 		if err != nil {
 			return nil, err
 		}
 		var files []string
 		for _, name := range allFiles {
+			if isGitMetadataPath(name) {
+				continue
+			}
 			file := filepath.Join(realRoot, name)
 			link, err := filepath.EvalSymlinks(file)
 			if err != nil {
@@ -1000,6 +1003,20 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 			if !filepath.IsLocal(rel) {
 				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
 				continue
+			}
+			// WithNoFollow prevents recursive cycles, but WithFilesOnly then
+			// includes directory symlinks. Keep links to regular files only.
+			if link != file {
+				if isGitMetadataPath(filepath.ToSlash(rel)) {
+					continue
+				}
+				info, err := os.Stat(link)
+				if err != nil {
+					return nil, err
+				}
+				if !info.Mode().IsRegular() {
+					continue
+				}
 			}
 			files = append(files, filepath.FromSlash(name))
 		}
@@ -1020,6 +1037,16 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 		files = append(files, file)
 	}
 	return files, nil
+}
+
+// isGitMetadataPath also covers nested repositories and submodule gitfiles.
+func isGitMetadataPath(name string) bool {
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".git" {
+			return true
+		}
+	}
+	return false
 }
 
 // lsLargeFiles lists all files that have references to LFS storage
