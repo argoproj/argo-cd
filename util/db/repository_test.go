@@ -1,12 +1,14 @@
 package db
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/argoproj/argo-cd/v3/common"
 	appsv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -404,4 +406,99 @@ func Test_GetProjectRepositories(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, repos, 1)
 	assert.Equal(t, "git@github.com:argoproj/argo-cd", repos[0].Repo)
+}
+
+func TestDb_ListHelmRepositories_EnrichCreds(t *testing.T) {
+	t.Parallel()
+	repoSecret := func(name, url, user, pass string) *corev1.Secret {
+		return &corev1.Secret{
+			Name:      name,
+			Namespace: testNamespace,
+			Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+			Data:      map[string][]byte{"type": []byte("helm"), "name": []byte(name), "url": []byte(url), "username": []byte(user), "password": []byte(pass)},
+		}
+	}
+	credsSecret := func(name, url, user, pass string) *corev1.Secret {
+		return &corev1.Secret{
+			Name:      name,
+			Namespace: testNamespace,
+			Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds},
+			Data:      map[string][]byte{"url": []byte(url), "username": []byte(user), "password": []byte(pass)},
+		}
+	}
+
+	clientset := getClientset(
+		repoSecret("alpha", "https://charts.example.com/team/alpha", "", ""),
+		repoSecret("beta", "https://charts.example.com/team/beta", "", ""),
+		repoSecret("payments", "https://charts.example.com/team/payments", "", ""),
+		repoSecret("inline", "https://charts.example.com/team/inline", "inline-u", "inline-p"),
+		repoSecret("public", "https://public.example.com/charts", "", ""),
+		credsSecret("creds-short", "https://charts.example.com/team", "team-u", "team-p"),
+		credsSecret("creds-long", "https://charts.example.com/team/payments.git", "pay-u", "pay-p"),
+	)
+	argoDB := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	repos, err := argoDB.ListHelmRepositories(t.Context())
+	require.NoError(t, err)
+	require.Len(t, repos, 5)
+
+	byName := make(map[string]*appsv1.Repository, len(repos))
+	for _, r := range repos {
+		byName[r.Name] = r
+	}
+	assert.Equal(t, "team-u", byName["alpha"].Username)
+	assert.True(t, byName["alpha"].InheritedCreds)
+	assert.Equal(t, "team-u", byName["beta"].Username)
+	assert.True(t, byName["beta"].InheritedCreds)
+	assert.Equal(t, "pay-u", byName["payments"].Username)
+	assert.True(t, byName["payments"].InheritedCreds)
+	assert.Equal(t, "inline-u", byName["inline"].Username)
+	assert.False(t, byName["inline"].InheritedCreds)
+	assert.Empty(t, byName["public"].Username)
+	assert.False(t, byName["public"].InheritedCreds)
+}
+
+func BenchmarkListHelmRepositories(b *testing.B) {
+	for _, tc := range []struct {
+		n, m  int
+		match bool
+	}{{10, 50, false}, {100, 5, false}, {100, 50, false}, {100, 50, true}, {200, 50, false}} {
+		name := "repos=" + strconv.Itoa(tc.n) + "/templates=" + strconv.Itoa(tc.m) + "/match=" + strconv.FormatBool(tc.match)
+		b.Run(name, func(b *testing.B) {
+			objs := make([]runtime.Object, 0, tc.n+tc.m)
+			for i := range tc.n {
+				s := strconv.Itoa(i)
+				objs = append(objs, &corev1.Secret{
+					Name:      "repo-" + s,
+					Namespace: testNamespace,
+					Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+					Data:      map[string][]byte{"type": []byte("helm"), "name": []byte("repo-" + s), "url": []byte("https://charts.example.com/team/repo-" + s)},
+				})
+			}
+			for j := range tc.m {
+				s := strconv.Itoa(j)
+				credURL := "https://git.example.com/group-" + s
+				if tc.match && j == tc.m-1 {
+					credURL = "https://charts.example.com/team"
+				}
+				objs = append(objs, &corev1.Secret{
+					Name:      "creds-" + s,
+					Namespace: testNamespace,
+					Labels:    map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds},
+					Data:      map[string][]byte{"url": []byte(credURL), "username": []byte("u"), "password": []byte("p")},
+				})
+			}
+			clientset := getClientset(objs...)
+			argoDB := NewDB(testNamespace, settings.NewSettingsManager(b.Context(), clientset, testNamespace), clientset)
+			if _, err := argoDB.ListHelmRepositories(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := argoDB.ListHelmRepositories(b.Context()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

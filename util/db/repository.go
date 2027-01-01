@@ -183,7 +183,7 @@ func (db *db) listRepositories(ctx context.Context, repoType *string, writeCreds
 	if err != nil {
 		return nil, err
 	}
-	err = db.enrichCredsToRepos(ctx, repositories)
+	err = db.enrichCredsToRepos(repositories)
 	if err != nil {
 		return nil, err
 	}
@@ -277,19 +277,11 @@ func (db *db) ListWriteRepositoryCredentials(ctx context.Context) ([]string, err
 
 // GetRepositoryCredentials retrieves a repository credential set
 func (db *db) GetRepositoryCredentials(ctx context.Context, repoURL string) (*v1alpha1.RepoCreds, error) {
-	secretsBackend := db.repoBackend()
-	exists, err := secretsBackend.RepoCredsExists(ctx, repoURL)
+	creds, err := db.repoBackend().GetRepoCreds(ctx, repoURL)
 	if err != nil {
-		return nil, fmt.Errorf("unable to check if repository credentials for %q exists from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
-	} else if exists {
-		creds, err := secretsBackend.GetRepoCreds(ctx, repoURL)
-		if err != nil {
-			return nil, fmt.Errorf("unable to get repository credentials for %q from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
-		}
-		return creds, nil
+		return nil, fmt.Errorf("unable to get repository credentials for %q from secrets backend: %w", git.SanitizeRepoURL(repoURL), err)
 	}
-
-	return nil, nil
+	return creds, nil
 }
 
 // GetWriteRepositoryCredentials retrieves a repository write credential set
@@ -415,11 +407,54 @@ func (db *db) DeleteWriteRepositoryCredentials(ctx context.Context, name string)
 	return status.Errorf(codes.NotFound, "write repository credentials '%s' not found", name)
 }
 
-func (db *db) enrichCredsToRepos(ctx context.Context, repositories []*v1alpha1.Repository) error {
-	for _, repository := range repositories {
-		if err := db.enrichCredsToRepo(ctx, repository); err != nil {
-			return err
+func (db *db) enrichCredsToRepos(repositories []*v1alpha1.Repository) error {
+	firstMissing := -1
+	for i, repository := range repositories {
+		if !repository.HasCredentials() {
+			firstMissing = i
+			break
 		}
+	}
+	if firstMissing < 0 {
+		return nil
+	}
+
+	backend := &secretsRepositoryBackend{db: db}
+	secrets, err := db.listSecretsByType(backend.getRepoCredSecretType())
+	if err != nil {
+		return fmt.Errorf("failed to list repository credentials: %w", err)
+	}
+	if len(secrets) == 0 {
+		return nil
+	}
+
+	normCredURLs := make([]string, len(secrets))
+	for i, cred := range secrets {
+		normCredURLs[i] = git.NormalizeGitURL(string(cred.Data["url"]))
+	}
+
+	var parsedCache []*v1alpha1.RepoCreds
+	for _, repository := range repositories[firstMissing:] {
+		if repository.HasCredentials() {
+			continue
+		}
+		idx := getRepositoryCredentialIndexNormalized(normCredURLs, repository.Repo)
+		if idx < 0 {
+			continue
+		}
+		if parsedCache == nil {
+			parsedCache = make([]*v1alpha1.RepoCreds, len(secrets))
+		}
+		creds := parsedCache[idx]
+		if creds == nil {
+			creds, err = backend.secretToRepoCred(secrets[idx])
+			if err != nil {
+				return fmt.Errorf("failed to get repository credentials for %q: %w", git.SanitizeRepoURL(repository.Repo), err)
+			}
+			parsedCache[idx] = creds
+		}
+		repository.CopyCredentialsFrom(creds)
+		repository.InheritedCreds = true
 	}
 	return nil
 }
