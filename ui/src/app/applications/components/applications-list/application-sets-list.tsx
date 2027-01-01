@@ -60,34 +60,32 @@ const SidebarFilter = (props: AppSetFilterProps) => <AppSetsFilter {...props} co
 const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}) => React.ReactNode}) => {
     const appList = useViewPreferences(pref => pref.appList);
     const search = useLocationSearch();
-    const pref = React.useMemo(() => {
-        const params = new URLSearchParams(search);
-        const viewPref: AppsListPreferences = {...appList};
-        if (params.get('health') != null) {
-            viewPref.healthFilter = params
-                .get('health')
-                .split(',')
-                .filter(item => !!item);
-        }
-        if (params.get('showFavorites') != null) {
-            viewPref.showFavorites = params.get('showFavorites') === 'true';
-        }
-        if (params.get('view') != null) {
-            viewPref.view = params.get('view') as AppsListViewType;
-        }
-        if (params.get('labels') != null) {
-            viewPref.labelsFilter = params
-                .get('labels')
-                .split(',')
-                .map(decodeURIComponent)
-                .filter(item => !!item);
-        }
-        return {
-            ...viewPref,
-            page: parseInt(params.get('page') || '0', 10),
-            search: params.get('search') || ''
-        };
-    }, [appList, search]);
+    const params = new URLSearchParams(search);
+    const viewPref: AppsListPreferences = {...appList};
+    if (params.get('health') != null) {
+        viewPref.healthFilter = params
+            .get('health')
+            .split(',')
+            .filter(item => !!item);
+    }
+    if (params.get('showFavorites') != null) {
+        viewPref.showFavorites = params.get('showFavorites') === 'true';
+    }
+    if (params.get('view') != null) {
+        viewPref.view = params.get('view') as AppsListViewType;
+    }
+    if (params.get('labels') != null) {
+        viewPref.labelsFilter = params
+            .get('labels')
+            .split(',')
+            .map(decodeURIComponent)
+            .filter(item => !!item);
+    }
+    const pref = {
+        ...viewPref,
+        page: parseInt(params.get('page') || '0', 10),
+        search: params.get('search') || ''
+    };
 
     return <React.Fragment>{children(pref)}</React.Fragment>;
 };
