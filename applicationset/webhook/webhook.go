@@ -360,10 +360,13 @@ func shouldRefreshPRGenerator(gen *v1alpha1.PullRequestGenerator, info *prGenera
 	}
 
 	if gen.AzureDevOps != nil && info.Azuredevops != nil {
-		if gen.AzureDevOps.Project != info.Azuredevops.Project {
+		// Azure DevOps resolves a project and a repository whatever the case it is
+		// written in, so the generator lists the repository the payload names while
+		// a comparison that keeps the case would leave it never refreshed.
+		if !strings.EqualFold(gen.AzureDevOps.Project, info.Azuredevops.Project) {
 			return false
 		}
-		if gen.AzureDevOps.Repo != info.Azuredevops.Repo {
+		if !strings.EqualFold(gen.AzureDevOps.Repo, info.Azuredevops.Repo) {
 			return false
 		}
 		return true
