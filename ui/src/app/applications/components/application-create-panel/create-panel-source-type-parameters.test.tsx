@@ -1,3 +1,4 @@
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {Form, FormApi} from 'argo-ui';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,6 +7,15 @@ import * as models from '../../../shared/models';
 import {Context} from '../../../shared/context';
 import {services} from '../../../shared/services';
 import {CreatePanelSourceTypeParameters} from './create-panel-source-type-parameters';
+
+function renderWithQueryClient(ui: React.ReactElement) {
+    const queryClient = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>{ui}</Context.Provider>
+        </QueryClientProvider>
+    );
+}
 
 jest.mock('../../../shared/services', () => ({
     services: {
@@ -59,8 +69,7 @@ describe('CreatePanelSourceTypeParameters', () => {
         const onSubmit = jest.fn();
         const user = userEvent.setup();
 
-        render(
-            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        renderWithQueryClient(
                 <Form defaultValues={app} onSubmit={onSubmit}>
                     {api => (
                         <>
@@ -71,7 +80,6 @@ describe('CreatePanelSourceTypeParameters', () => {
                         </>
                     )}
                 </Form>
-            </Context.Provider>
         );
 
         await screen.findByText('VALUES FILES');
@@ -98,10 +106,8 @@ describe('CreatePanelSourceTypeParameters', () => {
             {repoURL: 'https://git.example.com/org/value-files.git', targetRevision: 'main', ref: 'values'} as models.ApplicationSource
         ]);
 
-        const {container} = render(
-            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        const {container} = renderWithQueryClient(
                 <Form defaultValues={app}>{api => <CreatePanelSourceTypeParameters formApi={api} sourceIndex={1} />}</Form>
-            </Context.Provider>
         );
 
         expect(container).toBeEmptyDOMElement();
@@ -121,12 +127,10 @@ describe('CreatePanelSourceTypeParameters', () => {
         );
         let formApi: FormApi | undefined;
 
-        render(
-            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        renderWithQueryClient(
                 <Form defaultValues={app} getApi={api => (formApi = api)}>
                     {api => <CreatePanelSourceTypeParameters formApi={api} sourceIndex={0} />}
                 </Form>
-            </Context.Provider>
         );
 
         await screen.findByText('DIRECTORY');
@@ -145,12 +149,10 @@ describe('CreatePanelSourceTypeParameters', () => {
         appDetails.mockResolvedValue({type: 'Directory', path: 'manifests', directory: {}} as models.RepoAppDetails);
         let formApi: FormApi | undefined;
 
-        render(
-            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        renderWithQueryClient(
                 <Form defaultValues={app} getApi={api => (formApi = api)}>
                     {api => <CreatePanelSourceTypeParameters formApi={api} sourceIndex={0} />}
                 </Form>
-            </Context.Provider>
         );
 
         await screen.findByText('DIRECTORY');
@@ -178,12 +180,10 @@ describe('CreatePanelSourceTypeParameters', () => {
         });
         let formApi: FormApi | undefined;
 
-        render(
-            <Context.Provider value={{notifications: {show: jest.fn()}} as any}>
+        renderWithQueryClient(
                 <Form defaultValues={app} getApi={api => (formApi = api)}>
                     {api => <CreatePanelSourceTypeParameters formApi={api} sourceIndex={0} />}
                 </Form>
-            </Context.Provider>
         );
 
         await screen.findByText('VALUES FILES');
