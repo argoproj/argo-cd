@@ -51,7 +51,7 @@ func TestInvalidApplication(t *testing.T) {
 		{
 			name: "StatusCard",
 			call: func() {
-				exprs["StatusCard"].(func(string) string)("https://argocd.example.com")
+				exprs["StatusCard"].(func(any) string)("https://argocd.example.com")
 			},
 		},
 		{
@@ -69,7 +69,7 @@ func TestInvalidApplication(t *testing.T) {
 		{
 			name: "ApplicationLink",
 			call: func() {
-				exprs["ApplicationLink"].(func(string) string)("https://argocd.example.com")
+				exprs["ApplicationLink"].(func(any) string)("https://argocd.example.com")
 			},
 		},
 	}
@@ -141,7 +141,7 @@ func TestStatusCard(t *testing.T) {
 
 	exprs := NewExprs(app)
 
-	statusCard, ok := exprs["StatusCard"].(func(string) string)
+	statusCard, ok := exprs["StatusCard"].(func(any) string)
 	require.True(t, ok)
 
 	actual := statusCard("https://argocd.example.com/")
@@ -190,7 +190,7 @@ func TestStatusCardWithoutArgoCDURL(t *testing.T) {
 	}
 
 	exprs := NewExprs(app)
-	statusCard, ok := exprs["StatusCard"].(func(string) string)
+	statusCard, ok := exprs["StatusCard"].(func(any) string)
 	require.True(t, ok)
 
 	var card adaptiveCard
@@ -358,7 +358,7 @@ func TestApplicationLink(t *testing.T) {
 
 	exprs := NewExprs(testApplication(nil))
 
-	applicationLink, ok := exprs["ApplicationLink"].(func(string) string)
+	applicationLink, ok := exprs["ApplicationLink"].(func(any) string)
 	require.True(t, ok)
 
 	require.JSONEq(t, `{
@@ -375,7 +375,7 @@ func TestApplicationLinkWithApplicationNamespace(t *testing.T) {
 	app.SetNamespace("team-a")
 
 	exprs := NewExprs(app)
-	applicationLink, ok := exprs["ApplicationLink"].(func(string) string)
+	applicationLink, ok := exprs["ApplicationLink"].(func(any) string)
 	require.True(t, ok)
 
 	require.JSONEq(t, `{
@@ -390,7 +390,7 @@ func TestApplicationLinkWithoutArgoCDURL(t *testing.T) {
 
 	exprs := NewExprs(testApplication(nil))
 
-	applicationLink, ok := exprs["ApplicationLink"].(func(string) string)
+	applicationLink, ok := exprs["ApplicationLink"].(func(any) string)
 	require.True(t, ok)
 
 	require.Empty(t, applicationLink(""))
@@ -420,4 +420,202 @@ func testApplication(syncStatus map[string]any) *unstructured.Unstructured {
 			"status": status,
 		},
 	}
+}
+
+func TestCardOperationRevisionRegression(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		phase  string
+		sync   map[string]any
+		result map[string]any
+		multi  bool
+		want   string
+		title  string
+	}{
+		{
+			name:  "rollback running",
+			phase: "Running",
+			sync:  map[string]any{"revision": "old-commit"},
+			want:  "old-commit", title: "Revision",
+		},
+		{
+			name:   "rollback failed",
+			phase:  "Failed",
+			result: map[string]any{"revision": "old-commit"},
+			want:   "old-commit", title: "Revision",
+		},
+		{
+			name:  "operation error",
+			phase: "Error",
+			sync:  map[string]any{"revision": "old-commit"},
+			want:  "old-commit", title: "Revision",
+		},
+		{
+			name:   "resolved revision takes precedence",
+			phase:  "Running",
+			sync:   map[string]any{"revision": "requested"},
+			result: map[string]any{"revision": "resolved"},
+			want:   "resolved", title: "Revision",
+		},
+		{
+			name:  "multi-source running",
+			phase: "Running", multi: true,
+			sync: map[string]any{
+				"revisions": []any{"old-one", "old-two"},
+			},
+			want: "old-one, old-two", title: "Revisions",
+		},
+		{
+			name:  "multi-source failed",
+			phase: "Failed", multi: true,
+			result: map[string]any{
+				"revisions": []any{"old-one", "old-two"},
+			},
+			want: "old-one, old-two", title: "Revisions",
+		},
+		{
+			name:  "successful sync preserves refresh revision",
+			phase: "Succeeded",
+			sync:  map[string]any{"revision": "old-commit"},
+			want:  "latest-commit", title: "Revision",
+		},
+		{
+			name:  "missing operation revision falls back",
+			phase: "Running",
+			want:  "latest-commit", title: "Revision",
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			syncStatus := map[string]any{
+				"status":   "OutOfSync",
+				"revision": "latest-commit",
+			}
+
+			if tt.multi {
+				syncStatus = map[string]any{
+					"status":    "OutOfSync",
+					"revisions": []any{"latest-one", "latest-two"},
+				}
+			}
+
+			app := testApplication(syncStatus)
+			state := map[string]any{"phase": tt.phase}
+
+			if tt.sync != nil {
+				state["operation"] = map[string]any{
+					"sync": tt.sync,
+				}
+			}
+			if tt.result != nil {
+				state["syncResult"] = tt.result
+			}
+
+			app.Object["status"].(map[string]any)["operationState"] = state
+
+			output := NewExprs(app)["StatusCard"].(func(any) string)("")
+
+			var card adaptiveCard
+			require.NoError(t, json.Unmarshal([]byte(output), &card))
+			require.Len(t, card.Body, 2)
+
+			facts := card.Body[1].Facts
+			require.NotEmpty(t, facts)
+
+			revision := facts[len(facts)-1]
+			require.Equal(t, tt.title, revision.Title)
+			require.Equal(t, tt.want, revision.Value)
+			require.Empty(t, card.Actions)
+		})
+	}
+}
+
+func TestCardMissingURLTemplate(t *testing.T) {
+	t.Parallel()
+
+	app := testApplication(map[string]any{
+		"status":   "Synced",
+		"revision": "abc123",
+	})
+
+	svc, err := templates.NewService(map[string]services.Notification{
+		"app-status-card": {
+			TeamsWorkflows: &services.TeamsWorkflowsNotification{
+				AdaptiveCard: "{{ call .teams.StatusCard .context.argocdUrl }}",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name    string
+		context map[string]any
+		link    bool
+	}{
+		{"missing", map[string]any{}, false},
+		{"nil", map[string]any{"argocdUrl": nil}, false},
+		{"empty", map[string]any{"argocdUrl": ""}, false},
+		{"configured", map[string]any{
+			"argocdUrl": "https://argocd.example.com",
+		}, true},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			notification, err := svc.FormatNotification(
+				map[string]any{
+					"teams":   NewExprs(app),
+					"context": tt.context,
+				},
+				"app-status-card",
+			)
+			require.NoError(t, err)
+			require.NotNil(t, notification.TeamsWorkflows)
+
+			var card adaptiveCard
+			require.NoError(t, json.Unmarshal(
+				[]byte(notification.TeamsWorkflows.AdaptiveCard), &card,
+			))
+			require.Equal(t, "AdaptiveCard", card.Type)
+			require.Len(t, card.Body, 2)
+
+			if tt.link {
+				require.Len(t, card.Actions, 1)
+				require.Equal(
+					t,
+					"https://argocd.example.com/applications/guestbook",
+					card.Actions[0].URL,
+				)
+			} else {
+				require.Empty(t, card.Actions)
+			}
+		})
+	}
+}
+
+func TestFailedOperationHeaderPriority(t *testing.T) {
+	t.Parallel()
+
+	app := testApplication(map[string]any{
+		"status":   "OutOfSync",
+		"revision": "latest-commit",
+	})
+	status := app.Object["status"].(map[string]any)
+	status["health"] = map[string]any{"status": "Degraded"}
+	status["operationState"] = map[string]any{
+		"phase": "Failed",
+		"operation": map[string]any{
+			"sync": map[string]any{"revision": "old-commit"},
+		},
+	}
+
+	output := NewExprs(app)["StatusCard"].(func(any) string)("")
+	var card adaptiveCard
+	require.NoError(t, json.Unmarshal([]byte(output), &card))
+	require.Equal(t, "❌ Sync failed", card.Body[0].Text)
 }

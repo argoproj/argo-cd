@@ -52,9 +52,9 @@ func NewExprs(app *unstructured.Unstructured) map[string]any {
 	}
 
 	return map[string]any{
-		"StatusCard": func(argocdURL string) string {
+		"StatusCard": func(argocdURL any) string {
 			return renderApplication(func(application *v1alpha1.Application) any {
-				return buildStatusCard(application, argocdURL)
+				return buildStatusCard(application, optionalURL(argocdURL))
 			})
 		},
 		"HeaderPanel": func() string {
@@ -67,13 +67,13 @@ func NewExprs(app *unstructured.Unstructured) map[string]any {
 				return buildSummaryPanel(application)
 			})
 		},
-		"ApplicationLink": func(argocdURL string) string {
+		"ApplicationLink": func(argocdURL any) string {
 			application, err := shared.GetApplication(app)
 			if err != nil {
 				panic(err)
 			}
 
-			action, ok := buildApplicationLink(application, argocdURL)
+			action, ok := buildApplicationLink(application, optionalURL(argocdURL))
 			if !ok {
 				return ""
 			}
@@ -81,6 +81,17 @@ func NewExprs(app *unstructured.Unstructured) map[string]any {
 			return marshalJSON(action)
 		},
 	}
+}
+
+func optionalURL(value any) string {
+	if value == nil {
+		return ""
+	}
+	url, ok := value.(string)
+	if !ok {
+		panic("Argo CD URL must be a string")
+	}
+	return url
 }
 
 func buildStatusCard(application *v1alpha1.Application, argocdURL string) adaptiveCard {
@@ -135,6 +146,33 @@ func buildHeaderPanel(application *v1alpha1.Application) adaptiveCardElement {
 	}
 }
 
+// cardRevisions prefers the revision of the running or failed sync.
+// The last refresh may already reference another Git commit.
+func cardRevisions(application *v1alpha1.Application) []string {
+	state := application.Status.OperationState
+	if state != nil && (state.Phase == synccommon.OperationRunning ||
+		state.Phase == synccommon.OperationFailed ||
+		state.Phase == synccommon.OperationError) {
+		if result := state.SyncResult; result != nil {
+			if len(result.Revisions) > 0 {
+				return result.Revisions
+			}
+			if result.Revision != "" {
+				return []string{result.Revision}
+			}
+		}
+		if sync := state.Operation.Sync; sync != nil {
+			if len(sync.Revisions) > 0 {
+				return sync.Revisions
+			}
+			if sync.Revision != "" {
+				return []string{sync.Revision}
+			}
+		}
+	}
+	return application.Status.GetRevisions()
+}
+
 func buildSummaryPanel(application *v1alpha1.Application) adaptiveCardElement {
 	facts := []adaptiveCardFact{
 		{
@@ -164,7 +202,7 @@ func buildSummaryPanel(application *v1alpha1.Application) adaptiveCardElement {
 		})
 	}
 
-	revisions := application.Status.GetRevisions()
+	revisions := cardRevisions(application)
 	if len(revisions) == 1 {
 		facts = append(facts, adaptiveCardFact{
 			Title: "Revision",

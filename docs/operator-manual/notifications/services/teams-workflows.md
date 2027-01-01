@@ -204,11 +204,15 @@ Returns the Adaptive Card `TextBlock` used by `StatusCard` for the state-aware h
 
 The header reflects common Application states such as sync failure, degraded health, progressing, successful deployment, out-of-sync, and unknown sync status.
 
+The last failed sync takes precedence over current health and sync status. A failed operation remains recorded until the next operation replaces it.
+
 <hr>
 
 **`teams.SummaryPanel() string`**
 
 Returns an Adaptive Card `FactSet` containing the Application name, destination namespace, sync status, health status, and revision information when available.
+
+For running and failed operations, the card prefers the revision being synced over the revision from the last Application refresh.
 
 <hr>
 
@@ -216,7 +220,7 @@ Returns an Adaptive Card `FactSet` containing the Application name, destination 
 
 Returns an Adaptive Card `Action.OpenUrl` linking to the current Application in Argo CD.
 
-If `argocdURL` is empty, no action is added to `StatusCard`.
+If `argocdURL` is empty or not configured, the card still renders without an Application link.
 
 The smaller helpers can be combined with custom Adaptive Card elements:
 
@@ -237,7 +241,7 @@ The smaller helpers can be combined with custom Adaptive Card elements:
 #### Example
 
 > [!NOTE]
-> The Teams Workflows notification service and `context.argocdUrl` must be configured before using this example. If your Power Automate flow posts the webhook body directly as an Adaptive Card, configure `rawCardPayload: true` in the `service.teams-workflows` settings.
+> The Teams Workflows notification service must be configured before using this example. `context.argocdUrl` is optional. If your Power Automate flow posts the webhook body directly as an Adaptive Card, configure `rawCardPayload: true` in the `service.teams-workflows` settings.
 
 The same template can be reused for different sync events. The example below covers running, succeeded, and failed sync operations. Remove any conditions you do not want to receive notifications for. The subscription value must match a key in `recipientUrls`. The subscription example below uses `ArgoCD` as a placeholder key:
 
