@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -173,6 +174,55 @@ func (k *KubectlCmd) GetAPIResources(config *rest.Config, preferred bool, resour
 		return nil, err
 	}
 	return apiResIfs, err
+}
+
+// IsAPIResourceServed reports whether preferred discovery still serves api's
+// GroupKind and GroupVersionResource. Unlike GetAPIResources, it inspects
+// partial ErrGroupDiscoveryFailed errors so a failed discovery for api's own
+// group returns true instead of treating the resource as deleted.
+func (k *KubectlCmd) IsAPIResourceServed(ctx context.Context, config *rest.Config, api APIResourceInfo, resourceFilter ResourceFilter) bool {
+	disco, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return true
+	}
+	serverResources, err := disco.ServerPreferredResourcesWithContext(ctx)
+	if err != nil {
+		var groupErr *discovery.ErrGroupDiscoveryFailed
+		if !errors.As(err, &groupErr) || len(serverResources) == 0 {
+			return true
+		}
+		if _, failed := groupErr.Groups[api.GroupVersionResource.GroupVersion()]; failed {
+			return true
+		}
+	}
+	foundCoreV1 := false
+	for _, apiResourcesList := range serverResources {
+		gv, err := schema.ParseGroupVersion(apiResourcesList.GroupVersion)
+		if err != nil {
+			continue
+		}
+		if gv.Group == "" && gv.Version == "v1" && len(apiResourcesList.APIResources) > 0 {
+			foundCoreV1 = true
+		}
+		for _, apiResource := range apiResourcesList.APIResources {
+			if resourceFilter.IsExcludedResource(gv.Group, apiResource.Kind, config.Host) {
+				continue
+			}
+			if !isSupportedVerb(&apiResource, listVerb) || !isSupportedVerb(&apiResource, watchVerb) {
+				continue
+			}
+			if gv.Group == api.GroupKind.Group &&
+				apiResource.Kind == api.GroupKind.Kind &&
+				ToGroupVersionResource(apiResourcesList.GroupVersion, &apiResource) == api.GroupVersionResource {
+				return true
+			}
+		}
+	}
+	// client-go omits core v1 without an error when /api returns 404 while /apis succeeds.
+	if api.GroupKind.Group == "" && api.GroupVersionResource.Version == "v1" && !foundCoreV1 {
+		return true
+	}
+	return false
 }
 
 // GetResource returns resource

@@ -3708,3 +3708,126 @@ func TestRelistReportsDriftAndResetsAppliedRV(t *testing.T) {
 	assert.Equal(t, "300", appliedRV)
 	assert.Equal(t, [][4]int{{1, 0, 1, 0}}, got, "missing, stale, newerMissing, newerStale")
 }
+
+// Regression for #9339: a transient 404 from a proxy/gateway must not call
+// stopWatching while discovery still serves the same GroupVersionResource or
+// when discovery fails.
+func TestWatchNotFound_UsesDiscoveryBeforeStopping(t *testing.T) {
+	t.Parallel()
+
+	podGVR := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	podGK := schema.GroupKind{Kind: kube.PodKind}
+	podAPI := kube.APIResourceInfo{
+		GroupKind:            podGK,
+		GroupVersionResource: podGVR,
+		Meta:                 metav1.APIResource{Namespaced: true},
+	}
+
+	tests := []struct {
+		name          string
+		discoveryErr  error
+		discoveryAPIs []kube.APIResourceInfo
+		expectStopped bool
+	}{
+		{
+			name:          "still served",
+			discoveryAPIs: []kube.APIResourceInfo{podAPI},
+			expectStopped: false,
+		},
+		{
+			name:          "discovery fails",
+			discoveryErr:  errors.New("discovery unavailable"),
+			expectStopped: false,
+		},
+		{
+			name:          "no longer served",
+			discoveryAPIs: nil,
+			expectStopped: true,
+		},
+		{
+			name: "preferred version changed",
+			discoveryAPIs: []kube.APIResourceInfo{{
+				GroupKind:            podGK,
+				GroupVersionResource: schema.GroupVersionResource{Version: "v2", Resource: "pods"},
+				Meta:                 metav1.APIResource{Namespaced: true},
+			}},
+			expectStopped: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			pod := testPod1()
+			cluster := newCluster(t, pod)
+			mock := cluster.kubectl.(*kubetest.MockKubectlCmd)
+			mock.APIResources = []kube.APIResourceInfo{podAPI}
+
+			var watchCalls atomic.Int32
+			client := mock.DynamicClient.(*fake.FakeDynamicClient)
+			client.PrependWatchReactor("pods", func(_ testcore.Action) (bool, watch.Interface, error) {
+				if watchCalls.Add(1) == 1 {
+					return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "")
+				}
+				return true, watch.NewFake(), nil
+			})
+
+			mock.WithGetAPIResourcesFunc(func(*rest.Config, bool, kube.ResourceFilter) ([]kube.APIResourceInfo, error) {
+				// Return podAPI during EnsureSynced, before the first watch returns 404.
+				if watchCalls.Load() == 0 {
+					return []kube.APIResourceInfo{podAPI}, nil
+				}
+				return tt.discoveryAPIs, tt.discoveryErr
+			})
+
+			require.NoError(t, cluster.EnsureSynced())
+
+			if tt.expectStopped {
+				require.Eventually(t, func() bool {
+					_, err := cluster.IsNamespaced(podGK)
+					return apierrors.IsNotFound(err)
+				}, 5*time.Second, 20*time.Millisecond, "expected watch to stop when resource is no longer served")
+				return
+			}
+
+			require.Eventually(t, func() bool {
+				return watchCalls.Load() >= 2
+			}, 5*time.Second, 50*time.Millisecond, "expected watch to retry instead of stopping")
+			_, err := cluster.IsNamespaced(podGK)
+			assert.NoError(t, err)
+			cluster.lock.RLock()
+			_, cached := cluster.resources[kube.NewResourceKey("", kube.PodKind, pod.Namespace, pod.Name)]
+			cluster.lock.RUnlock()
+			assert.True(t, cached, "pod should stay in cache on transient 404")
+		})
+	}
+}
+
+// Regression for review feedback on #31985: stopWatchingIfCurrent must be a
+// no-op when called with a cancelled context so a stale watch cannot stop a
+// replacement watch created by a later sync.
+func TestWatchNotFound_DoesNotStopReplacementWatch(t *testing.T) {
+	t.Parallel()
+
+	pod := testPod1()
+	podGK := schema.GroupKind{Kind: kube.PodKind}
+	cluster := newCluster(t, pod)
+	require.NoError(t, cluster.EnsureSynced())
+
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	watchEngineOf(cluster).stopWatchingIfCurrent(cancelledCtx, podGK, pod.Namespace)
+
+	_, err := cluster.IsNamespaced(podGK)
+	assert.NoError(t, err, "stale cancelled watch must not stop the active watch")
+	cluster.lock.RLock()
+	_, cached := cluster.resources[kube.NewResourceKey("", kube.PodKind, pod.Namespace, pod.Name)]
+	cluster.lock.RUnlock()
+	assert.True(t, cached, "active watch cache entry must remain intact")
+
+	// Control: an active context still stops the watch.
+	watchEngineOf(cluster).stopWatchingIfCurrent(t.Context(), podGK, pod.Namespace)
+	_, err = cluster.IsNamespaced(podGK)
+	assert.True(t, apierrors.IsNotFound(err), "active watch context should stop the watch, got %v", err)
+}

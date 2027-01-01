@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/pager"
 	watchutil "k8s.io/client-go/tools/watch"
@@ -269,12 +270,49 @@ func (e *watchEngine) startMissingWatches() error {
 	return nil
 }
 
+type apiResourceServedChecker interface {
+	IsAPIResourceServed(ctx context.Context, config *rest.Config, api kube.APIResourceInfo, resourceFilter kube.ResourceFilter) bool
+}
+
+// isServed reports whether discovery still lists api's GroupKind and
+// GroupVersionResource. It returns true when discovery fails so transient
+// errors do not stop the watch.
+func (e *watchEngine) isServed(ctx context.Context, api kube.APIResourceInfo) bool {
+	c := e.c
+	c.lock.RLock()
+	kubectl, config, filter := c.kubectl, c.config, c.settings.ResourcesFilter
+	c.lock.RUnlock()
+	if checker, ok := kubectl.(apiResourceServedChecker); ok {
+		return checker.IsAPIResourceServed(ctx, config, api, filter)
+	}
+	apis, err := kubectl.GetAPIResources(config, true, filter)
+	if err != nil {
+		return true
+	}
+	for i := range apis {
+		if apis[i].GroupKind == api.GroupKind && apis[i].GroupVersionResource == api.GroupVersionResource {
+			return true
+		}
+	}
+	return false
+}
+
 // stopWatching stops the watch for gk in namespace ns and purges that
 // namespace's resources. It isn't on syncEngine; see the note there.
 func (e *watchEngine) stopWatching(gk schema.GroupKind, ns string) {
+	e.stopWatchingIfCurrent(context.Background(), gk, ns)
+}
+
+// stopWatchingIfCurrent stops the watch for gk only if ctx has not been
+// cancelled, checked under c.lock so a cancelled watch cannot remove a
+// replacement watch created by a later sync.
+func (e *watchEngine) stopWatchingIfCurrent(ctx context.Context, gk schema.GroupKind, ns string) {
 	c := e.c
 	c.lock.Lock()
 	defer c.lock.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if info, ok := c.apisMeta[gk]; ok {
 		info.watchCancel()
 		delete(c.apisMeta, gk)
@@ -383,8 +421,8 @@ func (e *watchEngine) watchEvents(ctx context.Context, api kube.APIResourceInfo,
 			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 				options.LabelSelector = api.LabelSelector
 				res, err := resClient.Watch(ctx, options)
-				if apierrors.IsNotFound(err) {
-					e.stopWatching(api.GroupKind, ns)
+				if apierrors.IsNotFound(err) && ctx.Err() == nil && !e.isServed(ctx, api) {
+					e.stopWatchingIfCurrent(ctx, api.GroupKind, ns)
 				}
 				//nolint:wrapcheck // wrap outside the retry
 				return res, err
