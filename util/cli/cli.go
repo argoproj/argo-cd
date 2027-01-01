@@ -146,18 +146,21 @@ func PromptMessage(message, value string) string {
 // we fall back to reading from standard input using bufio.Reader.
 func PromptPassword(password string) string {
 	for password == "" {
-		fmt.Print("Password: ")
+		fmt.Fprint(os.Stderr, "Password: ")
 		passwordRaw, err := terminal.ReadPassword(int(os.Stdin.Fd()))
 		if err != nil {
 			// Fallback: handle cases where stdin is not a terminal (e.g., piped input)
 			reader := bufio.NewReader(os.Stdin)
 			input, err := reader.ReadString('\n')
 			errors.CheckError(err)
-			password = strings.TrimSpace(input)
-			return password
+
+			// Remove only the line ending, preserving intentional password whitespace.
+			input = strings.TrimSuffix(input, "\n")
+			input = strings.TrimSuffix(input, "\r")
+			return input
 		}
 		password = string(passwordRaw)
-		fmt.Print("\n")
+		fmt.Fprintln(os.Stderr)
 	}
 	return password
 }
