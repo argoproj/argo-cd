@@ -65,24 +65,52 @@ func TestPBKDF2PasswordHasher(t *testing.T) {
 	))
 }
 
-func TestPasswordHashingWithPBKDF2Preferred(t *testing.T) {
+func TestPasswordHasherSelectionForFIPSMode(t *testing.T) {
 	t.Parallel()
-
 	const pass = "Hello, world!"
+	tests := []struct {
+		name            string
+		fips            bool
+		preferredHasher PasswordHasher
+		fallbackHasher  PasswordHasher
+	}{
+		{
+			name:            "FIPS enabled",
+			fips:            true,
+			preferredHasher: PBKDF2PasswordHasher{},
+			fallbackHasher:  BcryptPasswordHasher{},
+		},
+		{
+			name:            "FIPS disabled",
+			fips:            false,
+			preferredHasher: BcryptPasswordHasher{},
+			fallbackHasher:  PBKDF2PasswordHasher{},
+		},
+	}
 
-	pbkdf2Hash, err := HashPassword(pass)
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hashers := preferredHashers(tt.fips)
 
-	valid, stale := VerifyPassword(pass, pbkdf2Hash)
-	assert.True(t, valid)
-	assert.False(t, stale)
+			require.Len(t, hashers, 2)
+			require.IsType(t, tt.preferredHasher, hashers[0])
+			require.IsType(t, tt.fallbackHasher, hashers[1])
 
-	bcryptHash, err := (BcryptPasswordHasher{}).HashPassword(pass)
-	require.NoError(t, err)
+			preferredHash, err := hashPasswordWithHashers(pass, hashers)
+			require.NoError(t, err)
 
-	valid, stale = VerifyPassword(pass, bcryptHash)
-	assert.True(t, valid)
-	assert.True(t, stale)
+			valid, stale := verifyPasswordWithHashers(pass, preferredHash, hashers)
+			assert.True(t, valid)
+			assert.False(t, stale)
+
+			fallbackHash, err := tt.fallbackHasher.HashPassword(pass)
+			require.NoError(t, err)
+
+			valid, stale = verifyPasswordWithHashers(pass, fallbackHash, hashers)
+			assert.True(t, valid)
+			assert.True(t, stale)
+		})
+	}
 }
 
 func TestDummyPasswordHasher(t *testing.T) {
