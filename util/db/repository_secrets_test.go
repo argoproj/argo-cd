@@ -1298,3 +1298,107 @@ func TestCreateReadAndWriteRepoCredsSecretForSameURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, common.LabelValueSecretTypeRepoCredsWrite, writeSecret.Labels[common.LabelKeySecretType])
 }
+
+func TestSecretsRepositoryBackend_TrailingSlashRepoURL(t *testing.T) {
+	mkSecret := func(url, project, username string) *corev1.Secret {
+		return &corev1.Secret{
+			Namespace:   testNamespace,
+			Name:        RepoURLToSecretName(repoSecretPrefix, url, project),
+			Annotations: map[string]string{common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD},
+			Labels:      map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+			Data: map[string][]byte{
+				"name":     []byte("r"),
+				"url":      []byte(url),
+				"username": []byte(username),
+				"password": []byte("p"),
+				"project":  []byte(project),
+			},
+		}
+	}
+	newBackend := func(secrets ...*corev1.Secret) *secretsRepositoryBackend {
+		objs := make([]runtime.Object, len(secrets))
+		for i, s := range secrets {
+			objs[i] = s
+		}
+		cs := getClientset(objs...)
+		return &secretsRepositoryBackend{db: &db{
+			ns:            testNamespace,
+			kubeclientset: cs,
+			settingsMgr:   settings.NewSettingsManager(t.Context(), cs, testNamespace),
+		}}
+	}
+	cases := []struct {
+		name     string
+		secrets  []*corev1.Secret
+		queryURL string
+		project  string
+		wantUser string
+	}{
+		{"slash on query", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/org/repo/", "", "u"},
+		{"slash on secret", []*corev1.Secret{mkSecret("https://github.com/org/repo/", "", "u")}, "https://github.com/org/repo", "", "u"},
+		{"both slash", []*corev1.Secret{mkSecret("https://github.com/org/repo/", "", "u")}, "https://github.com/org/repo/", "", "u"},
+		{"neither slash", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/org/repo", "", "u"},
+		{"diff repo name", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/org/repo-other/", "", ""},
+		{"diff host", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://gitlab.com/org/repo/", "", ""},
+		{"diff org", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/other/repo/", "", ""},
+		{"mixed case host", []*corev1.Secret{mkSecret("https://GitHub.com/org/repo", "", "u")}, "https://github.com/org/repo/", "", "u"},
+		{".git plus slash", []*corev1.Secret{mkSecret("https://github.com/org/repo.git", "", "u")}, "https://github.com/org/repo.git/", "", "u"},
+		{"prefix boundary", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/org/repo-extra/", "", ""},
+		{"double slash no match", []*corev1.Secret{mkSecret("https://github.com/org/repo", "", "u")}, "https://github.com/org/repo//", "", ""},
+		{"project scoped", []*corev1.Secret{mkSecret("https://github.com/org/repo/", "testProject", "scopedUser")}, "https://github.com/org/repo", "testProject", "scopedUser"},
+		{"exact wins over slash (slash listed first)", []*corev1.Secret{
+			mkSecret("https://github.com/org/repo/", "", "slashUser"),
+			mkSecret("https://github.com/org/repo", "", "noSlashUser"),
+		}, "https://github.com/org/repo", "", "noSlashUser"},
+		{"project-scoped exact in A does not block slash variant in B", []*corev1.Secret{
+			mkSecret("https://github.com/org/repo", "projectA", "exactA"),
+			mkSecret("https://github.com/org/repo/", "projectB", "slashB"),
+		}, "https://github.com/org/repo", "projectB", "slashB"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, err := newBackend(tc.secrets...).GetRepository(t.Context(), tc.queryURL, tc.project)
+			require.NoError(t, err)
+			require.NotNil(t, repo)
+			if tc.wantUser != "" {
+				assert.Equal(t, tc.wantUser, repo.Username)
+			} else {
+				assert.Empty(t, repo.Username)
+			}
+		})
+	}
+
+	t.Run("delete requires the exact URL", func(t *testing.T) {
+		tb := newBackend(mkSecret("https://github.com/org/repo", "", "oldUser"))
+		err := tb.db.DeleteRepository(t.Context(), "https://github.com/org/repo/", "")
+		require.Equal(t, codes.NotFound, status.Code(err))
+		exists, err := tb.RepositoryExistsExact(t.Context(), "https://github.com/org/repo", "")
+		require.NoError(t, err)
+		assert.True(t, exists)
+	})
+
+	t.Run("update requires the exact URL", func(t *testing.T) {
+		tb := newBackend(mkSecret("https://github.com/org/repo", "", "oldUser"))
+		_, err := tb.db.UpdateRepository(t.Context(), &appsv1.Repository{Repo: "https://github.com/org/repo/", Username: "newUser"})
+		require.Equal(t, codes.NotFound, status.Code(err))
+		repo, err := tb.GetRepository(t.Context(), "https://github.com/org/repo", "")
+		require.NoError(t, err)
+		assert.Equal(t, "oldUser", repo.Username)
+	})
+
+	t.Run("backend create slash alongside no-slash makes a second secret", func(t *testing.T) {
+		tb := newBackend(mkSecret("https://github.com/org/repo", "", "noSlashUser"))
+		_, err := tb.CreateRepository(t.Context(), &appsv1.Repository{Repo: "https://github.com/org/repo/", Username: "slashUser"})
+		require.NoError(t, err)
+		for _, name := range []string{
+			RepoURLToSecretName(repoSecretPrefix, "https://github.com/org/repo", ""),
+			RepoURLToSecretName(repoSecretPrefix, "https://github.com/org/repo/", ""),
+		} {
+			_, err := tb.db.kubeclientset.CoreV1().Secrets(testNamespace).Get(t.Context(), name, metav1.GetOptions{})
+			require.NoError(t, err)
+		}
+		repo, err := tb.GetRepository(t.Context(), "https://github.com/org/repo/", "")
+		require.NoError(t, err)
+		assert.Equal(t, "slashUser", repo.Username)
+	})
+}

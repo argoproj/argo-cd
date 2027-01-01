@@ -65,6 +65,92 @@ func TestCreateRepository(t *testing.T) {
 	assert.Empty(t, secret.Data[sshPrivateKey])
 }
 
+func TestCreateRepository_TrailingSlashUpsert(t *testing.T) {
+	clientset := getClientset()
+	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	noSlash := "https://github.com/argoproj/argocd-example-apps"
+	slash := noSlash + "/"
+
+	_, err := db.CreateRepository(t.Context(), &v1alpha1.Repository{
+		Repo:     noSlash,
+		Username: "old-username",
+	})
+	require.NoError(t, err)
+
+	// Creation existence checks are exact-only: the other trailing-slash form
+	// can be stored as a separate secret. `argocd repo add --upsert` only calls
+	// UpdateRepository when the exact form already exists.
+	_, err = db.CreateRepository(t.Context(), &v1alpha1.Repository{
+		Repo:     slash,
+		Username: "new-username",
+	})
+	require.NoError(t, err)
+
+	noSlashSecret, err := clientset.CoreV1().Secrets(testNamespace).Get(t.Context(), RepoURLToSecretName(repoSecretPrefix, noSlash, ""), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, noSlash, string(noSlashSecret.Data["url"]))
+	assert.Equal(t, "old-username", string(noSlashSecret.Data[username]))
+
+	slashSecret, err := clientset.CoreV1().Secrets(testNamespace).Get(t.Context(), RepoURLToSecretName(repoSecretPrefix, slash, ""), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, slash, string(slashSecret.Data["url"]))
+	assert.Equal(t, "new-username", string(slashSecret.Data[username]))
+
+	// With both forms present, upsert updates the exact form without touching
+	// the secret stored under the other trailing-slash form.
+	_, err = db.UpdateRepository(t.Context(), &v1alpha1.Repository{
+		Repo:     slash,
+		Username: "updated-username",
+	})
+	require.NoError(t, err)
+
+	noSlashSecret, err = clientset.CoreV1().Secrets(testNamespace).Get(t.Context(), RepoURLToSecretName(repoSecretPrefix, noSlash, ""), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "old-username", string(noSlashSecret.Data[username]))
+
+	slashSecret, err = clientset.CoreV1().Secrets(testNamespace).Get(t.Context(), RepoURLToSecretName(repoSecretPrefix, slash, ""), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, slash, string(slashSecret.Data["url"]))
+	assert.Equal(t, "updated-username", string(slashSecret.Data[username]))
+}
+
+func TestCreateWriteRepository_TrailingSlashSeparateSecrets(t *testing.T) {
+	clientset := getClientset()
+	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	noSlash := "https://github.com/argoproj/argocd-example-apps"
+	slash := noSlash + "/"
+
+	_, err := db.CreateWriteRepository(t.Context(), &v1alpha1.Repository{Repo: noSlash})
+	require.NoError(t, err)
+	_, err = db.CreateWriteRepository(t.Context(), &v1alpha1.Repository{Repo: slash})
+	require.NoError(t, err)
+
+	for _, repoURL := range []string{noSlash, slash} {
+		_, err := clientset.CoreV1().Secrets(testNamespace).Get(t.Context(), RepoURLToSecretName(repoWriteSecretPrefix, repoURL, ""), metav1.GetOptions{})
+		require.NoError(t, err)
+	}
+}
+
+func TestRepositoryExists_TrailingSlashExact(t *testing.T) {
+	clientset := getClientset()
+	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	noSlash := "https://github.com/argoproj/argocd-example-apps"
+	_, err := db.CreateRepository(t.Context(), &v1alpha1.Repository{Repo: noSlash})
+	require.NoError(t, err)
+
+	exists, err := db.RepositoryExists(t.Context(), noSlash, "")
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	// Repository identity stays exact outside credential lookup.
+	exists, err = db.RepositoryExists(t.Context(), noSlash+"/", "")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
 func TestCreateProjectScopedRepository(t *testing.T) {
 	clientset := getClientset()
 	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
@@ -376,6 +462,101 @@ func TestGetRepository(t *testing.T) {
 			got, err := db.GetRepository(t.Context(), tt.repoURL, "")
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestGetRepository_TrailingSlashSecretTakesPrecedenceOverCredsTemplate(t *testing.T) {
+	clientset := getClientset(
+		&corev1.Secret{
+			Namespace:   testNamespace,
+			Name:        "slash-repo-secret",
+			Annotations: map[string]string{common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD},
+			Labels:      map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+			Data: map[string][]byte{
+				"url":      []byte("https://slashonly/repo/"),
+				"username": []byte("repo-user"),
+				"password": []byte("repo-pass"),
+			},
+		},
+		&corev1.Secret{
+			Namespace:   testNamespace,
+			Name:        "slash-repo-creds-secret",
+			Annotations: map[string]string{common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD},
+			Labels:      map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds},
+			Data: map[string][]byte{
+				"url":      []byte("https://slashonly"),
+				"username": []byte("template-user"),
+				"password": []byte("template-pass"),
+			},
+		},
+	)
+	db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+	// The repository secret is only reachable through the trailing-slash fallback. Because it
+	// carries credentials, they take precedence and the matching credential template is not used.
+	repo, err := db.GetRepository(t.Context(), "https://slashonly/repo", "")
+	require.NoError(t, err)
+	assert.Equal(t, "https://slashonly/repo/", repo.Repo)
+	assert.Equal(t, "repo-user", repo.Username)
+	assert.False(t, repo.InheritedCreds)
+}
+
+func TestGetRepository_TrailingSlashSecretInheritsRequestedURLTemplate(t *testing.T) {
+	tests := []struct {
+		name        string
+		secretURL   string
+		queryURL    string
+		templateURL string
+	}{
+		{
+			name:        "slash query uses slash template for no-slash secret",
+			secretURL:   "https://slashonly/repo",
+			queryURL:    "https://slashonly/repo/",
+			templateURL: "https://slashonly/repo/",
+		},
+		{
+			name:        "no-slash query uses no-slash template for slash secret",
+			secretURL:   "https://slashonly/repo/",
+			queryURL:    "https://slashonly/repo",
+			templateURL: "https://slashonly/repo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clientset := getClientset(
+				&corev1.Secret{
+					Namespace:   testNamespace,
+					Name:        "slash-repo-secret",
+					Annotations: map[string]string{common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD},
+					Labels:      map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepository},
+					Data: map[string][]byte{
+						"url": []byte(tt.secretURL),
+					},
+				},
+				&corev1.Secret{
+					Namespace:   testNamespace,
+					Name:        "slash-repo-creds-secret",
+					Annotations: map[string]string{common.AnnotationKeyManagedBy: common.AnnotationValueManagedByArgoCD},
+					Labels:      map[string]string{common.LabelKeySecretType: common.LabelValueSecretTypeRepoCreds},
+					Data: map[string][]byte{
+						"url":      []byte(tt.templateURL),
+						"username": []byte("template-user"),
+						"password": []byte("template-pass"),
+					},
+				},
+			)
+			db := NewDB(testNamespace, settings.NewSettingsManager(t.Context(), clientset, testNamespace), clientset)
+
+			// The repository secret does not carry credentials. The template must be selected
+			// using the URL the Application requested, not the stored secret URL.
+			repo, err := db.GetRepository(t.Context(), tt.queryURL, "")
+			require.NoError(t, err)
+			assert.Equal(t, tt.secretURL, repo.Repo)
+			assert.Equal(t, "template-user", repo.Username)
+			assert.Equal(t, "template-pass", repo.Password)
+			assert.True(t, repo.InheritedCreds)
 		})
 	}
 }
