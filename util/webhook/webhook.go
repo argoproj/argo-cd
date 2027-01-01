@@ -345,7 +345,7 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 	}
 
 	for _, webURL := range webURLs {
-		repoRegexp, err := GetWebURLRegex(webURL)
+		repoRegexp, err := GetPushURLRegex(webURL, payload)
 		if err != nil {
 			log.Errorf("Failed to get repoRegexp: %s", err)
 			continue
@@ -442,6 +442,16 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 // the given webURL. webURL is expected to be a URL from an SCM webhook payload pointing to the web
 // page for the repo.
 func GetWebURLRegex(webURL string) (*regexp.Regexp, error) {
+	return GetPushURLRegex(webURL, nil)
+}
+
+// GetPushURLRegex uses push metadata to disambiguate Azure DevOps collection URLs.
+func GetPushURLRegex(webURL string, payload any) (*regexp.Regexp, error) {
+	var project string
+	if push, ok := payload.(azuredevops.GitPushEvent); ok {
+		project = push.Resource.Repository.Project.Name
+	}
+
 	// 1. Optional: protocol (`http`, `https`, or `ssh`) followed by `://`
 	// 2. Optional: username followed by `@`
 	// 3. Optional: `ssh` or `altssh` subdomain
@@ -450,7 +460,9 @@ func GetWebURLRegex(webURL string) (*regexp.Regexp, error) {
 	// 6. Required: `:` or `/`
 	// 7. Required: path parsed from `webURL`
 	// 8. Optional: `.git` extension
-	return getURLRegex(webURL, `(?i)^((https?|ssh)://)?(%[1]s@)?((alt)?ssh\.)?%[2]s(:\d+)?[:/]%[3]s(\.git)?$`, azureDevOpsSSHPattern)
+	return getURLRegex(webURL, `(?i)^((https?|ssh)://)?(%[1]s@)?((alt)?ssh\.)?%[2]s(:\d+)?[:/]%[3]s(\.git)?$`, func(u *url.URL) string {
+		return azureDevOpsSSHPattern(u, project)
+	})
 }
 
 // GetAPIURLRegex compiles a regex that will match any targetRevision referring to the same repo as
@@ -466,7 +478,7 @@ func GetAPIURLRegex(apiURL string) (*regexp.Regexp, error) {
 
 // Azure DevOps puts the organization in the host or path of the webhook URL,
 // but both forms use the same v3 path for SSH clones.
-func azureDevOpsSSHPattern(u *url.URL) string {
+func azureDevOpsSSHPattern(u *url.URL, project string) string {
 	if u.Scheme != "https" {
 		return ""
 	}
@@ -489,6 +501,13 @@ func azureDevOpsSSHPattern(u *url.URL) string {
 	parts := strings.SplitN(repoPath, "/", 5)
 	if len(parts) != 4 || parts[0] == "" || parts[1] == "" || parts[2] != "_git" || parts[3] == "" {
 		return ""
+	}
+
+	// Azure can omit the project from the HTTPS path when the project
+	// and repository have the same name.
+	escaped := url.PathEscape(project)
+	if strings.EqualFold(parts[1], "DefaultCollection") && strings.EqualFold(parts[3], escaped) {
+		parts[1] = escaped
 	}
 
 	// Legacy SSH URLs can use the organization as the SSH username.

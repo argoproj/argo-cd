@@ -164,7 +164,7 @@ func getGitGeneratorInfo(payload any) *gitGeneratorInfo {
 	webURL := info.WebURLs[0]
 
 	log.Infof("Received push event repo: %s, revision: %s, touchedHead: %v", webURL, info.Revision, info.TouchedHead)
-	repoRegexp, err := webhook.GetWebURLRegex(webURL)
+	repoRegexp, err := webhook.GetPushURLRegex(webURL, payload)
 	if err != nil {
 		log.Errorf("Failed to compile regexp for repoURL '%s'", webURL)
 		return nil

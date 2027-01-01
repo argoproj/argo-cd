@@ -205,7 +205,65 @@ func TestGitHubCommitEvent(t *testing.T) {
 	hook.Reset()
 }
 
+func TestAzureDevOpsPushProject(t *testing.T) {
+	var sample azuredevops.GitPushEvent
+	sample.Resource.Repository.Project.Name = "Fabrikam-Fiber-Git"
+	sample.Resource.Repository.Name = "Fabrikam-Fiber-Git"
+	sample.Resource.Repository.RemoteURL = "https://dev.azure.com/fabrikam-fiber-inc/DefaultCollection/_git/Fabrikam-Fiber-Git"
+
+	sampleRE, err := GetPushURLRegex(sample.Resource.Repository.RemoteURL, sample)
+	require.NoError(t, err)
+	assert.True(t, sampleRE.MatchString("git@ssh.dev.azure.com:v3/fabrikam-fiber-inc/Fabrikam-Fiber-Git/Fabrikam-Fiber-Git"))
+
+	for _, webURL := range []string{
+		"https://dev.azure.com/org/DefaultCollection/_git/My%20Repo",
+		"https://org.visualstudio.com/DefaultCollection/_git/My%20Repo",
+	} {
+		t.Run(webURL, func(t *testing.T) {
+			var push azuredevops.GitPushEvent
+			push.Resource.RefUpdates = []azuredevops.RefUpdate{{Name: "refs/heads/main"}}
+
+			repo := &push.Resource.Repository
+			repo.RemoteURL = webURL
+			repo.Name = "My Repo"
+			repo.Project.Name = repo.Name
+
+			info := ParsePushEvent(push)
+			require.NotNil(t, info)
+			require.Equal(t, []string{webURL}, info.WebURLs)
+
+			re, err := GetPushURLRegex(info.WebURLs[0], push)
+			require.NoError(t, err)
+
+			assert.True(t, re.MatchString(webURL))
+			assert.True(t, re.MatchString("git@ssh.dev.azure.com:v3/org/My%20Repo/My%20Repo"))
+			assert.True(t, re.MatchString("ssh://org@vs-ssh.visualstudio.com/v3/org/My%20Repo/My%20Repo"))
+			assert.False(t, re.MatchString("git@ssh.dev.azure.com:v3/org/DefaultCollection/My%20Repo"))
+			assert.False(t, re.MatchString("git@ssh.dev.azure.com:v3/other/My%20Repo/My%20Repo"))
+
+			for _, project := range []string{"DefaultCollection", ""} {
+				repo.Project.Name = project
+
+				re, err = GetPushURLRegex(webURL, push)
+				require.NoError(t, err)
+
+				assert.True(t, re.MatchString("git@ssh.dev.azure.com:v3/org/DefaultCollection/My%20Repo"))
+				assert.False(t, re.MatchString("git@ssh.dev.azure.com:v3/org/My%20Repo/My%20Repo"))
+			}
+		})
+	}
+}
+
 func TestAzureDevOpsCommitEvent(t *testing.T) {
+	testAzureDevOpsRefresh(t, "https://dev.azure.com/alexander0053/alex-test/_git/alex-test")
+}
+
+func TestAzureDevOpsLegacyProjectRefresh(t *testing.T) {
+	testAzureDevOpsRefresh(t, "https://alexander0053.visualstudio.com/DefaultCollection/_git/alex-test")
+}
+
+func testAzureDevOpsRefresh(t *testing.T, webURL string) {
+	t.Helper()
 	hook := test.NewGlobal()
 	app := &v1alpha1.Application{}
 	app.Name = "azure-devops-ssh"
@@ -216,6 +274,11 @@ func TestAzureDevOpsCommitEvent(t *testing.T) {
 	}
 
 	eventJSON, err := os.ReadFile("testdata/azuredevops-git-push-event.json")
+	require.NoError(t, err)
+	var push azuredevops.GitPushEvent
+	require.NoError(t, json.Unmarshal(eventJSON, &push))
+	push.Resource.Repository.RemoteURL = webURL
+	eventJSON, err = json.Marshal(push)
 	require.NoError(t, err)
 
 	var patches []kubetesting.PatchAction
@@ -255,7 +318,7 @@ func TestAzureDevOpsCommitEvent(t *testing.T) {
 
 	verifyAnnotations(t, patch.GetPatch(), true, false)
 
-	expectedLogResult := "Received push event repo: https://dev.azure.com/alexander0053/alex-test/_git/alex-test, revision: master, touchedHead: true"
+	expectedLogResult := "Received push event repo: " + webURL + ", revision: master, touchedHead: true"
 	assertLogContains(t, hook, expectedLogResult)
 	hook.Reset()
 }
@@ -754,6 +817,8 @@ func Test_GetWebURLRegex(t *testing.T) {
 		{false, "https://dev.azure.com.example.org/org/project/_git/repo", "git@ssh.dev.azure.com:v3/org/project/repo", "Azure DevOps lookalike hostname"},
 		{false, "https://example.com/org/project/_git/repo", "git@ssh.dev.azure.com:v3/org/project/repo", "Azure DevOps path on unrelated host"},
 		{false, "https://dev.azure.com/org/project/repo", "git@ssh.dev.azure.com:v3/org/project/repo", "Azure DevOps missing git path segment"},
+		{false, "http://dev.azure.com/org/project/_git/repo", "git@ssh.dev.azure.com:v3/org/project/repo", "Azure DevOps HTTP payload"},
+		{false, "https://sub.org.visualstudio.com/project/_git/repo", "git@ssh.dev.azure.com:v3/sub.org/project/repo", "Azure DevOps multi-label legacy host"},
 
 		{false, "", "", "empty URLs should not panic"},
 		// https://github.com/argoproj/argo-cd/security/advisories/GHSA-h67h-99w8-xf8r
