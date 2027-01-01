@@ -11,10 +11,12 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/Masterminds/semver/v3"
+	keysync "github.com/argoproj/pkg/v2/sync"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/util/io"
@@ -411,7 +413,22 @@ func (k *kustomize) Build(opts *v1alpha1.ApplicationSourceKustomize, kustomizeOp
 	}
 	cmd.Dir = k.repoRoot
 	commands = append(commands, executil.GetCommandArgsToLog(cmd))
-	out, err := executil.Run(cmd)
+	var out string
+	if kustomizeOptions != nil && isHelmEnabled(kustomizeOptions.BuildOptions) {
+		// Serialize kustomize builds with --enable-helm per checkout so overlays
+		// sharing a base do not pull into the same charts/ directory at once (#8008).
+		lockKey := filepath.Clean(k.repoRoot)
+		if absRoot, absErr := filepath.Abs(lockKey); absErr == nil {
+			lockKey = absRoot
+		}
+		func() {
+			helmBuildLock.Lock(lockKey)
+			defer helmBuildLock.Unlock(lockKey)
+			out, err = executil.Run(cmd)
+		}()
+	} else {
+		out, err = executil.Run(cmd)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -445,7 +462,21 @@ func parseKustomizeBuildOptions(ctx context.Context, k *kustomize, buildOptions 
 }
 
 func isHelmEnabled(buildOptions string) bool {
-	return strings.Contains(buildOptions, "--enable-helm")
+	enabled := false
+	for field := range strings.FieldsSeq(buildOptions) {
+		flag, val, hasValue := strings.Cut(field, "=")
+		if flag != "--enable-helm" {
+			continue
+		}
+		if !hasValue {
+			enabled = true
+			continue
+		}
+		if parsed, err := strconv.ParseBool(val); err == nil {
+			enabled = parsed
+		}
+	}
+	return enabled
 }
 
 // semver/v3 doesn't export the regexp anymore, so shamelessly copied it over to
@@ -456,6 +487,8 @@ const semVerRegex string = `v?([0-9]+)(\.[0-9]+)?(\.[0-9]+)?` +
 	`(\+([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?`
 
 var (
+	helmBuildLock = keysync.NewKeyLock()
+
 	unknownVersion = semver.MustParse("v99.99.99")
 	semverRegex    = regexp.MustCompile(semVerRegex)
 	semVer         *semver.Version
