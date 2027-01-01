@@ -15,3 +15,19 @@ tests:
     status: Progressing
     message: ClickHouseKeeper status not yet available
   inputPath: testdata/progressing_nostatus.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for ClickHouseKeeper installation to reconcile generation 2
+  inputPath: testdata/progressing_stale_completed.yaml
+- healthStatus:
+    status: Healthy
+    message: ClickHouseKeeper installation completed successfully
+  inputPath: testdata/healthy_completed_current_generation.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for ClickHouseKeeper installation to reconcile generation 3
+  inputPath: testdata/progressing_stale_aborted.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for ClickHouseKeeper installation to reconcile generation 2
+  inputPath: testdata/progressing_observed_ahead.yaml
