@@ -9401,6 +9401,26 @@
         }
       }
     },
+    "v1alpha1NEGStatus": {
+      "description": "NEGStatus holds Google Cloud Network Endpoint Group metadata parsed from the cloud.google.com/neg-status annotation.",
+      "type": "object",
+      "properties": {
+        "networkEndpointGroups": {
+          "description": "NetworkEndpointGroups maps Kubernetes Service port strings to Google Cloud NEG names.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "zones": {
+          "description": "Zones lists the Google Cloud zones where the network endpoint groups are provisioned.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "v1alpha1OCIMetadata": {
       "type": "object",
       "title": "OCIMetadata contains metadata for a specific revision in an OCI repository",
@@ -10448,6 +10468,9 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "negStatus": {
+          "$ref": "#/definitions/v1alpha1NEGStatus"
         },
         "targetLabels": {
           "description": "TargetLabels represents labels associated with the target resources that this resource communicates with.",

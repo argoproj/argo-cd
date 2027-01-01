@@ -474,12 +474,18 @@ export interface ResourceRef {
     group: string;
 }
 
+export interface NEGStatus {
+    networkEndpointGroups?: {[port: string]: string};
+    zones?: string[];
+}
+
 export interface ResourceNetworkingInfo {
     targetLabels: {[name: string]: string};
     targetRefs: ResourceRef[];
     labels: {[name: string]: string};
     ingress: LoadBalancerIngress[];
     externalURLs: string[];
+    negStatus?: NEGStatus;
 }
 
 export interface LoadBalancerIngress {

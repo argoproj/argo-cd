@@ -1566,6 +1566,15 @@ message MergeGenerator {
   optional ApplicationSetTemplate template = 3;
 }
 
+// NEGStatus holds Google Cloud Network Endpoint Group metadata parsed from the cloud.google.com/neg-status annotation.
+message NEGStatus {
+  // NetworkEndpointGroups maps Kubernetes Service port strings to Google Cloud NEG names.
+  map<string, string> networkEndpointGroups = 1;
+
+  // Zones lists the Google Cloud zones where the network endpoint groups are provisioned.
+  repeated string zones = 2;
+}
+
 // NestedMatrixGenerator is a MatrixGenerator nested under another combination-type generator (MatrixGenerator or
 // MergeGenerator). NestedMatrixGenerator does not have an override template, because template overriding has no meaning
 // within the constituent generators of combination-type generators.
@@ -2319,6 +2328,9 @@ message ResourceNetworkingInfo {
   // ExternalURLs holds a list of URLs that should be accessible externally.
   // This field is typically populated for Ingress resources based on their hostname rules.
   repeated string externalURLs = 5;
+
+  // NegStatus holds Google Cloud Network Endpoint Group metadata from the cloud.google.com/neg-status annotation.
+  optional NEGStatus negStatus = 6;
 }
 
 // ResourceNode contains information about a live Kubernetes resource and its relationships with other resources.

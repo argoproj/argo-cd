@@ -229,3 +229,168 @@ describe('ApplicationResourceTree pod grouping help tip', () => {
         expect(third.setShowCompactNodes).toHaveBeenCalledWith(true);
     });
 });
+
+describe('ApplicationResourceTree network view cloud.google.com/neg-status', () => {
+    const app = {
+        kind: 'Application',
+        metadata: {name: 'neg-app', namespace: 'argocd', resourceVersion: '1', creationTimestamp: '2026-01-01T00:00:00Z'},
+        spec: {destination: {}, source: {repoURL: 'https://example.com/repo.git'}},
+        status: {resources: [], sync: {status: 'Synced'}, health: {status: 'Healthy'}, summary: {externalURLs: []}}
+    } as any;
+
+    const renderNetworkTree = (nodes: ResourceTreeNode[]) =>
+        render(
+            <ApplicationResourceTree
+                app={app}
+                tree={{nodes} as any}
+                useNetworkingHierarchy={true}
+                nodeFilter={() => true}
+                onClearFilter={() => undefined}
+                showOrphanedResources={false}
+                showCompactNodes={false}
+                userMsgs={[]}
+                zoom={1}
+                podGroupCount={15}
+                nameDirection={false}
+                nameWrap={false}
+                setNodeExpansion={() => undefined}
+                getNodeExpansion={() => true}
+                updateUsrHelpTipMsgs={() => undefined}
+                setShowCompactNodes={() => undefined}
+            />
+        );
+
+    const makeServiceNode = (name: string, networkingInfo: ResourceTreeNode['networkingInfo']): ResourceTreeNode =>
+        ({
+            group: '',
+            version: 'v1',
+            kind: 'Service',
+            name,
+            namespace: 'default',
+            uid: `svc-${name}`,
+            resourceVersion: '1',
+            parentRefs: [],
+            info: [],
+            networkingInfo
+        }) as ResourceTreeNode;
+
+    const makePodNode = (name: string, labels: {[key: string]: string}): ResourceTreeNode =>
+        ({
+            group: '',
+            version: 'v1',
+            kind: 'Pod',
+            name,
+            namespace: 'default',
+            uid: `pod-${name}`,
+            resourceVersion: '1',
+            parentRefs: [],
+            info: [],
+            networkingInfo: {
+                labels
+            }
+        }) as ResourceTreeNode;
+
+    it('renders cloud, NEG boxes with ports, and zone boxes for a ClusterIP service with negStatus', () => {
+        const svc = makeServiceNode('my-svc', {
+            targetLabels: {app: 'web'},
+            targetRefs: [],
+            ingress: [],
+            externalURLs: [],
+            negStatus: {
+                networkEndpointGroups: {'443': 'neg-apple', '80': 'neg-banana'},
+                zones: ['region1-a', 'region1-b', 'region1-q']
+            }
+        } as any);
+        const pod = makePodNode('pod-1', {app: 'web'});
+
+        const {container} = renderNetworkTree([svc, pod]);
+
+        expect(container.querySelector('.fa-cloud')).toBeInTheDocument();
+
+        const negNodes = Array.from(container.querySelectorAll('.application-resource-tree__node--neg'));
+        expect(negNodes).toHaveLength(2);
+        expect(negNodes.map(el => el.querySelector('.application-resource-tree__node-title')?.textContent)).toEqual(['neg-banana', 'neg-apple']);
+        expect(negNodes.map(el => el.querySelector('.application-resource-tree__node-status-icon')?.textContent)).toEqual([':80', ':443']);
+
+        const zoneNodes = Array.from(container.querySelectorAll('.application-resource-tree__node--zone'));
+        expect(zoneNodes).toHaveLength(3);
+        expect(zoneNodes.map(el => el.querySelector('.application-resource-tree__node-title')?.textContent)).toEqual(['region1-a', 'region1-b', 'region1-q']);
+
+        // Cloud->2 NEGs (2) + 2 NEGs*3 Zones (6) + 3 Zones->Service (3) + Service->Pod (1) = 12 edges
+        const edges = container.querySelectorAll('.application-resource-tree__edge');
+        expect(edges).toHaveLength(12);
+
+        // Arrow polygons must always receive a single CSS color string, never a comma-joined list
+        const arrowSvgs = Array.from(container.querySelectorAll('.application-resource-tree__edge svg'));
+        expect(arrowSvgs.length).toBeGreaterThan(0);
+        arrowSvgs.forEach(svg => {
+            expect(svg.getAttribute('fill')).not.toContain(',');
+        });
+    });
+
+    it('prefers loadBalancer ingress over negStatus when ingress is already present', () => {
+        const svc = makeServiceNode('lb-svc', {
+            ingress: [{hostname: '', ip: '34.120.1.2'}],
+            negStatus: {
+                networkEndpointGroups: {'80': 'neg-ignored'},
+                zones: ['region1-a']
+            }
+        } as any);
+
+        const {container} = renderNetworkTree([svc]);
+
+        expect(container.querySelector('.fa-cloud')).toBeInTheDocument();
+        expect(container.querySelectorAll('.application-resource-tree__node--neg')).toHaveLength(0);
+        expect(container.querySelectorAll('.application-resource-tree__node--zone')).toHaveLength(0);
+        expect(container.querySelector('.application-resource-tree__node--load-balancer')?.textContent).toContain('34.120.1.2');
+    });
+
+    it('keeps service as internal when negStatus has no NEGs and no zones', () => {
+        const svc = makeServiceNode('internal-svc', {
+            ingress: [],
+            negStatus: {networkEndpointGroups: {}, zones: []}
+        } as any);
+
+        const {container} = renderNetworkTree([svc]);
+
+        expect(container.querySelector('.application-resource-tree__node--service')).toBeInTheDocument();
+        expect(container.querySelector('.fa-cloud')).not.toBeInTheDocument();
+        expect(container.querySelectorAll('.application-resource-tree__node--neg')).toHaveLength(0);
+        expect(container.querySelectorAll('.application-resource-tree__node--zone')).toHaveLength(0);
+    });
+
+    it('merges ports sharing a NEG name, connects directly when zones are absent, and isolates zones per service', () => {
+        const svcNoZones = makeServiceNode('svc-no-zones', {
+            ingress: [],
+            negStatus: {
+                networkEndpointGroups: {'443': 'shared-neg', '80': 'shared-neg'},
+                zones: []
+            }
+        } as any);
+        const svcA = makeServiceNode('svc-a', {
+            ingress: [],
+            negStatus: {
+                networkEndpointGroups: {'80': 'neg-a'},
+                zones: ['us-central1-a']
+            }
+        } as any);
+        const svcB = makeServiceNode('svc-b', {
+            ingress: [],
+            negStatus: {
+                networkEndpointGroups: {'80': 'neg-b'},
+                zones: ['us-central1-a']
+            }
+        } as any);
+
+        const {container} = renderNetworkTree([svcNoZones, svcA, svcB]);
+
+        const negNodes = Array.from(container.querySelectorAll('.application-resource-tree__node--neg'));
+        expect(negNodes).toHaveLength(3);
+        const sharedNegNode = negNodes.find(el => el.querySelector('.application-resource-tree__node-title')?.textContent === 'shared-neg');
+        expect(sharedNegNode?.querySelector('.application-resource-tree__node-status-icon')?.textContent).toBe(':80, :443');
+
+        // svc-a and svc-b each get their own isolated us-central1-a zone node (2 total, not 1 shared node)
+        const zoneNodes = Array.from(container.querySelectorAll('.application-resource-tree__node--zone'));
+        expect(zoneNodes).toHaveLength(2);
+    });
+});
