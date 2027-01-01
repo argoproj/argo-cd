@@ -34,14 +34,15 @@ function optionsToSearch(options?: QueryOptions): {fields?: string; selector: st
 }
 
 // dropStaleGeneratedAppStatus removes the health and sync (status) fields from the generated
-// Application nodes of an ApplicationSet resource tree.
+// Application nodes of an ApplicationSet tree built from appset.status.resources.
 //
 // Why this is necessary: the nodes of an ApplicationSet tree are the Applications it generates.
 // Their health/sync values are mirrored from appset.status.resources, which is only refreshed when
 // the ApplicationSet reconciles. With progressive syncs disabled, an owned Application's health/sync
 // change does not trigger an ApplicationSet reconcile at all, so the mirrored values can be stale
 // and out of date compared to the Application's real status. Displaying them would be misleading.
-// Users can open the Application to see its authoritative health/sync status.
+// Users can open the Application to see its authoritative health/sync status. The resource-tree
+// endpoint reads health from the live Applications, so its tree is used as is.
 function dropStaleGeneratedAppStatus<T extends {kind?: string; group?: string; status?: models.SyncStatusCode; health?: models.HealthStatus}>(nodes: T[]): T[] {
     return (nodes || []).map(node => (node.kind === 'Application' && node.group === 'argoproj.io' ? {...node, status: undefined, health: undefined} : node));
 }
@@ -135,13 +136,7 @@ export class ApplicationsService {
         return requests
             .get(`${endpoint}/${name}/resource-tree`)
             .query(namespaceQuery(objectListKind, appNamespace))
-            .then(res => {
-                const tree = res.body as models.AbstractApplicationTree;
-                if (!isApplication && tree) {
-                    tree.nodes = dropStaleGeneratedAppStatus(tree.nodes || []);
-                }
-                return tree;
-            });
+            .then(res => res.body as models.AbstractApplicationTree);
     }
 
     public watchResourceTree(name: string, appNamespace: string, objectListKind: string): Observable<models.ApplicationTree> {

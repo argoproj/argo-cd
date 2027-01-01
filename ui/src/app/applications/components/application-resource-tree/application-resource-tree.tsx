@@ -1129,9 +1129,9 @@ export const ApplicationResourceTree = (props: ApplicationResourceTreeProps) => 
                 }
             }
             // For an ApplicationSet, we intentionally do not derive health/sync from status.resources here.
-            // Those values are mirrored from appset.status.resources and can be stale/out of date; they are
-            // dropped at the service layer (see dropStaleGeneratedAppStatus in applications-service.ts), so we
-            // let node.health/node.status flow through as-is (undefined) rather than re-injecting stale data.
+            // Those values are mirrored from appset.status.resources and can be stale/out of date. The
+            // resource-tree endpoint reads health from the live Applications, so we let node.health/node.status
+            // flow through as-is rather than re-injecting stale data.
             nodeByKey.set(treeNodeKey(node), resourceNode);
         });
     const nodes = Array.from(nodeByKey.values());
