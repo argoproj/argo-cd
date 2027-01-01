@@ -1819,10 +1819,13 @@ func (r *RetryStrategy) NextRetryAt(lastAttempt time.Time, retryCounts int64) (t
 // Backoff is the backoff strategy to use on subsequent retries for failing syncs
 type Backoff struct {
 	// Duration is the amount to back off. Default unit is seconds, but could also be a duration (e.g. "2m", "1h")
+	// +kubebuilder:validation:Pattern=`^(([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+|[0-9]+)$`
 	Duration string `json:"duration,omitempty" protobuf:"bytes,1,opt,name=duration"`
 	// Factor is a factor to multiply the base duration after each failed retry
+	// +kubebuilder:validation:Minimum=0
 	Factor *int64 `json:"factor,omitempty" protobuf:"bytes,2,name=factor"`
 	// MaxDuration is the maximum amount of time allowed for the backoff strategy
+	// +kubebuilder:validation:Pattern=`^(([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+|[0-9]+)$`
 	MaxDuration string `json:"maxDuration,omitempty" protobuf:"bytes,3,opt,name=maxDuration"`
 }
 
