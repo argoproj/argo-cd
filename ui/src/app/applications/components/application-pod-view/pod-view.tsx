@@ -206,6 +206,7 @@ export function PodView(props: PodViewProps) {
                                                             anchor={() => (
                                                                 <Tooltip
                                                                     content={<PodTooltip pod={pod} />}
+                                                                    interactive={false}
                                                                     popperOptions={{
                                                                         modifiers: {
                                                                             preventOverflow: {

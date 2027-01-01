@@ -1,5 +1,5 @@
 import * as React from 'react';
-import {act, fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 import {Context} from '../../../shared/context';
@@ -7,7 +7,14 @@ import {Application, ApplicationTree} from '../../../shared/models';
 import {PodViewPreferences, services} from '../../../shared/services';
 import {PodView} from './pod-view';
 
-jest.mock('argo-ui', () => ({...jest.requireActual('argo-ui'), Tooltip: (props: {children: React.ReactNode}) => props.children}));
+let mockUseRealTooltip = false;
+jest.mock('argo-ui', () => {
+    const argoUi = jest.requireActual<typeof import('argo-ui')>('argo-ui');
+    return {
+        ...argoUi,
+        Tooltip: (props: React.ComponentProps<typeof argoUi.Tooltip>) => (mockUseRealTooltip ? <argoUi.Tooltip {...props} /> : props.children)
+    };
+});
 jest.mock('../../../shared/services', () => {
     const {ViewPreferencesService} = jest.requireActual('../../../shared/services/view-preferences-service');
     return {services: {viewPreferences: new ViewPreferencesService()}};
@@ -69,6 +76,34 @@ describe('PodView', () => {
 
         expect(screen.getByText('Unschedulable')).toBeInTheDocument();
         expect(savedPrefs()).toEqual({sortMode: 'node', hideUnschedulable: false});
+    });
+
+    it('dismisses the previous tooltip when the pointer moves to another pod', async () => {
+        savePrefs({sortMode: 'node', hideUnschedulable: false});
+        mockUseRealTooltip = true;
+        jest.useFakeTimers();
+        const {unmount} = render(podView());
+        try {
+            const podAnchor = (group: string) => screen.getByText(group).closest('.pod-view__node').querySelector('.pod-view__node__pod--healthy').parentElement;
+            const firstPod = podAnchor('worker-1');
+            const secondPod = podAnchor('Unschedulable');
+
+            fireEvent.mouseEnter(firstPod);
+            const firstTooltip = await screen.findByText('scheduled-pod');
+            expect(firstTooltip).toBeVisible();
+
+            fireEvent.mouseLeave(firstPod);
+            fireEvent.mouseEnter(secondPod);
+            expect(await screen.findByText('pending-pod')).toBeVisible();
+            await waitFor(() => expect(firstTooltip).not.toBeVisible());
+        } finally {
+            await act(async () => {
+                unmount();
+                jest.runOnlyPendingTimers();
+            });
+            jest.useRealTimers();
+            mockUseRealTooltip = false;
+        }
     });
 
     it('changes the grouping and keeps it in the URL and the preferences', () => {
