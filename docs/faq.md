@@ -51,21 +51,29 @@ For Argo CD v1.8 and earlier, the initial password is set to the name of the ser
 per [the getting started guide](getting_started.md). For Argo CD v1.9 and later, the initial password is available from
 a secret named `argocd-initial-admin-secret`.
 
-To change the password, edit the `argocd-secret` secret and update the `admin.password` field with a new bcrypt hash.
+To change the password, edit the `argocd-secret` secret and update the
+`admin.password` field with a password hash generated using the algorithm
+appropriate for the Argo CD server's operating mode: bcrypt when FIPS 140
+mode is disabled, or PBKDF2-SHA256 when FIPS 140 mode is enabled.
 
 > [!NOTE]
-> **Generating a bcrypt hash**
+> **Generating a password hash**
 >
-> Use the following command to generate a bcrypt hash for `admin.password`
-> 
+> Use the corresponding command to generate a password hash for `admin.password`.
+> The CLI does not automatically detect the Argo CD server's FIPS mode.
+>
 > ```shell
+> # When FIPS 140 mode is disabled
 > argocd account bcrypt --password <YOUR-PASSWORD-HERE>
+>
+> # When FIPS 140 mode is enabled
+> argocd account pbkdf2 --password <YOUR-PASSWORD-HERE>
 > ```
 
 To apply the new password hash, use the following command (replacing the hash with your own):
 
 ```bash
-# bcrypt(password)=$2a$10$rRyBsGSHK6.uc8fntPwVIuLVHgsAhAX7TcdrqW/RADU0uh7CaChLa
+# Example bcrypt hash (for non-FIPS mode)
 kubectl -n argocd patch secret argocd-secret \
   -p '{"stringData": {
     "admin.password": "$2a$10$rRyBsGSHK6.uc8fntPwVIuLVHgsAhAX7TcdrqW/RADU0uh7CaChLa",
