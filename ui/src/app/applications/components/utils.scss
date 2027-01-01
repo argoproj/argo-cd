@@ -50,14 +50,27 @@ i.utils-health-status-icon {
 
 .spinning-icon {
     display: inline-block;
+    position: relative;
     width: 1em;
     height: 1em;
     line-height: 1;
-    vertical-align: -0.05em;
     animation: spin 2s linear infinite;
 
+    // Anchor a text baseline so the spinner lines up with the font-awesome glyph
+    // status icons beside it, including in baseline-aligned flex rows such as the
+    // collapsed status panel. The SVG is taken out of flow, so without this the
+    // <i> has no in-flow line box and its baseline falls to its bottom edge,
+    // which lifts the spinner above the neighbouring Synced/health icons.
+    &::before {
+        content: '';
+        display: inline-block;
+        width: 0;
+    }
+
     svg {
-        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
         width: 1em;
         height: 1em;
         overflow: visible;
