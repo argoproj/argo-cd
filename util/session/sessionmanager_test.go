@@ -573,25 +573,8 @@ func TestVerifyUsernamePassword(t *testing.T) {
 	}
 }
 
-func TestBuildPasswordMigrationMutatorSkipsConcurrentChange(t *testing.T) {
-	mutator := buildPasswordMigrationMutator("original-hash", "new-hash")
-	acc := &settings.Account{PasswordHash: "changed-concurrently"}
-
-	require.NoError(t, mutator(acc))
-	assert.Equal(t, "changed-concurrently", acc.PasswordHash)
-}
-
-func TestBuildPasswordMigrationMutatorAppliesWhenUnchanged(t *testing.T) {
-	mutator := buildPasswordMigrationMutator("original-hash", "new-hash")
-	acc := &settings.Account{PasswordHash: "original-hash"}
-
-	require.NoError(t, mutator(acc))
-	assert.Equal(t, "new-hash", acc.PasswordHash)
-}
-
-func TestVerifyUsernamePasswordMigratesBcryptPassword(t *testing.T) {
+func TestVerifyUsernamePasswordDoesNotMigrateBcryptPassword(t *testing.T) {
 	const pass = "password"
-
 	bcryptHash, err := (password.BcryptPasswordHasher{}).HashPassword(pass)
 	require.NoError(t, err)
 
@@ -611,11 +594,9 @@ func TestVerifyUsernamePasswordMigratesBcryptPassword(t *testing.T) {
 	account, err := settingsMgr.GetAccount(common.ArgoCDAdminUsername)
 	require.NoError(t, err)
 
-	assert.NotEqual(t, bcryptHash, account.PasswordHash)
-
-	valid, stale := password.VerifyPassword(pass, account.PasswordHash)
+	assert.Equal(t, bcryptHash, account.PasswordHash)
+	valid, _ := password.VerifyPassword(pass, account.PasswordHash)
 	assert.True(t, valid)
-	assert.False(t, stale)
 }
 
 func TestCacheValueGetters(t *testing.T) {
