@@ -104,7 +104,7 @@ func TestExecuteRequest_ClosesBodyOnHTTPError(t *testing.T) {
 	// Execute request that should fail with HTTP 500
 	ctx := t.Context()
 	md := metadata.New(map[string]string{})
-	_, err := c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+	_, err := c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 
 	// Verify error was returned
 	require.Error(t, err)
@@ -148,7 +148,7 @@ func TestExecuteRequest_ClosesBodyOnGRPCError(t *testing.T) {
 	// Execute request that should fail with gRPC error
 	ctx := t.Context()
 	md := metadata.New(map[string]string{})
-	_, err := c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+	_, err := c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 
 	// Verify gRPC error was returned
 	require.Error(t, err)
@@ -211,7 +211,7 @@ func TestExecuteRequest_ConcurrentErrorRequests_NoConnectionLeak(t *testing.T) {
 			wg.Go(func() {
 				ctx := t.Context()
 				md := metadata.New(map[string]string{})
-				_, err := c.executeRequest(ctx, "/application.ApplicationService/ManagedResources", []byte("test"), md)
+				_, err := c.executeRequest(ctx, "/application.ApplicationService/ManagedResources", framed("test"), md)
 				// We expect errors
 				assert.Error(t, err)
 			})
@@ -259,7 +259,7 @@ func TestExecuteRequest_SuccessDoesNotCloseBodyPrematurely(t *testing.T) {
 	// Execute successful request
 	ctx := t.Context()
 	md := metadata.New(map[string]string{})
-	resp, err := c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+	resp, err := c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 
 	// Verify success
 	require.NoError(t, err)
@@ -550,7 +550,7 @@ func TestExecuteRequest_RetriesOn502(t *testing.T) {
 
 	ctx := t.Context()
 	md := metadata.New(map[string]string{})
-	resp, err := c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+	resp, err := c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	defer resp.Body.Close()
@@ -616,7 +616,7 @@ func TestNewClient_PersistentError_PreservesStatus(t *testing.T) {
 
 			ctx := t.Context()
 			md := metadata.New(map[string]string{})
-			_, err = c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+			_, err = c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want, "exhausted-retry error should preserve the HTTP status")
 		})
@@ -672,7 +672,7 @@ func TestNewClient_RetriesOn502_OverTLS(t *testing.T) {
 
 	ctx := t.Context()
 	md := metadata.New(map[string]string{})
-	resp, err := c.executeRequest(ctx, "/test.Service/Method", []byte("test"), md)
+	resp, err := c.executeRequest(ctx, "/test.Service/Method", framed("test"), md)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	defer resp.Body.Close()
