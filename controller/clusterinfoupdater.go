@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/argoproj/argo-cd/v3/common"
@@ -39,6 +40,9 @@ type clusterInfoUpdater struct {
 	projGetter    func(app *appv1.Application) (*appv1.AppProject, error)
 	namespace     string
 	lastUpdated   time.Time
+	// skipClustersWithoutApps leaves clusters that none of this controller's applications target to the
+	// controller that runs those applications, since every controller writes to the same cluster info.
+	skipClustersWithoutApps bool
 }
 
 func NewClusterInfoUpdater(
@@ -50,7 +54,7 @@ func NewClusterInfoUpdater(
 	projGetter func(app *appv1.Application) (*appv1.AppProject, error),
 	namespace string,
 ) *clusterInfoUpdater {
-	return &clusterInfoUpdater{infoSource, db, appLister, cache, clusterFilter, projGetter, namespace, time.Time{}}
+	return &clusterInfoUpdater{infoSource, db, appLister, cache, clusterFilter, projGetter, namespace, time.Time{}, false}
 }
 
 func (c *clusterInfoUpdater) Run(ctx context.Context) {
@@ -109,6 +113,11 @@ func (c *clusterInfoUpdater) updateClusters() {
 		}
 		// Resolve every application's destination once per tick, not once per cluster.
 		appCountByServer = c.countAppsByDestinationServer(ctx, apps)
+		if c.skipClustersWithoutApps {
+			clustersFiltered = slices.DeleteFunc(clustersFiltered, func(cluster appv1.Cluster) bool {
+				return appCountByServer[cluster.Server] == 0
+			})
+		}
 	}
 
 	_ = kube.RunAllAsync(len(clustersFiltered), func(i int) error {

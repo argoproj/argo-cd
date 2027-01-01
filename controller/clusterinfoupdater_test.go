@@ -658,3 +658,50 @@ func TestUpdateClusters_EmptyShardDoesNotListApplications(t *testing.T) {
 		})
 	}
 }
+
+// TestUpdateClusters_SkipClustersWithoutApps asserts that a controller with a label selector leaves the
+// info of clusters its applications don't target to the controller running those applications.
+func TestUpdateClusters_SkipClustersWithoutApps(t *testing.T) {
+	const (
+		fakeNamespace = "fake-ns"
+		usedServer    = "https://used.example.com"
+		unusedServer  = "https://unused.example.com"
+	)
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	require.NoError(t, indexer.Add(&v1alpha1.Application{
+		Name:      "app",
+		Namespace: fakeNamespace,
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "default",
+			Destination: v1alpha1.ApplicationDestination{Server: usedServer},
+		},
+	}))
+
+	for _, skip := range []bool{false, true} {
+		t.Run(fmt.Sprintf("skip=%t", skip), func(t *testing.T) {
+			appCache := appstate.NewCache(cacheutil.NewCache(cacheutil.NewInMemoryCache(time.Minute)), time.Minute)
+			updater := NewClusterInfoUpdater(
+				&fakeClusterInfoSource{},
+				&listOnlyDB{clusters: &v1alpha1.ClusterList{Items: []v1alpha1.Cluster{{Server: usedServer}, {Server: unusedServer}}}},
+				applisters.NewApplicationLister(indexer).Applications(fakeNamespace),
+				appCache,
+				nil,
+				nil,
+				fakeNamespace,
+			)
+			updater.skipClustersWithoutApps = skip
+
+			updater.updateClusters()
+
+			var info v1alpha1.ClusterInfo
+			require.NoError(t, appCache.GetClusterInfo(usedServer, &info))
+			assert.Equal(t, int64(1), info.ApplicationsCount)
+			err := appCache.GetClusterInfo(unusedServer, &info)
+			if skip {
+				require.ErrorIs(t, err, cacheutil.ErrCacheMiss)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
