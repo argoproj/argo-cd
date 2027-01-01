@@ -14,7 +14,7 @@ import {isInvalidRegex} from '../../../shared/utils';
 import {loadFailed} from '../../../shared/query-client';
 import * as AppUtils from '../utils';
 import {useApplicationSetsList, ApplicationSetsListResult} from './application-sets-list-client';
-import {AppSetFilterProps, AppSetsFilter, ApplicationSetFilteredApp, getAppSetFilterResults} from './applications-filter';
+import {AppSetsFilter, ApplicationSetFilteredApp, getAppSetFilterResults} from './applications-filter';
 import {createMatcher} from './applications-list-search';
 import {AppSetsStatusBar} from './applications-status-bar';
 import {AppSetTile} from './appset-tile';
@@ -52,9 +52,6 @@ const ApplicationSetsSummary = lazyWithBoundary(
     React.lazy(() => import(/* webpackChunkName: "appset-summary" */ './application-sets-summary').then(m => ({default: m.ApplicationSetsSummary}))),
     'Failed to load application sets summary. Please reload and try again.'
 );
-
-// Reads the sidebar flag itself, so toggling the sidebar re-renders only the filter.
-const SidebarFilter = (props: AppSetFilterProps) => <AppSetsFilter {...props} collapsed={useViewPreferences(pref => pref.hideSidebar)} />;
 
 // ViewPref merges the URL into the stored list preferences: a filter or view in the URL wins over the stored one.
 const ViewPref = ({children}: {children: (pref: AppsListPreferences & {page: number; search: string}) => React.ReactNode}) => {
@@ -539,7 +536,7 @@ export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
                                                     ) : (
                                                         <>
                                                             {ReactDOM.createPortal(
-                                                                <SidebarFilter
+                                                                <AppSetsFilter
                                                                     apps={filterResults}
                                                                     onChange={newPrefs => onAppSetFilterPrefChanged(ctx, newPrefs)}
                                                                     pref={appSetPref}
