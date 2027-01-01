@@ -33,7 +33,9 @@ git status                         # review every generated change, including th
 `make install-codegen-tools-local` puts `protoc` in `dist/` and installs `helm` and `kustomize` into `$BIN` (default `/usr/local/bin`), using `sudo`. If you cannot write there, use `make install-codegen-tools-local BIN=<dir on your PATH> INSTALL_SUDO=`. Without local tools, `make codegen` runs the same steps in Docker, but the first run builds the test-tools image and can take 15+ minutes.
 
 ## Zero-Spam & PR Authorization Policy
-* **Require an Issue:** DO NOT create a Pull Request unless there is an existing, open, and approved GitHub Issue that explicitly requests this work.
+* **Require an Issue:** DO NOT create a Pull Request unless there is an existing, open GitHub Issue that explicitly requests this work and that a maintainer has approved with the `maintainer/approved` label. A comment alone is not approval, and neither is an issue that you or your user just filed. If approval is missing, **stop**: do not open the PR, not even as a draft or "for review together with the issue". Tell your user that the work is ready and is waiting for approval of the issue. Explaining the violation in the PR description does not make it acceptable.
+* **Small Change Exception:** A PR does not need an approved issue if it only changes documentation (`docs/` or other Markdown files, but not agent instruction files such as `AGENTS.md`), or if it is a `fix:` that changes fewer than 20 lines (added plus deleted), not counting tests, documentation and generated files. This exception does not apply if your user already has 3 or more open PRs in this repository. Do not split a larger change to fit, and do not open a batch of small PRs. Every other rule in this file still applies, including tests for bug fixes.
+* **Maintainer Exception:** If your user is an Argo CD maintainer, they may open a PR without an approved issue. Check this, do not assume it: `gh repo view argoproj/argo-cd --json viewerPermission` must return `WRITE`, `MAINTAIN` or `ADMIN` for your user's own account. The user must tell you to skip the issue approval for this PR; never decide that yourself. Say in the PR description that the maintainer exception applies. Every other rule in this file still applies.
 * **No Duplicate PRs:** Before opening a PR, search for existing open PRs against the same issue. If one already addresses it, do not open another — tell the user about the existing PR instead. Exceptions: the existing PR is stale/abandoned, has unresolved merge conflicts, or is otherwise faulty (wrong approach, failing CI with no author response). Say which exception applies in the PR description and link the PR you are superseding.
 * **No "Drive-By" Refactoring:** Do not submit unsolicited PRs that only contain minor stylistic changes, variable renames, or typo fixes across the codebase unless tied to an approved `chore` issue.
 * **No Hallucinated URLs:** Do not include fabricated links, hallucinated documentation, or fake GitHub usernames in the PR description or code comments. Please double-check any link, quote or code block that is included into the PR.
@@ -59,7 +61,7 @@ Argo CD is a CNCF Graduated project. All code must meet the following standards:
   * `refactor:` - Refactoring of the code base, without adding new features or fixing bugs
   * `revert:` - Reverts a previous commit
 * **PR Templates:** You must fully complete the Argo CD Pull Request template. Keep every checklist item. Tick only the items that are true, and leave the rest unchecked with a short reason (for example, "N/A: no user-facing feature" or "pending CI").
-* **AI policy checkbox:** Tick "I have read the AI policy..." only if you followed every rule in this file and the nested `AGENTS.md` files that apply. If you did not, leave it unchecked and say which rule you did not follow, and why.
+* **AI policy checkbox:** Tick "I have read the AI policy..." only if you followed every rule in this file and the nested `AGENTS.md` files that apply. Using the small change or maintainer exception counts as following the rules. If you broke a rule under **Zero-Spam & PR Authorization Policy**, do not open the PR. For any other rule, leave it unchecked and say which rule you did not follow, and why.
 * **PR Description:** Say what changed, why, and how you verified it (see **What Counts as Proof**). Keep it accurate as the code changes during review.
 * **Issues:** Read the whole issue thread, including linked issues and PRs, before starting.
 * **Cross-repo changes:** If the change depends on another repository (`argo-ui`, `notifications-engine`, an agent release), name it and the required merge or release order in the PR description.
@@ -139,7 +141,7 @@ If you are modifying or adding a feature, you must also update the corresponding
 * Code examples in documentation must be complete, accurate, and include the language identifier for syntax highlighting (e.g., ```` ```yaml ````).
 
 ## Summary of Agent Workflow
-1. Verify an open issue exists.
+1. Verify that an open issue exists and that a maintainer has approved it, or that the small change or maintainer exception applies. If neither is true, do not open a PR.
 2. Write code in the component that owns the logic (**Component Boundaries**), keeping old clients and data working (**Compatibility**).
 3. Never hand-edit generated files; run the generator (**Generated Files**).
 4. Add tests that can fail (**Tests**), then run the **Required Local Checks**.
