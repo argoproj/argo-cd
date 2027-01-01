@@ -4,7 +4,7 @@ import * as ReactDOM from 'react-dom';
 import {Key, KeybindingContext, KeybindingProvider, NumKey, NumKeyToNumber, NumPadKey, useNav} from 'argo-ui/v2';
 import {RouteComponentProps} from 'react-router';
 import {EmptyState, FlexTopBar, Page, Paginate, SearchBar} from '../../../shared/components';
-import {AuthSettingsCtx, Consumer, Context, ContextApis} from '../../../shared/context';
+import {AuthSettingsCtx, Context, ContextApis} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {AppsListPreferences, AppsListViewKey, AppsListViewType, AppSetsListPreferences, HealthStatusBarPreferences, services} from '../../../shared/services';
 import {useSidebarTarget} from '../../../sidebar/sidebar';
@@ -202,7 +202,7 @@ export const ApplicationSetTiles = ({
 }) => {
     const [selectedAppSet, navAppSet, reset] = useNav(appSets.length);
     const pref = useViewPreferences();
-    const ctxh = React.useContext(Context);
+    const ctx = React.useContext(Context);
     const firstTileRef = React.useRef<HTMLDivElement>(null);
     const appSetContainerRef = React.useRef<HTMLDivElement>(null);
     const gridRef = React.useRef<Grid>(null);
@@ -236,7 +236,7 @@ export const ApplicationSetTiles = ({
         keys: Key.ENTER,
         action: () => {
             if (selectedAppSet > -1) {
-                ctxh.navigation.goto(`/${AppUtils.getAppUrl(appSets[selectedAppSet])}`);
+                ctx.navigation.goto(`/${AppUtils.getAppUrl(appSets[selectedAppSet])}`);
                 return true;
             }
             return false;
@@ -300,36 +300,30 @@ export const ApplicationSetTiles = ({
         [cellCache, appSets.length, columnsPerRow]
     );
 
+    const renderTile = (appSet: models.AbstractApplication, i: number, isFirst = false) => (
+        <AppSetTile key={AppUtils.appInstanceName(appSet)} appSet={appSet} selected={selectedAppSet === i} pref={pref} ctx={ctx} tileRef={isFirst ? firstTileRef : undefined} />
+    );
+
+    if (shouldVirtualize) {
+        return (
+            <div className='applications-tiles applications-tiles--virtualized argo-table-list argo-table-list--clickable'>
+                <VirtualizedTilesGrid
+                    applications={appSets}
+                    cellCache={cellCache}
+                    getRowHeight={getRowHeight}
+                    gridRef={gridRef}
+                    windowScrollerRef={windowScrollerRef}
+                    onLayoutWidth={width => setLayoutWidth(prev => (prev !== width ? width : prev))}
+                    renderTile={renderTile}
+                />
+            </div>
+        );
+    }
+
     return (
-        <Consumer>
-            {ctx => {
-                const renderTile = (appSet: models.AbstractApplication, i: number, tileRef?: React.RefObject<HTMLDivElement>) => (
-                    <AppSetTile key={AppUtils.appInstanceName(appSet)} appSet={appSet} selected={selectedAppSet === i} pref={pref} ctx={ctx} tileRef={tileRef} />
-                );
-
-                if (shouldVirtualize) {
-                    return (
-                        <div className='applications-tiles applications-tiles--virtualized argo-table-list argo-table-list--clickable'>
-                            <VirtualizedTilesGrid
-                                applications={appSets}
-                                cellCache={cellCache}
-                                getRowHeight={getRowHeight}
-                                gridRef={gridRef}
-                                windowScrollerRef={windowScrollerRef}
-                                onLayoutWidth={width => setLayoutWidth(prev => (prev !== width ? width : prev))}
-                                renderTile={renderTile}
-                            />
-                        </div>
-                    );
-                }
-
-                return (
-                    <div className='applications-tiles argo-table-list argo-table-list--clickable' ref={appSetContainerRef}>
-                        {appSets.map((appSet, i) => renderTile(appSet, i, i === 0 ? firstTileRef : undefined))}
-                    </div>
-                );
-            }}
-        </Consumer>
+        <div className='applications-tiles argo-table-list argo-table-list--clickable' ref={appSetContainerRef}>
+            {appSets.map((appSet, i) => renderTile(appSet, i, i === 0))}
+        </div>
     );
 };
 
@@ -344,7 +338,7 @@ export const ApplicationSetTable = ({
 }) => {
     const [selectedAppSet, navAppSet, reset] = useNav(appSets.length);
     const pref = useViewPreferences();
-    const ctxh = React.useContext(Context);
+    const ctx = React.useContext(Context);
     const listRef = React.useRef<List>(null);
     const windowScrollerRef = React.useRef<WindowScroller>(null);
     const shouldVirtualize = shouldUseVirtualScroll(useVirtualScrolling, appSets.length);
@@ -363,7 +357,7 @@ export const ApplicationSetTable = ({
         keys: Key.ENTER,
         action: () => {
             if (selectedAppSet > -1) {
-                ctxh.navigation.goto(`/${AppUtils.getAppUrl(appSets[selectedAppSet])}`);
+                ctx.navigation.goto(`/${AppUtils.getAppUrl(appSets[selectedAppSet])}`);
                 return true;
             }
             return false;
@@ -399,63 +393,58 @@ export const ApplicationSetTable = ({
         }
     }, [shouldVirtualize, layoutKey]);
 
-    return (
-        <Consumer>
-            {ctx => {
-                const renderRow = (appSet: models.ApplicationSet, i: number) => (
-                    <AppSetTableRow key={AppUtils.appInstanceName(appSet)} appSet={appSet} selected={selectedAppSet === i} pref={pref} ctx={ctx} />
-                );
-
-                if (shouldVirtualize) {
-                    const rowRenderer = ({index, key, style}: ListRowProps) => {
-                        const appSet = appSets[index];
-                        if (!appSet) {
-                            return null;
-                        }
-                        return (
-                            <div key={key} style={style} className='applications-table__virtual-row'>
-                                {renderRow(appSet, index)}
-                            </div>
-                        );
-                    };
-
-                    return (
-                        <div className='applications-table argo-table-list argo-table-list--clickable'>
-                            <WindowScroller ref={windowScrollerRef} updateScrollTopOnUpdatePosition={true}>
-                                {({height, isScrolling, onChildScroll, scrollTop}) => (
-                                    <AutoSizer disableHeight={true}>
-                                        {({width}) => (
-                                            <List
-                                                ref={listRef}
-                                                autoHeight={true}
-                                                height={height}
-                                                width={width}
-                                                isScrolling={isScrolling}
-                                                onScroll={onChildScroll}
-                                                scrollTop={scrollTop}
-                                                rowCount={appSets.length}
-                                                rowHeight={getRowHeight}
-                                                rowRenderer={rowRenderer}
-                                                overscanRowCount={computeOverscanRowCount(height, TABLE_ROW_HEIGHT, TABLE_OVERSCAN_ROW_COUNT)}
-                                                overscanIndicesGetter={bidirectionalOverscanIndicesGetter}
-                                            />
-                                        )}
-                                    </AutoSizer>
-                                )}
-                            </WindowScroller>
-                        </div>
-                    );
-                }
-
-                return <div className='applications-table argo-table-list argo-table-list--clickable'>{appSets.map((appSet, i) => renderRow(appSet, i))}</div>;
-            }}
-        </Consumer>
+    const renderRow = (appSet: models.ApplicationSet, i: number) => (
+        <AppSetTableRow key={AppUtils.appInstanceName(appSet)} appSet={appSet} selected={selectedAppSet === i} pref={pref} ctx={ctx} />
     );
+
+    if (shouldVirtualize) {
+        const rowRenderer = ({index, key, style}: ListRowProps) => {
+            const appSet = appSets[index];
+            if (!appSet) {
+                return null;
+            }
+            return (
+                <div key={key} style={style} className='applications-table__virtual-row'>
+                    {renderRow(appSet, index)}
+                </div>
+            );
+        };
+
+        return (
+            <div className='applications-table argo-table-list argo-table-list--clickable'>
+                <WindowScroller ref={windowScrollerRef} updateScrollTopOnUpdatePosition={true}>
+                    {({height, isScrolling, onChildScroll, scrollTop}) => (
+                        <AutoSizer disableHeight={true}>
+                            {({width}) => (
+                                <List
+                                    ref={listRef}
+                                    autoHeight={true}
+                                    height={height}
+                                    width={width}
+                                    isScrolling={isScrolling}
+                                    onScroll={onChildScroll}
+                                    scrollTop={scrollTop}
+                                    rowCount={appSets.length}
+                                    rowHeight={getRowHeight}
+                                    rowRenderer={rowRenderer}
+                                    overscanRowCount={computeOverscanRowCount(height, TABLE_ROW_HEIGHT, TABLE_OVERSCAN_ROW_COUNT)}
+                                    overscanIndicesGetter={bidirectionalOverscanIndicesGetter}
+                                />
+                            )}
+                        </AutoSizer>
+                    )}
+                </WindowScroller>
+            </div>
+        );
+    }
+
+    return <div className='applications-table argo-table-list argo-table-list--clickable'>{appSets.map((appSet, i) => renderRow(appSet, i))}</div>;
 };
 
 export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
     const {List, Summary, Tiles} = AppsListViewKey;
     const sidebarTarget = useSidebarTarget();
+    const ctx = React.useContext(Context);
 
     function onAppSetFilterPrefChanged(ctx: ContextApis, newPref: AppSetsListPreferences) {
         services.viewPreferences.updatePreferences({appList: newPref as AppsListPreferences});
@@ -484,132 +473,124 @@ export const ApplicationSetsList = (props: RouteComponentProps<any>) => {
 
     return (
         <KeybindingProvider>
-            <Consumer>
-                {ctx => (
-                    <ViewPref>
-                        {pref => (
-                            <Page key={pref.view} title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'ApplicationSets', path: props.match.url}]}}>
-                                <AppSetsListData>
-                                    {list => {
-                                        if (list.loading) {
-                                            return (
-                                                <div className='argo-container'>
-                                                    <MockupList height={100} marginTop={30} />
-                                                </div>
-                                            );
-                                        }
-                                        if (list.failed) {
-                                            return loadFailed(list.retry);
-                                        }
-                                        const {appSets} = list;
-                                        const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
-                                        const appSetPref: AppSetsListPreferences = {
-                                            labelsFilter: pref.labelsFilter,
-                                            healthFilter: pref.healthFilter,
-                                            showFavorites: pref.showFavorites,
-                                            favoritesAppList: pref.favoritesAppList,
-                                            view: pref.view,
-                                            hideFilters: pref.hideFilters,
-                                            statusBarView: pref.statusBarView,
-                                            annotationsFilter: pref.annotationsFilter,
-                                            searchRegex: pref.searchRegex
-                                        };
-                                        const {filteredApps, filterResults} = filterApplicationSets(appSets, appSetPref, pref.search, pref.searchRegex);
+            <ViewPref>
+                {pref => (
+                    <Page key={pref.view} title={getPageTitle(pref.view)} useTitleOnly={true} toolbar={{breadcrumbs: [{title: 'ApplicationSets', path: props.match.url}]}}>
+                        <AppSetsListData>
+                            {list => {
+                                if (list.loading) {
+                                    return (
+                                        <div className='argo-container'>
+                                            <MockupList height={100} marginTop={30} />
+                                        </div>
+                                    );
+                                }
+                                if (list.failed) {
+                                    return loadFailed(list.retry);
+                                }
+                                const {appSets} = list;
+                                const healthBarPrefs = pref.statusBarView || ({} as HealthStatusBarPreferences);
+                                const appSetPref: AppSetsListPreferences = {
+                                    labelsFilter: pref.labelsFilter,
+                                    healthFilter: pref.healthFilter,
+                                    showFavorites: pref.showFavorites,
+                                    favoritesAppList: pref.favoritesAppList,
+                                    view: pref.view,
+                                    hideFilters: pref.hideFilters,
+                                    statusBarView: pref.statusBarView,
+                                    annotationsFilter: pref.annotationsFilter,
+                                    searchRegex: pref.searchRegex
+                                };
+                                const {filteredApps, filterResults} = filterApplicationSets(appSets, appSetPref, pref.search, pref.searchRegex);
 
-                                        return (
-                                            <React.Fragment>
-                                                <FlexTopBar
-                                                    toolbar={{
-                                                        tools: <ApplicationSetsToolbar appSets={appSets} pref={pref} ctx={ctx} healthBarPrefs={healthBarPrefs} />,
-                                                        options: <ViewTypeSwitcher pref={pref} ctx={ctx} />,
-                                                        actionMenu: {
-                                                            items: []
-                                                        }
-                                                    }}
-                                                />
-                                                <div className='applications-list'>
-                                                    {appSets.length === 0 && (pref.labelsFilter || []).length === 0 ? (
-                                                        <EmptyState icon='argo-icon-applicationset'>
-                                                            <h4>No ApplicationSets available to you just yet</h4>
-                                                            <h5>ApplicationSets will appear here once created</h5>
-                                                        </EmptyState>
-                                                    ) : (
-                                                        <>
-                                                            {ReactDOM.createPortal(
-                                                                <AppSetsFilter
-                                                                    apps={filterResults}
-                                                                    onChange={newPrefs => onAppSetFilterPrefChanged(ctx, newPrefs)}
-                                                                    pref={appSetPref}
-                                                                />,
-                                                                sidebarTarget?.current
-                                                            )}
-
-                                                            {pref.view === Summary ? (
-                                                                <ApplicationSetsSummary appSets={filteredApps} />
-                                                            ) : (
-                                                                <Paginate
-                                                                    header={filteredApps.length > 1 && <AppSetsStatusBar appSets={filteredApps} />}
-                                                                    showHeader={healthBarPrefs.showHealthStatusBar}
-                                                                    preferencesKey='applications-list'
-                                                                    page={pref.page}
-                                                                    emptyState={() => (
-                                                                        <EmptyState icon='fa fa-search'>
-                                                                            <h4>No matching application sets found</h4>
-                                                                            <h5>
-                                                                                Change filter criteria or&nbsp;
-                                                                                <a
-                                                                                    onClick={() => {
-                                                                                        // On a copy: appSetPref is shared with this render's children.
-                                                                                        const cleared = {...appSetPref};
-                                                                                        AppSetsListPreferences.clearFilters(cleared);
-                                                                                        onAppSetFilterPrefChanged(ctx, cleared);
-                                                                                    }}>
-                                                                                    clear filters
-                                                                                </a>
-                                                                            </h5>
-                                                                        </EmptyState>
-                                                                    )}
-                                                                    sortOptions={[
-                                                                        {
-                                                                            title: 'Name',
-                                                                            compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
-                                                                        },
-                                                                        {
-                                                                            title: 'Created At',
-                                                                            compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
-                                                                        }
-                                                                    ]}
-                                                                    data={filteredApps}
-                                                                    onPageChange={page => ctx.navigation.goto('.', {page})}>
-                                                                    {(data, useVirtualScrolling) =>
-                                                                        (pref.view === Tiles && (
-                                                                            <ApplicationSetTiles
-                                                                                appSets={data}
-                                                                                useVirtualScrolling={useVirtualScrolling}
-                                                                                statusBarVisible={healthBarPrefs.showHealthStatusBar}
-                                                                            />
-                                                                        )) || (
-                                                                            <ApplicationSetTable
-                                                                                appSets={data}
-                                                                                useVirtualScrolling={useVirtualScrolling}
-                                                                                statusBarVisible={healthBarPrefs.showHealthStatusBar}
-                                                                            />
-                                                                        )
-                                                                    }
-                                                                </Paginate>
-                                                            )}
-                                                        </>
+                                return (
+                                    <React.Fragment>
+                                        <FlexTopBar
+                                            toolbar={{
+                                                tools: <ApplicationSetsToolbar appSets={appSets} pref={pref} ctx={ctx} healthBarPrefs={healthBarPrefs} />,
+                                                options: <ViewTypeSwitcher pref={pref} ctx={ctx} />,
+                                                actionMenu: {
+                                                    items: []
+                                                }
+                                            }}
+                                        />
+                                        <div className='applications-list'>
+                                            {appSets.length === 0 && (pref.labelsFilter || []).length === 0 ? (
+                                                <EmptyState icon='argo-icon-applicationset'>
+                                                    <h4>No ApplicationSets available to you just yet</h4>
+                                                    <h5>ApplicationSets will appear here once created</h5>
+                                                </EmptyState>
+                                            ) : (
+                                                <>
+                                                    {ReactDOM.createPortal(
+                                                        <AppSetsFilter apps={filterResults} onChange={newPrefs => onAppSetFilterPrefChanged(ctx, newPrefs)} pref={appSetPref} />,
+                                                        sidebarTarget?.current
                                                     )}
-                                                </div>
-                                            </React.Fragment>
-                                        );
-                                    }}
-                                </AppSetsListData>
-                            </Page>
-                        )}
-                    </ViewPref>
+
+                                                    {pref.view === Summary ? (
+                                                        <ApplicationSetsSummary appSets={filteredApps} />
+                                                    ) : (
+                                                        <Paginate
+                                                            header={filteredApps.length > 1 && <AppSetsStatusBar appSets={filteredApps} />}
+                                                            showHeader={healthBarPrefs.showHealthStatusBar}
+                                                            preferencesKey='applications-list'
+                                                            page={pref.page}
+                                                            emptyState={() => (
+                                                                <EmptyState icon='fa fa-search'>
+                                                                    <h4>No matching application sets found</h4>
+                                                                    <h5>
+                                                                        Change filter criteria or&nbsp;
+                                                                        <a
+                                                                            onClick={() => {
+                                                                                // On a copy: appSetPref is shared with this render's children.
+                                                                                const cleared = {...appSetPref};
+                                                                                AppSetsListPreferences.clearFilters(cleared);
+                                                                                onAppSetFilterPrefChanged(ctx, cleared);
+                                                                            }}>
+                                                                            clear filters
+                                                                        </a>
+                                                                    </h5>
+                                                                </EmptyState>
+                                                            )}
+                                                            sortOptions={[
+                                                                {
+                                                                    title: 'Name',
+                                                                    compare: (a, b) => a.metadata.name.localeCompare(b.metadata.name, undefined, {numeric: true})
+                                                                },
+                                                                {
+                                                                    title: 'Created At',
+                                                                    compare: (b, a) => a.metadata.creationTimestamp.localeCompare(b.metadata.creationTimestamp)
+                                                                }
+                                                            ]}
+                                                            data={filteredApps}
+                                                            onPageChange={page => ctx.navigation.goto('.', {page})}>
+                                                            {(data, useVirtualScrolling) =>
+                                                                (pref.view === Tiles && (
+                                                                    <ApplicationSetTiles
+                                                                        appSets={data}
+                                                                        useVirtualScrolling={useVirtualScrolling}
+                                                                        statusBarVisible={healthBarPrefs.showHealthStatusBar}
+                                                                    />
+                                                                )) || (
+                                                                    <ApplicationSetTable
+                                                                        appSets={data}
+                                                                        useVirtualScrolling={useVirtualScrolling}
+                                                                        statusBarVisible={healthBarPrefs.showHealthStatusBar}
+                                                                    />
+                                                                )
+                                                            }
+                                                        </Paginate>
+                                                    )}
+                                                </>
+                                            )}
+                                        </div>
+                                    </React.Fragment>
+                                );
+                            }}
+                        </AppSetsListData>
+                    </Page>
                 )}
-            </Consumer>
+            </ViewPref>
         </KeybindingProvider>
     );
 };
