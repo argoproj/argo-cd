@@ -40,7 +40,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           # Set to "false" to let the job comment on and close PRs.
           DRY_RUN: "true"
-          APPROVED_LABEL: approved
+          APPROVED_LABEL: maintainer/approved
           # Keep these two in step with "Small Change Exception" in AGENTS.md.
           MAX_FIX_LINES: "20"
           MAX_OPEN_PRS: "3"
