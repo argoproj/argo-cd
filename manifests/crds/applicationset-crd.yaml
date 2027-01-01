@@ -939,11 +939,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -1872,11 +1875,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -2806,11 +2812,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -3718,11 +3727,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -4655,11 +4667,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -5588,11 +5603,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -6522,11 +6540,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -7434,11 +7455,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -8368,11 +8392,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -9291,11 +9318,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -10454,11 +10484,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -11598,11 +11631,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -12527,11 +12563,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -13466,11 +13505,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -14399,11 +14441,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -15333,11 +15378,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -16245,11 +16293,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -17179,11 +17230,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -18102,11 +18156,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -19265,11 +19322,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -20409,11 +20469,14 @@ spec:
                                                   backoff:
                                                     properties:
                                                       duration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                       factor:
                                                         format: int64
+                                                        minimum: 0
                                                         type: integer
                                                       maxDuration:
+                                                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                                         type: string
                                                     type: object
                                                   limit:
@@ -21342,11 +21405,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -22275,11 +22341,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -23198,11 +23267,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -24361,11 +24433,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -25505,11 +25580,14 @@ spec:
                                         backoff:
                                           properties:
                                             duration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                             factor:
                                               format: int64
+                                              minimum: 0
                                               type: integer
                                             maxDuration:
+                                              pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                               type: string
                                           type: object
                                         limit:
@@ -26511,11 +26589,14 @@ spec:
                               backoff:
                                 properties:
                                   duration:
+                                    pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                     type: string
                                   factor:
                                     format: int64
+                                    minimum: 0
                                     type: integer
                                   maxDuration:
+                                    pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                     type: string
                                 type: object
                               limit:

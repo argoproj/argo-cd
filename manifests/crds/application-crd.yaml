@@ -94,15 +94,18 @@ spec:
                       duration:
                         description: Duration is the amount to back off. Default unit
                           is seconds, but could also be a duration (e.g. "2m", "1h")
+                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                         type: string
                       factor:
                         description: Factor is a factor to multiply the base duration
                           after each failed retry
                         format: int64
+                        minimum: 0
                         type: integer
                       maxDuration:
                         description: MaxDuration is the maximum amount of time allowed
                           for the backoff strategy
+                        pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                         type: string
                     type: object
                   limit:
@@ -2390,15 +2393,18 @@ spec:
                             description: Duration is the amount to back off. Default
                               unit is seconds, but could also be a duration (e.g.
                               "2m", "1h")
+                            pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                             type: string
                           factor:
                             description: Factor is a factor to multiply the base duration
                               after each failed retry
                             format: int64
+                            minimum: 0
                             type: integer
                           maxDuration:
                             description: MaxDuration is the maximum amount of time
                               allowed for the backoff strategy
+                            pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                             type: string
                         type: object
                       limit:
@@ -3396,15 +3402,18 @@ spec:
                                 description: Duration is the amount to back off. Default
                                   unit is seconds, but could also be a duration (e.g.
                                   "2m", "1h")
+                                pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                 type: string
                               factor:
                                 description: Factor is a factor to multiply the base
                                   duration after each failed retry
                                 format: int64
+                                minimum: 0
                                 type: integer
                               maxDuration:
                                 description: MaxDuration is the maximum amount of
                                   time allowed for the backoff strategy
+                                pattern: ^$|^\+?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$|^\+?[0-9]+$
                                 type: string
                             type: object
                           limit:
