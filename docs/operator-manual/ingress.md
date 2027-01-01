@@ -1,19 +1,21 @@
 # Ingress Configuration
 
-Argo CD API server runs both a gRPC server (used by the CLI), as well as a HTTP/HTTPS server (used by the UI).
+Argo CD API server runs both a gRPC server (used by the CLI), as well as an HTTP/HTTPS server (used by the UI).
 Both protocols are exposed by the argocd-server service object on the following ports:
 
 * 443 - gRPC/HTTPS
 * 80 - HTTP (redirects to HTTPS)
 
-There are several ways how Ingress can be configured.
+There are several ways to configure Ingress.
 
 ## [Ambassador](https://www.getambassador.io/)
 
 The Ambassador Edge Stack can be used as a Kubernetes ingress controller with [automatic TLS termination](https://www.getambassador.io/docs/latest/topics/running/tls/#host) and routing capabilities for both the CLI and the UI.
 
-The API server should be run with TLS disabled. Edit the `argocd-server` deployment to add the `--insecure` flag to the argocd-server command, or simply set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md). Given the `argocd` CLI includes the port number in the request `host` header, 2 Mappings are required. 
-Note: Disabling TLS in not required if you are using grpc-web
+The API server should be run with TLS disabled. Edit the `argocd-server` deployment to add the `--insecure` flag to the argocd-server command, or simply set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md). Given the `argocd` CLI includes the port number in the request `host` header, two Mappings are required.
+
+> [!NOTE]
+> Disabling TLS is not required if you are using gRPC-Web.
 
 ### Option 1: Mapping CRD for Host-based Routing
 ```yaml
@@ -97,7 +99,7 @@ It is also possible to provide an internal-only ingress path and an external-onl
 
 This provides the opportunity to deploy the Argo CD UI privately but still allow for SSO callbacks to succeed.
 
-### Private Argo CD UI with  Multiple Ingress Objects and BYO Certificate
+### Private Argo CD UI with Multiple Ingress Objects and BYO Certificate
 Since Contour Ingress supports only a single protocol per Ingress object, define three Ingress objects. One for private HTTP/HTTPS, one for private gRPC, and one for public HTTPS SSO callbacks.
 
 Internal HTTP/HTTPS Ingress:
@@ -174,11 +176,21 @@ spec:
             name: argocd-server
             port:
               name: http
+      - path: /api/dex/auth
+        pathType: Prefix
+        backend:
+          service:
+            name: argocd-server
+            port:
+              name: http
   tls:
   - hosts:
     - external.path.to.argocd.io
     secretName: your-certificate-name
 ```
+
+> [!NOTE]
+> The public ingress must allow both `/api/dex/callback` and `/api/dex/auth` for Dex SSO flows that use the auth continuation endpoint.
 
 The argocd-server Service needs to be annotated with `projectcontour.io/upstream-protocol.h2c: "https,443"` to wire up the gRPC protocol proxying.
 
@@ -222,7 +234,9 @@ spec:
           port: 80
 ```
 
-## [kubernetes/ingress-nginx](https://github.com/kubernetes/ingress-nginx)
+## [kubernetes/ingress-nginx (DEPRECATED)](https://github.com/kubernetes/ingress-nginx)
+
+[ingress-nginx](https://github.com/kubernetes/ingress-nginx/) is retired, and was archived on March 24, 2026. This section can still be used as a reference for other Ingress Controllers.
 
 ### Option 1: SSL-Passthrough
 
@@ -368,6 +382,70 @@ The obvious disadvantage to this approach is that this technique requires two se
 the API server -- one for gRPC and the other for HTTP/HTTPS. However it allows TLS termination to
 happen at the ingress controller.
 
+## [F5 NGINX Ingress Controller](https://docs.nginx.com/nginx-ingress-controller/)
+
+To properly support ArgoCD, this Ingress Controller must be configured with HTTP/2 support, via its [ConfigMap](https://docs.nginx.com/nginx-ingress-controller/configuration/global-configuration/configmap-resource/#listeners).
+
+After having that configuration, you can terminate SSL at the Ingress and have two ingresses, one for HTTP and one for GRPC, with different domains:
+
+HTTP/HTTPS Ingress:
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-server-http-ingress
+  namespace: argocd
+  annotations:
+    nginx.org/redirect-to-https: "true"
+spec:
+  ingressClassName: f5-nginx
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: argocd-server
+            port:
+              name: http
+    host: argocd.example.com
+  tls:
+  - hosts:
+    - argocd.example.com
+    secretName: argocd-ingress-http
+```
+
+gRPC Ingress:
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-server-grpc-ingress
+  namespace: argocd
+  annotations:
+    nginx.org/grpc-services: argocd-server
+spec:
+  ingressClassName: f5-nginx
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: argocd-server
+            port:
+              name: https
+    host: grpc.argocd.example.com
+  tls:
+  - hosts:
+    - grpc.argocd.example.com
+    secretName: argocd-ingress-grpc
+```
+
+The API server should then be run with TLS disabled. Edit the `argocd-server` deployment to add the
+`--insecure` flag to the argocd-server command, or simply set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md).
 
 ## [Traefik (v3.0)](https://docs.traefik.io/)
 
@@ -375,7 +453,7 @@ Traefik can be used as an edge router and provide [TLS](https://docs.traefik.io/
 
 It currently has an advantage over NGINX in that it can terminate both TCP and HTTP connections _on the same port_ meaning you do not require multiple hosts or paths.
 
-The API server should be run with TLS disabled. Edit the `argocd-server` deployment to add the `--insecure` flag to the argocd-server command or set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md).
+Run the API server with TLS disabled. Edit the `argocd-server` deployment to add the `--insecure` flag to the argocd-server command or set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md).
 
 ### IngressRoute CRD
 ```yaml
@@ -408,14 +486,27 @@ spec:
 ## AWS Application Load Balancers (ALBs) And Classic ELB (HTTP Mode)
 AWS ALBs can be used as an L7 Load Balancer for both UI and gRPC traffic, whereas Classic ELBs and NLBs can be used as L4 Load Balancers for both.
 
-When using an ALB, you'll want to create a second service for argocd-server. This is necessary because we need to tell the ALB to send the GRPC traffic to a different target group than the UI traffic, since the backend protocol is HTTP2 instead of HTTP1.
+Because `argocd-server` multiplexes HTTP/1.1 (UI, REST API, and `/healthz`) and gRPC (CLI) on the same port (`8080`) and rejects non-gRPC HTTP/2 requests, you must route UI and gRPC traffic to separate Target Groups:
+
+* `argocd-server` using `HTTP1` (controller default) with a `/healthz` health check returning `200`.
+* A second Service (`argogrpc`) using `GRPC` with a gRPC `/grpc.health.v1.Health/Check` health check (`0`).
+
+> [!IMPORTANT]
+> Do **not** place `alb.ingress.kubernetes.io/healthcheck-path` or `alb.ingress.kubernetes.io/success-codes` on the `Ingress` resource. The AWS Load Balancer Controller applies Ingress-level annotations to every backend Target Group in that Ingress (unless overridden on a `Service`). Setting `success-codes: '0'` on the `Ingress` forces an HTTP matcher of `'0'` onto the `HTTP1` `argocd-server` Target Group, causing reconciliation to fail with:
+> `ValidationError: Health check matcher HTTP code '0' must be within '200-499' inclusive.`
+
+First, create the `argogrpc` Service with gRPC protocol and health-check annotations scoped directly to it:
 
 ```yaml
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    alb.ingress.kubernetes.io/backend-protocol-version: GRPC # This tells AWS to send traffic from the ALB using GRPC. Plain HTTP2 can be used, but the health checks wont be available because argo currently downgrade non-grpc calls to HTTP1
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    alb.ingress.kubernetes.io/backend-protocol-version: GRPC # Plain HTTP2 breaks /healthz because argocd-server rejects non-gRPC HTTP/2 traffic
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-path: /grpc.health.v1.Health/Check
+    alb.ingress.kubernetes.io/success-codes: '0'
   labels:
     app: argogrpc
   name: argogrpc
@@ -429,57 +520,99 @@ spec:
   selector:
     app.kubernetes.io/name: argocd-server
   sessionAffinity: None
-  type: NodePort
+  type: ClusterIP # For new target-type: ip setups; retain existing spec.type (e.g., NodePort or LoadBalancer) on existing Services
 ```
 
-Once we create this service, we can configure the Ingress to conditionally route all `application/grpc` traffic to the new HTTP2 backend, using the `alb.ingress.kubernetes.io/conditions` annotation, as seen below. Note: The value after the . in the condition annotation _must_ be the same name as the service that you want traffic to route to - and will be applied on any path with a matching serviceName.
+> [!NOTE]
+> If you already have `argogrpc` deployed (for example as `type: NodePort` or `LoadBalancer`), patch only its `metadata.annotations` or retain its existing `spec.type` in the manifest—do **not** apply `type: ClusterIP` to an existing `NodePort` or `LoadBalancer` Service while an `instance`-target `Ingress` or existing consumers depend on it.
+
+Next, annotate the existing `argocd-server` Service with its HTTP/1 health-check settings. Because the `Ingress` sets `alb.ingress.kubernetes.io/target-type: ip`, `argocd-server` keeps its existing `Service` type (`ClusterIP`, `NodePort`, or `LoadBalancer`—omitting `spec.type` avoids replacing an existing `LoadBalancer` Service). Save the following merge patch as `argocd-server-alb.patch.yaml`:
 
 ```yaml
-  apiVersion: networking.k8s.io/v1
-  kind: Ingress
-  metadata:
-    annotations:
-      alb.ingress.kubernetes.io/backend-protocol: HTTPS
-      # Use this annotation (which must match a service name) to route traffic to HTTP2 backends.
-      alb.ingress.kubernetes.io/conditions.argogrpc: |
-        [{"field":"http-header","httpHeaderConfig":{"httpHeaderName": "Content-Type", "values":["application/grpc"]}}]
-      alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
-    name: argocd
-    namespace: argocd
-  spec:
-    rules:
-    - host: argocd.argoproj.io
-      http:
-        paths:
-        - path: /
-          backend:
-            service:
-              name: argogrpc # The grpc service must be placed before the argocd-server for the listening rules to be created in the correct order
-              port:
-                number: 443
-          pathType: Prefix
-        - path: /
-          backend:
-            service:
-              name: argocd-server
-              port:
-                number: 443
-          pathType: Prefix
-    tls:
-    - hosts:
-      - argocd.argoproj.io
+metadata:
+  annotations:
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTPS
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/success-codes: '200'
 ```
 
-## [Istio](https://www.istio.io)
-You can put Argo CD behind Istio using following configurations. Here we will achieve both serving Argo CD behind istio and using subpath on Istio
+Apply the patch to the existing Service:
 
-First we need to make sure that we can run Argo CD with subpath (ie /argocd). For this we have used install.yaml from argocd project as is
+```bash
+kubectl -n argocd patch service argocd-server --type merge --patch-file argocd-server-alb.patch.yaml
+```
+
+If your cluster requires `target-type: instance` instead of `target-type: ip`, set `spec.type` to `NodePort` only when `argocd-server` is currently `ClusterIP`; omit `spec.type` when it is already `NodePort` or `LoadBalancer` (and verify port `443` has a `nodePort` assigned—if `spec.allocateLoadBalancerNodePorts` is `false`, allocate a `nodePort` on port `443` while keeping `type: LoadBalancer`) so you do not remove an existing load balancer. For a Service managed by Helm or another deployment tool, set these annotations (and `spec.type` if needed) in that tool's configuration so they persist across upgrades.
+
+> [!NOTE]
+> By default, `argocd-server` serves TLS on port `8080` and redirects plain HTTP requests to HTTPS (`307`), so both Services require `backend-protocol: HTTPS` and `healthcheck-protocol: HTTPS`. Only change these annotations to `HTTP` if you run `argocd-server` with TLS disabled (`--insecure` or `server.insecure: "true"` in `argocd-cmd-params-cm`).
+>
+> The unauthenticated gRPC health-check fix ([#30474](https://github.com/argoproj/argo-cd/pull/30474)) first shipped in [v3.4.13](https://github.com/argoproj/argo-cd/releases/tag/v3.4.13), [v3.5.7](https://github.com/argoproj/argo-cd/releases/tag/v3.5.7), and [v3.6.0](https://github.com/argoproj/argo-cd/releases/tag/v3.6.0) for the 3.4, 3.5, and 3.6 release lines, respectively. These releases and later patches can use `success-codes: '0'` on `argogrpc` as shown above; the `0,16` workaround is no longer needed. On earlier releases, `/grpc.health.v1.Health/Check` returns gRPC status `16` (`Unauthenticated`) when authentication is enabled. For those releases, either set `alb.ingress.kubernetes.io/success-codes: '0,16'` on `argogrpc` (which logs each probe) or omit `healthcheck-path` and `success-codes` on `argogrpc` to use the AWS LBC default (`/AWS.ALB/healthcheck` expecting `12`).
+
+Finally, configure the `Ingress` to conditionally route `Content-Type: application/grpc` traffic to `argogrpc` using `alb.ingress.kubernetes.io/conditions.<service-name>` (where the suffix after `.` must match the target `Service` name):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    # Required annotations
+    alb.ingress.kubernetes.io/backend-protocol: HTTPS
+    # Route gRPC requests to the argogrpc Service; the suffix must match the Service name.
+    alb.ingress.kubernetes.io/conditions.argogrpc: |
+      [{"field":"http-header","httpHeaderConfig":{"httpHeaderName": "Content-Type", "values":["application/grpc"]}}]
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    # Recommended on EKS (routes directly to pod IPs so Services can stay ClusterIP; remove if using target-type: instance)
+    alb.ingress.kubernetes.io/target-type: ip
+    # Optional / environment-specific annotations (uncomment as needed)
+    # alb.ingress.kubernetes.io/scheme: internet-facing # Controller default is internal
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/<id> # Otherwise discovered via spec.tls.hosts
+    # Replace listen-ports above with '[{"HTTP":80},{"HTTPS":443}]' if enabling ssl-redirect:
+    # alb.ingress.kubernetes.io/ssl-redirect: '443'
+  name: argocd
+  namespace: argocd
+spec:
+  ingressClassName: alb
+  rules:
+  - host: argocd.argoproj.io
+    http:
+      paths:
+      - path: /
+        backend:
+          service:
+            name: argogrpc # Must precede argocd-server so the gRPC listener rule has higher priority
+            port:
+              number: 443
+        pathType: Prefix
+      - path: /
+        backend:
+          service:
+            name: argocd-server
+            port:
+              number: 443
+        pathType: Prefix
+  tls:
+  - hosts:
+    - argocd.argoproj.io
+```
+
+### Usage and Prerequisites
+
+* **HTTPS Listener & ACM Certificate:** AWS ALB `GRPC` target groups require an `HTTPS` listener (`443`) with a valid ACM certificate (matched automatically from `spec.tls.hosts` or explicitly via `alb.ingress.kubernetes.io/certificate-arn`).
+* **UI & CLI Access:** Access the Web UI at `https://<host>` and log in with the `argocd` CLI via `argocd login <host>` (which uses gRPC over HTTP/2 on port `443`). If needed, `argocd login <host> --grpc-web` sends `Content-Type: application/grpc-web+proto` over HTTP/1.1, which falls through to the `argocd-server` Service.
+* **Target Type vs. Service Type:** The `Ingress` above sets `alb.ingress.kubernetes.io/target-type: ip`, which is preferred on EKS (where pods have VPC-routable IPs) and works with `ClusterIP`, `NodePort`, and `LoadBalancer` Services without opening NodePorts or altering an existing Service's `spec.type`. If your cluster does not support pod-IP routing and uses the controller default `target-type: instance`, remove `alb.ingress.kubernetes.io/target-type: ip` and ensure both `argogrpc` and `argocd-server` have a `nodePort` on port `443`: set `argogrpc` (or `argocd-server`) to `type: NodePort` only when it is `ClusterIP`; for an existing `LoadBalancer` Service, keep `type: LoadBalancer`, verify port `443` has a `nodePort` assigned (for example via `kubectl -n argocd get svc <service-name> -o jsonpath='{.spec.ports}'`), and allocate one if needed—such as when `spec.allocateLoadBalancerNodePorts` is `false`.
+
+## [Istio](https://www.istio.io)
+You can put Argo CD behind Istio using the following configuration. This example serves Argo CD behind Istio and uses a subpath (for example, `/argocd`).
+
+First we need to make sure that we can run Argo CD with subpath (i.e. /argocd). For this we have used install.yaml from argocd project as is
 
 ```bash
 curl -kLs -o install.yaml https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 ```
 
-save following file as kustomization.yml
+Save the following file as `kustomization.yaml`:
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -489,13 +622,13 @@ resources:
 
 patches:
 - path: ./patch.yml
-``` 
+```
 
 And following lines as patch.yml
 
 ```yaml
 # Use --insecure so Ingress can send traffic with HTTP
-# --bashref /argocd is the subpath like https://IP/argocd
+# --basehref /argocd is the subpath like https://IP/argocd
 # env was added because of https://github.com/argoproj/argo-cd/issues/3572 error
 ---
 apiVersion: apps/v1
@@ -523,7 +656,7 @@ spec:
          value: "0"
 ```
 
-After that install Argo CD  (there should be only 3 yml file defined above in current directory )
+Install Argo CD (there should be only the three YAML files defined above in the current directory):
 
 ```bash
 kubectl apply -k ./ -n argocd --wait=true
@@ -593,7 +726,7 @@ spec:
           number: 80
 ```
 
-And now we can browse http://{{ IP }}/argocd (it will be rewritten to https://{{ IP }}/argocd
+You can now browse to `http://<IP>/argocd` (it will be redirected to HTTPS).
 
 
 ## Google Cloud load balancers with Kubernetes Ingress
@@ -643,7 +776,7 @@ spec:
 
 ### Creating a BackendConfig
 
-See that previous service referencing a backend config called `argocd-backend-config`? So lets deploy it using this yaml:
+See that previous service referencing a backend config called `argocd-backend-config`? So let's deploy it using this YAML:
 
 ```yaml
 apiVersion: cloud.google.com/v1
@@ -680,9 +813,8 @@ spec:
 ```
 
 ---
-!!! note
-
-    The next two steps (the certificate secret and the Ingress) are described supposing that you manage the certificate yourself, and you have the certificate and key files for it. In the case that your certificate is Google-managed, fix the next two steps using the [guide to use a Google-managed SSL certificate](https://cloud.google.com/kubernetes-engine/docs/how-to/managed-certs#creating_an_ingress_with_a_google-managed_certificate).
+> [!NOTE]
+> The next two steps (the certificate secret and the Ingress) are described assuming that you manage the certificate yourself, and you have the certificate and key files for it. In the case that your certificate is Google-managed, fix the next two steps using the [guide to use a Google-managed SSL certificate](https://cloud.google.com/kubernetes-engine/docs/how-to/managed-certs#creating_an_ingress_with_a_google-managed_certificate).
 
 ---
 
@@ -700,9 +832,8 @@ kubectl -n argocd create secret tls secret-yourdomain-com \
 And finally, to top it all, our Ingress. Note the reference to our frontend config, the service, and to the certificate secret.
 
 ---
-!!! note
-
-   GKE clusters running versions earlier than `1.21.3-gke.1600`, [the only supported value for the pathType field](https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress#creating_an_ingress) is `ImplementationSpecific`. So you must check your GKE cluster's version. You need to use different YAML depending on the version.
+> [!NOTE]
+> GKE clusters running versions earlier than `1.21.3-gke.1600`, [the only supported value for the pathType field](https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress#creating_an_ingress) is `ImplementationSpecific`. So you must check your GKE cluster's version. You need to use different YAML depending on the version.
 
 ---
 
@@ -774,7 +905,7 @@ Argo CD endpoints may be protected by one or more reverse proxies layers, in tha
 $ argocd login <host>:<port> --header 'x-token1:foo' --header 'x-token2:bar' # can be repeated multiple times
 $ argocd login <host>:<port> --header 'x-token1:foo,x-token2:bar' # headers can also be comma separated
 ```
-## ArgoCD Server and UI Root Path (v1.5.3)
+## Argo CD server and UI root path (v1.5.3)
 
 Argo CD server and UI can be configured to be available under a non-root path (e.g. `/argo-cd`).
 To do this, add the `--rootpath` flag into the `argocd-server` deployment command:
@@ -793,6 +924,12 @@ spec:
         - /argo-cd
 ```
 NOTE: The flag `--rootpath` changes both API Server and UI base URL.
+
+> [!NOTE]
+> For SSO, include the root path in `url` and every `additionalUrls` entry in `argocd-cm`.
+> For example, with `--rootpath=/argo-cd`, use `https://anotherhost.org/argo-cd`,
+> not `https://anotherhost.org`. The root path is not automatically appended to SSO callback URLs.
+
 Example nginx.conf:
 
 ```
@@ -820,7 +957,7 @@ http {
     }
 }
 ```
-Flag ```--grpc-web-root-path ``` is used to provide a non-root path (e.g. /argo-cd)
+The `--grpc-web-root-path` flag is used to provide a non-root path (e.g. /argo-cd)
 
 ```shell
 $ argocd login <host>:<port> --grpc-web-root-path /argo-cd
@@ -874,3 +1011,218 @@ http {
     }
 }
 ```
+
+## Gateway API Example
+
+This section discusses using Gateway API to expose the Argo CD server in various TLS configurations,
+accommodating both HTTP and gRPC traffic, possibly using HTTP/2.
+
+### TLS termination at the Gateway
+
+Assume the following cluster-wide `Gateway` resource,
+that terminates the TLS connection with a certificate stored in a `Secret` in the same namespace:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cluster-gateway
+  namespace: gateway
+spec:
+  gatewayClassName: example
+  listeners:
+    - protocol: HTTPS
+      port: 443
+      name: https
+      hostname: "*.local.example.com"
+      allowedRoutes:
+        namespaces:
+          from: All
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: cluster-gateway-tls
+            kind: Secret
+            group: ""
+```
+
+To automate certificate management, `cert-manager` supports [gateway annotations](https://cert-manager.io/docs/usage/gateway/).
+
+#### Securing traffic between Argo CD and the gateway
+
+If your security requirements allow it, the Argo CD API server can be run with TLS disabled: pass the `--insecure` flag to the `argocd-server` command,
+or set `server.insecure: "true"` in the `argocd-cmd-params-cm` ConfigMap [as described here](server-commands/additional-configuration-method.md).
+
+It is also possible to keep TLS enabled, encrypting traffic between the gateway and the Argo CD API server, by using a [BackendTLSPolicy](https://gateway-api.sigs.k8s.io/reference/api-types/policy/backendtlspolicy/).
+Consult the [Upstream TLS](https://gateway-api.sigs.k8s.io/guides/tls/#upstream-tls) documentation for more details.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: tls-upstream-auth
+  namespace: argocd
+spec:
+  targetRefs:
+    - kind: Service
+      name: argocd-server
+      group: ""
+  validation:
+    caCertificateRefs:
+      - kind: ConfigMap
+        name: argocd-server-ca-cert
+        group: ""
+    hostname: argocd-server.argocd.svc.cluster.local
+```
+
+
+#### Routing HTTP requests
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-http-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: cluster-gateway
+      namespace: gateway
+      sectionName: https
+  hostnames:
+    - "argocd.local.example.com"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+```
+
+#### Routing gRPC requests
+
+The `argocd` CLI operates at full capability when using gRPC over HTTP/2 to communicate with the API server, falling back to HTTP/1.1. (`--grpc-web` flag).
+
+gRPC can be configured using a `GRPCRoute`, and HTTP/2 requested as the application protocol on the `argocd-server` service:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: argocd-grpc-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: cluster-gateway
+      namespace: gateway
+      sectionName: https
+  hostnames:
+    - "grpc.local.example.com"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 443
+```
+
+And in Argo CD's `values.yaml` (or [directly](https://kubernetes.io/docs/concepts/services-networking/service/#application-protocol) in the service manifest):
+```
+server:
+  service:
+    # Enable gRPC over HTTP/2
+    servicePortHttpsAppProtocol: kubernetes.io/h2c
+```
+
+##### Routing gRPC and HTTP through the same domain
+
+> [!WARNING]
+> The Gateway API [discourages](https://gateway-api.sigs.k8s.io/reference/api-types/grpcroute/#cross-serving)
+> attaching an `HTTPRoute` and a `GRPCRoute` to the same hostname. Implementations that follow the
+> cross-serving rules may reject one of the routes. Traefik v3.7.14 and later report
+> `Accepted: False` with `reason: HostnameConflict`; other implementations may report a
+> different reason, so check the condition message. Prefer separate hostnames for HTTP and gRPC.
+> If you need both protocols on one hostname, use a single `HTTPRoute` and the CLI's `--grpc-web`
+> flag. Remove the conflicting `GRPCRoute` before relying on that `HTTPRoute`. Traefik users who want
+> both protocols on one hostname can instead use the `IngressRoute` from the
+> [Traefik (v3.0)](#traefik-v30) section; when switching to it, remove both Gateway API routes
+> (`HTTPRoute` and `GRPCRoute`) first.
+
+The following example shows the routes sharing a hostname and using a request header match to
+separate gRPC traffic. Check that your Gateway implementation supports cross-serving before using it.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: argocd-grpc-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: cluster-gateway
+      namespace: gateway
+  hostnames:
+    - "argocd.local.example.com"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 443
+      matches:
+        - headers:
+            - name: Content-Type
+              type: RegularExpression
+              value: "^application/grpc.*$"
+```
+
+### TLS passthrough
+
+TLS can also be configured to terminate at the Argo CD API server.
+
+This requires attaching a `TLSRoute` to the gateway,
+which is part of the [Experimental](https://gateway-api.sigs.k8s.io/reference/api-spec/1.4/specx/) Gateway API CRDs.
+
+```yaml
+kind: Gateway
+metadata:
+  name: cluster-gateway
+  namespace: gateway
+spec:
+  gatewayClassName: example
+  listeners:
+  - name: tls
+    port: 443
+    protocol: TLS
+    hostname: "argocd.example.com"
+    allowedRoutes:
+      namespaces:
+        from: All
+      kinds:
+        - kind: TLSRoute
+    tls:
+      mode: Passthrough
+```
+
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TLSRoute
+metadata:
+  namespace: argocd
+  name: argocd-server-tlsroute
+spec:
+  parentRefs:
+  - name: cluster-gateway
+    namespace: gateway
+    sectionName: tls
+  hostnames:
+  - argocd.example.com
+  rules:
+  - backendRefs:
+    - name: argocd-server
+      port: 443
+```
+
+The TLS certificates are implicit here,
+and found by the Argo CD server in the `argocd-server-tls` secret.
+
+Note that `cert-manager` does not support generating certificates for passthrough gateway listeners.

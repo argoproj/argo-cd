@@ -1,0 +1,29 @@
+tests:
+  - healthStatus:
+      status: Healthy
+      message: "DatadogMonitor is in sync with Datadog"
+    inputPath: testdata/healthy.yaml
+  - healthStatus:
+      status: Healthy
+      message: "DatadogMonitor is in sync with Datadog"
+    inputPath: testdata/healthy_transient_get_error.yaml
+  - healthStatus:
+      status: Degraded
+      message: 'The monitor could not be created in Datadog: error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
+    inputPath: testdata/degraded_create_error.yaml
+  - healthStatus:
+      status: Degraded
+      message: 'The monitor could not be synced to Datadog: error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
+    inputPath: testdata/degraded_update_error.yaml
+  - healthStatus:
+      status: Degraded
+      message: "The monitor could not be synced to Datadog: error creating monitor: 400 Bad Request: {\"errors\":[\"The value provided for parameter 'query' is invalid\"]}"
+    inputPath: testdata/degraded_recreate_error.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Waiting for the Datadog Operator to create the monitor"
+    inputPath: testdata/progressing_no_status.yaml
+  - healthStatus:
+      status: Healthy
+      message: "Not managed by the Operator (datadoghq.com/management-policy: orphan); deleting this resource keeps the Datadog object"
+    inputPath: testdata/healthy_orphaned.yaml

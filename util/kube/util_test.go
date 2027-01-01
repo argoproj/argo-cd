@@ -22,17 +22,15 @@ func getSecret(client kubernetes.Interface, ns, name string) (*corev1.Secret, er
 
 func Test_CreateOrUpdateSecretField(t *testing.T) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-secret",
-			Namespace: "test",
-			Labels: map[string]string{
-				"label1": "bar",
-				"label2": "baz",
-			},
-			Annotations: map[string]string{
-				"annotation1": "bar",
-				"annotation2": "baz",
-			},
+		Name:      "test-secret",
+		Namespace: "test",
+		Labels: map[string]string{
+			"label1": "bar",
+			"label2": "baz",
+		},
+		Annotations: map[string]string{
+			"annotation1": "bar",
+			"annotation2": "baz",
 		},
 		Data: map[string][]byte{
 			"password": []byte("foobar"),
@@ -109,14 +107,27 @@ func Test_CreateOrUpdateSecretField(t *testing.T) {
 		assert.Contains(t, s.Labels, "label3")
 		assert.Contains(t, s.Annotations, "annotation3")
 	})
+
+	t.Run("Change field in existing secret with nil Data", func(t *testing.T) {
+		nilDataSecret := &corev1.Secret{
+			Name:      "nil-data-secret",
+			Namespace: "test",
+			Data:      nil,
+		}
+		nilClient := fake.NewClientset(nilDataSecret)
+		ku := NewKubeUtil(t.Context(), nilClient)
+		err := ku.CreateOrUpdateSecretField("test", "nil-data-secret", "password", "barfoo")
+		require.NoError(t, err)
+		s, err := getSecret(nilClient, "test", "nil-data-secret")
+		require.NoError(t, err)
+		assert.Equal(t, "barfoo", string(s.Data["password"]))
+	})
 }
 
 func Test_CreateOrUpdateSecretData(t *testing.T) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-secret",
-			Namespace: "test",
-		},
+		Name:      "test-secret",
+		Namespace: "test",
 		Data: map[string][]byte{
 			"something": []byte("something"),
 			"password":  []byte("foobar"),
@@ -175,5 +186,21 @@ func Test_CreateOrUpdateSecretData(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, s.Data, 1)
 		require.Equal(t, "foobarbaz", string(s.Data["password"]))
+	})
+
+	t.Run("Change data in existing secret with nil Data and merge", func(t *testing.T) {
+		nilDataSecret := &corev1.Secret{
+			Name:      "nil-data-secret",
+			Namespace: "test",
+			Data:      nil,
+		}
+		nilClient := fake.NewClientset(nilDataSecret)
+		ku := NewKubeUtil(t.Context(), nilClient)
+		err := ku.CreateOrUpdateSecretData("test", "nil-data-secret", data1, true)
+		require.NoError(t, err)
+		s, err := getSecret(nilClient, "test", "nil-data-secret")
+		require.NoError(t, err)
+		require.Contains(t, s.Data, "password")
+		require.Equal(t, "barfoo", string(s.Data["password"]))
 	})
 }

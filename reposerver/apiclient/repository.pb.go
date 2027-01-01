@@ -47,7 +47,7 @@ type ManifestRequest struct {
 	KubeVersion string `protobuf:"bytes,14,opt,name=kubeVersion,proto3" json:"kubeVersion,omitempty"`
 	// ApiVersions is the list of API versions from the destination cluster, used for rendering Helm charts.
 	ApiVersions []string `protobuf:"bytes,15,rep,name=apiVersions,proto3" json:"apiVersions,omitempty"`
-	// Request to verify the signature when generating the manifests (only for Git repositories)
+	// Deprecated: Use sourceIntegrity for more detailed information. verifySignature will be removed with the next major version.
 	VerifySignature    bool                           `protobuf:"varint,16,opt,name=verifySignature,proto3" json:"verifySignature,omitempty"`
 	HelmRepoCreds      []*v1alpha1.RepoCreds          `protobuf:"bytes,17,rep,name=helmRepoCreds,proto3" json:"helmRepoCreds,omitempty"`
 	NoRevisionCache    bool                           `protobuf:"varint,18,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
@@ -63,10 +63,12 @@ type ManifestRequest struct {
 	// argocd.argoproj.io/manifest-generate-paths annotation value of the Application to allow optimize which resources propagated to cmpserver
 	AnnotationManifestGeneratePaths string `protobuf:"bytes,26,opt,name=annotationManifestGeneratePaths,proto3" json:"annotationManifestGeneratePaths,omitempty"`
 	// Holds instance installation id
-	InstallationID       string   `protobuf:"bytes,27,opt,name=installationID,proto3" json:"installationID,omitempty"`
-	XXX_NoUnkeyedLiteral struct{} `json:"-"`
-	XXX_unrecognized     []byte   `json:"-"`
-	XXX_sizecache        int32    `json:"-"`
+	InstallationID string `protobuf:"bytes,27,opt,name=installationID,proto3" json:"installationID,omitempty"`
+	// Source integrity constrains to verify the sources before use
+	SourceIntegrity      *v1alpha1.SourceIntegrity `protobuf:"bytes,28,opt,name=sourceIntegrity,proto3" json:"sourceIntegrity,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}                  `json:"-"`
+	XXX_unrecognized     []byte                    `json:"-"`
+	XXX_sizecache        int32                     `json:"-"`
 }
 
 func (m *ManifestRequest) Reset()         { *m = ManifestRequest{} }
@@ -268,6 +270,13 @@ func (m *ManifestRequest) GetInstallationID() string {
 		return m.InstallationID
 	}
 	return ""
+}
+
+func (m *ManifestRequest) GetSourceIntegrity() *v1alpha1.SourceIntegrity {
+	if m != nil {
+		return m.SourceIntegrity
+	}
+	return nil
 }
 
 type ManifestRequestWithFiles struct {
@@ -578,6 +587,7 @@ type ResolveRevisionRequest struct {
 	App                  *v1alpha1.Application `protobuf:"bytes,2,opt,name=app,proto3" json:"app,omitempty"`
 	AmbiguousRevision    string                `protobuf:"bytes,3,opt,name=ambiguousRevision,proto3" json:"ambiguousRevision,omitempty"`
 	SourceIndex          int64                 `protobuf:"varint,4,opt,name=sourceIndex,proto3" json:"sourceIndex,omitempty"`
+	NoRevisionCache      bool                  `protobuf:"varint,5,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
 	XXX_NoUnkeyedLiteral struct{}              `json:"-"`
 	XXX_unrecognized     []byte                `json:"-"`
 	XXX_sizecache        int32                 `json:"-"`
@@ -644,6 +654,13 @@ func (m *ResolveRevisionRequest) GetSourceIndex() int64 {
 	return 0
 }
 
+func (m *ResolveRevisionRequest) GetNoRevisionCache() bool {
+	if m != nil {
+		return m.NoRevisionCache
+	}
+	return false
+}
+
 // ResolveRevisionResponse
 type ResolveRevisionResponse struct {
 	// returns the resolved revision
@@ -708,13 +725,14 @@ type ManifestResponse struct {
 	// resolved revision
 	Revision   string `protobuf:"bytes,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	SourceType string `protobuf:"bytes,6,opt,name=sourceType,proto3" json:"sourceType,omitempty"`
-	// Raw response of git verify-commit operation (always the empty string for Helm)
+	// Deprecated: Use sourceIntegrityResult for more detailed information. verifyResult will be removed with the next major version.
 	VerifyResult string `protobuf:"bytes,7,opt,name=verifyResult,proto3" json:"verifyResult,omitempty"`
 	// Commands is the list of commands used to hydrate the manifests
-	Commands             []string `protobuf:"bytes,8,rep,name=commands,proto3" json:"commands,omitempty"`
-	XXX_NoUnkeyedLiteral struct{} `json:"-"`
-	XXX_unrecognized     []byte   `json:"-"`
-	XXX_sizecache        int32    `json:"-"`
+	Commands              []string                             `protobuf:"bytes,8,rep,name=commands,proto3" json:"commands,omitempty"`
+	SourceIntegrityResult *v1alpha1.SourceIntegrityCheckResult `protobuf:"bytes,9,opt,name=sourceIntegrityResult,proto3" json:"sourceIntegrityResult,omitempty"`
+	XXX_NoUnkeyedLiteral  struct{}                             `json:"-"`
+	XXX_unrecognized      []byte                               `json:"-"`
+	XXX_sizecache         int32                                `json:"-"`
 }
 
 func (m *ManifestResponse) Reset()         { *m = ManifestResponse{} }
@@ -795,6 +813,13 @@ func (m *ManifestResponse) GetVerifyResult() string {
 func (m *ManifestResponse) GetCommands() []string {
 	if m != nil {
 		return m.Commands
+	}
+	return nil
+}
+
+func (m *ManifestResponse) GetSourceIntegrityResult() *v1alpha1.SourceIntegrityCheckResult {
+	if m != nil {
+		return m.SourceIntegrityResult
 	}
 	return nil
 }
@@ -1322,11 +1347,13 @@ type RepoServerRevisionMetadataRequest struct {
 	Repo *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
 	// the revision within the repo
 	Revision string `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	// whether to check signature on revision
-	CheckSignature       bool     `protobuf:"varint,3,opt,name=checkSignature,proto3" json:"checkSignature,omitempty"`
-	XXX_NoUnkeyedLiteral struct{} `json:"-"`
-	XXX_unrecognized     []byte   `json:"-"`
-	XXX_sizecache        int32    `json:"-"`
+	// Deprecated: Use sourceIntegrity for more detailed information. checkSignature will be removed with the next major version.
+	CheckSignature bool `protobuf:"varint,3,opt,name=checkSignature,proto3" json:"checkSignature,omitempty"`
+	// Source integrity constrains to verify the sources before use
+	SourceIntegrity      *v1alpha1.SourceIntegrity `protobuf:"bytes,4,opt,name=sourceIntegrity,proto3" json:"sourceIntegrity,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}                  `json:"-"`
+	XXX_unrecognized     []byte                    `json:"-"`
+	XXX_sizecache        int32                     `json:"-"`
 }
 
 func (m *RepoServerRevisionMetadataRequest) Reset()         { *m = RepoServerRevisionMetadataRequest{} }
@@ -1381,6 +1408,13 @@ func (m *RepoServerRevisionMetadataRequest) GetCheckSignature() bool {
 		return m.CheckSignature
 	}
 	return false
+}
+
+func (m *RepoServerRevisionMetadataRequest) GetSourceIntegrity() *v1alpha1.SourceIntegrity {
+	if m != nil {
+		return m.SourceIntegrity
+	}
+	return nil
 }
 
 type RepoServerRevisionChartDetailsRequest struct {
@@ -1948,10 +1982,13 @@ type GitFilesRequest struct {
 	Path                      string               `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
 	NewGitFileGlobbingEnabled bool                 `protobuf:"varint,5,opt,name=NewGitFileGlobbingEnabled,proto3" json:"NewGitFileGlobbingEnabled,omitempty"`
 	NoRevisionCache           bool                 `protobuf:"varint,6,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
-	VerifyCommit              bool                 `protobuf:"varint,7,opt,name=verifyCommit,proto3" json:"verifyCommit,omitempty"`
-	XXX_NoUnkeyedLiteral      struct{}             `json:"-"`
-	XXX_unrecognized          []byte               `json:"-"`
-	XXX_sizecache             int32                `json:"-"`
+	// Deprecated: Use sourceIntegrity for more detailed information. verifyCommit will be removed with the next major version.
+	VerifyCommit bool `protobuf:"varint,7,opt,name=verifyCommit,proto3" json:"verifyCommit,omitempty"`
+	// Source integrity constrains to verify the sources before use
+	SourceIntegrity      *v1alpha1.SourceIntegrity `protobuf:"bytes,8,opt,name=sourceIntegrity,proto3" json:"sourceIntegrity,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}                  `json:"-"`
+	XXX_unrecognized     []byte                    `json:"-"`
+	XXX_sizecache        int32                     `json:"-"`
 }
 
 func (m *GitFilesRequest) Reset()         { *m = GitFilesRequest{} }
@@ -2036,6 +2073,13 @@ func (m *GitFilesRequest) GetVerifyCommit() bool {
 	return false
 }
 
+func (m *GitFilesRequest) GetSourceIntegrity() *v1alpha1.SourceIntegrity {
+	if m != nil {
+		return m.SourceIntegrity
+	}
+	return nil
+}
+
 type GitFilesResponse struct {
 	// Map consisting of path of the path to its contents in bytes
 	Map                  map[string][]byte `protobuf:"bytes,1,rep,name=map,proto3" json:"map,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
@@ -2085,14 +2129,17 @@ func (m *GitFilesResponse) GetMap() map[string][]byte {
 }
 
 type GitDirectoriesRequest struct {
-	Repo                 *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	SubmoduleEnabled     bool                 `protobuf:"varint,2,opt,name=submoduleEnabled,proto3" json:"submoduleEnabled,omitempty"`
-	Revision             string               `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
-	NoRevisionCache      bool                 `protobuf:"varint,4,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
-	VerifyCommit         bool                 `protobuf:"varint,5,opt,name=verifyCommit,proto3" json:"verifyCommit,omitempty"`
-	XXX_NoUnkeyedLiteral struct{}             `json:"-"`
-	XXX_unrecognized     []byte               `json:"-"`
-	XXX_sizecache        int32                `json:"-"`
+	Repo             *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	SubmoduleEnabled bool                 `protobuf:"varint,2,opt,name=submoduleEnabled,proto3" json:"submoduleEnabled,omitempty"`
+	Revision         string               `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	NoRevisionCache  bool                 `protobuf:"varint,4,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
+	// Deprecated: Use sourceIntegrity for more detailed information. verifyCommit will be removed with the next major version.
+	VerifyCommit bool `protobuf:"varint,5,opt,name=verifyCommit,proto3" json:"verifyCommit,omitempty"`
+	// Source integrity constrains to verify the sources before use
+	SourceIntegrity      *v1alpha1.SourceIntegrity `protobuf:"bytes,6,opt,name=sourceIntegrity,proto3" json:"sourceIntegrity,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}                  `json:"-"`
+	XXX_unrecognized     []byte                    `json:"-"`
+	XXX_sizecache        int32                     `json:"-"`
 }
 
 func (m *GitDirectoriesRequest) Reset()         { *m = GitDirectoriesRequest{} }
@@ -2163,6 +2210,13 @@ func (m *GitDirectoriesRequest) GetVerifyCommit() bool {
 	return false
 }
 
+func (m *GitDirectoriesRequest) GetSourceIntegrity() *v1alpha1.SourceIntegrity {
+	if m != nil {
+		return m.SourceIntegrity
+	}
+	return nil
+}
+
 type GitDirectoriesResponse struct {
 	// A set of directory paths
 	Paths                []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
@@ -2211,6 +2265,237 @@ func (m *GitDirectoriesResponse) GetPaths() []string {
 	return nil
 }
 
+type OciFilesRequest struct {
+	Repo     *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	Revision string               `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// glob is the file glob pattern used to match files within the OCI artifact.
+	Glob                 string   `protobuf:"bytes,3,opt,name=glob,proto3" json:"glob,omitempty"`
+	NoRevisionCache      bool     `protobuf:"varint,4,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *OciFilesRequest) Reset()         { *m = OciFilesRequest{} }
+func (m *OciFilesRequest) String() string { return proto.CompactTextString(m) }
+func (*OciFilesRequest) ProtoMessage()    {}
+func (*OciFilesRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{31}
+}
+func (m *OciFilesRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *OciFilesRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_OciFilesRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *OciFilesRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_OciFilesRequest.Merge(m, src)
+}
+func (m *OciFilesRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *OciFilesRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_OciFilesRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_OciFilesRequest proto.InternalMessageInfo
+
+func (m *OciFilesRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *OciFilesRequest) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *OciFilesRequest) GetGlob() string {
+	if m != nil {
+		return m.Glob
+	}
+	return ""
+}
+
+func (m *OciFilesRequest) GetNoRevisionCache() bool {
+	if m != nil {
+		return m.NoRevisionCache
+	}
+	return false
+}
+
+type OciFilesResponse struct {
+	// files maps each matched file path to its contents in bytes.
+	Files                map[string][]byte `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	XXX_NoUnkeyedLiteral struct{}          `json:"-"`
+	XXX_unrecognized     []byte            `json:"-"`
+	XXX_sizecache        int32             `json:"-"`
+}
+
+func (m *OciFilesResponse) Reset()         { *m = OciFilesResponse{} }
+func (m *OciFilesResponse) String() string { return proto.CompactTextString(m) }
+func (*OciFilesResponse) ProtoMessage()    {}
+func (*OciFilesResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{32}
+}
+func (m *OciFilesResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *OciFilesResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_OciFilesResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *OciFilesResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_OciFilesResponse.Merge(m, src)
+}
+func (m *OciFilesResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *OciFilesResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_OciFilesResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_OciFilesResponse proto.InternalMessageInfo
+
+func (m *OciFilesResponse) GetFiles() map[string][]byte {
+	if m != nil {
+		return m.Files
+	}
+	return nil
+}
+
+type OciDirectoriesRequest struct {
+	Repo                 *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	Revision             string               `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	NoRevisionCache      bool                 `protobuf:"varint,3,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}             `json:"-"`
+	XXX_unrecognized     []byte               `json:"-"`
+	XXX_sizecache        int32                `json:"-"`
+}
+
+func (m *OciDirectoriesRequest) Reset()         { *m = OciDirectoriesRequest{} }
+func (m *OciDirectoriesRequest) String() string { return proto.CompactTextString(m) }
+func (*OciDirectoriesRequest) ProtoMessage()    {}
+func (*OciDirectoriesRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{33}
+}
+func (m *OciDirectoriesRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *OciDirectoriesRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_OciDirectoriesRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *OciDirectoriesRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_OciDirectoriesRequest.Merge(m, src)
+}
+func (m *OciDirectoriesRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *OciDirectoriesRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_OciDirectoriesRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_OciDirectoriesRequest proto.InternalMessageInfo
+
+func (m *OciDirectoriesRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *OciDirectoriesRequest) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *OciDirectoriesRequest) GetNoRevisionCache() bool {
+	if m != nil {
+		return m.NoRevisionCache
+	}
+	return false
+}
+
+type OciDirectoriesResponse struct {
+	// A set of directory paths
+	Paths                []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *OciDirectoriesResponse) Reset()         { *m = OciDirectoriesResponse{} }
+func (m *OciDirectoriesResponse) String() string { return proto.CompactTextString(m) }
+func (*OciDirectoriesResponse) ProtoMessage()    {}
+func (*OciDirectoriesResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{34}
+}
+func (m *OciDirectoriesResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *OciDirectoriesResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_OciDirectoriesResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *OciDirectoriesResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_OciDirectoriesResponse.Merge(m, src)
+}
+func (m *OciDirectoriesResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *OciDirectoriesResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_OciDirectoriesResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_OciDirectoriesResponse proto.InternalMessageInfo
+
+func (m *OciDirectoriesResponse) GetPaths() []string {
+	if m != nil {
+		return m.Paths
+	}
+	return nil
+}
+
 type UpdateRevisionForPathsRequest struct {
 	Repo                 *v1alpha1.Repository           `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
 	AppLabelKey          string                         `protobuf:"bytes,2,opt,name=appLabelKey,proto3" json:"appLabelKey,omitempty"`
@@ -2227,6 +2512,8 @@ type UpdateRevisionForPathsRequest struct {
 	Paths                []string                       `protobuf:"bytes,13,rep,name=paths,proto3" json:"paths,omitempty"`
 	NoRevisionCache      bool                           `protobuf:"varint,14,opt,name=noRevisionCache,proto3" json:"noRevisionCache,omitempty"`
 	InstallationID       string                         `protobuf:"bytes,15,opt,name=installationID,proto3" json:"installationID,omitempty"`
+	SyncedRefSources     map[string]*v1alpha1.RefTarget `protobuf:"bytes,16,rep,name=syncedRefSources,proto3" json:"syncedRefSources,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	SourceIntegrity      *v1alpha1.SourceIntegrity      `protobuf:"bytes,17,opt,name=sourceIntegrity,proto3" json:"sourceIntegrity,omitempty"`
 	XXX_NoUnkeyedLiteral struct{}                       `json:"-"`
 	XXX_unrecognized     []byte                         `json:"-"`
 	XXX_sizecache        int32                          `json:"-"`
@@ -2236,7 +2523,7 @@ func (m *UpdateRevisionForPathsRequest) Reset()         { *m = UpdateRevisionFor
 func (m *UpdateRevisionForPathsRequest) String() string { return proto.CompactTextString(m) }
 func (*UpdateRevisionForPathsRequest) ProtoMessage()    {}
 func (*UpdateRevisionForPathsRequest) Descriptor() ([]byte, []int) {
-	return fileDescriptor_dd8723cfcc820480, []int{31}
+	return fileDescriptor_dd8723cfcc820480, []int{35}
 }
 func (m *UpdateRevisionForPathsRequest) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -2370,6 +2657,20 @@ func (m *UpdateRevisionForPathsRequest) GetInstallationID() string {
 	return ""
 }
 
+func (m *UpdateRevisionForPathsRequest) GetSyncedRefSources() map[string]*v1alpha1.RefTarget {
+	if m != nil {
+		return m.SyncedRefSources
+	}
+	return nil
+}
+
+func (m *UpdateRevisionForPathsRequest) GetSourceIntegrity() *v1alpha1.SourceIntegrity {
+	if m != nil {
+		return m.SourceIntegrity
+	}
+	return nil
+}
+
 type UpdateRevisionForPathsResponse struct {
 	// Changes indicates whether any changes were detected in the provided paths. If false, it means that the manifest
 	// cache was updated to the new revision. If true, it means that there are relevant changes in the repo files and
@@ -2385,7 +2686,7 @@ func (m *UpdateRevisionForPathsResponse) Reset()         { *m = UpdateRevisionFo
 func (m *UpdateRevisionForPathsResponse) String() string { return proto.CompactTextString(m) }
 func (*UpdateRevisionForPathsResponse) ProtoMessage()    {}
 func (*UpdateRevisionForPathsResponse) Descriptor() ([]byte, []int) {
-	return fileDescriptor_dd8723cfcc820480, []int{32}
+	return fileDescriptor_dd8723cfcc820480, []int{36}
 }
 func (m *UpdateRevisionForPathsResponse) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -2428,6 +2729,474 @@ func (m *UpdateRevisionForPathsResponse) GetRevision() string {
 	return ""
 }
 
+type FindCommitWithTrailerRequest struct {
+	// the repo
+	Repo *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	// the commit SHA the search stops at; this commit and its ancestors are not searched
+	SinceRevision string `protobuf:"bytes,2,opt,name=sinceRevision,proto3" json:"sinceRevision,omitempty"`
+	// the commit SHA the search starts from
+	Revision string `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	// the trailer key, matched case-insensitively
+	Key string `protobuf:"bytes,4,opt,name=key,proto3" json:"key,omitempty"`
+	// the trailer value, matched exactly
+	Value                string   `protobuf:"bytes,5,opt,name=value,proto3" json:"value,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *FindCommitWithTrailerRequest) Reset()         { *m = FindCommitWithTrailerRequest{} }
+func (m *FindCommitWithTrailerRequest) String() string { return proto.CompactTextString(m) }
+func (*FindCommitWithTrailerRequest) ProtoMessage()    {}
+func (*FindCommitWithTrailerRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{37}
+}
+func (m *FindCommitWithTrailerRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *FindCommitWithTrailerRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_FindCommitWithTrailerRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *FindCommitWithTrailerRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_FindCommitWithTrailerRequest.Merge(m, src)
+}
+func (m *FindCommitWithTrailerRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *FindCommitWithTrailerRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_FindCommitWithTrailerRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_FindCommitWithTrailerRequest proto.InternalMessageInfo
+
+func (m *FindCommitWithTrailerRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *FindCommitWithTrailerRequest) GetSinceRevision() string {
+	if m != nil {
+		return m.SinceRevision
+	}
+	return ""
+}
+
+func (m *FindCommitWithTrailerRequest) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *FindCommitWithTrailerRequest) GetKey() string {
+	if m != nil {
+		return m.Key
+	}
+	return ""
+}
+
+func (m *FindCommitWithTrailerRequest) GetValue() string {
+	if m != nil {
+		return m.Value
+	}
+	return ""
+}
+
+type FindCommitWithTrailerResponse struct {
+	// the newest commit carrying the trailer, empty when no commit in the range carries it
+	Revision             string   `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *FindCommitWithTrailerResponse) Reset()         { *m = FindCommitWithTrailerResponse{} }
+func (m *FindCommitWithTrailerResponse) String() string { return proto.CompactTextString(m) }
+func (*FindCommitWithTrailerResponse) ProtoMessage()    {}
+func (*FindCommitWithTrailerResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{38}
+}
+func (m *FindCommitWithTrailerResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *FindCommitWithTrailerResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_FindCommitWithTrailerResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *FindCommitWithTrailerResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_FindCommitWithTrailerResponse.Merge(m, src)
+}
+func (m *FindCommitWithTrailerResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *FindCommitWithTrailerResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_FindCommitWithTrailerResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_FindCommitWithTrailerResponse proto.InternalMessageInfo
+
+func (m *FindCommitWithTrailerResponse) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+type HasPathChangesRequest struct {
+	// the repo
+	Repo *v1alpha1.Repository `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	// the commit SHA the comparison starts from
+	SinceRevision string `protobuf:"bytes,2,opt,name=sinceRevision,proto3" json:"sinceRevision,omitempty"`
+	// the commit SHA the comparison ends at
+	Revision string `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	// the paths to look for changes in, relative to the repository root
+	Paths                []string `protobuf:"bytes,4,rep,name=paths,proto3" json:"paths,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *HasPathChangesRequest) Reset()         { *m = HasPathChangesRequest{} }
+func (m *HasPathChangesRequest) String() string { return proto.CompactTextString(m) }
+func (*HasPathChangesRequest) ProtoMessage()    {}
+func (*HasPathChangesRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{39}
+}
+func (m *HasPathChangesRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *HasPathChangesRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_HasPathChangesRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *HasPathChangesRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_HasPathChangesRequest.Merge(m, src)
+}
+func (m *HasPathChangesRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *HasPathChangesRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_HasPathChangesRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_HasPathChangesRequest proto.InternalMessageInfo
+
+func (m *HasPathChangesRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *HasPathChangesRequest) GetSinceRevision() string {
+	if m != nil {
+		return m.SinceRevision
+	}
+	return ""
+}
+
+func (m *HasPathChangesRequest) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *HasPathChangesRequest) GetPaths() []string {
+	if m != nil {
+		return m.Paths
+	}
+	return nil
+}
+
+type HasPathChangesResponse struct {
+	// whether any file under the paths differs between the two revisions
+	Changed              bool     `protobuf:"varint,1,opt,name=changed,proto3" json:"changed,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *HasPathChangesResponse) Reset()         { *m = HasPathChangesResponse{} }
+func (m *HasPathChangesResponse) String() string { return proto.CompactTextString(m) }
+func (*HasPathChangesResponse) ProtoMessage()    {}
+func (*HasPathChangesResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{40}
+}
+func (m *HasPathChangesResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *HasPathChangesResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_HasPathChangesResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *HasPathChangesResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_HasPathChangesResponse.Merge(m, src)
+}
+func (m *HasPathChangesResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *HasPathChangesResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_HasPathChangesResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_HasPathChangesResponse proto.InternalMessageInfo
+
+func (m *HasPathChangesResponse) GetChanged() bool {
+	if m != nil {
+		return m.Changed
+	}
+	return false
+}
+
+type InspectGitSourceIntegrityRequest struct {
+	Repo                 *v1alpha1.Repository               `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	Revision             string                             `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Policy               *v1alpha1.SourceIntegrityGitPolicy `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"`
+	TagPrefix            string                             `protobuf:"bytes,4,opt,name=tagPrefix,proto3" json:"tagPrefix,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}                           `json:"-"`
+	XXX_unrecognized     []byte                             `json:"-"`
+	XXX_sizecache        int32                              `json:"-"`
+}
+
+func (m *InspectGitSourceIntegrityRequest) Reset()         { *m = InspectGitSourceIntegrityRequest{} }
+func (m *InspectGitSourceIntegrityRequest) String() string { return proto.CompactTextString(m) }
+func (*InspectGitSourceIntegrityRequest) ProtoMessage()    {}
+func (*InspectGitSourceIntegrityRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{41}
+}
+func (m *InspectGitSourceIntegrityRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *InspectGitSourceIntegrityRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_InspectGitSourceIntegrityRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *InspectGitSourceIntegrityRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_InspectGitSourceIntegrityRequest.Merge(m, src)
+}
+func (m *InspectGitSourceIntegrityRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *InspectGitSourceIntegrityRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_InspectGitSourceIntegrityRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_InspectGitSourceIntegrityRequest proto.InternalMessageInfo
+
+func (m *InspectGitSourceIntegrityRequest) GetRepo() *v1alpha1.Repository {
+	if m != nil {
+		return m.Repo
+	}
+	return nil
+}
+
+func (m *InspectGitSourceIntegrityRequest) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *InspectGitSourceIntegrityRequest) GetPolicy() *v1alpha1.SourceIntegrityGitPolicy {
+	if m != nil {
+		return m.Policy
+	}
+	return nil
+}
+
+func (m *InspectGitSourceIntegrityRequest) GetTagPrefix() string {
+	if m != nil {
+		return m.TagPrefix
+	}
+	return ""
+}
+
+type GitCommitInfo struct {
+	Revision             string   `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	Author               string   `protobuf:"bytes,2,opt,name=author,proto3" json:"author,omitempty"`
+	Date                 string   `protobuf:"bytes,3,opt,name=date,proto3" json:"date,omitempty"`
+	Subject              string   `protobuf:"bytes,4,opt,name=subject,proto3" json:"subject,omitempty"`
+	KeyId                string   `protobuf:"bytes,5,opt,name=keyId,proto3" json:"keyId,omitempty"`
+	VerificationResult   string   `protobuf:"bytes,6,opt,name=verificationResult,proto3" json:"verificationResult,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *GitCommitInfo) Reset()         { *m = GitCommitInfo{} }
+func (m *GitCommitInfo) String() string { return proto.CompactTextString(m) }
+func (*GitCommitInfo) ProtoMessage()    {}
+func (*GitCommitInfo) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{42}
+}
+func (m *GitCommitInfo) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *GitCommitInfo) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_GitCommitInfo.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *GitCommitInfo) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_GitCommitInfo.Merge(m, src)
+}
+func (m *GitCommitInfo) XXX_Size() int {
+	return m.Size()
+}
+func (m *GitCommitInfo) XXX_DiscardUnknown() {
+	xxx_messageInfo_GitCommitInfo.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_GitCommitInfo proto.InternalMessageInfo
+
+func (m *GitCommitInfo) GetRevision() string {
+	if m != nil {
+		return m.Revision
+	}
+	return ""
+}
+
+func (m *GitCommitInfo) GetAuthor() string {
+	if m != nil {
+		return m.Author
+	}
+	return ""
+}
+
+func (m *GitCommitInfo) GetDate() string {
+	if m != nil {
+		return m.Date
+	}
+	return ""
+}
+
+func (m *GitCommitInfo) GetSubject() string {
+	if m != nil {
+		return m.Subject
+	}
+	return ""
+}
+
+func (m *GitCommitInfo) GetKeyId() string {
+	if m != nil {
+		return m.KeyId
+	}
+	return ""
+}
+
+func (m *GitCommitInfo) GetVerificationResult() string {
+	if m != nil {
+		return m.VerificationResult
+	}
+	return ""
+}
+
+type InspectGitSourceIntegrityResponse struct {
+	ResolvedRevision     string           `protobuf:"bytes,1,opt,name=resolvedRevision,proto3" json:"resolvedRevision,omitempty"`
+	Commits              []*GitCommitInfo `protobuf:"bytes,2,rep,name=commits,proto3" json:"commits,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}         `json:"-"`
+	XXX_unrecognized     []byte           `json:"-"`
+	XXX_sizecache        int32            `json:"-"`
+}
+
+func (m *InspectGitSourceIntegrityResponse) Reset()         { *m = InspectGitSourceIntegrityResponse{} }
+func (m *InspectGitSourceIntegrityResponse) String() string { return proto.CompactTextString(m) }
+func (*InspectGitSourceIntegrityResponse) ProtoMessage()    {}
+func (*InspectGitSourceIntegrityResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_dd8723cfcc820480, []int{43}
+}
+func (m *InspectGitSourceIntegrityResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *InspectGitSourceIntegrityResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_InspectGitSourceIntegrityResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *InspectGitSourceIntegrityResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_InspectGitSourceIntegrityResponse.Merge(m, src)
+}
+func (m *InspectGitSourceIntegrityResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *InspectGitSourceIntegrityResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_InspectGitSourceIntegrityResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_InspectGitSourceIntegrityResponse proto.InternalMessageInfo
+
+func (m *InspectGitSourceIntegrityResponse) GetResolvedRevision() string {
+	if m != nil {
+		return m.ResolvedRevision
+	}
+	return ""
+}
+
+func (m *InspectGitSourceIntegrityResponse) GetCommits() []*GitCommitInfo {
+	if m != nil {
+		return m.Commits
+	}
+	return nil
+}
+
 func init() {
 	proto.RegisterType((*ManifestRequest)(nil), "repository.ManifestRequest")
 	proto.RegisterMapType((map[string]bool)(nil), "repository.ManifestRequest.EnabledSourceTypesEntry")
@@ -2468,9 +3237,22 @@ func init() {
 	proto.RegisterMapType((map[string][]byte)(nil), "repository.GitFilesResponse.MapEntry")
 	proto.RegisterType((*GitDirectoriesRequest)(nil), "repository.GitDirectoriesRequest")
 	proto.RegisterType((*GitDirectoriesResponse)(nil), "repository.GitDirectoriesResponse")
+	proto.RegisterType((*OciFilesRequest)(nil), "repository.OciFilesRequest")
+	proto.RegisterType((*OciFilesResponse)(nil), "repository.OciFilesResponse")
+	proto.RegisterMapType((map[string][]byte)(nil), "repository.OciFilesResponse.FilesEntry")
+	proto.RegisterType((*OciDirectoriesRequest)(nil), "repository.OciDirectoriesRequest")
+	proto.RegisterType((*OciDirectoriesResponse)(nil), "repository.OciDirectoriesResponse")
 	proto.RegisterType((*UpdateRevisionForPathsRequest)(nil), "repository.UpdateRevisionForPathsRequest")
 	proto.RegisterMapType((map[string]*v1alpha1.RefTarget)(nil), "repository.UpdateRevisionForPathsRequest.RefSourcesEntry")
+	proto.RegisterMapType((map[string]*v1alpha1.RefTarget)(nil), "repository.UpdateRevisionForPathsRequest.SyncedRefSourcesEntry")
 	proto.RegisterType((*UpdateRevisionForPathsResponse)(nil), "repository.UpdateRevisionForPathsResponse")
+	proto.RegisterType((*FindCommitWithTrailerRequest)(nil), "repository.FindCommitWithTrailerRequest")
+	proto.RegisterType((*FindCommitWithTrailerResponse)(nil), "repository.FindCommitWithTrailerResponse")
+	proto.RegisterType((*HasPathChangesRequest)(nil), "repository.HasPathChangesRequest")
+	proto.RegisterType((*HasPathChangesResponse)(nil), "repository.HasPathChangesResponse")
+	proto.RegisterType((*InspectGitSourceIntegrityRequest)(nil), "repository.InspectGitSourceIntegrityRequest")
+	proto.RegisterType((*GitCommitInfo)(nil), "repository.GitCommitInfo")
+	proto.RegisterType((*InspectGitSourceIntegrityResponse)(nil), "repository.InspectGitSourceIntegrityResponse")
 }
 
 func init() {
@@ -2478,156 +3260,191 @@ func init() {
 }
 
 var fileDescriptor_dd8723cfcc820480 = []byte{
-	// 2377 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xdc, 0x1a, 0x4d, 0x73, 0x1c, 0x47,
-	0x55, 0xfb, 0x25, 0xed, 0x3e, 0x59, 0x5f, 0x6d, 0x5b, 0x1e, 0xaf, 0x6d, 0xa1, 0x0c, 0xd8, 0xe5,
-	0xd8, 0xc9, 0xaa, 0x6c, 0x57, 0x62, 0x70, 0x42, 0x28, 0x45, 0xb6, 0x25, 0xc7, 0x96, 0x2d, 0xc6,
-	0x4e, 0x28, 0x83, 0x81, 0xea, 0x9d, 0x6d, 0xed, 0x76, 0x34, 0x1f, 0xed, 0x99, 0x1e, 0x05, 0xb9,
-	0x8a, 0x0b, 0x50, 0x5c, 0xb8, 0x73, 0xe0, 0xca, 0x6f, 0xa0, 0x38, 0x72, 0xa0, 0x28, 0x38, 0x52,
-	0x5c, 0xb8, 0x50, 0x05, 0xe5, 0x5f, 0x42, 0xf5, 0xc7, 0x7c, 0xee, 0xec, 0x4a, 0x61, 0x65, 0x05,
-	0xb8, 0x48, 0xd3, 0xaf, 0x5f, 0xbf, 0xf7, 0xfa, 0x7d, 0xf5, 0x7b, 0xdd, 0x0b, 0x57, 0x02, 0xc2,
-	0xfc, 0x90, 0x04, 0xfb, 0x24, 0x58, 0x93, 0x9f, 0x94, 0xfb, 0xc1, 0x41, 0xe6, 0xb3, 0xc3, 0x02,
-	0x9f, 0xfb, 0x08, 0x52, 0x48, 0xfb, 0x51, 0x9f, 0xf2, 0x41, 0xd4, 0xed, 0xd8, 0xbe, 0xbb, 0x86,
-	0x83, 0xbe, 0xcf, 0x02, 0xff, 0x73, 0xf9, 0xf1, 0xae, 0xdd, 0x5b, 0xdb, 0xbf, 0xb5, 0xc6, 0xf6,
-	0xfa, 0x6b, 0x98, 0xd1, 0x70, 0x0d, 0x33, 0xe6, 0x50, 0x1b, 0x73, 0xea, 0x7b, 0x6b, 0xfb, 0x37,
-	0xb0, 0xc3, 0x06, 0xf8, 0xc6, 0x5a, 0x9f, 0x78, 0x24, 0xc0, 0x9c, 0xf4, 0x14, 0xe5, 0xf6, 0x85,
-	0xbe, 0xef, 0xf7, 0x1d, 0xb2, 0x26, 0x47, 0xdd, 0x68, 0x77, 0x8d, 0xb8, 0x8c, 0x6b, 0xb6, 0xe6,
-	0x3f, 0xe6, 0x60, 0x61, 0x1b, 0x7b, 0x74, 0x97, 0x84, 0xdc, 0x22, 0x2f, 0x23, 0x12, 0x72, 0xf4,
-	0x02, 0xea, 0x42, 0x18, 0xa3, 0xb2, 0x5a, 0xb9, 0x3a, 0x7b, 0x73, 0xab, 0x93, 0x4a, 0xd3, 0x89,
-	0xa5, 0x91, 0x1f, 0x3f, 0xb6, 0x7b, 0x9d, 0xfd, 0x5b, 0x1d, 0xb6, 0xd7, 0xef, 0x08, 0x69, 0x3a,
-	0x19, 0x69, 0x3a, 0xb1, 0x34, 0x1d, 0x2b, 0xd9, 0x96, 0x25, 0xa9, 0xa2, 0x36, 0x34, 0x03, 0xb2,
-	0x4f, 0x43, 0xea, 0x7b, 0x46, 0x75, 0xb5, 0x72, 0xb5, 0x65, 0x25, 0x63, 0x64, 0xc0, 0x8c, 0xe7,
-	0x6f, 0x60, 0x7b, 0x40, 0x8c, 0xda, 0x6a, 0xe5, 0x6a, 0xd3, 0x8a, 0x87, 0x68, 0x15, 0x66, 0x31,
-	0x63, 0x8f, 0x70, 0x97, 0x38, 0x0f, 0xc9, 0x81, 0x51, 0x97, 0x0b, 0xb3, 0x20, 0xb1, 0x16, 0x33,
-	0xf6, 0x18, 0xbb, 0xc4, 0x68, 0xc8, 0xd9, 0x78, 0x88, 0x2e, 0x42, 0xcb, 0xc3, 0x2e, 0x09, 0x19,
-	0xb6, 0x89, 0xd1, 0x94, 0x73, 0x29, 0x00, 0xfd, 0x14, 0x96, 0x32, 0x82, 0x3f, 0xf5, 0xa3, 0xc0,
-	0x26, 0x06, 0xc8, 0xad, 0x3f, 0x99, 0x6c, 0xeb, 0xeb, 0x45, 0xb2, 0xd6, 0x30, 0x27, 0xf4, 0x23,
-	0x68, 0x48, 0xcb, 0x1b, 0xb3, 0xab, 0xb5, 0x63, 0xd5, 0xb6, 0x22, 0x8b, 0x3c, 0x98, 0x61, 0x4e,
-	0xd4, 0xa7, 0x5e, 0x68, 0x9c, 0x92, 0x1c, 0x9e, 0x4d, 0xc6, 0x61, 0xc3, 0xf7, 0x76, 0x69, 0x7f,
-	0x1b, 0x7b, 0xb8, 0x4f, 0x5c, 0xe2, 0xf1, 0x1d, 0x49, 0xdc, 0x8a, 0x99, 0xa0, 0x57, 0xb0, 0xb8,
-	0x17, 0x85, 0xdc, 0x77, 0xe9, 0x2b, 0xf2, 0x84, 0x89, 0xb5, 0xa1, 0x31, 0x27, 0xb5, 0xf9, 0x78,
-	0x32, 0xc6, 0x0f, 0x0b, 0x54, 0xad, 0x21, 0x3e, 0xc2, 0x49, 0xf6, 0xa2, 0x2e, 0xf9, 0x8c, 0x04,
-	0xd2, 0xbb, 0xe6, 0x95, 0x93, 0x64, 0x40, 0xca, 0x8d, 0xa8, 0x1e, 0x85, 0xc6, 0xc2, 0x6a, 0x4d,
-	0xb9, 0x51, 0x02, 0x42, 0x57, 0x61, 0x61, 0x9f, 0x04, 0x74, 0xf7, 0xe0, 0x29, 0xed, 0x7b, 0x98,
-	0x47, 0x01, 0x31, 0x16, 0xa5, 0x2b, 0x16, 0xc1, 0xc8, 0x85, 0xb9, 0x01, 0x71, 0x5c, 0xa1, 0xf2,
-	0x8d, 0x80, 0xf4, 0x42, 0x63, 0x49, 0xea, 0x77, 0x73, 0x72, 0x0b, 0x4a, 0x72, 0x56, 0x9e, 0xba,
-	0x10, 0xcc, 0xf3, 0x2d, 0x1d, 0x29, 0x2a, 0x46, 0x90, 0x12, 0xac, 0x00, 0x46, 0x57, 0x60, 0x9e,
-	0x07, 0xd8, 0xde, 0xa3, 0x5e, 0x7f, 0x9b, 0xf0, 0x81, 0xdf, 0x33, 0x4e, 0x4b, 0x4d, 0x14, 0xa0,
-	0xc8, 0x06, 0x44, 0x3c, 0xdc, 0x75, 0x48, 0x4f, 0xf9, 0xe2, 0xb3, 0x03, 0x46, 0x42, 0xe3, 0x8c,
-	0xdc, 0xc5, 0xad, 0x4e, 0x26, 0x43, 0x15, 0x12, 0x44, 0xe7, 0xde, 0xd0, 0xaa, 0x7b, 0x1e, 0x0f,
-	0x0e, 0xac, 0x12, 0x72, 0x68, 0x0f, 0x66, 0xc5, 0x3e, 0x62, 0x57, 0x38, 0x2b, 0x5d, 0xe1, 0xc1,
-	0x64, 0x3a, 0xda, 0x4a, 0x09, 0x5a, 0x59, 0xea, 0xa8, 0x03, 0x68, 0x80, 0xc3, 0xed, 0xc8, 0xe1,
-	0x94, 0x39, 0x44, 0x89, 0x11, 0x1a, 0xcb, 0x52, 0x4d, 0x25, 0x33, 0xe8, 0x21, 0x40, 0x40, 0x76,
-	0x63, 0xbc, 0x73, 0x72, 0xe7, 0xd7, 0xc7, 0xed, 0xdc, 0x4a, 0xb0, 0xd5, 0x8e, 0x33, 0xcb, 0x05,
-	0x73, 0xb1, 0x0d, 0x62, 0x73, 0x1d, 0xed, 0x32, 0xac, 0x0d, 0xe9, 0x62, 0x25, 0x33, 0xc2, 0x17,
-	0x35, 0x54, 0x26, 0xad, 0xf3, 0xca, 0x5b, 0x33, 0x20, 0xb4, 0x05, 0x5f, 0xc3, 0x9e, 0xe7, 0x73,
-	0xb9, 0xfd, 0x58, 0x94, 0x4d, 0x9d, 0xde, 0x77, 0x30, 0x1f, 0x84, 0x46, 0x5b, 0xae, 0x3a, 0x0c,
-	0x4d, 0xb8, 0x04, 0xf5, 0x42, 0x8e, 0x1d, 0x47, 0x22, 0x3d, 0xb8, 0x6b, 0x5c, 0x50, 0x2e, 0x91,
-	0x87, 0xb6, 0xef, 0xc1, 0xb9, 0x11, 0xc6, 0x45, 0x8b, 0x50, 0xdb, 0x23, 0x07, 0xf2, 0x50, 0x68,
-	0x59, 0xe2, 0x13, 0x9d, 0x81, 0xc6, 0x3e, 0x76, 0x22, 0x22, 0xd3, 0x78, 0xd3, 0x52, 0x83, 0x3b,
-	0xd5, 0x6f, 0x56, 0xda, 0xbf, 0xac, 0xc0, 0x42, 0x41, 0x55, 0x25, 0xeb, 0x7f, 0x98, 0x5d, 0x7f,
-	0x0c, 0x81, 0xb3, 0xfb, 0x0c, 0x07, 0x7d, 0xc2, 0x33, 0x82, 0x98, 0x7f, 0xab, 0x80, 0x51, 0xb0,
-	0xe1, 0xf7, 0x28, 0x1f, 0xdc, 0xa7, 0x0e, 0x09, 0xd1, 0x6d, 0x98, 0x09, 0x14, 0x4c, 0x1f, 0x75,
-	0x17, 0xc6, 0x98, 0x7e, 0x6b, 0xca, 0x8a, 0xb1, 0xd1, 0x47, 0xd0, 0x74, 0x09, 0xc7, 0x3d, 0xcc,
-	0xb1, 0x96, 0x7d, 0xb5, 0x6c, 0xa5, 0xe0, 0xb2, 0xad, 0xf1, 0xb6, 0xa6, 0xac, 0x64, 0x0d, 0x7a,
-	0x0f, 0x1a, 0xf6, 0x20, 0xf2, 0xf6, 0xe4, 0x21, 0x37, 0x7b, 0xf3, 0xd2, 0xa8, 0xc5, 0x1b, 0x02,
-	0x69, 0x6b, 0xca, 0x52, 0xd8, 0x1f, 0x4f, 0x43, 0x9d, 0xe1, 0x80, 0x9b, 0xf7, 0xe1, 0x4c, 0x19,
-	0x0b, 0x71, 0xb2, 0xda, 0x03, 0x62, 0xef, 0x85, 0x91, 0xab, 0xd5, 0x9c, 0x8c, 0x11, 0x82, 0x7a,
-	0x48, 0x5f, 0x29, 0x55, 0xd7, 0x2c, 0xf9, 0x6d, 0xbe, 0x0d, 0x4b, 0x43, 0xdc, 0x84, 0x51, 0x95,
-	0x6c, 0x82, 0xc2, 0x29, 0xcd, 0xda, 0x8c, 0xe0, 0xec, 0x33, 0xa9, 0x8b, 0xe4, 0x78, 0x39, 0x89,
-	0x5a, 0xc1, 0xdc, 0x82, 0xe5, 0x22, 0xdb, 0x90, 0xf9, 0x5e, 0x48, 0x44, 0xb0, 0xc9, 0x7c, 0x4c,
-	0x49, 0x2f, 0x9d, 0x95, 0x52, 0x34, 0xad, 0x92, 0x19, 0xf3, 0xb7, 0x55, 0x58, 0xb6, 0x48, 0xe8,
-	0x3b, 0xfb, 0x24, 0x4e, 0x96, 0x27, 0x53, 0xee, 0xfc, 0x00, 0x6a, 0x98, 0x31, 0xed, 0x26, 0x0f,
-	0x8e, 0xad, 0xa0, 0xb0, 0x04, 0x55, 0xf4, 0x0e, 0x2c, 0x61, 0xb7, 0x4b, 0xfb, 0x91, 0x1f, 0x85,
-	0xf1, 0xb6, 0xa4, 0x53, 0xb5, 0xac, 0xe1, 0x09, 0x91, 0x70, 0x42, 0x19, 0x91, 0x0f, 0xbc, 0x1e,
-	0xf9, 0x89, 0xac, 0xa1, 0x6a, 0x56, 0x16, 0x64, 0xda, 0x70, 0x6e, 0x48, 0x49, 0x5a, 0xe1, 0xd9,
-	0xb2, 0xad, 0x52, 0x28, 0xdb, 0x4a, 0xc5, 0xa8, 0x8e, 0x10, 0xc3, 0x7c, 0x5d, 0x81, 0xc5, 0x34,
-	0xb8, 0x34, 0xf9, 0x8b, 0xd0, 0x72, 0x35, 0x2c, 0x34, 0x2a, 0x32, 0x67, 0xa6, 0x80, 0x7c, 0x05,
-	0x57, 0x2d, 0x56, 0x70, 0xcb, 0x30, 0xad, 0x0a, 0x6c, 0xbd, 0x75, 0x3d, 0xca, 0x89, 0x5c, 0x2f,
-	0x88, 0xbc, 0x02, 0x10, 0x26, 0x19, 0xce, 0x98, 0x96, 0xb3, 0x19, 0x08, 0x32, 0xe1, 0x94, 0x3a,
-	0xef, 0x2d, 0x12, 0x46, 0x0e, 0x37, 0x66, 0x24, 0x46, 0x0e, 0x26, 0xe3, 0xcd, 0x77, 0x5d, 0xec,
-	0xf5, 0x42, 0xa3, 0x29, 0x45, 0x4e, 0xc6, 0xa6, 0x0f, 0x0b, 0x8f, 0xa8, 0xd8, 0xdf, 0x6e, 0x78,
-	0x32, 0xa1, 0xf2, 0x3e, 0xd4, 0x05, 0x33, 0x21, 0x54, 0x37, 0xc0, 0x9e, 0x3d, 0x20, 0xb1, 0x1e,
-	0x93, 0xb1, 0x48, 0x02, 0x1c, 0xf7, 0x43, 0xa3, 0x2a, 0xe1, 0xf2, 0xdb, 0xfc, 0x7d, 0x55, 0x49,
-	0xba, 0xce, 0x58, 0xf8, 0xd5, 0x37, 0x00, 0xe5, 0x25, 0x49, 0x6d, 0xb8, 0x24, 0x29, 0x88, 0xfc,
-	0x65, 0x4a, 0x92, 0x63, 0x3a, 0xe4, 0xcc, 0x08, 0x66, 0xd6, 0x19, 0x13, 0x82, 0xa0, 0x1b, 0x50,
-	0xc7, 0x8c, 0x29, 0x85, 0x17, 0xf2, 0xb9, 0x46, 0x11, 0xff, 0xb5, 0x48, 0x12, 0xb5, 0x7d, 0x1b,
-	0x5a, 0x09, 0xe8, 0x30, 0xb6, 0xad, 0x2c, 0xdb, 0x55, 0x00, 0x55, 0x73, 0x3f, 0xf0, 0x76, 0x7d,
-	0x61, 0x52, 0x11, 0x08, 0x7a, 0xa9, 0xfc, 0x36, 0xef, 0xc4, 0x18, 0x52, 0xb6, 0x77, 0xa0, 0x41,
-	0x39, 0x71, 0x63, 0xe1, 0x96, 0xb3, 0xc2, 0xa5, 0x84, 0x2c, 0x85, 0x64, 0xfe, 0xb9, 0x09, 0xe7,
-	0x85, 0xc5, 0x9e, 0xca, 0x10, 0x5a, 0x67, 0xec, 0x2e, 0xe1, 0x98, 0x3a, 0xe1, 0x77, 0x23, 0x12,
-	0x1c, 0xbc, 0x61, 0xc7, 0xe8, 0xc3, 0xb4, 0x8a, 0x40, 0x9d, 0x2d, 0x8f, 0xbd, 0xfd, 0xd2, 0xe4,
-	0xd3, 0x9e, 0xab, 0xf6, 0x66, 0x7a, 0xae, 0xb2, 0x1e, 0xa8, 0x7e, 0x42, 0x3d, 0xd0, 0xe8, 0x36,
-	0x38, 0xd3, 0x5c, 0x4f, 0xe7, 0x9b, 0xeb, 0x92, 0xd6, 0x62, 0xe6, 0xa8, 0xad, 0x45, 0xb3, 0xb4,
-	0xb5, 0x70, 0x4b, 0xe3, 0xb8, 0x25, 0xd5, 0xfd, 0xed, 0xac, 0x07, 0x8e, 0xf4, 0xb5, 0x49, 0x9a,
-	0x0c, 0x78, 0xa3, 0x4d, 0xc6, 0xa7, 0xb9, 0xa6, 0x41, 0xb5, 0xed, 0xef, 0x1d, 0x6d, 0x4f, 0x63,
-	0xda, 0x87, 0xff, 0xbb, 0xd2, 0xfb, 0x17, 0xb2, 0xe2, 0x62, 0x7e, 0xaa, 0x83, 0xe4, 0xb0, 0x17,
-	0xe7, 0x90, 0x38, 0x76, 0x75, 0xd2, 0x12, 0xdf, 0xe8, 0x3a, 0xd4, 0x85, 0x92, 0x75, 0x49, 0x7c,
-	0x2e, 0xab, 0x4f, 0x61, 0x89, 0x75, 0xc6, 0x9e, 0x32, 0x62, 0x5b, 0x12, 0x09, 0xdd, 0x81, 0x56,
-	0xe2, 0xf8, 0x3a, 0xb2, 0x2e, 0x66, 0x57, 0x24, 0x71, 0x12, 0x2f, 0x4b, 0xd1, 0xc5, 0xda, 0x1e,
-	0x0d, 0x88, 0x2d, 0x0b, 0xc6, 0xc6, 0xf0, 0xda, 0xbb, 0xf1, 0x64, 0xb2, 0x36, 0x41, 0x47, 0x37,
-	0x60, 0x5a, 0xdd, 0x73, 0xc8, 0x08, 0x9a, 0xbd, 0x79, 0x7e, 0x38, 0x99, 0xc6, 0xab, 0x34, 0xa2,
-	0xf9, 0xa7, 0x0a, 0xbc, 0x95, 0x3a, 0x44, 0x1c, 0x4d, 0x71, 0xcd, 0xfe, 0xd5, 0x9f, 0xb8, 0x57,
-	0x60, 0x5e, 0x36, 0x09, 0xe9, 0x75, 0x87, 0xba, 0x79, 0x2b, 0x40, 0xcd, 0xdf, 0x55, 0xe0, 0xf2,
-	0xf0, 0x3e, 0x36, 0x06, 0x38, 0xe0, 0x89, 0x79, 0x4f, 0x62, 0x2f, 0xf1, 0x81, 0x57, 0x4d, 0x0f,
-	0xbc, 0xdc, 0xfe, 0x6a, 0xf9, 0xfd, 0x99, 0x7f, 0xa8, 0xc2, 0x6c, 0xc6, 0x81, 0xca, 0x0e, 0x4c,
-	0x51, 0x0c, 0x4a, 0xbf, 0x95, 0x6d, 0xa1, 0x3c, 0x14, 0x5a, 0x56, 0x06, 0x82, 0xf6, 0x00, 0x18,
-	0x0e, 0xb0, 0x4b, 0x38, 0x09, 0x44, 0x26, 0x17, 0x11, 0xff, 0x70, 0xf2, 0xec, 0xb2, 0x13, 0xd3,
-	0xb4, 0x32, 0xe4, 0x45, 0x35, 0x2b, 0x59, 0x87, 0x3a, 0x7f, 0xeb, 0x11, 0xfa, 0x02, 0xe6, 0x77,
-	0xa9, 0x43, 0x76, 0x52, 0x41, 0xa6, 0xa5, 0x20, 0x4f, 0x26, 0x17, 0xe4, 0x7e, 0x96, 0xae, 0x55,
-	0x60, 0x63, 0x5e, 0x83, 0xc5, 0x62, 0x3c, 0x09, 0x21, 0xa9, 0x8b, 0xfb, 0x89, 0xb6, 0xf4, 0xc8,
-	0x44, 0xb0, 0x58, 0x8c, 0x1f, 0xf3, 0x9f, 0x55, 0x38, 0x9b, 0x90, 0x5b, 0xf7, 0x3c, 0x3f, 0xf2,
-	0x6c, 0x79, 0x75, 0x58, 0x6a, 0x8b, 0x33, 0xd0, 0xe0, 0x94, 0x3b, 0x49, 0xe1, 0x23, 0x07, 0xe2,
-	0xec, 0xe2, 0xbe, 0xef, 0x70, 0xca, 0xb4, 0x81, 0xe3, 0xa1, 0xb2, 0xfd, 0xcb, 0x88, 0x06, 0xa4,
-	0x27, 0x33, 0x41, 0xd3, 0x4a, 0xc6, 0x62, 0x4e, 0x54, 0x35, 0xb2, 0xc4, 0x57, 0xca, 0x4c, 0xc6,
-	0xd2, 0xef, 0x7d, 0xc7, 0x21, 0xb6, 0x50, 0x47, 0xa6, 0x09, 0x28, 0x40, 0x65, 0x73, 0xc1, 0x03,
-	0xea, 0xf5, 0x75, 0x0b, 0xa0, 0x47, 0x42, 0x4e, 0x1c, 0x04, 0xf8, 0x40, 0x57, 0xfe, 0x6a, 0x80,
-	0x3e, 0x84, 0x9a, 0x8b, 0x99, 0x3e, 0xe8, 0xae, 0xe5, 0xb2, 0x43, 0x99, 0x06, 0x3a, 0xdb, 0x98,
-	0xa9, 0x93, 0x40, 0x2c, 0x6b, 0xbf, 0x0f, 0xcd, 0x18, 0xf0, 0xa5, 0x4a, 0xc2, 0xcf, 0x61, 0x2e,
-	0x97, 0x7c, 0xd0, 0x73, 0x58, 0x4e, 0x3d, 0x2a, 0xcb, 0x50, 0x17, 0x81, 0x6f, 0x1d, 0x2a, 0x99,
-	0x35, 0x82, 0x80, 0xf9, 0x12, 0x96, 0x84, 0xcb, 0xc8, 0xc0, 0x3f, 0xa1, 0xd6, 0xe6, 0x03, 0x68,
-	0x25, 0x2c, 0x4b, 0x7d, 0xa6, 0x0d, 0xcd, 0xfd, 0xf8, 0x4a, 0x57, 0xf5, 0x36, 0xc9, 0xd8, 0x5c,
-	0x07, 0x94, 0x95, 0x57, 0x9f, 0x40, 0xd7, 0xf3, 0x45, 0xf1, 0xd9, 0xe2, 0x71, 0x23, 0xd1, 0xe3,
-	0x9a, 0xf8, 0xef, 0x55, 0x58, 0xd8, 0xa4, 0xf2, 0x8e, 0xe4, 0x84, 0x92, 0xdc, 0x35, 0x58, 0x0c,
-	0xa3, 0xae, 0xeb, 0xf7, 0x22, 0x87, 0xe8, 0xa2, 0x40, 0x9f, 0xf4, 0x43, 0xf0, 0x71, 0xc9, 0x4f,
-	0x28, 0x8b, 0x61, 0x3e, 0xd0, 0xdd, 0xaf, 0xfc, 0x46, 0x1f, 0xc2, 0xf9, 0xc7, 0xe4, 0x0b, 0xbd,
-	0x9f, 0x4d, 0xc7, 0xef, 0x76, 0xa9, 0xd7, 0x8f, 0x99, 0x34, 0x24, 0x93, 0xd1, 0x08, 0x65, 0xa5,
-	0xe2, 0x74, 0x79, 0xa9, 0x98, 0x74, 0xd0, 0x1b, 0xbe, 0xeb, 0x52, 0xae, 0x2b, 0xca, 0x1c, 0xcc,
-	0xfc, 0x79, 0x05, 0x16, 0x53, 0xcd, 0x6a, 0xdb, 0xdc, 0x56, 0x31, 0xa4, 0x2c, 0x73, 0x39, 0x6b,
-	0x99, 0x22, 0xea, 0x7f, 0x1e, 0x3e, 0xa7, 0xb2, 0xe1, 0xf3, 0xab, 0x2a, 0x9c, 0xdd, 0xa4, 0x3c,
-	0x4e, 0x5c, 0xf4, 0x7f, 0xcd, 0xca, 0x25, 0x36, 0xa9, 0x1f, 0xcd, 0x26, 0x8d, 0x12, 0x9b, 0x74,
-	0x60, 0xb9, 0xa8, 0x0c, 0x6d, 0x98, 0x33, 0xd0, 0x60, 0xf2, 0xd2, 0x59, 0xdd, 0x2b, 0xa8, 0x81,
-	0xf9, 0xb3, 0x19, 0xb8, 0xf4, 0x29, 0xeb, 0x61, 0x9e, 0xdc, 0x19, 0xdd, 0xf7, 0x03, 0x79, 0xeb,
-	0x7c, 0x32, 0x5a, 0x2c, 0xbc, 0x0c, 0x56, 0xc7, 0xbe, 0x0c, 0xd6, 0xc6, 0xbc, 0x0c, 0xd6, 0x8f,
-	0xf4, 0x32, 0xd8, 0x38, 0xb1, 0x97, 0xc1, 0xe1, 0x5e, 0x6b, 0xba, 0xb4, 0xd7, 0x7a, 0x9e, 0xeb,
-	0x47, 0x66, 0x64, 0xd8, 0x7c, 0x2b, 0x1b, 0x36, 0x63, 0xad, 0x33, 0xf6, 0x49, 0xa3, 0xf0, 0xa0,
-	0xd6, 0x3c, 0xf4, 0x41, 0xad, 0x35, 0xfc, 0xa0, 0x56, 0xfe, 0x26, 0x03, 0x23, 0xdf, 0x64, 0xae,
-	0xc0, 0x7c, 0x78, 0xe0, 0xd9, 0xa4, 0x97, 0xdc, 0x24, 0xce, 0xaa, 0x6d, 0xe7, 0xa1, 0xb9, 0x88,
-	0x38, 0x55, 0x88, 0x88, 0xc4, 0x53, 0xe7, 0x32, 0x9e, 0x5a, 0x16, 0x27, 0xf3, 0x23, 0xdb, 0xdc,
-	0xc2, 0x73, 0xc9, 0x42, 0xe9, 0x73, 0xc9, 0x7f, 0x4d, 0xb3, 0xf5, 0x19, 0xac, 0x8c, 0xb2, 0xb2,
-	0x0e, 0x5e, 0x03, 0x66, 0xec, 0x01, 0xf6, 0xfa, 0xf2, 0x5a, 0x50, 0x76, 0xff, 0x7a, 0x38, 0xae,
-	0x3b, 0xb8, 0xf9, 0x47, 0x80, 0xa5, 0xb4, 0xea, 0x17, 0x7f, 0xa9, 0x4d, 0xd0, 0x13, 0x58, 0x8c,
-	0x9f, 0x97, 0xe2, 0x8b, 0x5c, 0x34, 0xee, 0xed, 0xa4, 0x7d, 0xb1, 0x7c, 0x52, 0x89, 0x66, 0x4e,
-	0x21, 0x1b, 0xce, 0x17, 0x09, 0xa6, 0xcf, 0x34, 0xdf, 0x18, 0x43, 0x39, 0xc1, 0x3a, 0x8c, 0xc5,
-	0xd5, 0x0a, 0x7a, 0x0e, 0xf3, 0xf9, 0xc7, 0x04, 0x94, 0x2b, 0x83, 0x4a, 0xdf, 0x37, 0xda, 0xe6,
-	0x38, 0x94, 0x44, 0xfe, 0x17, 0xc2, 0x0d, 0x72, 0xf7, 0xe6, 0xc8, 0xcc, 0xdf, 0x08, 0x94, 0xbd,
-	0x3c, 0xb4, 0xbf, 0x3e, 0x16, 0x27, 0xa1, 0xfe, 0x01, 0x34, 0xe3, 0xbb, 0xe4, 0xbc, 0x9a, 0x0b,
-	0x37, 0xcc, 0xed, 0xc5, 0x3c, 0xbd, 0xdd, 0xd0, 0x9c, 0x42, 0x1f, 0xa9, 0xc5, 0xeb, 0x8c, 0x95,
-	0x2c, 0xce, 0xdc, 0xa0, 0xb6, 0x4f, 0x97, 0xdc, 0x5a, 0x9a, 0x53, 0xe8, 0x3b, 0x30, 0x2b, 0xbe,
-	0x76, 0xf4, 0xf3, 0xfe, 0x72, 0x47, 0xfd, 0x9a, 0xa4, 0x13, 0xff, 0x9a, 0xa4, 0x73, 0xcf, 0x65,
-	0xfc, 0xa0, 0x5d, 0x72, 0xad, 0xa8, 0x09, 0xbc, 0x80, 0xb9, 0x4d, 0xc2, 0xd3, 0x5b, 0x00, 0x74,
-	0xf9, 0x48, 0x77, 0x25, 0x6d, 0xb3, 0x88, 0x36, 0x7c, 0x91, 0x60, 0x4e, 0xa1, 0x5f, 0x57, 0xe0,
-	0xf4, 0x26, 0xe1, 0xc5, 0xbe, 0x1a, 0xbd, 0x5b, 0xce, 0x64, 0x44, 0xff, 0xdd, 0x7e, 0x3c, 0x69,
-	0x4c, 0xe6, 0xc9, 0x9a, 0x53, 0xe8, 0x37, 0x15, 0x38, 0x97, 0x11, 0x2c, 0xdb, 0x28, 0xa3, 0x1b,
-	0xe3, 0x85, 0x2b, 0x69, 0xaa, 0xdb, 0x9f, 0x4c, 0xf8, 0xab, 0x8d, 0x0c, 0x49, 0x73, 0x0a, 0xed,
-	0x48, 0x9b, 0xa4, 0x75, 0x31, 0xba, 0x54, 0x5a, 0x00, 0x27, 0xdc, 0x57, 0x46, 0x4d, 0x27, 0x76,
-	0xf8, 0x04, 0x66, 0x37, 0x09, 0x8f, 0x0b, 0xb4, 0xbc, 0xa7, 0x15, 0x6a, 0xe7, 0x7c, 0xa8, 0x16,
-	0x6b, 0x3a, 0xe9, 0x31, 0x4b, 0x8a, 0x56, 0xa6, 0x08, 0xc9, 0xc7, 0x6a, 0x69, 0xb5, 0x96, 0xf7,
-	0x98, 0xf2, 0x1a, 0xc6, 0x9c, 0x42, 0x2f, 0x61, 0xb9, 0x3c, 0x55, 0xa2, 0xb7, 0x8f, 0x7c, 0x68,
-	0xb6, 0xaf, 0x1d, 0x05, 0x35, 0x66, 0xf9, 0xf1, 0xfa, 0x5f, 0x5e, 0xaf, 0x54, 0xfe, 0xfa, 0x7a,
-	0xa5, 0xf2, 0xaf, 0xd7, 0x2b, 0x95, 0xef, 0xdf, 0x3a, 0xe4, 0xd7, 0x5d, 0x99, 0x1f, 0x8c, 0x61,
-	0x46, 0x6d, 0x87, 0x12, 0x8f, 0x77, 0xa7, 0x65, 0xbc, 0xdd, 0xfa, 0x77, 0x00, 0x00, 0x00, 0xff,
-	0xff, 0x17, 0x3e, 0x16, 0x5a, 0x4f, 0x26, 0x00, 0x00,
+	// 2939 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xdc, 0x1b, 0x4d, 0x73, 0x1c, 0x47,
+	0x55, 0xb3, 0xbb, 0x5a, 0xed, 0x3e, 0x59, 0xd2, 0xaa, 0x63, 0xc9, 0xe3, 0x89, 0x6c, 0x94, 0x21,
+	0x31, 0x8e, 0x93, 0xac, 0xca, 0x76, 0xe5, 0x83, 0x7c, 0x96, 0xa2, 0xd8, 0x92, 0xe2, 0xc8, 0x16,
+	0x63, 0x27, 0x60, 0x08, 0x50, 0xbd, 0xb3, 0xad, 0xdd, 0x8e, 0x66, 0x67, 0xc6, 0x33, 0xbd, 0x4a,
+	0xe4, 0x2a, 0x4e, 0xa4, 0xe0, 0x00, 0x45, 0x71, 0xe2, 0xc0, 0x4f, 0xe0, 0x4e, 0xe5, 0x40, 0x15,
+	0x1c, 0x81, 0x43, 0xaa, 0x52, 0x54, 0x71, 0x86, 0xca, 0x81, 0x3f, 0xc0, 0x81, 0x2b, 0xd5, 0x1f,
+	0x33, 0x3b, 0x33, 0xdb, 0xbb, 0x52, 0x2c, 0x7b, 0x4d, 0xb8, 0xd8, 0xdb, 0x6f, 0x5e, 0xbf, 0xf7,
+	0xfa, 0xf5, 0xfb, 0xea, 0xd7, 0x2d, 0xb8, 0x10, 0x91, 0x30, 0x88, 0x49, 0x74, 0x40, 0xa2, 0x35,
+	0xf1, 0x93, 0xb2, 0x20, 0x3a, 0xcc, 0xfc, 0x6c, 0x86, 0x51, 0xc0, 0x02, 0x04, 0x03, 0x88, 0xf5,
+	0x5e, 0x87, 0xb2, 0x6e, 0xbf, 0xd5, 0x74, 0x83, 0xde, 0x1a, 0x8e, 0x3a, 0x41, 0x18, 0x05, 0x1f,
+	0x89, 0x1f, 0x2f, 0xb8, 0xed, 0xb5, 0x83, 0xab, 0x6b, 0xe1, 0x7e, 0x67, 0x0d, 0x87, 0x34, 0x5e,
+	0xc3, 0x61, 0xe8, 0x51, 0x17, 0x33, 0x1a, 0xf8, 0x6b, 0x07, 0x97, 0xb1, 0x17, 0x76, 0xf1, 0xe5,
+	0xb5, 0x0e, 0xf1, 0x49, 0x84, 0x19, 0x69, 0x4b, 0xca, 0xd6, 0x93, 0x9d, 0x20, 0xe8, 0x78, 0x64,
+	0x4d, 0x8c, 0x5a, 0xfd, 0xbd, 0x35, 0xd2, 0x0b, 0x99, 0x62, 0x6b, 0xff, 0x7d, 0x1e, 0x16, 0x76,
+	0xb0, 0x4f, 0xf7, 0x48, 0xcc, 0x1c, 0x72, 0xaf, 0x4f, 0x62, 0x86, 0x3e, 0x84, 0x0a, 0x17, 0xc6,
+	0x34, 0x56, 0x8d, 0x8b, 0xb3, 0x57, 0xb6, 0x9a, 0x03, 0x69, 0x9a, 0x89, 0x34, 0xe2, 0xc7, 0x8f,
+	0xdd, 0x76, 0xf3, 0xe0, 0x6a, 0x33, 0xdc, 0xef, 0x34, 0xb9, 0x34, 0xcd, 0x8c, 0x34, 0xcd, 0x44,
+	0x9a, 0xa6, 0x93, 0x2e, 0xcb, 0x11, 0x54, 0x91, 0x05, 0xb5, 0x88, 0x1c, 0xd0, 0x98, 0x06, 0xbe,
+	0x59, 0x5a, 0x35, 0x2e, 0xd6, 0x9d, 0x74, 0x8c, 0x4c, 0x98, 0xf1, 0x83, 0x0d, 0xec, 0x76, 0x89,
+	0x59, 0x5e, 0x35, 0x2e, 0xd6, 0x9c, 0x64, 0x88, 0x56, 0x61, 0x16, 0x87, 0xe1, 0x7b, 0xb8, 0x45,
+	0xbc, 0x1b, 0xe4, 0xd0, 0xac, 0x88, 0x89, 0x59, 0x10, 0x9f, 0x8b, 0xc3, 0xf0, 0x26, 0xee, 0x11,
+	0x73, 0x5a, 0x7c, 0x4d, 0x86, 0x68, 0x05, 0xea, 0x3e, 0xee, 0x91, 0x38, 0xc4, 0x2e, 0x31, 0x6b,
+	0xe2, 0xdb, 0x00, 0x80, 0x7e, 0x02, 0x8b, 0x19, 0xc1, 0x6f, 0x07, 0xfd, 0xc8, 0x25, 0x26, 0x88,
+	0xa5, 0xdf, 0x3a, 0xd9, 0xd2, 0xd7, 0x8b, 0x64, 0x9d, 0x61, 0x4e, 0xe8, 0x47, 0x30, 0x2d, 0x76,
+	0xde, 0x9c, 0x5d, 0x2d, 0x3f, 0x54, 0x6d, 0x4b, 0xb2, 0xc8, 0x87, 0x99, 0xd0, 0xeb, 0x77, 0xa8,
+	0x1f, 0x9b, 0xa7, 0x04, 0x87, 0x3b, 0x27, 0xe3, 0xb0, 0x11, 0xf8, 0x7b, 0xb4, 0xb3, 0x83, 0x7d,
+	0xdc, 0x21, 0x3d, 0xe2, 0xb3, 0x5d, 0x41, 0xdc, 0x49, 0x98, 0xa0, 0xfb, 0xd0, 0xd8, 0xef, 0xc7,
+	0x2c, 0xe8, 0xd1, 0xfb, 0xe4, 0x56, 0xc8, 0xe7, 0xc6, 0xe6, 0x9c, 0xd0, 0xe6, 0xcd, 0x93, 0x31,
+	0xbe, 0x51, 0xa0, 0xea, 0x0c, 0xf1, 0xe1, 0x46, 0xb2, 0xdf, 0x6f, 0x91, 0x0f, 0x48, 0x24, 0xac,
+	0x6b, 0x5e, 0x1a, 0x49, 0x06, 0x24, 0xcd, 0x88, 0xaa, 0x51, 0x6c, 0x2e, 0xac, 0x96, 0xa5, 0x19,
+	0xa5, 0x20, 0x74, 0x11, 0x16, 0x0e, 0x48, 0x44, 0xf7, 0x0e, 0x6f, 0xd3, 0x8e, 0x8f, 0x59, 0x3f,
+	0x22, 0x66, 0x43, 0x98, 0x62, 0x11, 0x8c, 0x7a, 0x30, 0xd7, 0x25, 0x5e, 0x8f, 0xab, 0x7c, 0x23,
+	0x22, 0xed, 0xd8, 0x5c, 0x14, 0xfa, 0xdd, 0x3c, 0xf9, 0x0e, 0x0a, 0x72, 0x4e, 0x9e, 0x3a, 0x17,
+	0xcc, 0x0f, 0x1c, 0xe5, 0x29, 0xd2, 0x47, 0x90, 0x14, 0xac, 0x00, 0x46, 0x17, 0x60, 0x9e, 0x45,
+	0xd8, 0xdd, 0xa7, 0x7e, 0x67, 0x87, 0xb0, 0x6e, 0xd0, 0x36, 0x9f, 0x10, 0x9a, 0x28, 0x40, 0x91,
+	0x0b, 0x88, 0xf8, 0xb8, 0xe5, 0x91, 0xb6, 0xb4, 0xc5, 0x3b, 0x87, 0x21, 0x89, 0xcd, 0xd3, 0x62,
+	0x15, 0x57, 0x9b, 0x99, 0x08, 0x55, 0x08, 0x10, 0xcd, 0x6b, 0x43, 0xb3, 0xae, 0xf9, 0x2c, 0x3a,
+	0x74, 0x34, 0xe4, 0xd0, 0x3e, 0xcc, 0xf2, 0x75, 0x24, 0xa6, 0xb0, 0x24, 0x4c, 0x61, 0xfb, 0x64,
+	0x3a, 0xda, 0x1a, 0x10, 0x74, 0xb2, 0xd4, 0x51, 0x13, 0x50, 0x17, 0xc7, 0x3b, 0x7d, 0x8f, 0xd1,
+	0xd0, 0x23, 0x52, 0x8c, 0xd8, 0x5c, 0x16, 0x6a, 0xd2, 0x7c, 0x41, 0x37, 0x00, 0x22, 0xb2, 0x97,
+	0xe0, 0x9d, 0x11, 0x2b, 0x7f, 0x6e, 0xdc, 0xca, 0x9d, 0x14, 0x5b, 0xae, 0x38, 0x33, 0x9d, 0x33,
+	0xe7, 0xcb, 0x20, 0x2e, 0x93, 0x10, 0xe1, 0x8b, 0xa6, 0x29, 0x4c, 0x4c, 0xf3, 0x85, 0xdb, 0xa2,
+	0x82, 0x8a, 0xa0, 0x75, 0x56, 0x5a, 0x6b, 0x06, 0x84, 0xb6, 0xe0, 0x1b, 0xd8, 0xf7, 0x03, 0x26,
+	0x96, 0x9f, 0x88, 0xb2, 0xa9, 0xc2, 0xfb, 0x2e, 0x66, 0xdd, 0xd8, 0xb4, 0xc4, 0xac, 0xa3, 0xd0,
+	0xb8, 0x49, 0x50, 0x3f, 0x66, 0xd8, 0xf3, 0x04, 0xd2, 0xf6, 0x3b, 0xe6, 0x93, 0xd2, 0x24, 0xf2,
+	0x50, 0xf4, 0x31, 0x2c, 0xc4, 0x42, 0xc4, 0x6d, 0x9f, 0x91, 0x4e, 0x44, 0xd9, 0xa1, 0xb9, 0x22,
+	0x76, 0x6c, 0xe7, 0x64, 0x3b, 0x76, 0x3b, 0x4f, 0xd4, 0x29, 0x72, 0xb1, 0xae, 0xc1, 0x99, 0x11,
+	0x56, 0x85, 0x1a, 0x50, 0xde, 0x27, 0x87, 0x22, 0x1b, 0xd5, 0x1d, 0xfe, 0x13, 0x9d, 0x86, 0xe9,
+	0x03, 0xec, 0xf5, 0x89, 0xc8, 0x1f, 0x35, 0x47, 0x0e, 0x5e, 0x2d, 0xbd, 0x62, 0x58, 0x3f, 0x33,
+	0x60, 0xa1, 0xb0, 0x47, 0x9a, 0xf9, 0x3f, 0xcc, 0xce, 0x7f, 0x08, 0x1e, 0xbb, 0x77, 0x07, 0x47,
+	0x1d, 0xc2, 0x32, 0x82, 0xd8, 0x7f, 0x33, 0xc0, 0x2c, 0x18, 0xcf, 0x77, 0x29, 0xeb, 0x5e, 0xa7,
+	0x1e, 0x89, 0xd1, 0xcb, 0x30, 0x13, 0x49, 0x98, 0xca, 0xb1, 0x4f, 0x8e, 0xb1, 0xb9, 0xad, 0x29,
+	0x27, 0xc1, 0x46, 0x6f, 0x42, 0xad, 0x47, 0x18, 0x6e, 0x63, 0x86, 0x95, 0xec, 0xab, 0xba, 0x99,
+	0x9c, 0xcb, 0x8e, 0xc2, 0xdb, 0x9a, 0x72, 0xd2, 0x39, 0xe8, 0x45, 0x98, 0x76, 0xbb, 0x7d, 0x7f,
+	0x5f, 0x64, 0xd7, 0xd9, 0x2b, 0xe7, 0x46, 0x4d, 0xde, 0xe0, 0x48, 0x5b, 0x53, 0x8e, 0xc4, 0x7e,
+	0xbb, 0x0a, 0x95, 0x10, 0x47, 0xcc, 0xbe, 0x0e, 0xa7, 0x75, 0x2c, 0x78, 0x4a, 0x77, 0xbb, 0xc4,
+	0xdd, 0x8f, 0xfb, 0x3d, 0xa5, 0xe6, 0x74, 0x8c, 0x10, 0x54, 0x62, 0x7a, 0x5f, 0xaa, 0xba, 0xec,
+	0x88, 0xdf, 0xf6, 0xb3, 0xb0, 0x38, 0xc4, 0x8d, 0x6f, 0xaa, 0x94, 0x8d, 0x53, 0x38, 0xa5, 0x58,
+	0xdb, 0x7d, 0x58, 0xba, 0x23, 0x74, 0x91, 0xe6, 0xb5, 0x49, 0x14, 0x29, 0xf6, 0x16, 0x2c, 0x17,
+	0xd9, 0xc6, 0x61, 0xe0, 0xc7, 0x84, 0x7b, 0xb9, 0x48, 0x04, 0x94, 0xb4, 0x07, 0x5f, 0x85, 0x14,
+	0x35, 0x47, 0xf3, 0xc5, 0xfe, 0xbc, 0x04, 0xcb, 0x0e, 0x89, 0x03, 0xef, 0x80, 0x24, 0x51, 0x7a,
+	0x32, 0x75, 0xd6, 0x0f, 0xa0, 0x8c, 0xc3, 0xd0, 0x2c, 0x3d, 0x8c, 0x80, 0x9b, 0xa9, 0x64, 0x1c,
+	0x4e, 0x15, 0x3d, 0x0f, 0x8b, 0xb8, 0xd7, 0xa2, 0x9d, 0x7e, 0xd0, 0x8f, 0x93, 0x65, 0x09, 0xa3,
+	0xaa, 0x3b, 0xc3, 0x1f, 0x78, 0xa4, 0x4b, 0xfc, 0xbd, 0x4d, 0x3e, 0x11, 0xc5, 0x5b, 0xd9, 0xc9,
+	0x82, 0x74, 0xc9, 0x6d, 0x5a, 0x9b, 0xdc, 0x6c, 0x17, 0xce, 0x0c, 0xa9, 0x53, 0x6d, 0x4d, 0xb6,
+	0xb2, 0x34, 0x0a, 0x95, 0xa5, 0x56, 0xe0, 0xd2, 0x08, 0x81, 0xed, 0x7f, 0x97, 0xa0, 0x31, 0x70,
+	0x43, 0x45, 0x7e, 0x05, 0xea, 0x3d, 0x05, 0x8b, 0x4d, 0x43, 0x84, 0xf5, 0x01, 0x20, 0x5f, 0x64,
+	0x96, 0x8a, 0x45, 0xe6, 0x32, 0x54, 0xe5, 0x19, 0x40, 0x29, 0x49, 0x8d, 0x72, 0x22, 0x57, 0x0a,
+	0x22, 0x9f, 0x07, 0x88, 0xd3, 0x58, 0x68, 0x56, 0xc5, 0xd7, 0x0c, 0x04, 0xd9, 0x70, 0x4a, 0x96,
+	0x24, 0x0e, 0x89, 0xfb, 0x1e, 0x33, 0x67, 0x04, 0x46, 0x0e, 0x26, 0x3c, 0x33, 0xe8, 0xf5, 0xb0,
+	0xdf, 0x8e, 0xcd, 0x9a, 0x10, 0x39, 0x1d, 0xa3, 0x5f, 0x19, 0xb0, 0x54, 0x08, 0xc3, 0x8a, 0x52,
+	0x5d, 0xd8, 0xcc, 0xf7, 0x1e, 0x6a, 0xc8, 0xdf, 0xe0, 0x01, 0x41, 0xd2, 0x77, 0xf4, 0x6c, 0xed,
+	0x00, 0x16, 0xde, 0xa3, 0x5c, 0xe1, 0x7b, 0xf1, 0x64, 0xbc, 0xfc, 0x25, 0xa8, 0x70, 0x66, 0x5c,
+	0x4b, 0xad, 0x08, 0xfb, 0x6e, 0x97, 0x24, 0x1b, 0x9b, 0x8e, 0x79, 0xfc, 0x62, 0xb8, 0x13, 0x9b,
+	0x25, 0x01, 0x17, 0xbf, 0xed, 0xcf, 0x4a, 0x52, 0xd2, 0xf5, 0x30, 0x8c, 0x1f, 0xff, 0xa1, 0x49,
+	0x5f, 0xc6, 0x95, 0x87, 0xcb, 0xb8, 0x82, 0xc8, 0x5f, 0xa5, 0x8c, 0x7b, 0x48, 0xf9, 0xd9, 0xee,
+	0xc3, 0xcc, 0x7a, 0x18, 0x72, 0x41, 0xd0, 0x65, 0xa8, 0xe0, 0x30, 0x94, 0x0a, 0x2f, 0xa4, 0x22,
+	0x85, 0xc2, 0xff, 0x57, 0x22, 0x09, 0x54, 0xeb, 0x65, 0xa8, 0xa7, 0xa0, 0xa3, 0xd8, 0xd6, 0xb3,
+	0x6c, 0x57, 0x01, 0xe4, 0x39, 0x65, 0xdb, 0xdf, 0x0b, 0xf8, 0x96, 0x72, 0xcf, 0x54, 0x53, 0xc5,
+	0x6f, 0xfb, 0xd5, 0x04, 0x43, 0xc8, 0xf6, 0x3c, 0x4c, 0x53, 0x46, 0x7a, 0x89, 0x70, 0xcb, 0x59,
+	0xe1, 0x06, 0x84, 0x1c, 0x89, 0x64, 0xff, 0xb9, 0x06, 0x67, 0xf9, 0x8e, 0xdd, 0x16, 0x3e, 0xbd,
+	0x1e, 0x86, 0xef, 0x10, 0x86, 0xa9, 0x17, 0x7f, 0xa7, 0x4f, 0xa2, 0xc3, 0x47, 0x6c, 0x18, 0x1d,
+	0xa8, 0x4a, 0x67, 0x32, 0x4b, 0x8f, 0xe6, 0xc8, 0x5a, 0x8d, 0x0b, 0xe7, 0xd4, 0xf2, 0xa3, 0x39,
+	0xa7, 0xea, 0xce, 0x8d, 0x95, 0x09, 0x9d, 0x1b, 0x47, 0xb7, 0x0e, 0x32, 0x0d, 0x89, 0x6a, 0xbe,
+	0x21, 0xa1, 0xc9, 0x58, 0x33, 0xc7, 0x3d, 0x8e, 0xd5, 0xb4, 0xc7, 0xb1, 0x9e, 0xd6, 0x8f, 0xeb,
+	0x42, 0xdd, 0x6f, 0x64, 0x2d, 0x70, 0xa4, 0xad, 0x9d, 0xe4, 0x60, 0x06, 0x8f, 0xf4, 0x60, 0xf6,
+	0x7e, 0xee, 0xa0, 0x25, 0x5b, 0x1d, 0x2f, 0x1e, 0x6f, 0x4d, 0x63, 0x8e, 0x5c, 0xff, 0x77, 0xa7,
+	0x86, 0x4f, 0x45, 0xb1, 0x18, 0x06, 0x03, 0x1d, 0xa4, 0xd5, 0x07, 0xcf, 0x43, 0xbc, 0x0e, 0x50,
+	0x41, 0x8b, 0xff, 0x46, 0xcf, 0x41, 0x85, 0x2b, 0x59, 0x55, 0xf3, 0x67, 0xb2, 0xfa, 0xe4, 0x3b,
+	0xb1, 0x1e, 0x86, 0xb7, 0x43, 0xe2, 0x3a, 0x02, 0x09, 0xbd, 0x0a, 0xf5, 0xd4, 0xf0, 0x95, 0x67,
+	0xad, 0x64, 0x67, 0xa4, 0x7e, 0x92, 0x4c, 0x1b, 0xa0, 0xf3, 0xb9, 0x6d, 0x1a, 0x11, 0x97, 0x23,
+	0x9a, 0xd3, 0xc3, 0x73, 0xdf, 0x49, 0x3e, 0xa6, 0x73, 0x53, 0x74, 0x74, 0x19, 0xaa, 0xb2, 0x37,
+	0x24, 0x3c, 0x68, 0xf6, 0xca, 0xd9, 0xe1, 0x60, 0x9a, 0xcc, 0x52, 0x88, 0xf6, 0x1f, 0x4b, 0xf0,
+	0xd4, 0xc0, 0x20, 0x12, 0x6f, 0x4a, 0x8e, 0x1b, 0x8f, 0x3f, 0xe3, 0x5e, 0x80, 0x79, 0x71, 0xbe,
+	0x19, 0xb4, 0x88, 0x64, 0xb7, 0xb2, 0x00, 0xd5, 0x9d, 0xa6, 0x2b, 0x93, 0x38, 0x4d, 0xdb, 0xbf,
+	0x37, 0xe0, 0x99, 0x61, 0x05, 0x6e, 0x74, 0x71, 0xc4, 0x52, 0xbb, 0x9a, 0x84, 0x12, 0x93, 0x4c,
+	0x5b, 0x1a, 0x64, 0xda, 0x9c, 0x62, 0xcb, 0x79, 0xc5, 0xda, 0x7f, 0x2a, 0xc1, 0x6c, 0xc6, 0x72,
+	0x75, 0x99, 0x9a, 0x97, 0xc5, 0xc2, 0x61, 0xc4, 0x51, 0x5a, 0x64, 0xa3, 0xba, 0x93, 0x81, 0xa0,
+	0x7d, 0x80, 0x10, 0x47, 0xb8, 0x47, 0x18, 0x89, 0x78, 0x0a, 0xe1, 0xa1, 0xe6, 0xc6, 0xc9, 0xc3,
+	0xda, 0x6e, 0x42, 0xd3, 0xc9, 0x90, 0xe7, 0x75, 0xbd, 0x60, 0x1d, 0xab, 0xc4, 0xa1, 0x46, 0xe8,
+	0x63, 0x98, 0xdf, 0xa3, 0x1e, 0xd9, 0x1d, 0x08, 0x52, 0x5d, 0x2d, 0x9f, 0x3c, 0x3d, 0x73, 0x41,
+	0xae, 0x67, 0xe9, 0x3a, 0x05, 0x36, 0xf6, 0x25, 0x68, 0x14, 0x1d, 0x99, 0x0b, 0x49, 0x7b, 0xb8,
+	0x93, 0x6a, 0x4b, 0x8d, 0x6c, 0x04, 0x8d, 0xa2, 0xe3, 0xda, 0xff, 0x28, 0xc1, 0x52, 0x4a, 0x6e,
+	0xdd, 0xf7, 0x83, 0xbe, 0xef, 0x8a, 0x3e, 0xaf, 0x76, 0x2f, 0x4e, 0xc3, 0x34, 0xa3, 0xcc, 0x4b,
+	0x2b, 0x2e, 0x31, 0xe0, 0x49, 0x93, 0x05, 0x01, 0xef, 0xb4, 0xa9, 0x0d, 0x4e, 0x86, 0x72, 0xef,
+	0xef, 0xf5, 0x69, 0x44, 0xda, 0xc2, 0x13, 0x6a, 0x4e, 0x3a, 0xe6, 0xdf, 0x78, 0x39, 0x25, 0x0e,
+	0x3b, 0x52, 0x99, 0xe9, 0x58, 0x38, 0x5c, 0xe0, 0x79, 0xc4, 0xe5, 0xea, 0xc8, 0x1c, 0x87, 0x0a,
+	0x50, 0xbe, 0xd2, 0x98, 0x45, 0xd4, 0xef, 0xa8, 0xc3, 0x90, 0x1a, 0x71, 0x39, 0x71, 0x14, 0xe1,
+	0x43, 0x75, 0x06, 0x92, 0x03, 0xf4, 0x3a, 0x94, 0x7b, 0x38, 0x54, 0x19, 0xf6, 0x52, 0x2e, 0x2c,
+	0xe9, 0x34, 0xd0, 0xdc, 0xc1, 0xa1, 0x4c, 0x41, 0x7c, 0x9a, 0xf5, 0x12, 0xd4, 0x12, 0xc0, 0x57,
+	0xaa, 0x45, 0x3f, 0x82, 0xb9, 0x5c, 0xd4, 0x43, 0x77, 0x61, 0x79, 0x60, 0x51, 0x59, 0x86, 0xaa,
+	0xfa, 0x7c, 0xea, 0x48, 0xc9, 0x9c, 0x11, 0x04, 0xec, 0x7b, 0xb0, 0xc8, 0x4d, 0x46, 0x38, 0xfe,
+	0x84, 0xce, 0x54, 0xaf, 0x41, 0x3d, 0x65, 0xa9, 0xb5, 0x19, 0x0b, 0x6a, 0x07, 0x49, 0xff, 0x5d,
+	0x1e, 0xaa, 0xd2, 0xb1, 0xbd, 0x0e, 0x28, 0x2b, 0xaf, 0x4a, 0x7d, 0xcf, 0xe5, 0xab, 0xf1, 0xa5,
+	0x62, 0x9e, 0x13, 0xe8, 0x49, 0x31, 0xfe, 0x45, 0x19, 0x16, 0x36, 0xa9, 0xe8, 0x2b, 0x4d, 0x28,
+	0xc8, 0x5d, 0x82, 0x46, 0xdc, 0x6f, 0xf5, 0x82, 0x76, 0xdf, 0x23, 0xaa, 0x1a, 0x51, 0x25, 0xc6,
+	0x10, 0x7c, 0x5c, 0xf0, 0xe3, 0xca, 0x0a, 0x31, 0xeb, 0xaa, 0x3e, 0x80, 0xf8, 0x8d, 0x5e, 0x87,
+	0xb3, 0x37, 0xc9, 0xc7, 0x6a, 0x3d, 0x9b, 0x5e, 0xd0, 0x6a, 0x51, 0xbf, 0x93, 0x30, 0x91, 0x1d,
+	0x92, 0xd1, 0x08, 0xba, 0x1a, 0xb5, 0xaa, 0xaf, 0x51, 0xd3, 0x5e, 0xc2, 0x46, 0xd0, 0xeb, 0x51,
+	0xa6, 0x4a, 0xd9, 0x1c, 0x4c, 0x97, 0xcd, 0x6a, 0x13, 0xc9, 0x66, 0x3f, 0x35, 0xa0, 0x31, 0xd8,
+	0x52, 0x65, 0x14, 0x2f, 0x4b, 0xe7, 0x95, 0x26, 0xf1, 0x4c, 0xd6, 0x24, 0x8a, 0xa8, 0x0f, 0xee,
+	0xb7, 0xa7, 0x72, 0xb5, 0x59, 0x19, 0x96, 0x36, 0x29, 0x4b, 0x22, 0x26, 0xfd, 0xba, 0x99, 0x97,
+	0xc6, 0x18, 0x2a, 0xc7, 0x33, 0x86, 0xe9, 0xe3, 0x19, 0x43, 0x75, 0x22, 0xc6, 0xd0, 0x84, 0xe5,
+	0xe2, 0x2e, 0x28, 0x8b, 0x38, 0x0d, 0xd3, 0xa1, 0xb8, 0x13, 0x91, 0x2d, 0x1c, 0x39, 0xb0, 0xff,
+	0x6a, 0xc0, 0xc2, 0x2d, 0x97, 0x4e, 0x30, 0x1e, 0x8c, 0xab, 0x1c, 0x11, 0x54, 0x3a, 0x5e, 0xd0,
+	0x52, 0x9b, 0x23, 0x7e, 0x1f, 0x7f, 0x63, 0xec, 0x5f, 0x18, 0xd0, 0x18, 0xac, 0x45, 0x2d, 0xfb,
+	0x0d, 0x98, 0xe6, 0x35, 0x40, 0x12, 0x1d, 0xbf, 0x95, 0x75, 0x85, 0x22, 0x72, 0x53, 0x8c, 0xa4,
+	0x33, 0xc8, 0x59, 0xd6, 0x2b, 0x00, 0x03, 0xe0, 0x57, 0x72, 0x88, 0x3f, 0x18, 0xb0, 0x74, 0xcb,
+	0xa5, 0x13, 0x77, 0x88, 0x71, 0xfa, 0xd5, 0xe8, 0xb2, 0xac, 0xd7, 0x65, 0x13, 0x96, 0x8b, 0xc2,
+	0x8f, 0xb5, 0xa3, 0xff, 0xd4, 0xe1, 0xdc, 0xfb, 0x61, 0x1b, 0xb3, 0xb4, 0xef, 0x7c, 0x3d, 0x88,
+	0xc4, 0xe5, 0xda, 0x64, 0x56, 0x5d, 0x78, 0x00, 0x51, 0x1a, 0xfb, 0x00, 0xa2, 0x3c, 0xe6, 0x01,
+	0x44, 0xe5, 0x58, 0x0f, 0x20, 0xa6, 0x27, 0xf6, 0x00, 0x62, 0xb8, 0x3d, 0x52, 0xd5, 0xb6, 0x47,
+	0xee, 0xe6, 0x5a, 0x08, 0x33, 0xc2, 0xd8, 0xbf, 0x9d, 0x35, 0xf6, 0xb1, 0xbb, 0x33, 0xf6, 0xe6,
+	0xb6, 0xf0, 0x6e, 0xa0, 0x76, 0xe4, 0xbb, 0x81, 0xfa, 0xf0, 0xbb, 0x01, 0xfd, 0xd5, 0x33, 0x8c,
+	0xbc, 0x7a, 0xbe, 0x00, 0xf3, 0xf1, 0xa1, 0xef, 0x92, 0x76, 0x22, 0xb0, 0x39, 0x2b, 0x97, 0x9d,
+	0x87, 0xe6, 0xac, 0xfd, 0x54, 0xc1, 0xda, 0x53, 0x4b, 0x9d, 0xcb, 0x58, 0xaa, 0xce, 0x07, 0xe6,
+	0x47, 0x76, 0xa6, 0x0a, 0xb7, 0xc2, 0x0b, 0xda, 0x5b, 0xe1, 0x7d, 0x68, 0x24, 0x52, 0xa5, 0x1b,
+	0xd0, 0x10, 0x1b, 0xf0, 0xd6, 0xf1, 0x37, 0xe0, 0x76, 0x81, 0x82, 0xdc, 0x86, 0x21, 0xc2, 0xba,
+	0xcc, 0xb2, 0x38, 0x91, 0x2b, 0xe8, 0xff, 0x95, 0x2e, 0x90, 0xf5, 0x4b, 0x03, 0x96, 0xb4, 0xda,
+	0x7a, 0x3c, 0x4d, 0xa9, 0x0f, 0xe0, 0xfc, 0xa8, 0x9d, 0x55, 0x11, 0xd3, 0x84, 0x19, 0xb7, 0x8b,
+	0xfd, 0x8e, 0x48, 0x42, 0xa2, 0x4b, 0xaa, 0x86, 0xe3, 0x62, 0xb5, 0xfd, 0x2f, 0x03, 0x56, 0xae,
+	0x53, 0xbf, 0x2d, 0x2b, 0x0a, 0x7e, 0x3b, 0x7e, 0x27, 0xc2, 0xd4, 0x23, 0xd1, 0x64, 0x02, 0xea,
+	0xd3, 0x30, 0x17, 0x53, 0xdf, 0x25, 0x85, 0xdb, 0xc0, 0x3c, 0x70, 0x6c, 0x45, 0xa5, 0x76, 0xa3,
+	0xa2, 0x49, 0x96, 0xd3, 0x99, 0x53, 0x9f, 0xfd, 0x1a, 0x9c, 0x1b, 0xb1, 0xce, 0xa3, 0x2f, 0x2e,
+	0xed, 0xcf, 0x0d, 0x58, 0xda, 0xc2, 0x31, 0x57, 0xf8, 0x86, 0x54, 0xea, 0xd7, 0x45, 0x3d, 0x69,
+	0x74, 0xaa, 0x64, 0xf3, 0xe8, 0x15, 0x58, 0x2e, 0x2e, 0xa7, 0x68, 0x45, 0xed, 0xbc, 0x15, 0xb5,
+	0xed, 0xdf, 0x95, 0x60, 0x75, 0xdb, 0x8f, 0x43, 0xe2, 0xb2, 0x4d, 0xca, 0x8a, 0x8e, 0xfc, 0xd8,
+	0x8b, 0x0e, 0x1f, 0xaa, 0x61, 0xe0, 0x51, 0xf7, 0x50, 0x35, 0x62, 0x3f, 0x78, 0xa8, 0x81, 0x6a,
+	0x93, 0xb2, 0x5d, 0x41, 0xdd, 0x51, 0x5c, 0x78, 0x3a, 0x67, 0xb8, 0xb3, 0x1b, 0x91, 0x3d, 0xfa,
+	0x49, 0x92, 0xce, 0x53, 0x80, 0xfd, 0x99, 0x01, 0x73, 0x9b, 0x94, 0x49, 0x6b, 0x13, 0xf7, 0x5d,
+	0xe3, 0xee, 0xc5, 0x97, 0xa1, 0x8a, 0xfb, 0xac, 0x1b, 0x44, 0x6a, 0x55, 0x6a, 0xc4, 0x0b, 0x55,
+	0xee, 0xf2, 0x49, 0xa1, 0xca, 0x7f, 0xf3, 0x0d, 0x8a, 0xfb, 0x2d, 0xfe, 0x3a, 0x49, 0x71, 0x4d,
+	0x86, 0x7c, 0xab, 0xf7, 0xc9, 0xe1, 0x76, 0x3b, 0xb1, 0x7b, 0x31, 0x18, 0x3c, 0x95, 0x90, 0x2b,
+	0x54, 0x97, 0xcb, 0x32, 0xbb, 0x6b, 0xbe, 0xd8, 0x9f, 0x1a, 0xf0, 0xd4, 0x98, 0x6d, 0x56, 0x66,
+	0x72, 0x09, 0x1a, 0x91, 0x7c, 0x00, 0xd0, 0x76, 0xf2, 0xab, 0x1a, 0x82, 0xa3, 0xab, 0x30, 0xe3,
+	0x0a, 0x3d, 0xc8, 0x56, 0x43, 0xa1, 0xf9, 0x9c, 0xd3, 0x92, 0x93, 0x60, 0x5e, 0xf9, 0x79, 0x03,
+	0x16, 0x07, 0xcd, 0x53, 0xfe, 0x2f, 0x75, 0x09, 0xba, 0x05, 0x8d, 0xe4, 0x49, 0x55, 0xf2, 0x32,
+	0x00, 0x8d, 0x7b, 0xb6, 0x63, 0xad, 0xe8, 0x3f, 0xca, 0x55, 0xd8, 0x53, 0xc8, 0x85, 0xb3, 0x45,
+	0x82, 0x83, 0x17, 0x42, 0x4f, 0x8f, 0xa1, 0x9c, 0x62, 0x1d, 0xc5, 0xe2, 0xa2, 0x81, 0xee, 0xc2,
+	0x7c, 0xfe, 0x1d, 0x0b, 0xca, 0x75, 0x93, 0xb4, 0x4f, 0x6b, 0x2c, 0x7b, 0x1c, 0x4a, 0x2a, 0xff,
+	0x87, 0x3c, 0x5b, 0xe6, 0x1e, 0x62, 0x20, 0x3b, 0x7f, 0xa3, 0xa3, 0x7b, 0xf4, 0x62, 0x7d, 0x73,
+	0x2c, 0x4e, 0x4a, 0xfd, 0x35, 0xa8, 0x25, 0x6f, 0x01, 0xf2, 0x6a, 0x2e, 0xbc, 0x10, 0xb0, 0x1a,
+	0x79, 0x7a, 0x7b, 0xb1, 0x3d, 0x85, 0xde, 0x84, 0x59, 0x8e, 0x76, 0x6b, 0x63, 0xfb, 0x0e, 0xee,
+	0x3c, 0xd0, 0xfc, 0x5a, 0x72, 0x57, 0x3e, 0x3c, 0x39, 0x73, 0x83, 0x6e, 0x3d, 0xa1, 0xb9, 0xb5,
+	0xb6, 0xa7, 0xd0, 0x5b, 0x92, 0xff, 0xae, 0x7a, 0x12, 0xbb, 0xdc, 0x94, 0x2f, 0xb0, 0x9b, 0xc9,
+	0x0b, 0xec, 0xe6, 0x35, 0xfe, 0x02, 0xdb, 0xd2, 0x5c, 0x2b, 0x2b, 0x02, 0x1f, 0xc2, 0xdc, 0x26,
+	0x61, 0x83, 0x5b, 0x20, 0xf4, 0xcc, 0xb1, 0xee, 0xca, 0x2c, 0xbb, 0x88, 0x36, 0x7c, 0x91, 0x64,
+	0x4f, 0xa1, 0xdf, 0x18, 0xf0, 0xc4, 0x26, 0x61, 0xc5, 0x7b, 0x15, 0xf4, 0x82, 0x9e, 0xc9, 0x88,
+	0xfb, 0x17, 0xeb, 0xe6, 0x49, 0x43, 0x6c, 0x9e, 0xac, 0x3d, 0x85, 0x7e, 0x6d, 0xc0, 0xfc, 0x26,
+	0xe1, 0xfb, 0x96, 0xca, 0x74, 0x79, 0xbc, 0x4c, 0x9a, 0x2b, 0x0d, 0xeb, 0x84, 0x77, 0x98, 0x19,
+	0xee, 0xf6, 0x14, 0xfa, 0xad, 0x01, 0x67, 0x32, 0xba, 0xca, 0xf2, 0x7b, 0x10, 0xd9, 0xde, 0x3d,
+	0xe1, 0xe3, 0xeb, 0x0c, 0x49, 0x7b, 0x0a, 0xed, 0x0a, 0x33, 0x19, 0x74, 0x4c, 0xd1, 0x39, 0x6d,
+	0x6b, 0x34, 0xe5, 0x7e, 0x7e, 0xd4, 0xe7, 0xd4, 0x34, 0xde, 0x85, 0xd9, 0x4d, 0xc2, 0x92, 0x0e,
+	0x5a, 0xde, 0xf8, 0x0b, 0x5d, 0x55, 0x6b, 0x45, 0xff, 0x31, 0x13, 0x20, 0x16, 0x25, 0xad, 0xcc,
+	0x21, 0x3b, 0x1f, 0x7e, 0xb4, 0xed, 0x34, 0xcb, 0x1e, 0x87, 0x52, 0x90, 0x34, 0x69, 0x70, 0xe4,
+	0x25, 0x2d, 0xf4, 0x7b, 0xac, 0x15, 0xfd, 0xc7, 0x82, 0xa4, 0xf9, 0x76, 0x40, 0x5e, 0x52, 0x6d,
+	0x9f, 0xc3, 0xb2, 0xc7, 0xa1, 0xa4, 0xd4, 0xef, 0xc1, 0xb2, 0xbe, 0x7e, 0x46, 0xcf, 0x1e, 0xfb,
+	0xf4, 0x64, 0x5d, 0x3a, 0x0e, 0x6a, 0xca, 0xd2, 0x87, 0x25, 0x6d, 0xc5, 0x89, 0x2e, 0x66, 0xc9,
+	0x8c, 0x2b, 0xbe, 0xad, 0x67, 0x8f, 0x81, 0x99, 0xf2, 0xbb, 0x0b, 0xf3, 0xf9, 0xa2, 0x2e, 0xaf,
+	0x3d, 0x6d, 0xfd, 0x6a, 0xd9, 0xe3, 0x50, 0x52, 0xd2, 0xf7, 0xe1, 0xec, 0xc8, 0x9a, 0x00, 0x3d,
+	0x9f, 0x25, 0x71, 0x54, 0x85, 0x68, 0xbd, 0x70, 0x4c, 0xec, 0x84, 0xf7, 0xdb, 0xeb, 0x7f, 0xf9,
+	0xf2, 0xbc, 0xf1, 0xc5, 0x97, 0xe7, 0x8d, 0x7f, 0x7e, 0x79, 0xde, 0xf8, 0xfe, 0xd5, 0x23, 0xfe,
+	0x2a, 0x27, 0xf3, 0x87, 0x3e, 0x38, 0xa4, 0xae, 0x47, 0x89, 0xcf, 0x5a, 0x55, 0x11, 0xf3, 0xaf,
+	0xfe, 0x77, 0x00, 0xfc, 0x61, 0x9f, 0xc5, 0x07, 0x34, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -2652,6 +3469,8 @@ type RepoServerServiceClient interface {
 	ResolveRevision(ctx context.Context, in *ResolveRevisionRequest, opts ...grpc.CallOption) (*ResolveRevisionResponse, error)
 	// Returns a list of refs (e.g. branches and tags) in the repo
 	ListRefs(ctx context.Context, in *ListRefsRequest, opts ...grpc.CallOption) (*Refs, error)
+	// Returns a list of oci tags in the repo
+	ListOCITags(ctx context.Context, in *ListRefsRequest, opts ...grpc.CallOption) (*Refs, error)
 	// ListApps returns a list of apps in the repo
 	ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*AppList, error)
 	// ListPlugins returns a list of cmp v2 plugins running as sidecar to reposerver
@@ -2660,6 +3479,8 @@ type RepoServerServiceClient interface {
 	GetAppDetails(ctx context.Context, in *RepoServerAppDetailsQuery, opts ...grpc.CallOption) (*RepoAppDetailsResponse, error)
 	// Get the meta-data (author, date, tags, message) for a specific revision of the repo
 	GetRevisionMetadata(ctx context.Context, in *RepoServerRevisionMetadataRequest, opts ...grpc.CallOption) (*v1alpha1.RevisionMetadata, error)
+	// Get the meta-data (author, date, tags, message) for a specific revision of the OCI image
+	GetOCIMetadata(ctx context.Context, in *RepoServerRevisionChartDetailsRequest, opts ...grpc.CallOption) (*v1alpha1.OCIMetadata, error)
 	// Get the chart details (author, date, tags, message) for a specific revision of the repo
 	GetRevisionChartDetails(ctx context.Context, in *RepoServerRevisionChartDetailsRequest, opts ...grpc.CallOption) (*v1alpha1.ChartDetails, error)
 	// GetHelmCharts returns list of helm charts in the specified repository
@@ -2668,8 +3489,19 @@ type RepoServerServiceClient interface {
 	GetGitFiles(ctx context.Context, in *GitFilesRequest, opts ...grpc.CallOption) (*GitFilesResponse, error)
 	// GetGitDirectories returns a set of directory paths for the given repo
 	GetGitDirectories(ctx context.Context, in *GitDirectoriesRequest, opts ...grpc.CallOption) (*GitDirectoriesResponse, error)
+	// GetOciFiles returns a set of file paths and their contents for the given OCI artifact
+	GetOciFiles(ctx context.Context, in *OciFilesRequest, opts ...grpc.CallOption) (*OciFilesResponse, error)
+	// GetOciDirectories returns a set of directory paths for the given OCI artifact
+	GetOciDirectories(ctx context.Context, in *OciDirectoriesRequest, opts ...grpc.CallOption) (*OciDirectoriesResponse, error)
 	// UpdateRevisionForPaths will compare two revisions and update the cache with the new revision if no changes are detected in the provided paths
 	UpdateRevisionForPaths(ctx context.Context, in *UpdateRevisionForPathsRequest, opts ...grpc.CallOption) (*UpdateRevisionForPathsResponse, error)
+	// FindCommitWithTrailer searches the commits between two revisions for a commit message trailer
+	FindCommitWithTrailer(ctx context.Context, in *FindCommitWithTrailerRequest, opts ...grpc.CallOption) (*FindCommitWithTrailerResponse, error)
+	// HasPathChanges reports whether any file under the given paths differs between two revisions
+	HasPathChanges(ctx context.Context, in *HasPathChangesRequest, opts ...grpc.CallOption) (*HasPathChangesResponse, error)
+	// InspectGitSourceIntegrity resolves a revision and lists git commit signature
+	// information for seal-signing / source-integrity inspection.
+	InspectGitSourceIntegrity(ctx context.Context, in *InspectGitSourceIntegrityRequest, opts ...grpc.CallOption) (*InspectGitSourceIntegrityResponse, error)
 }
 
 type repoServerServiceClient struct {
@@ -2750,6 +3582,15 @@ func (c *repoServerServiceClient) ListRefs(ctx context.Context, in *ListRefsRequ
 	return out, nil
 }
 
+func (c *repoServerServiceClient) ListOCITags(ctx context.Context, in *ListRefsRequest, opts ...grpc.CallOption) (*Refs, error) {
+	out := new(Refs)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/ListOCITags", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *repoServerServiceClient) ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*AppList, error) {
 	out := new(AppList)
 	err := c.cc.Invoke(ctx, "/repository.RepoServerService/ListApps", in, out, opts...)
@@ -2780,6 +3621,15 @@ func (c *repoServerServiceClient) GetAppDetails(ctx context.Context, in *RepoSer
 func (c *repoServerServiceClient) GetRevisionMetadata(ctx context.Context, in *RepoServerRevisionMetadataRequest, opts ...grpc.CallOption) (*v1alpha1.RevisionMetadata, error) {
 	out := new(v1alpha1.RevisionMetadata)
 	err := c.cc.Invoke(ctx, "/repository.RepoServerService/GetRevisionMetadata", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repoServerServiceClient) GetOCIMetadata(ctx context.Context, in *RepoServerRevisionChartDetailsRequest, opts ...grpc.CallOption) (*v1alpha1.OCIMetadata, error) {
+	out := new(v1alpha1.OCIMetadata)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/GetOCIMetadata", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2822,9 +3672,54 @@ func (c *repoServerServiceClient) GetGitDirectories(ctx context.Context, in *Git
 	return out, nil
 }
 
+func (c *repoServerServiceClient) GetOciFiles(ctx context.Context, in *OciFilesRequest, opts ...grpc.CallOption) (*OciFilesResponse, error) {
+	out := new(OciFilesResponse)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/GetOciFiles", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repoServerServiceClient) GetOciDirectories(ctx context.Context, in *OciDirectoriesRequest, opts ...grpc.CallOption) (*OciDirectoriesResponse, error) {
+	out := new(OciDirectoriesResponse)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/GetOciDirectories", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *repoServerServiceClient) UpdateRevisionForPaths(ctx context.Context, in *UpdateRevisionForPathsRequest, opts ...grpc.CallOption) (*UpdateRevisionForPathsResponse, error) {
 	out := new(UpdateRevisionForPathsResponse)
 	err := c.cc.Invoke(ctx, "/repository.RepoServerService/UpdateRevisionForPaths", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repoServerServiceClient) FindCommitWithTrailer(ctx context.Context, in *FindCommitWithTrailerRequest, opts ...grpc.CallOption) (*FindCommitWithTrailerResponse, error) {
+	out := new(FindCommitWithTrailerResponse)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/FindCommitWithTrailer", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repoServerServiceClient) HasPathChanges(ctx context.Context, in *HasPathChangesRequest, opts ...grpc.CallOption) (*HasPathChangesResponse, error) {
+	out := new(HasPathChangesResponse)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/HasPathChanges", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *repoServerServiceClient) InspectGitSourceIntegrity(ctx context.Context, in *InspectGitSourceIntegrityRequest, opts ...grpc.CallOption) (*InspectGitSourceIntegrityResponse, error) {
+	out := new(InspectGitSourceIntegrityResponse)
+	err := c.cc.Invoke(ctx, "/repository.RepoServerService/InspectGitSourceIntegrity", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2843,6 +3738,8 @@ type RepoServerServiceServer interface {
 	ResolveRevision(context.Context, *ResolveRevisionRequest) (*ResolveRevisionResponse, error)
 	// Returns a list of refs (e.g. branches and tags) in the repo
 	ListRefs(context.Context, *ListRefsRequest) (*Refs, error)
+	// Returns a list of oci tags in the repo
+	ListOCITags(context.Context, *ListRefsRequest) (*Refs, error)
 	// ListApps returns a list of apps in the repo
 	ListApps(context.Context, *ListAppsRequest) (*AppList, error)
 	// ListPlugins returns a list of cmp v2 plugins running as sidecar to reposerver
@@ -2851,6 +3748,8 @@ type RepoServerServiceServer interface {
 	GetAppDetails(context.Context, *RepoServerAppDetailsQuery) (*RepoAppDetailsResponse, error)
 	// Get the meta-data (author, date, tags, message) for a specific revision of the repo
 	GetRevisionMetadata(context.Context, *RepoServerRevisionMetadataRequest) (*v1alpha1.RevisionMetadata, error)
+	// Get the meta-data (author, date, tags, message) for a specific revision of the OCI image
+	GetOCIMetadata(context.Context, *RepoServerRevisionChartDetailsRequest) (*v1alpha1.OCIMetadata, error)
 	// Get the chart details (author, date, tags, message) for a specific revision of the repo
 	GetRevisionChartDetails(context.Context, *RepoServerRevisionChartDetailsRequest) (*v1alpha1.ChartDetails, error)
 	// GetHelmCharts returns list of helm charts in the specified repository
@@ -2859,8 +3758,19 @@ type RepoServerServiceServer interface {
 	GetGitFiles(context.Context, *GitFilesRequest) (*GitFilesResponse, error)
 	// GetGitDirectories returns a set of directory paths for the given repo
 	GetGitDirectories(context.Context, *GitDirectoriesRequest) (*GitDirectoriesResponse, error)
+	// GetOciFiles returns a set of file paths and their contents for the given OCI artifact
+	GetOciFiles(context.Context, *OciFilesRequest) (*OciFilesResponse, error)
+	// GetOciDirectories returns a set of directory paths for the given OCI artifact
+	GetOciDirectories(context.Context, *OciDirectoriesRequest) (*OciDirectoriesResponse, error)
 	// UpdateRevisionForPaths will compare two revisions and update the cache with the new revision if no changes are detected in the provided paths
 	UpdateRevisionForPaths(context.Context, *UpdateRevisionForPathsRequest) (*UpdateRevisionForPathsResponse, error)
+	// FindCommitWithTrailer searches the commits between two revisions for a commit message trailer
+	FindCommitWithTrailer(context.Context, *FindCommitWithTrailerRequest) (*FindCommitWithTrailerResponse, error)
+	// HasPathChanges reports whether any file under the given paths differs between two revisions
+	HasPathChanges(context.Context, *HasPathChangesRequest) (*HasPathChangesResponse, error)
+	// InspectGitSourceIntegrity resolves a revision and lists git commit signature
+	// information for seal-signing / source-integrity inspection.
+	InspectGitSourceIntegrity(context.Context, *InspectGitSourceIntegrityRequest) (*InspectGitSourceIntegrityResponse, error)
 }
 
 // UnimplementedRepoServerServiceServer can be embedded to have forward compatible implementations.
@@ -2882,6 +3792,9 @@ func (*UnimplementedRepoServerServiceServer) ResolveRevision(ctx context.Context
 func (*UnimplementedRepoServerServiceServer) ListRefs(ctx context.Context, req *ListRefsRequest) (*Refs, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListRefs not implemented")
 }
+func (*UnimplementedRepoServerServiceServer) ListOCITags(ctx context.Context, req *ListRefsRequest) (*Refs, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListOCITags not implemented")
+}
 func (*UnimplementedRepoServerServiceServer) ListApps(ctx context.Context, req *ListAppsRequest) (*AppList, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListApps not implemented")
 }
@@ -2893,6 +3806,9 @@ func (*UnimplementedRepoServerServiceServer) GetAppDetails(ctx context.Context, 
 }
 func (*UnimplementedRepoServerServiceServer) GetRevisionMetadata(ctx context.Context, req *RepoServerRevisionMetadataRequest) (*v1alpha1.RevisionMetadata, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRevisionMetadata not implemented")
+}
+func (*UnimplementedRepoServerServiceServer) GetOCIMetadata(ctx context.Context, req *RepoServerRevisionChartDetailsRequest) (*v1alpha1.OCIMetadata, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetOCIMetadata not implemented")
 }
 func (*UnimplementedRepoServerServiceServer) GetRevisionChartDetails(ctx context.Context, req *RepoServerRevisionChartDetailsRequest) (*v1alpha1.ChartDetails, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRevisionChartDetails not implemented")
@@ -2906,8 +3822,23 @@ func (*UnimplementedRepoServerServiceServer) GetGitFiles(ctx context.Context, re
 func (*UnimplementedRepoServerServiceServer) GetGitDirectories(ctx context.Context, req *GitDirectoriesRequest) (*GitDirectoriesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetGitDirectories not implemented")
 }
+func (*UnimplementedRepoServerServiceServer) GetOciFiles(ctx context.Context, req *OciFilesRequest) (*OciFilesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetOciFiles not implemented")
+}
+func (*UnimplementedRepoServerServiceServer) GetOciDirectories(ctx context.Context, req *OciDirectoriesRequest) (*OciDirectoriesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetOciDirectories not implemented")
+}
 func (*UnimplementedRepoServerServiceServer) UpdateRevisionForPaths(ctx context.Context, req *UpdateRevisionForPathsRequest) (*UpdateRevisionForPathsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateRevisionForPaths not implemented")
+}
+func (*UnimplementedRepoServerServiceServer) FindCommitWithTrailer(ctx context.Context, req *FindCommitWithTrailerRequest) (*FindCommitWithTrailerResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FindCommitWithTrailer not implemented")
+}
+func (*UnimplementedRepoServerServiceServer) HasPathChanges(ctx context.Context, req *HasPathChangesRequest) (*HasPathChangesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method HasPathChanges not implemented")
+}
+func (*UnimplementedRepoServerServiceServer) InspectGitSourceIntegrity(ctx context.Context, req *InspectGitSourceIntegrityRequest) (*InspectGitSourceIntegrityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method InspectGitSourceIntegrity not implemented")
 }
 
 func RegisterRepoServerServiceServer(s *grpc.Server, srv RepoServerServiceServer) {
@@ -3012,6 +3943,24 @@ func _RepoServerService_ListRefs_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RepoServerService_ListOCITags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRefsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).ListOCITags(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/ListOCITags",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).ListOCITags(ctx, req.(*ListRefsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RepoServerService_ListApps_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListAppsRequest)
 	if err := dec(in); err != nil {
@@ -3080,6 +4029,24 @@ func _RepoServerService_GetRevisionMetadata_Handler(srv interface{}, ctx context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(RepoServerServiceServer).GetRevisionMetadata(ctx, req.(*RepoServerRevisionMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepoServerService_GetOCIMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RepoServerRevisionChartDetailsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).GetOCIMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/GetOCIMetadata",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).GetOCIMetadata(ctx, req.(*RepoServerRevisionChartDetailsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3156,6 +4123,42 @@ func _RepoServerService_GetGitDirectories_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RepoServerService_GetOciFiles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OciFilesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).GetOciFiles(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/GetOciFiles",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).GetOciFiles(ctx, req.(*OciFilesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepoServerService_GetOciDirectories_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OciDirectoriesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).GetOciDirectories(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/GetOciDirectories",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).GetOciDirectories(ctx, req.(*OciDirectoriesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RepoServerService_UpdateRevisionForPaths_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UpdateRevisionForPathsRequest)
 	if err := dec(in); err != nil {
@@ -3170,6 +4173,60 @@ func _RepoServerService_UpdateRevisionForPaths_Handler(srv interface{}, ctx cont
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(RepoServerServiceServer).UpdateRevisionForPaths(ctx, req.(*UpdateRevisionForPathsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepoServerService_FindCommitWithTrailer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FindCommitWithTrailerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).FindCommitWithTrailer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/FindCommitWithTrailer",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).FindCommitWithTrailer(ctx, req.(*FindCommitWithTrailerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepoServerService_HasPathChanges_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HasPathChangesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).HasPathChanges(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/HasPathChanges",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).HasPathChanges(ctx, req.(*HasPathChangesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RepoServerService_InspectGitSourceIntegrity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectGitSourceIntegrityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RepoServerServiceServer).InspectGitSourceIntegrity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/repository.RepoServerService/InspectGitSourceIntegrity",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RepoServerServiceServer).InspectGitSourceIntegrity(ctx, req.(*InspectGitSourceIntegrityRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3195,6 +4252,10 @@ var _RepoServerService_serviceDesc = grpc.ServiceDesc{
 			Handler:    _RepoServerService_ListRefs_Handler,
 		},
 		{
+			MethodName: "ListOCITags",
+			Handler:    _RepoServerService_ListOCITags_Handler,
+		},
+		{
 			MethodName: "ListApps",
 			Handler:    _RepoServerService_ListApps_Handler,
 		},
@@ -3209,6 +4270,10 @@ var _RepoServerService_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetRevisionMetadata",
 			Handler:    _RepoServerService_GetRevisionMetadata_Handler,
+		},
+		{
+			MethodName: "GetOCIMetadata",
+			Handler:    _RepoServerService_GetOCIMetadata_Handler,
 		},
 		{
 			MethodName: "GetRevisionChartDetails",
@@ -3227,8 +4292,28 @@ var _RepoServerService_serviceDesc = grpc.ServiceDesc{
 			Handler:    _RepoServerService_GetGitDirectories_Handler,
 		},
 		{
+			MethodName: "GetOciFiles",
+			Handler:    _RepoServerService_GetOciFiles_Handler,
+		},
+		{
+			MethodName: "GetOciDirectories",
+			Handler:    _RepoServerService_GetOciDirectories_Handler,
+		},
+		{
 			MethodName: "UpdateRevisionForPaths",
 			Handler:    _RepoServerService_UpdateRevisionForPaths_Handler,
+		},
+		{
+			MethodName: "FindCommitWithTrailer",
+			Handler:    _RepoServerService_FindCommitWithTrailer_Handler,
+		},
+		{
+			MethodName: "HasPathChanges",
+			Handler:    _RepoServerService_HasPathChanges_Handler,
+		},
+		{
+			MethodName: "InspectGitSourceIntegrity",
+			Handler:    _RepoServerService_InspectGitSourceIntegrity_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
@@ -3264,6 +4349,20 @@ func (m *ManifestRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if m.XXX_unrecognized != nil {
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.SourceIntegrity != nil {
+		{
+			size, err := m.SourceIntegrity.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xe2
 	}
 	if len(m.InstallationID) > 0 {
 		i -= len(m.InstallationID)
@@ -3823,6 +4922,16 @@ func (m *ResolveRevisionRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
 	}
+	if m.NoRevisionCache {
+		i--
+		if m.NoRevisionCache {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
+	}
 	if m.SourceIndex != 0 {
 		i = encodeVarintRepository(dAtA, i, uint64(m.SourceIndex))
 		i--
@@ -3926,6 +5035,18 @@ func (m *ManifestResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if m.XXX_unrecognized != nil {
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.SourceIntegrityResult != nil {
+		{
+			size, err := m.SourceIntegrityResult.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x4a
 	}
 	if len(m.Commands) > 0 {
 		for iNdEx := len(m.Commands) - 1; iNdEx >= 0; iNdEx-- {
@@ -4533,6 +5654,18 @@ func (m *RepoServerRevisionMetadataRequest) MarshalToSizedBuffer(dAtA []byte) (i
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
 	}
+	if m.SourceIntegrity != nil {
+		{
+			size, err := m.SourceIntegrity.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x22
+	}
 	if m.CheckSignature {
 		i--
 		if m.CheckSignature {
@@ -5054,6 +6187,18 @@ func (m *GitFilesRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
 	}
+	if m.SourceIntegrity != nil {
+		{
+			size, err := m.SourceIntegrity.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x42
+	}
 	if m.VerifyCommit {
 		i--
 		if m.VerifyCommit {
@@ -5195,6 +6340,18 @@ func (m *GitDirectoriesRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
 	}
+	if m.SourceIntegrity != nil {
+		{
+			size, err := m.SourceIntegrity.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x32
+	}
 	if m.VerifyCommit {
 		i--
 		if m.VerifyCommit {
@@ -5283,6 +6440,209 @@ func (m *GitDirectoriesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	return len(dAtA) - i, nil
 }
 
+func (m *OciFilesRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *OciFilesRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *OciFilesRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.NoRevisionCache {
+		i--
+		if m.NoRevisionCache {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x20
+	}
+	if len(m.Glob) > 0 {
+		i -= len(m.Glob)
+		copy(dAtA[i:], m.Glob)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Glob)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *OciFilesResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *OciFilesResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *OciFilesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Files) > 0 {
+		for k := range m.Files {
+			v := m.Files[k]
+			baseI := i
+			if len(v) > 0 {
+				i -= len(v)
+				copy(dAtA[i:], v)
+				i = encodeVarintRepository(dAtA, i, uint64(len(v)))
+				i--
+				dAtA[i] = 0x12
+			}
+			i -= len(k)
+			copy(dAtA[i:], k)
+			i = encodeVarintRepository(dAtA, i, uint64(len(k)))
+			i--
+			dAtA[i] = 0xa
+			i = encodeVarintRepository(dAtA, i, uint64(baseI-i))
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *OciDirectoriesRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *OciDirectoriesRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *OciDirectoriesRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.NoRevisionCache {
+		i--
+		if m.NoRevisionCache {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x18
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *OciDirectoriesResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *OciDirectoriesResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *OciDirectoriesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Paths) > 0 {
+		for iNdEx := len(m.Paths) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.Paths[iNdEx])
+			copy(dAtA[i:], m.Paths[iNdEx])
+			i = encodeVarintRepository(dAtA, i, uint64(len(m.Paths[iNdEx])))
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
 func (m *UpdateRevisionForPathsRequest) Marshal() (dAtA []byte, err error) {
 	size := m.Size()
 	dAtA = make([]byte, size)
@@ -5306,6 +6666,48 @@ func (m *UpdateRevisionForPathsRequest) MarshalToSizedBuffer(dAtA []byte) (int, 
 	if m.XXX_unrecognized != nil {
 		i -= len(m.XXX_unrecognized)
 		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.SourceIntegrity != nil {
+		{
+			size, err := m.SourceIntegrity.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x8a
+	}
+	if len(m.SyncedRefSources) > 0 {
+		for k := range m.SyncedRefSources {
+			v := m.SyncedRefSources[k]
+			baseI := i
+			if v != nil {
+				{
+					size, err := v.MarshalToSizedBuffer(dAtA[:i])
+					if err != nil {
+						return 0, err
+					}
+					i -= size
+					i = encodeVarintRepository(dAtA, i, uint64(size))
+				}
+				i--
+				dAtA[i] = 0x12
+			}
+			i -= len(k)
+			copy(dAtA[i:], k)
+			i = encodeVarintRepository(dAtA, i, uint64(len(k)))
+			i--
+			dAtA[i] = 0xa
+			i = encodeVarintRepository(dAtA, i, uint64(baseI-i))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0x82
+		}
 	}
 	if len(m.InstallationID) > 0 {
 		i -= len(m.InstallationID)
@@ -5498,6 +6900,388 @@ func (m *UpdateRevisionForPathsResponse) MarshalToSizedBuffer(dAtA []byte) (int,
 	return len(dAtA) - i, nil
 }
 
+func (m *FindCommitWithTrailerRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *FindCommitWithTrailerRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *FindCommitWithTrailerRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Value) > 0 {
+		i -= len(m.Value)
+		copy(dAtA[i:], m.Value)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Value)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.Key) > 0 {
+		i -= len(m.Key)
+		copy(dAtA[i:], m.Key)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Key)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.SinceRevision) > 0 {
+		i -= len(m.SinceRevision)
+		copy(dAtA[i:], m.SinceRevision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.SinceRevision)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *FindCommitWithTrailerResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *FindCommitWithTrailerResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *FindCommitWithTrailerResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *HasPathChangesRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *HasPathChangesRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *HasPathChangesRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Paths) > 0 {
+		for iNdEx := len(m.Paths) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.Paths[iNdEx])
+			copy(dAtA[i:], m.Paths[iNdEx])
+			i = encodeVarintRepository(dAtA, i, uint64(len(m.Paths[iNdEx])))
+			i--
+			dAtA[i] = 0x22
+		}
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.SinceRevision) > 0 {
+		i -= len(m.SinceRevision)
+		copy(dAtA[i:], m.SinceRevision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.SinceRevision)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *HasPathChangesResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *HasPathChangesResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *HasPathChangesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if m.Changed {
+		i--
+		if m.Changed {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *InspectGitSourceIntegrityRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *InspectGitSourceIntegrityRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *InspectGitSourceIntegrityRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.TagPrefix) > 0 {
+		i -= len(m.TagPrefix)
+		copy(dAtA[i:], m.TagPrefix)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.TagPrefix)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if m.Policy != nil {
+		{
+			size, err := m.Policy.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if m.Repo != nil {
+		{
+			size, err := m.Repo.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintRepository(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *GitCommitInfo) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *GitCommitInfo) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *GitCommitInfo) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.VerificationResult) > 0 {
+		i -= len(m.VerificationResult)
+		copy(dAtA[i:], m.VerificationResult)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.VerificationResult)))
+		i--
+		dAtA[i] = 0x32
+	}
+	if len(m.KeyId) > 0 {
+		i -= len(m.KeyId)
+		copy(dAtA[i:], m.KeyId)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.KeyId)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.Subject) > 0 {
+		i -= len(m.Subject)
+		copy(dAtA[i:], m.Subject)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Subject)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.Date) > 0 {
+		i -= len(m.Date)
+		copy(dAtA[i:], m.Date)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Date)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Author) > 0 {
+		i -= len(m.Author)
+		copy(dAtA[i:], m.Author)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Author)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Revision) > 0 {
+		i -= len(m.Revision)
+		copy(dAtA[i:], m.Revision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.Revision)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *InspectGitSourceIntegrityResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *InspectGitSourceIntegrityResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *InspectGitSourceIntegrityResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.XXX_unrecognized != nil {
+		i -= len(m.XXX_unrecognized)
+		copy(dAtA[i:], m.XXX_unrecognized)
+	}
+	if len(m.Commits) > 0 {
+		for iNdEx := len(m.Commits) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Commits[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintRepository(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0x12
+		}
+	}
+	if len(m.ResolvedRevision) > 0 {
+		i -= len(m.ResolvedRevision)
+		copy(dAtA[i:], m.ResolvedRevision)
+		i = encodeVarintRepository(dAtA, i, uint64(len(m.ResolvedRevision)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
 func encodeVarintRepository(dAtA []byte, offset int, v uint64) int {
 	offset -= sovRepository(v)
 	base := offset
@@ -5628,6 +7412,10 @@ func (m *ManifestRequest) Size() (n int) {
 	}
 	l = len(m.InstallationID)
 	if l > 0 {
+		n += 2 + l + sovRepository(uint64(l))
+	}
+	if m.SourceIntegrity != nil {
+		l = m.SourceIntegrity.Size()
 		n += 2 + l + sovRepository(uint64(l))
 	}
 	if m.XXX_unrecognized != nil {
@@ -5774,6 +7562,9 @@ func (m *ResolveRevisionRequest) Size() (n int) {
 	if m.SourceIndex != 0 {
 		n += 1 + sovRepository(uint64(m.SourceIndex))
 	}
+	if m.NoRevisionCache {
+		n += 2
+	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
 	}
@@ -5837,6 +7628,10 @@ func (m *ManifestResponse) Size() (n int) {
 			l = len(s)
 			n += 1 + l + sovRepository(uint64(l))
 		}
+	}
+	if m.SourceIntegrityResult != nil {
+		l = m.SourceIntegrityResult.Size()
+		n += 1 + l + sovRepository(uint64(l))
 	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
@@ -6083,6 +7878,10 @@ func (m *RepoServerRevisionMetadataRequest) Size() (n int) {
 	}
 	if m.CheckSignature {
 		n += 2
+	}
+	if m.SourceIntegrity != nil {
+		l = m.SourceIntegrity.Size()
+		n += 1 + l + sovRepository(uint64(l))
 	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
@@ -6339,6 +8138,10 @@ func (m *GitFilesRequest) Size() (n int) {
 	if m.VerifyCommit {
 		n += 2
 	}
+	if m.SourceIntegrity != nil {
+		l = m.SourceIntegrity.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
 	}
@@ -6392,6 +8195,10 @@ func (m *GitDirectoriesRequest) Size() (n int) {
 	if m.VerifyCommit {
 		n += 2
 	}
+	if m.SourceIntegrity != nil {
+		l = m.SourceIntegrity.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
 	}
@@ -6399,6 +8206,98 @@ func (m *GitDirectoriesRequest) Size() (n int) {
 }
 
 func (m *GitDirectoriesResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Paths) > 0 {
+		for _, s := range m.Paths {
+			l = len(s)
+			n += 1 + l + sovRepository(uint64(l))
+		}
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *OciFilesRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Glob)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.NoRevisionCache {
+		n += 2
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *OciFilesResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Files) > 0 {
+		for k, v := range m.Files {
+			_ = k
+			_ = v
+			l = 0
+			if len(v) > 0 {
+				l = 1 + len(v) + sovRepository(uint64(len(v)))
+			}
+			mapEntrySize := 1 + len(k) + sovRepository(uint64(len(k))) + l
+			n += mapEntrySize + 1 + sovRepository(uint64(mapEntrySize))
+		}
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *OciDirectoriesRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.NoRevisionCache {
+		n += 2
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *OciDirectoriesResponse) Size() (n int) {
 	if m == nil {
 		return 0
 	}
@@ -6493,6 +8392,23 @@ func (m *UpdateRevisionForPathsRequest) Size() (n int) {
 	if l > 0 {
 		n += 1 + l + sovRepository(uint64(l))
 	}
+	if len(m.SyncedRefSources) > 0 {
+		for k, v := range m.SyncedRefSources {
+			_ = k
+			_ = v
+			l = 0
+			if v != nil {
+				l = v.Size()
+				l += 1 + sovRepository(uint64(l))
+			}
+			mapEntrySize := 1 + len(k) + sovRepository(uint64(len(k))) + l
+			n += mapEntrySize + 2 + sovRepository(uint64(mapEntrySize))
+		}
+	}
+	if m.SourceIntegrity != nil {
+		l = m.SourceIntegrity.Size()
+		n += 2 + l + sovRepository(uint64(l))
+	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
 	}
@@ -6511,6 +8427,185 @@ func (m *UpdateRevisionForPathsResponse) Size() (n int) {
 	l = len(m.Revision)
 	if l > 0 {
 		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *FindCommitWithTrailerRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.SinceRevision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Key)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Value)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *FindCommitWithTrailerResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *HasPathChangesRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.SinceRevision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if len(m.Paths) > 0 {
+		for _, s := range m.Paths {
+			l = len(s)
+			n += 1 + l + sovRepository(uint64(l))
+		}
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *HasPathChangesResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Changed {
+		n += 2
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *InspectGitSourceIntegrityRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Repo != nil {
+		l = m.Repo.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.Policy != nil {
+		l = m.Policy.Size()
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.TagPrefix)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *GitCommitInfo) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Revision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Author)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Date)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.Subject)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.KeyId)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	l = len(m.VerificationResult)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if m.XXX_unrecognized != nil {
+		n += len(m.XXX_unrecognized)
+	}
+	return n
+}
+
+func (m *InspectGitSourceIntegrityResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.ResolvedRevision)
+	if l > 0 {
+		n += 1 + l + sovRepository(uint64(l))
+	}
+	if len(m.Commits) > 0 {
+		for _, e := range m.Commits {
+			l = e.Size()
+			n += 1 + l + sovRepository(uint64(l))
+		}
 	}
 	if m.XXX_unrecognized != nil {
 		n += len(m.XXX_unrecognized)
@@ -7475,6 +9570,42 @@ func (m *ManifestRequest) Unmarshal(dAtA []byte) error {
 			}
 			m.InstallationID = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
+		case 28:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrity", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrity == nil {
+				m.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+			}
+			if err := m.SourceIntegrity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -8150,6 +10281,26 @@ func (m *ResolveRevisionRequest) Unmarshal(dAtA []byte) error {
 					break
 				}
 			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field NoRevisionCache", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.NoRevisionCache = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -8539,6 +10690,42 @@ func (m *ManifestResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			m.Commands = append(m.Commands, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		case 9:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrityResult", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrityResult == nil {
+				m.SourceIntegrityResult = &v1alpha1.SourceIntegrityCheckResult{}
+			}
+			if err := m.SourceIntegrityResult.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
@@ -10265,6 +12452,42 @@ func (m *RepoServerRevisionMetadataRequest) Unmarshal(dAtA []byte) error {
 				}
 			}
 			m.CheckSignature = bool(v != 0)
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrity", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrity == nil {
+				m.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+			}
+			if err := m.SourceIntegrity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -11790,6 +14013,42 @@ func (m *GitFilesRequest) Unmarshal(dAtA []byte) error {
 				}
 			}
 			m.VerifyCommit = bool(v != 0)
+		case 8:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrity", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrity == nil {
+				m.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+			}
+			if err := m.SourceIntegrity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -12148,6 +14407,42 @@ func (m *GitDirectoriesRequest) Unmarshal(dAtA []byte) error {
 				}
 			}
 			m.VerifyCommit = bool(v != 0)
+		case 6:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrity", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrity == nil {
+				m.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+			}
+			if err := m.SourceIntegrity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -12197,6 +14492,578 @@ func (m *GitDirectoriesResponse) Unmarshal(dAtA []byte) error {
 		}
 		if fieldNum <= 0 {
 			return fmt.Errorf("proto: GitDirectoriesResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Paths", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Paths = append(m.Paths, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *OciFilesRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: OciFilesRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: OciFilesRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Glob", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Glob = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field NoRevisionCache", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.NoRevisionCache = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *OciFilesResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: OciFilesResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: OciFilesResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Files", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Files == nil {
+				m.Files = make(map[string][]byte)
+			}
+			var mapkey string
+			mapvalue := []byte{}
+			for iNdEx < postIndex {
+				entryPreIndex := iNdEx
+				var wire uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowRepository
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					wire |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				fieldNum := int32(wire >> 3)
+				if fieldNum == 1 {
+					var stringLenmapkey uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowRepository
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						stringLenmapkey |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intStringLenmapkey := int(stringLenmapkey)
+					if intStringLenmapkey < 0 {
+						return ErrInvalidLengthRepository
+					}
+					postStringIndexmapkey := iNdEx + intStringLenmapkey
+					if postStringIndexmapkey < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if postStringIndexmapkey > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapkey = string(dAtA[iNdEx:postStringIndexmapkey])
+					iNdEx = postStringIndexmapkey
+				} else if fieldNum == 2 {
+					var mapbyteLen uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowRepository
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						mapbyteLen |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intMapbyteLen := int(mapbyteLen)
+					if intMapbyteLen < 0 {
+						return ErrInvalidLengthRepository
+					}
+					postbytesIndex := iNdEx + intMapbyteLen
+					if postbytesIndex < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if postbytesIndex > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapvalue = make([]byte, mapbyteLen)
+					copy(mapvalue, dAtA[iNdEx:postbytesIndex])
+					iNdEx = postbytesIndex
+				} else {
+					iNdEx = entryPreIndex
+					skippy, err := skipRepository(dAtA[iNdEx:])
+					if err != nil {
+						return err
+					}
+					if (skippy < 0) || (iNdEx+skippy) < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if (iNdEx + skippy) > postIndex {
+						return io.ErrUnexpectedEOF
+					}
+					iNdEx += skippy
+				}
+			}
+			m.Files[mapkey] = mapvalue
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *OciDirectoriesRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: OciDirectoriesRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: OciDirectoriesRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field NoRevisionCache", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.NoRevisionCache = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *OciDirectoriesResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: OciDirectoriesResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: OciDirectoriesResponse: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		case 1:
@@ -12843,6 +15710,171 @@ func (m *UpdateRevisionForPathsRequest) Unmarshal(dAtA []byte) error {
 			}
 			m.InstallationID = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
+		case 16:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SyncedRefSources", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SyncedRefSources == nil {
+				m.SyncedRefSources = make(map[string]*v1alpha1.RefTarget)
+			}
+			var mapkey string
+			var mapvalue *v1alpha1.RefTarget
+			for iNdEx < postIndex {
+				entryPreIndex := iNdEx
+				var wire uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowRepository
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					wire |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				fieldNum := int32(wire >> 3)
+				if fieldNum == 1 {
+					var stringLenmapkey uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowRepository
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						stringLenmapkey |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intStringLenmapkey := int(stringLenmapkey)
+					if intStringLenmapkey < 0 {
+						return ErrInvalidLengthRepository
+					}
+					postStringIndexmapkey := iNdEx + intStringLenmapkey
+					if postStringIndexmapkey < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if postStringIndexmapkey > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapkey = string(dAtA[iNdEx:postStringIndexmapkey])
+					iNdEx = postStringIndexmapkey
+				} else if fieldNum == 2 {
+					var mapmsglen int
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowRepository
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						mapmsglen |= int(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					if mapmsglen < 0 {
+						return ErrInvalidLengthRepository
+					}
+					postmsgIndex := iNdEx + mapmsglen
+					if postmsgIndex < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if postmsgIndex > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapvalue = &v1alpha1.RefTarget{}
+					if err := mapvalue.Unmarshal(dAtA[iNdEx:postmsgIndex]); err != nil {
+						return err
+					}
+					iNdEx = postmsgIndex
+				} else {
+					iNdEx = entryPreIndex
+					skippy, err := skipRepository(dAtA[iNdEx:])
+					if err != nil {
+						return err
+					}
+					if (skippy < 0) || (iNdEx+skippy) < 0 {
+						return ErrInvalidLengthRepository
+					}
+					if (iNdEx + skippy) > postIndex {
+						return io.ErrUnexpectedEOF
+					}
+					iNdEx += skippy
+				}
+			}
+			m.SyncedRefSources[mapkey] = mapvalue
+			iNdEx = postIndex
+		case 17:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIntegrity", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SourceIntegrity == nil {
+				m.SourceIntegrity = &v1alpha1.SourceIntegrity{}
+			}
+			if err := m.SourceIntegrity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipRepository(dAtA[iNdEx:])
@@ -12945,6 +15977,1105 @@ func (m *UpdateRevisionForPathsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *FindCommitWithTrailerRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: FindCommitWithTrailerRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: FindCommitWithTrailerRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SinceRevision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SinceRevision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Key", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Key = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Value", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Value = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *FindCommitWithTrailerResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: FindCommitWithTrailerResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: FindCommitWithTrailerResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *HasPathChangesRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: HasPathChangesRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: HasPathChangesRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SinceRevision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SinceRevision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Paths", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Paths = append(m.Paths, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *HasPathChangesResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: HasPathChangesResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: HasPathChangesResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Changed", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Changed = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *InspectGitSourceIntegrityRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: InspectGitSourceIntegrityRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: InspectGitSourceIntegrityRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Repo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Repo == nil {
+				m.Repo = &v1alpha1.Repository{}
+			}
+			if err := m.Repo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Policy", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Policy == nil {
+				m.Policy = &v1alpha1.SourceIntegrityGitPolicy{}
+			}
+			if err := m.Policy.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TagPrefix", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.TagPrefix = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *GitCommitInfo) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: GitCommitInfo: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: GitCommitInfo: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Revision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Revision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Author", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Author = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Date", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Date = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Subject", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Subject = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field KeyId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.KeyId = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 6:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field VerificationResult", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.VerificationResult = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipRepository(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.XXX_unrecognized = append(m.XXX_unrecognized, dAtA[iNdEx:iNdEx+skippy]...)
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *InspectGitSourceIntegrityResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowRepository
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: InspectGitSourceIntegrityResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: InspectGitSourceIntegrityResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ResolvedRevision", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ResolvedRevision = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Commits", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowRepository
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthRepository
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthRepository
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Commits = append(m.Commits, &GitCommitInfo{})
+			if err := m.Commits[len(m.Commits)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex

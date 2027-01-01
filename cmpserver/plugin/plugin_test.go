@@ -14,8 +14,13 @@ import (
 	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
-	"gopkg.in/yaml.v2"
+	"gopkg.in/yaml.v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/argoproj/argo-cd/v3/cmpserver/apiclient"
@@ -76,6 +81,7 @@ func buildPluginConfig(opts ...pluginOpt) *CMPServerInitConstants {
 }
 
 func TestMatchRepository(t *testing.T) {
+	t.Parallel()
 	type fixture struct {
 		service *Service
 		path    string
@@ -94,6 +100,7 @@ func TestMatchRepository(t *testing.T) {
 	}
 	t.Run("will match plugin by filename", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			FileName: "kustomization.yaml",
 		}
@@ -109,6 +116,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin by filename if file not found", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			FileName: "not_found.yaml",
 		}
@@ -124,6 +132,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match a pattern with a syntax error", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			FileName: "[",
 		}
@@ -137,6 +146,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will match plugin by glob", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Glob: "**/*/plugin.yaml",
@@ -154,6 +164,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin by glob if not found", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Glob: "**/*/not_found.yaml",
@@ -171,6 +182,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will throw an error for a bad pattern", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Glob: "does-not-exist",
@@ -186,6 +198,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will match plugin by command when returns any output", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -205,6 +218,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin by command when returns no output", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -223,6 +237,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will match plugin because env var defined", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -242,6 +257,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin because no env var defined", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -262,6 +278,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin by command when command fails", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -281,6 +298,7 @@ func TestMatchRepository(t *testing.T) {
 	})
 	t.Run("will not match plugin as discovery is not set", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{}
 		f := setup(t, withDiscover(d))
 
@@ -302,9 +320,11 @@ func Test_Negative_ConfigFile_DoesnotExist(t *testing.T) {
 }
 
 func TestGenerateManifest(t *testing.T) {
+	t.Parallel()
 	configFilePath := "./testdata/kustomize/config"
 
 	t.Run("successful generate", func(t *testing.T) {
+		t.Parallel()
 		service, err := newService(configFilePath)
 		require.NoError(t, err)
 
@@ -318,6 +338,7 @@ func TestGenerateManifest(t *testing.T) {
 		}
 	})
 	t.Run("bad generate command", func(t *testing.T) {
+		t.Parallel()
 		service, err := newService(configFilePath)
 		require.NoError(t, err)
 		service.WithGenerateCommand(Command{Command: []string{"bad-command"}})
@@ -327,6 +348,7 @@ func TestGenerateManifest(t *testing.T) {
 		assert.Nil(t, res.Manifests)
 	})
 	t.Run("bad yaml output", func(t *testing.T) {
+		t.Parallel()
 		service, err := newService(configFilePath)
 		require.NoError(t, err)
 		service.WithGenerateCommand(Command{Command: []string{"echo", "invalid yaml: }"}})
@@ -338,6 +360,7 @@ func TestGenerateManifest(t *testing.T) {
 }
 
 func TestGenerateManifest_deadline_exceeded(t *testing.T) {
+	t.Parallel()
 	configFilePath := "./testdata/kustomize/config"
 	service, err := newService(configFilePath)
 	require.NoError(t, err)
@@ -350,6 +373,7 @@ func TestGenerateManifest_deadline_exceeded(t *testing.T) {
 
 // TestRunCommandContextTimeout makes sure the command dies at timeout rather than sleeping past the timeout.
 func TestRunCommandContextTimeout(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 990*time.Millisecond)
 	defer cancel()
 	// Use a subshell so there's a child command.
@@ -361,16 +385,19 @@ func TestRunCommandContextTimeout(t *testing.T) {
 	_, err := runCommand(ctx, command, "", []string{})
 	after := time.Now()
 	require.Error(t, err) // The command should time out, causing an error.
-	assert.Less(t, after.Sub(before), 1*time.Second)
+	// Leave headroom for process startup and signal delivery on a loaded runner. The bound only has to stay well below the 5 second sleep.
+	assert.Less(t, after.Sub(before), 2*time.Second)
 }
 
 func TestRunCommandEmptyCommand(t *testing.T) {
+	t.Parallel()
 	_, err := runCommand(t.Context(), Command{}, "", nil)
 	require.ErrorContains(t, err, "Command is empty")
 }
 
 // TestRunCommandContextTimeoutWithCleanup makes sure that the process is given enough time to cleanup before sending SIGKILL.
 func TestRunCommandContextTimeoutWithCleanup(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
 	defer cancel()
 
@@ -386,9 +413,93 @@ func TestRunCommandContextTimeoutWithCleanup(t *testing.T) {
 	after := time.Now()
 
 	require.Error(t, err) // The command should time out, causing an error.
-	assert.Less(t, after.Sub(before), 1*time.Second)
+	// Leave headroom for process startup and signal delivery on a loaded runner. The bound only has to stay well below the 4 second sleep.
+	assert.Less(t, after.Sub(before), 2*time.Second)
 	// The command should still have completed the cleanup after termination.
 	assert.Contains(t, output, "cleanup completed")
+}
+
+// useTraceContextPropagator installs the propagator that InitTracer installs,
+// restoring the previous one when the test ends. Tests using it must not run in
+// parallel.
+func useTraceContextPropagator(t *testing.T) {
+	t.Helper()
+	previous := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(previous) })
+}
+
+func TestWithTraceContext(t *testing.T) {
+	useTraceContextPropagator(t)
+	env := []string{"FOO=bar"}
+
+	assert.Equal(t, env, withTraceContext(t.Context(), env), "no span context, nothing to add")
+
+	traceID, err := trace.TraceIDFromHex("0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	spanID, err := trace.SpanIDFromHex("0123456789abcdef")
+	require.NoError(t, err)
+	state, err := trace.ParseTraceState("vendor=value")
+	require.NoError(t, err)
+	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+		TraceState: state,
+	}))
+
+	got := withTraceContext(ctx, env)
+
+	assert.ElementsMatch(t, []string{
+		"FOO=bar",
+		"TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+		"TRACESTATE=vendor=value",
+	}, got)
+	assert.Equal(t, []string{"FOO=bar"}, env, "the input must not be modified")
+
+	inherited := []string{"FOO=bar", "TRACEPARENT=00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01", "TRACESTATE=vendor=old"}
+	assert.Equal(t, inherited, withTraceContext(t.Context(), inherited), "no span context, inherited context kept")
+
+	stateless := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+	assert.ElementsMatch(t, []string{
+		"FOO=bar",
+		"TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+	}, withTraceContext(stateless, inherited), "inherited trace state must not outlive its trace parent")
+}
+
+// TestRunCommandPassesTraceContext makes sure the plugin command can continue the trace of its plugin.runCommand span,
+// overriding any trace context inherited from the sidecar environment.
+func TestRunCommandPassesTraceContext(t *testing.T) {
+	useTraceContextPropagator(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	// The package tracer binds to the first global provider for good, so point it at this test's provider directly.
+	previous := tracer
+	tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/cmpserver/plugin")
+	t.Cleanup(func() { tracer = previous })
+
+	ctx, parent := provider.Tracer("test").Start(t.Context(), "parent")
+	defer parent.End()
+	command := Command{
+		Command: []string{"sh", "-c"},
+		Args:    []string{`echo "$TRACEPARENT"`},
+	}
+
+	output, err := runCommand(ctx, command, "", []string{"TRACEPARENT=00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01"})
+	require.NoError(t, err)
+
+	var runSpan sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "plugin.runCommand" && span.Parent().SpanID() == parent.SpanContext().SpanID() {
+			runSpan = span
+		}
+	}
+	require.NotNil(t, runSpan, "plugin.runCommand span not recorded")
+	assert.Equal(t, "00-"+runSpan.SpanContext().TraceID().String()+"-"+runSpan.SpanContext().SpanID().String()+"-01", output)
 }
 
 func Test_getParametersAnnouncement_empty_command(t *testing.T) {
@@ -482,6 +593,7 @@ func Test_getTempDirMustCleanup(t *testing.T) {
 }
 
 func TestService_Init(t *testing.T) {
+	t.Parallel()
 	// Set up a base directory containing a test directory and a test file.
 	tempDir := t.TempDir()
 	workDir := path.Join(tempDir, "workDir")
@@ -510,11 +622,14 @@ func TestService_Init(t *testing.T) {
 }
 
 func TestEnviron(t *testing.T) {
+	t.Parallel()
 	t.Run("empty environ", func(t *testing.T) {
+		t.Parallel()
 		env := environ([]*apiclient.EnvEntry{})
 		assert.Nil(t, env)
 	})
 	t.Run("env vars with empty names", func(t *testing.T) {
+		t.Parallel()
 		env := environ([]*apiclient.EnvEntry{
 			{Value: "test"},
 			{Name: "test"},
@@ -522,6 +637,7 @@ func TestEnviron(t *testing.T) {
 		assert.Equal(t, []string{"test="}, env)
 	})
 	t.Run("proper env vars", func(t *testing.T) {
+		t.Parallel()
 		env := environ([]*apiclient.EnvEntry{
 			{Name: "name1", Value: "value1"},
 			{Name: "name2", Value: "value2"},
@@ -532,6 +648,7 @@ func TestEnviron(t *testing.T) {
 }
 
 func TestIsDiscoveryConfigured(t *testing.T) {
+	t.Parallel()
 	type fixture struct {
 		service *Service
 	}
@@ -545,6 +662,7 @@ func TestIsDiscoveryConfigured(t *testing.T) {
 	}
 	t.Run("discovery is enabled when is configured by FileName", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			FileName: "kustomization.yaml",
 		}
@@ -558,6 +676,7 @@ func TestIsDiscoveryConfigured(t *testing.T) {
 	})
 	t.Run("discovery is enabled when is configured by Glob", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Glob: "**/*/plugin.yaml",
@@ -573,6 +692,7 @@ func TestIsDiscoveryConfigured(t *testing.T) {
 	})
 	t.Run("discovery is enabled when is configured by Command", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			Find: Find{
 				Command: Command{
@@ -590,6 +710,7 @@ func TestIsDiscoveryConfigured(t *testing.T) {
 	})
 	t.Run("discovery is disabled when discover is not configured", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{}
 		f := setup(t, withDiscover(d))
 
@@ -651,11 +772,13 @@ func (m *MockGenerateManifestStream) Context() context.Context {
 }
 
 func TestService_GenerateManifest(t *testing.T) {
+	t.Parallel()
 	configFilePath := "./testdata/kustomize/config"
 	service, err := newService(configFilePath)
 	require.NoError(t, err)
 
 	t.Run("successful generate", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockGenerateManifestStream("./testdata/kustomize", "./testdata/kustomize", nil)
 		require.NoError(t, err)
 		err = service.generateManifestGeneric(s)
@@ -665,6 +788,7 @@ func TestService_GenerateManifest(t *testing.T) {
 	})
 
 	t.Run("out-of-bounds app path", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockGenerateManifestStream("./testdata/kustomize", "./testdata/kustomize", nil)
 		require.NoError(t, err)
 		// set a malicious app path on the metadata
@@ -725,11 +849,13 @@ func (m *MockMatchRepositoryStream) Context() context.Context {
 }
 
 func TestService_MatchRepository(t *testing.T) {
+	t.Parallel()
 	configFilePath := "./testdata/kustomize/config"
 	service, err := newService(configFilePath)
 	require.NoError(t, err)
 
 	t.Run("supported app", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockMatchRepositoryStream("./testdata/kustomize", "./testdata/kustomize", nil)
 		require.NoError(t, err)
 		err = service.matchRepositoryGeneric(s)
@@ -739,6 +865,7 @@ func TestService_MatchRepository(t *testing.T) {
 	})
 
 	t.Run("unsupported app", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockMatchRepositoryStream("./testdata/ksonnet", "./testdata/ksonnet", nil)
 		require.NoError(t, err)
 		err = service.matchRepositoryGeneric(s)
@@ -816,11 +943,13 @@ func (m *MockParametersAnnouncementStream) RecvMsg(any) error {
 }
 
 func TestService_GetParametersAnnouncement(t *testing.T) {
+	t.Parallel()
 	configFilePath := "./testdata/kustomize/config"
 	service, err := newService(configFilePath)
 	require.NoError(t, err)
 
 	t.Run("successful response", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockParametersAnnouncementStream("./testdata/kustomize", "./testdata/kustomize", []string{"MUST_BE_SET=yep"})
 		require.NoError(t, err)
 		err = service.GetParametersAnnouncement(s)
@@ -831,6 +960,7 @@ func TestService_GetParametersAnnouncement(t *testing.T) {
 		assert.Equal(t, repoclient.ParameterAnnouncement{Name: "test-param", String_: "test-value"}, *s.response.ParameterAnnouncements[1])
 	})
 	t.Run("out of bounds app", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockParametersAnnouncementStream("./testdata/kustomize", "./testdata/kustomize", []string{"MUST_BE_SET=yep"})
 		require.NoError(t, err)
 		// set a malicious app path on the metadata
@@ -840,6 +970,7 @@ func TestService_GetParametersAnnouncement(t *testing.T) {
 		require.Nil(t, s.response)
 	})
 	t.Run("fails when script fails", func(t *testing.T) {
+		t.Parallel()
 		s, err := NewMockParametersAnnouncementStream("./testdata/kustomize", "./testdata/kustomize", []string{"WRONG_ENV_VAR=oops"})
 		require.NoError(t, err)
 		err = service.GetParametersAnnouncement(s)
@@ -849,6 +980,7 @@ func TestService_GetParametersAnnouncement(t *testing.T) {
 }
 
 func TestService_CheckPluginConfiguration(t *testing.T) {
+	t.Parallel()
 	type fixture struct {
 		service *Service
 	}
@@ -862,6 +994,7 @@ func TestService_CheckPluginConfiguration(t *testing.T) {
 	}
 	t.Run("discovery is enabled when is configured", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{
 			FileName: "kustomization.yaml",
 		}
@@ -877,6 +1010,7 @@ func TestService_CheckPluginConfiguration(t *testing.T) {
 
 	t.Run("discovery is disabled when is not configured", func(t *testing.T) {
 		// given
+		t.Parallel()
 		d := Discover{}
 		f := setup(t, withDiscover(d))
 

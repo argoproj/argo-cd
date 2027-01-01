@@ -1,0 +1,165 @@
+# Values for rendering the argo-cd chart (argoproj/argo-helm) in hack/helm-rendering/generate.sh.
+# Each block exercises an area of Helm rendering that is known to be sensitive to Helm upgrades.
+# Keep the values deterministic: nothing here may make the chart generate random data.
+
+# Long names close to the 63 character limit, truncated by `trunc 63` in the chart helpers.
+fullnameOverride: argocd-rendering-check-with-a-deliberately-long-full-name-xyz
+
+# The CRDs are large and static. CRDs rendered from templates are covered by the cert-manager chart.
+crds:
+  install: false
+
+global:
+  domain: argocd.example.com
+  # Values that look like numbers, booleans or YAML 1.1 booleans, propagated to all resources.
+  # The redis-ha subchart stays disabled: it is rendered by manifests/ha/base/redis-ha/generate.sh.
+  additionalLabels:
+    team: "0755"
+    tier: "yes"
+    rendering-check: "true"
+    build: "1e6"
+  revisionHistoryLimit: 2
+
+configs:
+  cm:
+    # Removing a chart default with null (null handling in value coalescing).
+    exec.enabled: null
+    # Typed scalars rendered with `toString | toYaml`.
+    statusbadge.enabled: true
+    users.session.duration: 24h
+    reposerver.max.combined.directory.manifests.size: 2147483648
+    controller.diff.server.side: 1.5
+    server.rbac.log.enforce.enable: 1e6
+    # Empty strings are dropped by the chart; strings that only contain spaces are not.
+    oidc.tls.insecure.skip.verify: ""
+    ui.bannercontent: " "
+    # Multi-line strings: trailing newline (|), no trailing newline (|-), document separator and non-ASCII text.
+    resource.customizations.health.argoproj.io_Example: |
+      hs = {}
+      hs.status = "Healthy"
+      hs.message = "Ready ✓ – déployé"
+      return hs
+    resource.customizations.ignoreDifferences.all: |-
+      jqPathExpressions:
+        - .metadata.annotations."example.com/last-applied"
+    accounts.alice: "apiKey, login"
+    application.resourceTrackingMethod: annotation
+    resource.exclusions: |
+      ---
+      - apiGroups:
+          - cilium.io
+        kinds:
+          - CiliumIdentity
+        clusters:
+          - "*"
+  params:
+    # Integers, floats and booleans rendered with `toString | toYaml`.
+    controller.status.processors: 50
+    controller.operation.processors: 25
+    controller.kubectl.parallelism.limit: 0
+    reposerver.parallelism.limit: 2147483648
+    controller.repo.server.timeout.seconds: 60.5
+    server.insecure: true
+    applicationsetcontroller.enable.progressive.syncs: "false"
+  rbac:
+    policy.default: role:readonly
+    policy.csv: |
+      p, role:org-admin, applications, *, */*, allow
+      g, "my-org:team-alpha", role:org-admin
+    scopes: "[groups, email]"
+
+controller:
+  # PodDisruptionBudget with maxUnavailable explicitly null.
+  pdb:
+    enabled: true
+    maxUnavailable: null
+    minAvailable: ""
+    labels:
+      empty-value: ""
+    annotations:
+      example.com/integer: 1
+      example.com/bool: false
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+    # PrometheusRule is only rendered when monitoring.coreos.com/v1 is in .Capabilities.APIVersions.
+    rules:
+      enabled: true
+      spec:
+        - alert: ArgoAppMissing
+          expr: |
+            absent(argocd_app_info) == 1
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "[Argo CD] No reported applications"
+  # Empty map and empty list against chart defaults.
+  podAnnotations: {}
+  env: []
+  extraArgs:
+    - --loglevel
+    - "debug"
+
+server:
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  # Percentage strings and quantities.
+  resources:
+    limits:
+      cpu: "1"
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 0.5Gi
+  podAnnotations:
+    example.com/multiline: |
+      line one
+      line two
+  env:
+    - name: EMPTY
+      value: ""
+    - name: NUMBER
+      value: "42"
+
+repoServer:
+  pdb:
+    enabled: true
+    minAvailable: 50%
+    unhealthyPodEvictionPolicy: AlwaysAllow
+
+applicationSet:
+  pdb:
+    enabled: true
+    minAvailable: 0
+
+# Extra objects as maps and as strings, both passed through `tpl`.
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: "{{ .Release.Name }}-rendering-check"
+      labels:
+        chart-version: "{{ .Chart.Version }}"
+    data:
+      kube-version: "{{ .Capabilities.KubeVersion.Version }}"
+      has-monitoring-api: '{{ .Capabilities.APIVersions.Has "monitoring.coreos.com/v1" }}'
+      null-value: null
+      empty: ""
+      int-as-string: "8080"
+      octal-like: "0644"
+  - |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: {{ .Release.Name }}-rendering-check-string
+    type: Opaque
+    stringData:
+      config.yaml: |
+        key: {{ .Values.global.domain | quote }}
+        list:
+          {{- range list "a" "b" "c" }}
+          - {{ . }}
+          {{- end }}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,11 +25,17 @@ import (
 	argoexec "github.com/argoproj/argo-cd/v3/util/exec"
 	"github.com/argoproj/argo-cd/v3/util/io/files"
 
-	"github.com/argoproj/gitops-engine/pkg/utils/kube"
+	"go.opentelemetry.io/contrib/propagators/envcar"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/mattn/go-zglob"
 	log "github.com/sirupsen/logrus"
 )
+
+var tracer = otel.Tracer("github.com/argoproj/argo-cd/v3/cmpserver/plugin")
 
 // cmpTimeoutBuffer is the amount of time before the request deadline to timeout server-side work. It makes sure there's
 // enough time before the client times out to send a meaningful error message.
@@ -72,13 +79,46 @@ func randExecID() (string, error) {
 	return hex.EncodeToString(execIDBytes)[0:execIDLen], nil
 }
 
+// withTraceContext returns a copy of env with the trace context of ctx added as
+// environment variables (TRACEPARENT and, when set, TRACESTATE), following the
+// OpenTelemetry environment carrier specification
+// (https://opentelemetry.io/docs/specs/otel/context/env-carriers/), so that a
+// plugin can continue the trace of the command span. The added context
+// replaces every inherited trace context variable, including those it leaves
+// unset. Nothing changes when tracing is disabled or ctx carries no valid span
+// context.
+func withTraceContext(ctx context.Context, env []string) []string {
+	propagator := otel.GetTextMapPropagator()
+	var injected []string
+	propagator.Inject(ctx, &envcar.Carrier{SetEnvFunc: func(key, value string) {
+		injected = append(injected, key+"="+value)
+	}})
+	if len(injected) == 0 {
+		return slices.Clone(env)
+	}
+	// Name the variables the same way the injection does.
+	fields := map[string]bool{}
+	names := &envcar.Carrier{SetEnvFunc: func(key, _ string) { fields[key] = true }}
+	for _, field := range propagator.Fields() {
+		names.Set(field, "")
+	}
+	out := slices.DeleteFunc(slices.Clone(env), func(variable string) bool {
+		key, _, _ := strings.Cut(variable, "=")
+		return fields[key]
+	})
+	return append(out, injected...)
+}
+
 func runCommand(ctx context.Context, command Command, path string, env []string) (string, error) {
+	ctx, span := tracer.Start(ctx, "plugin.runCommand")
+	defer span.End()
+
 	if len(command.Command) == 0 {
 		return "", errors.New("Command is empty")
 	}
 	cmd := exec.CommandContext(ctx, command.Command[0], append(command.Command[1:], command.Args...)...)
 
-	cmd.Env = env
+	cmd.Env = withTraceContext(ctx, env)
 	cmd.Dir = path
 
 	execId, err := randExecID()
@@ -89,6 +129,7 @@ func runCommand(ctx context.Context, command Command, path string, env []string)
 
 	argsToLog := argoexec.GetCommandArgsToLog(cmd)
 	logCtx.WithFields(log.Fields{"dir": cmd.Dir}).Info(argsToLog)
+	span.SetAttributes(attribute.String("command", command.Command[0]))
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -136,7 +177,7 @@ func runCommand(ctx context.Context, command Command, path string, env []string)
 		"stderr":  stderr.String(),
 		"command": command,
 	})
-	if len(output) == 0 {
+	if output == "" {
 		logCtx.Warn("Plugin command returned zero output")
 	} else {
 		// Log stderr even on successful commands to help develop plugins
@@ -210,6 +251,10 @@ func (s *Service) GenerateManifest(stream apiclient.ConfigManagementPluginServic
 func (s *Service) generateManifestGeneric(stream GenerateManifestStream) error {
 	ctx, cancel := buffered_context.WithEarlierDeadline(stream.Context(), cmpTimeoutBuffer)
 	defer cancel()
+
+	ctx, span := tracer.Start(ctx, "plugin.generateManifestGeneric")
+	defer span.End()
+
 	workDir, cleanup, err := getTempDirMustCleanup(common.GetCMPWorkDir())
 	if err != nil {
 		return fmt.Errorf("error creating workdir for manifest generation: %w", err)

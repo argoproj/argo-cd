@@ -5,10 +5,11 @@ import (
 	"fmt"
 
 	"github.com/golang/protobuf/ptypes/empty"
+	log "github.com/sirupsen/logrus"
 	"sigs.k8s.io/yaml"
 
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
-	ioutil "github.com/argoproj/argo-cd/v3/util/io"
+	utilio "github.com/argoproj/argo-cd/v3/util/io"
 
 	sessionmgr "github.com/argoproj/argo-cd/v3/util/session"
 
@@ -25,6 +26,7 @@ type Server struct {
 	disableAuth               bool
 	appsInAnyNamespaceEnabled bool
 	hydratorEnabled           bool
+	syncWithReplaceAllowed    bool
 }
 
 type Authenticator interface {
@@ -32,8 +34,8 @@ type Authenticator interface {
 }
 
 // NewServer returns a new instance of the Settings service
-func NewServer(mgr *settings.SettingsManager, repoClient apiclient.Clientset, authenticator Authenticator, disableAuth, appsInAnyNamespaceEnabled bool, hydratorEnabled bool) *Server {
-	return &Server{mgr: mgr, repoClient: repoClient, authenticator: authenticator, disableAuth: disableAuth, appsInAnyNamespaceEnabled: appsInAnyNamespaceEnabled, hydratorEnabled: hydratorEnabled}
+func NewServer(mgr *settings.SettingsManager, repoClient apiclient.Clientset, authenticator Authenticator, disableAuth, appsInAnyNamespaceEnabled bool, hydratorEnabled bool, syncWithReplaceAllowed bool) *Server {
+	return &Server{mgr: mgr, repoClient: repoClient, authenticator: authenticator, disableAuth: disableAuth, appsInAnyNamespaceEnabled: appsInAnyNamespaceEnabled, hydratorEnabled: hydratorEnabled, syncWithReplaceAllowed: syncWithReplaceAllowed}
 }
 
 // Get returns Argo CD settings
@@ -89,11 +91,21 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 		return nil, err
 	}
 
+	installationID, err := s.mgr.GetInstallationID()
+	if err != nil {
+		return nil, err
+	}
+
+	rollbackAwareAutoSyncEnabled, err := s.mgr.GetRollbackAwareAutoSyncEnabled()
+	if err != nil {
+		log.WithError(err).Warn("Could not read application.rollbackAwareAutoSyncEnabled, falling back to false")
+		rollbackAwareAutoSyncEnabled = false
+	}
+
 	set := settingspkg.Settings{
 		URL:                argoCDSettings.URL,
 		AdditionalURLs:     argoCDSettings.AdditionalURLs,
 		AppLabelKey:        appInstanceLabelKey,
-		ResourceOverrides:  overrides,
 		StatusBadgeEnabled: argoCDSettings.StatusBadgeEnabled,
 		StatusBadgeRootUrl: argoCDSettings.StatusBadgeRootUrl,
 		KustomizeOptions: &v1alpha1.KustomizeOptions{
@@ -108,14 +120,20 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 			ChatText:   help.ChatText,
 			BinaryUrls: help.BinaryURLs,
 		},
-		UserLoginsDisabled:        userLoginsDisabled,
-		KustomizeVersions:         kustomizeVersions,
-		UiCssURL:                  argoCDSettings.UiCssURL,
-		TrackingMethod:            trackingMethod,
-		ExecEnabled:               argoCDSettings.ExecEnabled,
-		AppsInAnyNamespaceEnabled: s.appsInAnyNamespaceEnabled,
-		ImpersonationEnabled:      argoCDSettings.ImpersonationEnabled,
-		HydratorEnabled:           s.hydratorEnabled,
+		UserLoginsDisabled:           userLoginsDisabled,
+		KustomizeVersions:            kustomizeVersions,
+		UiCssURL:                     argoCDSettings.UiCssURL,
+		UiLoginButtonText:            argoCDSettings.UiLoginButtonText,
+		TrackingMethod:               trackingMethod,
+		InstallationID:               installationID,
+		ExecEnabled:                  argoCDSettings.ExecEnabled,
+		AppsInAnyNamespaceEnabled:    s.appsInAnyNamespaceEnabled,
+		ImpersonationEnabled:         argoCDSettings.ImpersonationEnabled,
+		HydratorEnabled:              s.hydratorEnabled,
+		SyncWithReplaceAllowed:       s.syncWithReplaceAllowed,
+		ResourceViewEnabled:          argoCDSettings.ResourceViewEnabled,
+		SsoAutoLogin:                 argoCDSettings.SSOAutoLogin,
+		RollbackAwareAutoSyncEnabled: rollbackAwareAutoSyncEnabled,
 	}
 
 	if sessionmgr.LoggedIn(ctx) || s.disableAuth {
@@ -124,6 +142,7 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 		set.UiBannerPermanent = argoCDSettings.UiBannerPermanent
 		set.UiBannerPosition = argoCDSettings.UiBannerPosition
 		set.ControllerNamespace = s.mgr.GetNamespace()
+		set.ResourceOverrides = overrides
 	}
 	if sessionmgr.LoggedIn(ctx) {
 		set.PasswordPattern = argoCDSettings.PasswordPattern
@@ -132,6 +151,10 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 		var cfg settingspkg.DexConfig
 		err = yaml.Unmarshal([]byte(argoCDSettings.DexConfig), &cfg)
 		if err == nil {
+			// DexAuthConnectorID, when set, tells the login screen to redirect directly to the
+			// given connector, bypassing Dex's connector selection screen. It is only populated
+			// with a connector ID that exists in dex.config (validated in the settings manager).
+			cfg.DexAuthConnectorID = argoCDSettings.DexAuthConnectorID
 			set.DexConfig = &cfg
 		}
 	}
@@ -143,6 +166,8 @@ func (s *Server) Get(ctx context.Context, _ *settingspkg.SettingsQuery) (*settin
 			CLIClientID:              oidcConfig.CLIClientID,
 			Scopes:                   oidcConfig.RequestedScopes,
 			EnablePKCEAuthentication: oidcConfig.EnablePKCEAuthentication,
+			DeviceURL:                oidcConfig.DeviceURL,
+			TokenURL:                 oidcConfig.TokenURL,
 		}
 		if len(argoCDSettings.OIDCConfig().RequestedIDTokenClaims) > 0 {
 			set.OIDCConfig.IDTokenClaims = argoCDSettings.OIDCConfig().RequestedIDTokenClaims
@@ -165,7 +190,7 @@ func (s *Server) plugins(ctx context.Context) ([]*settingspkg.Plugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating repo server client: %w", err)
 	}
-	defer ioutil.Close(closer)
+	defer utilio.Close(closer)
 
 	pluginList, err := client.ListPlugins(ctx, &empty.Empty{})
 	if err != nil {

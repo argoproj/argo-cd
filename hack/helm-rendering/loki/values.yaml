@@ -1,0 +1,45 @@
+# Values for rendering the loki chart (grafana-community/helm-charts) in hack/helm-rendering/generate.sh.
+#
+# This values of loki chart partially reproduce https://github.com/argoproj/argo-cd/issues/29068: Helm versions coalesce null chart defaults
+# differently, which changes the rendered PodDisruptionBudget of the results cache, for Loki chart 18.3.0. 
+# The partial reproduction is because the Helm rendering did produce null values, but Argo CD app was still synced after the upgrade.
+# Later versions of Loki fix the PDB template (grafana-community/helm-charts#723), and no longer show the
+# difference upon Helm rendering
+#
+# The values come from the issue (resultsCache) and from the test added by
+# grafana-community/helm-charts#723 (the settings Loki needs to render).
+
+deploymentMode: Distributed
+loki:
+  useTestSchema: true
+  storage:
+    bucketNames:
+      chunks: chunks
+      ruler: ruler
+memcached:
+  enabled: true
+
+# From the issue. The chart defaults set minAvailable, maxUnavailable and unhealthyPodEvictionPolicy to null.
+# Helm 3 keeps these null chart defaults and the template renders them (seen with 3.14.2, 3.19.2, 3.21.0 and 3.21.3;
+# Argo CD 3.4 bundles 3.19.4). Helm 4 removes them before rendering (seen with 4.2.0 and 4.3.2; Argo CD 3.5 bundles
+# 4.2.x).
+resultsCache:
+  enabled: true
+  replicas: 2
+  podDisruptionBudget:
+    maxUnavailable: 1
+
+# A user value set to null over a chart default that is also null. Helm up to 3.20.0 deletes the key (seen with
+# 3.19.2). Helm 3.20.1+ and 4.1.3+ keep the null (helm/helm#31644 and its backport helm/helm#31829) and the template
+# renders it (seen with 3.21.0, 4.2.0 and 4.3.2). Two replicas so that the PDB is rendered.
+# This looks similar to the behavior users have described with unexpected null values with Helm 4
+# but it is just an assumption that the values.yaml had null values.
+# There may be other configuration that causes unexpected null values with Helm 4
+# The following values, for Loki chart 18.3.0, produce an additional diff adding maxUnavailable: 1 both in the renderd manifests
+# and in Argo CD app, which is the only case of Argo CD out of sync I observed with this chart.
+# Loki chart 18.11.6 eliminates the diff with maxUnavailable: 1, regardless of the Helm and Argo CD version used.
+chunksCache:
+  replicas: 2
+  podDisruptionBudget:
+    minAvailable: null
+    unhealthyPodEvictionPolicy: null

@@ -25,7 +25,32 @@ Kubernetes), then the user effectively has the same privileges as that ServiceAc
       exec.enabled: "true"
     ```
 
-2. Patch the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) to allow `argocd-server`
+2. Restart Argo CD
+
+### Permissions for Kubernetes 1.35 and later
+Starting with Kubernetes 1.35, WebSocket requests to the `pods/exec`, `pods/attach`, and `pods/portforward` subresources also require the `create` permission. This behavior is controlled by the 
+[`AuthorizePodWebsocketUpgradeCreatePermission`](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/#AuthorizePodWebsocketUpgradeCreatePermission) feature gate, which is enabled by default in Kubernetes 1.35 and later.
+
+Grant the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) permission to allow `pods/exec` sessions:
+
+```yaml
+- apiGroups:
+    - ""
+  resources:
+    - pods/exec
+  verbs:
+    - create
+```
+
+To apply this permission, follow the steps in [Permissions for Kubernetes <1.31](#permissions-for-kubernetes-131).
+
+### Permissions for Kubernetes 1.31 through 1.34
+Kubernetes 1.31 through 1.34 authorize WebSocket-based pods/exec requests using the get permission. No additional Kubernetes RBAC configuration is required.
+
+### Permissions for Kubernetes <1.31
+Enabling web terminal before Kubernetes 1.31 requires adding additional RBAC permissions.
+
+1. Patch the `argocd-server` Role (if using namespaced Argo) or ClusterRole (if using clustered Argo) to allow `argocd-server`
 to `exec` into pods
 
         - apiGroups:
@@ -38,20 +63,20 @@ to `exec` into pods
         
     - For namespaced Argo
          ```
-         kubectl patch role <argocd-server-role-name> -n argocd - type='json' -p='[{"op": "add", "path": "/rules/-", "value": {"apiGroups": ["*"], "resources": ["pods/exec"], "verbs": ["create"]}}]'
+         kubectl patch role <argocd-server-role-name> -n argocd --type='json' -p='[{"op": "add", "path": "/rules/-", "value": {"apiGroups": ["*"], "resources": ["pods/exec"], "verbs": ["create"]}}]'
          ```
     - For clustered Argo
-         ````
-         kubectl patch clusterrole <argocd-server-clusterrole-name> - type='json' -p='[{"op": "add", "path": "/rules/-", "value": {"apiGroups": ["*"], "resources": ["pods/exec"], "verbs": ["create"]}}]'
+         ```
+         kubectl patch clusterrole <argocd-server-clusterrole-name> --type='json' -p='[{"op": "add", "path": "/rules/-", "value": {"apiGroups": ["*"], "resources": ["pods/exec"], "verbs": ["create"]}}]'
          ```
 
-3. Add RBAC rules to allow your users to `create` the `exec` resource i.e. 
+2. Add RBAC rules to allow your users to `create` the `exec` resource i.e. 
 
         p, role:myrole, exec, create, */*, allow 
 
     This can be added either to the `argocd-cm` `Configmap` manifest or an `AppProject` manifest.
 
-   See [RBAC Configuration](rbac.md#exec-resource) for more info.
+   See [RBAC Configuration](rbac.md#the-exec-resource) for more info.
 
 ## Changing allowed shells
 

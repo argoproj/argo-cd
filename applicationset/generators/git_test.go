@@ -2,7 +2,6 @@ package generators
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,177 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/argoproj/argo-cd/v3/applicationset/services/mocks"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 )
 
-func Test_generateParamsFromGitFile(t *testing.T) {
-	defaultContent := []byte(`
-foo:
-  bar: baz
-`)
-	type args struct {
-		filePath          string
-		fileContent       []byte
-		values            map[string]string
-		useGoTemplate     bool
-		goTemplateOptions []string
-		pathParamPrefix   string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    []map[string]any
-		wantErr bool
-	}{
-		{
-			name: "empty file returns path parameters",
-			args: args{
-				filePath:      "path/dir/file_name.yaml",
-				fileContent:   []byte(""),
-				values:        map[string]string{},
-				useGoTemplate: false,
-			},
-			want: []map[string]any{
-				{
-					"path":                    "path/dir",
-					"path.basename":           "dir",
-					"path.filename":           "file_name.yaml",
-					"path.basenameNormalized": "dir",
-					"path.filenameNormalized": "file-name.yaml",
-					"path[0]":                 "path",
-					"path[1]":                 "dir",
-				},
-			},
-		},
-		{
-			name: "invalid json/yaml file returns error",
-			args: args{
-				filePath:      "path/dir/file_name.yaml",
-				fileContent:   []byte("this is not json or yaml"),
-				values:        map[string]string{},
-				useGoTemplate: false,
-			},
-			wantErr: true,
-		},
-		{
-			name: "file parameters are added to params",
-			args: args{
-				filePath:      "path/dir/file_name.yaml",
-				fileContent:   defaultContent,
-				values:        map[string]string{},
-				useGoTemplate: false,
-			},
-			want: []map[string]any{
-				{
-					"foo.bar":                 "baz",
-					"path":                    "path/dir",
-					"path.basename":           "dir",
-					"path.filename":           "file_name.yaml",
-					"path.basenameNormalized": "dir",
-					"path.filenameNormalized": "file-name.yaml",
-					"path[0]":                 "path",
-					"path[1]":                 "dir",
-				},
-			},
-		},
-		{
-			name: "path parameter are prefixed",
-			args: args{
-				filePath:        "path/dir/file_name.yaml",
-				fileContent:     defaultContent,
-				values:          map[string]string{},
-				useGoTemplate:   false,
-				pathParamPrefix: "myRepo",
-			},
-			want: []map[string]any{
-				{
-					"foo.bar":                        "baz",
-					"myRepo.path":                    "path/dir",
-					"myRepo.path.basename":           "dir",
-					"myRepo.path.filename":           "file_name.yaml",
-					"myRepo.path.basenameNormalized": "dir",
-					"myRepo.path.filenameNormalized": "file-name.yaml",
-					"myRepo.path[0]":                 "path",
-					"myRepo.path[1]":                 "dir",
-				},
-			},
-		},
-		{
-			name: "file parameters are added to params with go template",
-			args: args{
-				filePath:      "path/dir/file_name.yaml",
-				fileContent:   defaultContent,
-				values:        map[string]string{},
-				useGoTemplate: true,
-			},
-			want: []map[string]any{
-				{
-					"foo": map[string]any{
-						"bar": "baz",
-					},
-					"path": map[string]any{
-						"path":               "path/dir",
-						"basename":           "dir",
-						"filename":           "file_name.yaml",
-						"basenameNormalized": "dir",
-						"filenameNormalized": "file-name.yaml",
-						"segments": []string{
-							"path",
-							"dir",
-						},
-					},
-				},
-			},
-		},
-		{
-			name: "path parameter are prefixed with go template",
-			args: args{
-				filePath:        "path/dir/file_name.yaml",
-				fileContent:     defaultContent,
-				values:          map[string]string{},
-				useGoTemplate:   true,
-				pathParamPrefix: "myRepo",
-			},
-			want: []map[string]any{
-				{
-					"foo": map[string]any{
-						"bar": "baz",
-					},
-					"myRepo": map[string]any{
-						"path": map[string]any{
-							"path":               "path/dir",
-							"basename":           "dir",
-							"filename":           "file_name.yaml",
-							"basenameNormalized": "dir",
-							"filenameNormalized": "file-name.yaml",
-							"segments": []string{
-								"path",
-								"dir",
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			params, err := (*GitGenerator)(nil).generateParamsFromGitFile(tt.args.filePath, tt.args.fileContent, tt.args.values, tt.args.useGoTemplate, tt.args.goTemplateOptions, tt.args.pathParamPrefix)
-			if tt.wantErr {
-				assert.Error(t, err, "GitGenerator.generateParamsFromGitFile()")
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, tt.want, params)
-			}
-		})
-	}
-}
-
 func TestGitGenerateParamsFromDirectories(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name            string
 		directories     []v1alpha1.GitDirectoryGeneratorItem
@@ -309,7 +146,7 @@ func TestGitGenerateParamsFromDirectories(t *testing.T) {
 			repoApps:      []string{},
 			repoError:     errors.New("error"),
 			expected:      []map[string]any{},
-			expectedError: errors.New("error generating params from git: error getting directories from repo: error"),
+			expectedError: errors.New("error generating params from git: error getting directories from git: error"),
 		},
 	}
 
@@ -319,15 +156,13 @@ func TestGitGenerateParamsFromDirectories(t *testing.T) {
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 
-			argoCDServiceMock := mocks.Repos{}
+			argoCDServiceMock := mocks.NewRepos(t)
 
-			argoCDServiceMock.On("GetDirectories", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(testCaseCopy.repoApps, testCaseCopy.repoError)
+			argoCDServiceMock.EXPECT().GetDirectories(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(testCaseCopy.repoApps, testCaseCopy.repoError)
 
-			gitGenerator := NewGitGenerator(&argoCDServiceMock, "")
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
 			applicationSetInfo := v1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "set",
-				},
+				Name: "set",
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{{
 						Git: &v1alpha1.GitGenerator{
@@ -356,13 +191,13 @@ func TestGitGenerateParamsFromDirectories(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, testCaseCopy.expected, got)
 			}
-
-			argoCDServiceMock.AssertExpectations(t)
 		})
 	}
 }
 
 func TestGitGenerateParamsFromDirectoriesGoTemplate(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name            string
 		directories     []v1alpha1.GitDirectoryGeneratorItem
@@ -610,7 +445,7 @@ func TestGitGenerateParamsFromDirectoriesGoTemplate(t *testing.T) {
 			repoApps:      []string{},
 			repoError:     errors.New("error"),
 			expected:      []map[string]any{},
-			expectedError: errors.New("error generating params from git: error getting directories from repo: error"),
+			expectedError: errors.New("error generating params from git: error getting directories from git: error"),
 		},
 	}
 
@@ -620,15 +455,13 @@ func TestGitGenerateParamsFromDirectoriesGoTemplate(t *testing.T) {
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 
-			argoCDServiceMock := mocks.Repos{}
+			argoCDServiceMock := mocks.NewRepos(t)
 
-			argoCDServiceMock.On("GetDirectories", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(testCaseCopy.repoApps, testCaseCopy.repoError)
+			argoCDServiceMock.EXPECT().GetDirectories(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(testCaseCopy.repoApps, testCaseCopy.repoError)
 
-			gitGenerator := NewGitGenerator(&argoCDServiceMock, "")
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
 			applicationSetInfo := v1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "set",
-				},
+				Name: "set",
 				Spec: v1alpha1.ApplicationSetSpec{
 					GoTemplate: true,
 					Generators: []v1alpha1.ApplicationSetGenerator{{
@@ -657,13 +490,13 @@ func TestGitGenerateParamsFromDirectoriesGoTemplate(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, testCaseCopy.expected, got)
 			}
-
-			argoCDServiceMock.AssertExpectations(t)
 		})
 	}
 }
 
 func TestGitGenerateParamsFromFiles(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		// files is the list of paths/globs to match
@@ -820,7 +653,7 @@ func TestGitGenerateParamsFromFiles(t *testing.T) {
 			},
 			repoPathsError: nil,
 			expected:       []map[string]any{},
-			expectedError:  errors.New("error generating params from git: unable to process file 'cluster-config/production/config.json': unable to parse file: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type map[string]interface {}"),
+			expectedError:  errors.New("error generating params from git: unable to process file 'cluster-config/production/config.json' from repository 'RepoURL': unable to parse file: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type []map[string]interface {}"),
 		},
 		{
 			name:  "test JSON array",
@@ -977,6 +810,16 @@ cluster:
 			},
 			expectedError: nil,
 		},
+		{
+			name:  "test empty YAML array",
+			files: []v1alpha1.GitFileGeneratorItem{{Path: "**/config.yaml"}},
+			repoFileContents: map[string][]byte{
+				"cluster-config/production/config.yaml": []byte(`[]`),
+			},
+			repoPathsError: nil,
+			expected:       []map[string]any{},
+			expectedError:  nil,
+		},
 	}
 
 	for _, testCase := range cases {
@@ -985,15 +828,13 @@ cluster:
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 
-			argoCDServiceMock := mocks.Repos{}
-			argoCDServiceMock.On("GetFiles", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			argoCDServiceMock := mocks.NewRepos(t)
+			argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 				Return(testCaseCopy.repoFileContents, testCaseCopy.repoPathsError)
 
-			gitGenerator := NewGitGenerator(&argoCDServiceMock, "")
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
 			applicationSetInfo := v1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "set",
-				},
+				Name: "set",
 				Spec: v1alpha1.ApplicationSetSpec{
 					Generators: []v1alpha1.ApplicationSetGenerator{{
 						Git: &v1alpha1.GitGenerator{
@@ -1014,7 +855,6 @@ cluster:
 			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appProject).Build()
 
 			got, err := gitGenerator.GenerateParams(&applicationSetInfo.Spec.Generators[0], &applicationSetInfo, client)
-			fmt.Println(got, err)
 
 			if testCaseCopy.expectedError != nil {
 				require.EqualError(t, err, testCaseCopy.expectedError.Error())
@@ -1022,13 +862,917 @@ cluster:
 				require.NoError(t, err)
 				assert.ElementsMatch(t, testCaseCopy.expected, got)
 			}
+		})
+	}
+}
 
-			argoCDServiceMock.AssertExpectations(t)
+// TestGitGeneratorParamsFromFilesWithExcludeOptionWithNewGlobbing tests the params values generated by git file generator
+// when exclude option is set to true. It gives the result files based on new globbing pattern - doublestar package
+func TestGitGeneratorParamsFromFilesWithExcludeOptionWithNewGlobbing(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// files is the list of paths/globs to match
+		files []v1alpha1.GitFileGeneratorItem
+		// includePattern contains a list of file patterns that needs to be included
+		includePattern []string
+		// excludePattern contains a list of file patterns that needs to be excluded
+		excludePattern []string
+		// includeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the includePattern
+		includeFiles map[string][]byte
+		// excludeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the excludePattern
+		// This means all the files should be excluded
+		excludeFiles map[string][]byte
+		// noMatchFiles contains all the files that neither match include pattern nor exclude pattern
+		// Instead of keeping those files in the excludeFiles map, it is better to keep those files separately
+		// in a separate field like 'noMatchFiles' to avoid confusion.
+		noMatchFiles map[string][]byte
+		// if repoPathsError is non-nil, the call to GetPaths(...) will return this error value
+		repoPathsError error
+		values         map[string]string
+		expected       []map[string]any
+		expectedError  error
+	}{
+		{
+			name: "filter files according to file-path with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{
+					Path: "**/config.json",
+				},
+				{
+					Path:    "p1/**/config.json",
+					Exclude: true,
+				},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/**/config.json"},
+			includeFiles: map[string][]byte{
+				"cluster-config/production/config.json": []byte(`{
+				   "cluster": {
+				       "owner": "john.doe@example.com",
+				       "name": "production",
+				       "address": "https://kubernetes.default.svc"
+				   },
+				   "key1": "val1",
+				   "key2": {
+				       "key2_1": "val2_1",
+				       "key2_2": {
+				           "key2_2_1": "val2_2_1"
+				       }
+				   },
+				   "key3": 123
+				}
+`),
+				"p1/config.json": []byte(`{
+				  "database": {
+				    "admin": "db.admin@example.com",
+				    "name": "user-data",
+				    "host": "db.internal.local",
+				    "settings": {
+				      "replicas": 3,
+				      "backup": "daily"
+				    }
+				  }
+				}
+`),
+				"p1/p2/config.json": []byte(``),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/config.json": []byte(`{
+				  "database": {
+				    "admin": "db.admin@example.com",
+				    "name": "user-data",
+				    "host": "db.internal.local",
+				    "settings": {
+				      "replicas": 3,
+				      "backup": "daily"
+				    }
+				  }
+				}
+`),
+				"p1/p2/config.json": []byte(``),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"key1":                    "val1",
+					"key2.key2_1":             "val2_1",
+					"key2.key2_2.key2_2_1":    "val2_2_1",
+					"key3":                    "123",
+					"path":                    "cluster-config/production",
+					"path.basename":           "production",
+					"path[0]":                 "cluster-config",
+					"path[1]":                 "production",
+					"path.basenameNormalized": "production",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name: "filter files according to multiple file-paths with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{Path: "**/config.json"},
+				{Path: "p1/app2/config.json", Exclude: true},
+				{Path: "p1/app3/config.json", Exclude: true},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/app2/config.json", "p1/app3/config.json"},
+			includeFiles: map[string][]byte{
+				"p1/config.json": []byte(`{
+					"cluster": {
+			"owner": "john.doe@example.com",
+			"name": "production",
+			"address": "https://kubernetes.default.svc",
+			"inner": {
+				"one" : "two"
+			}
+		}
+}`),
+				"p1/app2/config.json": []byte(`{}`),
+				"p1/app3/config.json": []byte(`{}`),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/app2/config.json": []byte(`{}`),
+				"p1/app3/config.json": []byte(`{}`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"cluster.inner.one":       "two",
+					"path":                    "p1",
+					"path.basename":           "p1",
+					"path[0]":                 "p1",
+					"path.basenameNormalized": "p1",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name:           "docs example test case to filter files according to multiple file-paths with exclude",
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "cluster-config/**/config.json"}, {Path: "cluster-config/*/dev/config.json", Exclude: true}},
+			includePattern: []string{"cluster-config/**/config.json"},
+			excludePattern: []string{"cluster-config/*/dev/config.json"},
+			includeFiles: map[string][]byte{
+				"cluster-config/engineering/prod/config.json": []byte(`
+cluster:
+  owner: john.doe@example.com
+  name: production
+  address: https://kubernetes.default.svc
+`),
+				"cluster-config/engineering/dev/config.json": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			excludeFiles: map[string][]byte{
+				"cluster-config/engineering/dev/config.json": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"path":                    "cluster-config/engineering/prod",
+					"path.basename":           "prod",
+					"path[0]":                 "cluster-config",
+					"path[1]":                 "engineering",
+					"path[2]":                 "prod",
+					"path.basenameNormalized": "prod",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name:           "testcase to verify new globbing pattern without any exclude",
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "some-path/*.yaml"}},
+			includePattern: []string{"some-path/*.yaml"},
+			excludePattern: nil,
+			includeFiles: map[string][]byte{
+				"some-path/values.yaml": []byte(`
+cluster:
+  owner: john.doe@example.com
+  name: production
+  address: https://kubernetes.default.svc
+`),
+			},
+			excludeFiles: map[string][]byte{},
+			noMatchFiles: map[string][]byte{
+				"some-path/staging/values.yaml": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"path":                    "some-path",
+					"path.basename":           "some-path",
+					"path[0]":                 "some-path",
+					"path.basenameNormalized": "some-path",
+					"path.filename":           "values.yaml",
+					"path.filenameNormalized": "values.yaml",
+				},
+			},
+			expectedError: nil,
+		},
+		{
+			name:           "test to verify the solution for Git File Generator Problem", // https://github.com/argoproj/argo-cd/blob/master/docs/operator-manual/applicationset/Generators-Git-File-Globbing.md#git-file-generator-globbing
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "cluster-charts/*/*/values.yaml"}, {Path: "cluster-charts/*/values.yaml", Exclude: true}},
+			includePattern: []string{"cluster-charts/*/*/values.yaml"},
+			excludePattern: []string{"cluster-charts/*/values.yaml"},
+			includeFiles: map[string][]byte{
+				"cluster-charts/cluster1/mychart/values.yaml": []byte(`
+env: staging
+`),
+				"cluster-charts/cluster1/myotherchart/values.yaml": []byte(`
+env: prod
+`),
+			},
+			excludeFiles: map[string][]byte{
+				"cluster-charts/cluster2/values.yaml": []byte(`
+env: dev
+`),
+			},
+			noMatchFiles: map[string][]byte{
+				"cluster-charts/cluster1/mychart/charts/mysubchart/values.yaml": []byte(`
+env: testing
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"env":                     "staging",
+					"path":                    "cluster-charts/cluster1/mychart",
+					"path.filenameNormalized": "values.yaml",
+					"path[0]":                 "cluster-charts",
+					"path[1]":                 "cluster1",
+					"path[2]":                 "mychart",
+					"path.basename":           "mychart",
+					"path.filename":           "values.yaml",
+					"path.basenameNormalized": "mychart",
+				},
+				{
+					"env":                     "prod",
+					"path":                    "cluster-charts/cluster1/myotherchart",
+					"path.filenameNormalized": "values.yaml",
+					"path[0]":                 "cluster-charts",
+					"path[1]":                 "cluster1",
+					"path[2]":                 "myotherchart",
+					"path.basename":           "myotherchart",
+					"path.filename":           "values.yaml",
+					"path.basenameNormalized": "myotherchart",
+				},
+			},
+			expectedError: nil,
+		},
+	}
+	for _, testCase := range cases {
+		testCaseCopy := testCase
+
+		t.Run(testCaseCopy.name, func(t *testing.T) {
+			t.Parallel()
+
+			argoCDServiceMock := mocks.NewRepos(t)
+
+			// IMPORTANT: we try to get the files from the repo server that matches the patterns
+			// If we find those files also satisfy the exclude pattern, we remove them from map
+			// This is generally done by the g.repos.GetFiles() function.
+			// With the below mock setup, we make sure that if the GetFiles() function gets called
+			// for a include or exclude pattern, it should always return the includeFiles or excludeFiles.
+			for _, pattern := range testCaseCopy.excludePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.excludeFiles, testCaseCopy.repoPathsError)
+			}
+
+			for _, pattern := range testCaseCopy.includePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.includeFiles, testCaseCopy.repoPathsError)
+			}
+
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
+			applicationSetInfo := v1alpha1.ApplicationSet{
+				Name: "set",
+				Spec: v1alpha1.ApplicationSetSpec{
+					Generators: []v1alpha1.ApplicationSetGenerator{{
+						Git: &v1alpha1.GitGenerator{
+							RepoURL:  "RepoURL",
+							Revision: "Revision",
+							Files:    testCaseCopy.files,
+							Values:   testCaseCopy.values,
+						},
+					}},
+				},
+			}
+
+			scheme := runtime.NewScheme()
+			err := v1alpha1.AddToScheme(scheme)
+			require.NoError(t, err)
+			appProject := v1alpha1.AppProject{}
+
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appProject).Build()
+
+			got, err := gitGenerator.GenerateParams(&applicationSetInfo.Spec.Generators[0], &applicationSetInfo, client)
+
+			if testCaseCopy.expectedError != nil {
+				require.EqualError(t, err, testCaseCopy.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+				assert.ElementsMatch(t, testCaseCopy.expected, got)
+			}
+		})
+	}
+}
+
+// TestGitGeneratorParamsFromFilesWithExcludeOptionWithOldGlobbing tests the params values generated by git file generator
+// // when exclude option is set to true. It gives the result files based on old globbing pattern - git ls-files
+func TestGitGeneratorParamsFromFilesWithExcludeOptionWithOldGlobbing(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// files is the list of paths/globs to match
+		files []v1alpha1.GitFileGeneratorItem
+		// includePattern contains a list of file patterns that needs to be included
+		includePattern []string
+		// excludePattern contains a list of file patterns that needs to be excluded
+		excludePattern []string
+		// includeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the includePattern
+		includeFiles map[string][]byte
+		// excludeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the excludePattern
+		// This means all the files should be excluded
+		excludeFiles map[string][]byte
+		// noMatchFiles contains all the files that neither match include pattern nor exclude pattern
+		// Instead of keeping those files in the excludeFiles map, it is better to keep those files separately
+		// in a separate field like 'noMatchFiles' to avoid confusion.
+		noMatchFiles map[string][]byte
+		// if repoPathsError is non-nil, the call to GetPaths(...) will return this error value
+		repoPathsError error
+		values         map[string]string
+		expected       []map[string]any
+		expectedError  error
+	}{
+		{
+			name: "filter files according to file-path with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{
+					Path: "**/config.json",
+				},
+				{
+					Path:    "p1/**/config.json",
+					Exclude: true,
+				},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/**/config.json"},
+			includeFiles: map[string][]byte{
+				"cluster-config/production/config.json": []byte(`{
+				   "cluster": {
+				       "owner": "john.doe@example.com",
+				       "name": "production",
+				       "address": "https://kubernetes.default.svc"
+				   },
+				   "key1": "val1",
+				   "key2": {
+				       "key2_1": "val2_1",
+				       "key2_2": {
+				           "key2_2_1": "val2_2_1"
+				       }
+				   },
+				   "key3": 123
+				}
+`),
+				"p1/config.json": []byte(`{
+				  "database": {
+				    "admin": "db.admin@example.com",
+				    "name": "user-data",
+				    "host": "db.internal.local",
+				    "settings": {
+				      "replicas": 3,
+				      "backup": "daily"
+				    }
+				  }
+				}
+`),
+				"p1/p2/config.json": []byte(``),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/config.json": []byte(`{
+				  "database": {
+				    "admin": "db.admin@example.com",
+				    "name": "user-data",
+				    "host": "db.internal.local",
+				    "settings": {
+				      "replicas": 3,
+				      "backup": "daily"
+				    }
+				  }
+				}
+`),
+				"p1/p2/config.json": []byte(``),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"key1":                    "val1",
+					"key2.key2_1":             "val2_1",
+					"key2.key2_2.key2_2_1":    "val2_2_1",
+					"key3":                    "123",
+					"path":                    "cluster-config/production",
+					"path.basename":           "production",
+					"path[0]":                 "cluster-config",
+					"path[1]":                 "production",
+					"path.basenameNormalized": "production",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name: "filter files according to multiple file-paths with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{Path: "**/config.json"},
+				{Path: "p1/app2/config.json", Exclude: true},
+				{Path: "p1/app3/config.json", Exclude: true},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/app2/config.json", "p1/app3/config.json"},
+			includeFiles: map[string][]byte{
+				"p1/config.json": []byte(`{
+					"cluster": {
+			"owner": "john.doe@example.com",
+			"name": "production",
+			"address": "https://kubernetes.default.svc",
+			"inner": {
+				"one" : "two"
+			}
+		}
+}`),
+				"p1/app2/config.json": []byte(`{}`),
+				"p1/app3/config.json": []byte(`{}`),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/app2/config.json": []byte(`{}`),
+				"p1/app3/config.json": []byte(`{}`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"cluster.inner.one":       "two",
+					"path":                    "p1",
+					"path.basename":           "p1",
+					"path[0]":                 "p1",
+					"path.basenameNormalized": "p1",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name:           "docs example test case to filter files according to multiple file-paths with exclude",
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "cluster-config/**/config.json"}, {Path: "cluster-config/*/dev/config.json", Exclude: true}},
+			includePattern: []string{"cluster-config/**/config.json"},
+			excludePattern: []string{"cluster-config/*/dev/config.json"},
+			includeFiles: map[string][]byte{
+				"cluster-config/engineering/prod/config.json": []byte(`
+cluster:
+  owner: john.doe@example.com
+  name: production
+  address: https://kubernetes.default.svc
+`),
+				"cluster-config/engineering/dev/config.json": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			excludeFiles: map[string][]byte{
+				"cluster-config/engineering/dev/config.json": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"path":                    "cluster-config/engineering/prod",
+					"path.basename":           "prod",
+					"path[0]":                 "cluster-config",
+					"path[1]":                 "engineering",
+					"path[2]":                 "prod",
+					"path.basenameNormalized": "prod",
+					"path.filename":           "config.json",
+					"path.filenameNormalized": "config.json",
+				},
+			},
+		},
+		{
+			name:           "testcase to verify new globbing pattern without any exclude",
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "some-path/*.yaml"}},
+			includePattern: []string{"some-path/*.yaml"},
+			excludePattern: nil,
+			includeFiles: map[string][]byte{
+				"some-path/values.yaml": []byte(`
+cluster:
+  owner: john.doe@example.com
+  name: production
+  address: https://kubernetes.default.svc
+`),
+				"some-path/staging/values.yaml": []byte(`
+cluster:
+  owner: foo.bar@example.com
+  name: staging
+  address: https://kubernetes.default.svc
+`),
+			},
+			excludeFiles:   map[string][]byte{},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster.owner":           "john.doe@example.com",
+					"cluster.name":            "production",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"path":                    "some-path",
+					"path.basename":           "some-path",
+					"path[0]":                 "some-path",
+					"path.basenameNormalized": "some-path",
+					"path.filename":           "values.yaml",
+					"path.filenameNormalized": "values.yaml",
+				},
+				{
+					"cluster.owner":           "foo.bar@example.com",
+					"cluster.name":            "staging",
+					"cluster.address":         "https://kubernetes.default.svc",
+					"path":                    "some-path/staging",
+					"path.basename":           "staging",
+					"path[0]":                 "some-path",
+					"path[1]":                 "staging",
+					"path.basenameNormalized": "staging",
+					"path.filename":           "values.yaml",
+					"path.filenameNormalized": "values.yaml",
+				},
+			},
+			expectedError: nil,
+		},
+		{
+			name:           "test to verify the solution for Git File Generator Problem",
+			files:          []v1alpha1.GitFileGeneratorItem{{Path: "cluster-charts/*/*/values.yaml"}, {Path: "cluster-charts/*/values.yaml", Exclude: true}},
+			includePattern: []string{"cluster-charts/*/*/values.yaml"},
+			excludePattern: []string{"cluster-charts/*/values.yaml"},
+			includeFiles: map[string][]byte{
+				"cluster-charts/cluster1/mychart/values.yaml": []byte(`
+env: staging
+`),
+				"cluster-charts/cluster1/myotherchart/values.yaml": []byte(`
+env: prod
+`),
+				"cluster-charts/cluster1/mychart/charts/mysubchart/values.yaml": []byte(``),
+			},
+			excludeFiles: map[string][]byte{
+				"cluster-charts/cluster2/values.yaml": []byte(`
+env: dev
+`),
+				"cluster-charts/cluster1/mychart/values.yaml": []byte(`
+env: staging
+`),
+				"cluster-charts/cluster1/myotherchart/values.yaml": []byte(`
+env: prod
+`),
+				"cluster-charts/cluster1/mychart/charts/mysubchart/values.yaml": []byte(``),
+			},
+			noMatchFiles: map[string][]byte{
+				"cluster-charts/cluster1/mychart/charts/mysubchart/values.yaml": []byte(`
+env: testing
+`),
+			},
+			repoPathsError: nil,
+			expected:       []map[string]any{},
+			expectedError:  nil,
+		},
+	}
+	for _, testCase := range cases {
+		testCaseCopy := testCase
+
+		t.Run(testCaseCopy.name, func(t *testing.T) {
+			t.Parallel()
+
+			argoCDServiceMock := mocks.NewRepos(t)
+
+			// IMPORTANT: we try to get the files from the repo server that matches the patterns
+			// If we find those files also satisfy the exclude pattern, we remove them from map
+			// This is generally done by the g.repos.GetFiles() function.
+			// With the below mock setup, we make sure that if the GetFiles() function gets called
+			// for a include or exclude pattern, it should always return the includeFiles or excludeFiles.
+			for _, pattern := range testCaseCopy.excludePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.excludeFiles, testCaseCopy.repoPathsError)
+			}
+
+			for _, pattern := range testCaseCopy.includePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.includeFiles, testCaseCopy.repoPathsError)
+			}
+
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
+			applicationSetInfo := v1alpha1.ApplicationSet{
+				Name: "set",
+				Spec: v1alpha1.ApplicationSetSpec{
+					Generators: []v1alpha1.ApplicationSetGenerator{{
+						Git: &v1alpha1.GitGenerator{
+							RepoURL:  "RepoURL",
+							Revision: "Revision",
+							Files:    testCaseCopy.files,
+							Values:   testCaseCopy.values,
+						},
+					}},
+				},
+			}
+
+			scheme := runtime.NewScheme()
+			err := v1alpha1.AddToScheme(scheme)
+			require.NoError(t, err)
+			appProject := v1alpha1.AppProject{}
+
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appProject).Build()
+
+			got, err := gitGenerator.GenerateParams(&applicationSetInfo.Spec.Generators[0], &applicationSetInfo, client)
+
+			if testCaseCopy.expectedError != nil {
+				require.EqualError(t, err, testCaseCopy.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+				assert.ElementsMatch(t, testCaseCopy.expected, got)
+			}
+		})
+	}
+}
+
+// TestGitGeneratorParamsFromFilesWithExcludeOption tests the params values generated by git file generator
+// when exclude option is set to true. It gives the result files based on new globbing pattern - doublestar package
+func TestGitGeneratorParamsFromFilesWithExcludeOptionGoTemplate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// files is the list of paths/globs to match
+		files []v1alpha1.GitFileGeneratorItem
+		// includePattern contains a list of file patterns that needs to be included
+		includePattern []string
+		// excludePattern contains a list of file patterns that needs to be excluded
+		excludePattern []string
+		// includeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the includePattern
+		includeFiles map[string][]byte
+		// excludeFiles is a map with key as absolute path to file and value as the content in bytes that satisfies the excludePattern
+		// This means all the files should be excluded
+		excludeFiles map[string][]byte
+		// if repoPathsError is non-nil, the call to GetPaths(...) will return this error value
+		repoPathsError error
+		values         map[string]string
+		expected       []map[string]any
+		expectedError  error
+	}{
+		{
+			name: "filter files according to file-path with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{
+					Path: "**/config.json",
+				},
+				{
+					Path:    "p1/**/config.json",
+					Exclude: true,
+				},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/**/config.json"},
+			includeFiles: map[string][]byte{
+				"cluster-config/production/config.json": []byte(`{
+				   "cluster": {
+				       "owner": "john.doe@example.com",
+				       "name": "production",
+				       "address": "https://kubernetes.default.svc"
+				   },
+				   "key1": "val1",
+				   "key2": {
+				       "key2_1": "val2_1",
+				       "key2_2": {
+				           "key2_2_1": "val2_2_1"
+				       }
+				   },
+				   "key3": 123
+}
+`),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/p2/config.json": []byte(`{
+				  "service": {
+				    "maintainer": "dev.team@example.com",
+				    "serviceName": "auth-service",
+				    "endpoint": "http://auth.internal.svc",
+				    "config": {
+				      "retries": 5,
+				      "timeout": "30s"
+				    }
+				  }
+				}
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster": map[string]any{
+						"owner":   "john.doe@example.com",
+						"name":    "production",
+						"address": "https://kubernetes.default.svc",
+					},
+					"key1": "val1",
+					"key2": map[string]any{
+						"key2_1": "val2_1",
+						"key2_2": map[string]any{
+							"key2_2_1": "val2_2_1",
+						},
+					},
+					"key3": float64(123),
+					"path": map[string]any{
+						"path":               "cluster-config/production",
+						"basename":           "production",
+						"filename":           "config.json",
+						"basenameNormalized": "production",
+						"filenameNormalized": "config.json",
+						"segments": []string{
+							"cluster-config",
+							"production",
+						},
+					},
+				},
+			},
+			expectedError: nil,
+		},
+		{
+			name: "filter files according to multiple file-paths with exclude",
+			files: []v1alpha1.GitFileGeneratorItem{
+				{Path: "**/config.json"},
+				{Path: "p1/app2/config.json", Exclude: true},
+				{Path: "p1/app3/config.json", Exclude: true},
+			},
+			includePattern: []string{"**/config.json"},
+			excludePattern: []string{"p1/app2/config.json", "p1/app3/config.json"},
+			includeFiles: map[string][]byte{
+				"p1/config.json": []byte(`{
+					"cluster": {
+					"owner": "john.doe@example.com",
+					"name": "production",
+					"address": "https://kubernetes.default.svc",
+					"inner": {
+						"one" : "two"
+					}
+				}
+}`),
+			},
+			excludeFiles: map[string][]byte{
+				"p1/app2/config.json": []byte(`{
+                    "database": {
+                        "admin": "alice.smith@example.com",
+					    "env": "staging",
+					    "url": "postgres://db.internal.svc:5432",
+					    "settings": {
+					      "replicas": 3,
+					      "backup": "enabled"
+					    }
+                    }
+				}
+`),
+				"p1/app3/config.json": []byte(`{
+					"storage": {
+					    "owner": "charlie.brown@example.com",
+					    "bucketName": "app-assets",
+					    "region": "us-west-2",
+					    "options": {
+					      "versioning": true,
+					      "encryption": "AES256"
+					    }
+					}
+				}
+`),
+			},
+			repoPathsError: nil,
+			expected: []map[string]any{
+				{
+					"cluster": map[string]any{
+						"owner":   "john.doe@example.com",
+						"name":    "production",
+						"address": "https://kubernetes.default.svc",
+						"inner": map[string]any{
+							"one": "two",
+						},
+					},
+					"path": map[string]any{
+						"path":               "p1",
+						"basename":           "p1",
+						"filename":           "config.json",
+						"basenameNormalized": "p1",
+						"filenameNormalized": "config.json",
+						"segments": []string{
+							"p1",
+						},
+					},
+				},
+			},
+			expectedError: nil,
+		},
+	}
+	for _, testCase := range cases {
+		testCaseCopy := testCase
+
+		t.Run(testCaseCopy.name, func(t *testing.T) {
+			t.Parallel()
+
+			argoCDServiceMock := mocks.NewRepos(t)
+			// IMPORTANT: we try to get the files from the repo server that matches the patterns
+			// If we find those files also satisfy the exclude pattern, we remove them from map
+			// This is generally done by the g.repos.GetFiles() function.
+			// With the below mock setup, we make sure that if the GetFiles() function gets called
+			// for a include or exclude pattern, it should always return the includeFiles or excludeFiles.
+			for _, pattern := range testCaseCopy.excludePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.excludeFiles, testCaseCopy.repoPathsError)
+			}
+
+			for _, pattern := range testCaseCopy.includePattern {
+				argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, pattern, mock.Anything, mock.Anything).
+					Return(testCaseCopy.includeFiles, testCaseCopy.repoPathsError)
+			}
+
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
+			applicationSetInfo := v1alpha1.ApplicationSet{
+				Name: "set",
+				Spec: v1alpha1.ApplicationSetSpec{
+					GoTemplate: true,
+					Generators: []v1alpha1.ApplicationSetGenerator{{
+						Git: &v1alpha1.GitGenerator{
+							RepoURL:  "RepoURL",
+							Revision: "Revision",
+							Files:    testCaseCopy.files,
+						},
+					}},
+				},
+			}
+
+			scheme := runtime.NewScheme()
+			err := v1alpha1.AddToScheme(scheme)
+			require.NoError(t, err)
+			appProject := v1alpha1.AppProject{}
+
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appProject).Build()
+
+			got, err := gitGenerator.GenerateParams(&applicationSetInfo.Spec.Generators[0], &applicationSetInfo, client)
+
+			if testCaseCopy.expectedError != nil {
+				require.EqualError(t, err, testCaseCopy.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+				assert.ElementsMatch(t, testCaseCopy.expected, got)
+			}
 		})
 	}
 }
 
 func TestGitGenerateParamsFromFilesGoTemplate(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		// files is the list of paths/globs to match
@@ -1132,7 +1876,7 @@ func TestGitGenerateParamsFromFilesGoTemplate(t *testing.T) {
 			},
 			repoPathsError: nil,
 			expected:       []map[string]any{},
-			expectedError:  errors.New("error generating params from git: unable to process file 'cluster-config/production/config.json': unable to parse file: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type map[string]interface {}"),
+			expectedError:  errors.New("error generating params from git: unable to process file 'cluster-config/production/config.json' from repository 'RepoURL': unable to parse file: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type []map[string]interface {}"),
 		},
 		{
 			name:  "test JSON array",
@@ -1341,15 +2085,13 @@ cluster:
 		t.Run(testCaseCopy.name, func(t *testing.T) {
 			t.Parallel()
 
-			argoCDServiceMock := mocks.Repos{}
-			argoCDServiceMock.On("GetFiles", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			argoCDServiceMock := mocks.NewRepos(t)
+			argoCDServiceMock.EXPECT().GetFiles(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 				Return(testCaseCopy.repoFileContents, testCaseCopy.repoPathsError)
 
-			gitGenerator := NewGitGenerator(&argoCDServiceMock, "")
+			gitGenerator := NewGitGenerator(argoCDServiceMock, "")
 			applicationSetInfo := v1alpha1.ApplicationSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "set",
-				},
+				Name: "set",
 				Spec: v1alpha1.ApplicationSetSpec{
 					GoTemplate: true,
 					Generators: []v1alpha1.ApplicationSetGenerator{{
@@ -1370,7 +2112,6 @@ cluster:
 			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appProject).Build()
 
 			got, err := gitGenerator.GenerateParams(&applicationSetInfo.Spec.Generators[0], &applicationSetInfo, client)
-			fmt.Println(got, err)
 
 			if testCaseCopy.expectedError != nil {
 				require.EqualError(t, err, testCaseCopy.expectedError.Error())
@@ -1378,8 +2119,6 @@ cluster:
 				require.NoError(t, err)
 				assert.ElementsMatch(t, testCaseCopy.expected, got)
 			}
-
-			argoCDServiceMock.AssertExpectations(t)
 		})
 	}
 }
@@ -1506,7 +2245,7 @@ func TestGitGenerator_GenerateParams(t *testing.T) {
 				},
 			},
 			expected:        []map[string]any{{"path": "app1", "path.basename": "app1", "path.basenameNormalized": "app1", "path[0]": "app1", "values.foo": "bar"}},
-			expectedProject: ptr.To("project"),
+			expectedProject: new("project"),
 			expectedError:   nil,
 		},
 		{
@@ -1540,12 +2279,12 @@ func TestGitGenerator_GenerateParams(t *testing.T) {
 				},
 			},
 			expected:        []map[string]any{{"path": "app1", "path.basename": "app1", "path.basenameNormalized": "app1", "path[0]": "app1", "values.foo": "bar"}},
-			expectedProject: ptr.To(""),
+			expectedProject: new(""),
 			expectedError:   nil,
 		},
 	}
 	for _, testCase := range cases {
-		argoCDServiceMock := mocks.Repos{}
+		argoCDServiceMock := mocks.NewRepos(t)
 
 		if testCase.callGetDirectories {
 			var project any
@@ -1555,9 +2294,9 @@ func TestGitGenerator_GenerateParams(t *testing.T) {
 				project = mock.Anything
 			}
 
-			argoCDServiceMock.On("GetDirectories", mock.Anything, mock.Anything, mock.Anything, project, mock.Anything, mock.Anything).Return(testCase.repoApps, testCase.repoPathsError)
+			argoCDServiceMock.EXPECT().GetDirectories(mock.Anything, mock.Anything, mock.Anything, project, mock.Anything, mock.Anything).Return(testCase.repoApps, testCase.repoPathsError)
 		}
-		gitGenerator := NewGitGenerator(&argoCDServiceMock, "argocd")
+		gitGenerator := NewGitGenerator(argoCDServiceMock, "argocd")
 
 		scheme := runtime.NewScheme()
 		err := v1alpha1.AddToScheme(scheme)
@@ -1573,7 +2312,5 @@ func TestGitGenerator_GenerateParams(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, testCase.expected, got)
 		}
-
-		argoCDServiceMock.AssertExpectations(t)
 	}
 }

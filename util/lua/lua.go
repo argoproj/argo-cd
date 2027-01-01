@@ -6,20 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/argoproj/gitops-engine/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
+	glob "github.com/bmatcuk/doublestar/v4"
+	"github.com/golang/groupcache/lru"
 	lua "github.com/yuin/gopher-lua"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	luajson "layeh.com/gopher-json"
 
+	applicationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/application"
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/resource_customizations"
-	"github.com/argoproj/argo-cd/v3/util/glob"
+	argoglob "github.com/argoproj/argo-cd/v3/util/glob"
 )
 
 const (
@@ -30,14 +37,63 @@ const (
 	actionDiscoveryScriptFile = "discovery.lua"
 )
 
-// ScriptDoesNotExistError is an error type for when a built-in script does not exist.
-type ScriptDoesNotExistError struct {
-	// ScriptName is the name of the script that does not exist.
-	ScriptName string
+// errScriptDoesNotExist is an error type for when a built-in script does not exist.
+var errScriptDoesNotExist = errors.New("built-in script does not exist")
+
+// compiledScriptCacheSize bounds the number of compiled Lua scripts retained in memory.
+// The working set (embedded built-in scripts plus a small number of argocd-cm customizations)
+// is well under this, so eviction is only a safety valve against pathological churn.
+const compiledScriptCacheSize = 1024
+
+var (
+	// scriptCacheEnabled controls whether compiled Lua scripts are cached and reused across
+	// executions. It is always enabled in production; it exists only as a seam so tests and
+	// benchmarks can measure the compile-on-every-call path.
+	scriptCacheEnabled = true
+	// compiledScripts is a process-wide, content-addressed cache of compiled Lua scripts.
+	// The cache key is the raw script source, so any change to a script (for example, an
+	// edited argocd-cm customization) is a distinct key and a cache miss - no explicit
+	// invalidation is required. A bounded size caps memory under pathological churn.
+	compiledScripts = newCompiledScriptCache()
+)
+
+// compiledScriptCache is a bounded, content-addressed cache of compiled Lua scripts.
+// A gopher-lua FunctionProto is immutable and safe to reuse across LStates, so a single
+// compiled proto can back any number of concurrent executions. The working set (embedded
+// built-in scripts plus a small number of argocd-cm customizations) is finite and stable, so
+// LRU eviction is only a safety valve against unbounded growth, not a hot-path concern.
+//
+// It is backed by github.com/golang/groupcache/lru. That cache's Get promotes the accessed
+// entry (a mutation), so a sync.Mutex (not RWMutex) guards all access.
+type compiledScriptCache struct {
+	mu    sync.Mutex
+	cache *lru.Cache
 }
 
-func (e ScriptDoesNotExistError) Error() string {
-	return fmt.Sprintf("built-in script %q does not exist", e.ScriptName)
+func newCompiledScriptCache() *compiledScriptCache {
+	return &compiledScriptCache{
+		cache: lru.New(compiledScriptCacheSize),
+	}
+}
+
+func (c *compiledScriptCache) get(key string) (*lua.FunctionProto, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v, ok := c.cache.Get(key); ok {
+		return v.(*lua.FunctionProto), true
+	}
+	return nil, false
+}
+
+func (c *compiledScriptCache) add(key string, proto *lua.FunctionProto) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Keep the first compiled proto for a given source. Concurrent misses may both compile,
+	// but the protos are equivalent, so retaining the earliest avoids needless churn.
+	if _, ok := c.cache.Get(key); ok {
+		return
+	}
+	c.cache.Add(key, proto)
 }
 
 type ResourceHealthOverrides map[string]appv1.ResourceOverride
@@ -70,6 +126,10 @@ type VM struct {
 }
 
 func (vm VM) runLua(obj *unstructured.Unstructured, script string) (*lua.LState, error) {
+	return vm.runLuaWithResourceActionParameters(obj, script, nil)
+}
+
+func (vm VM) runLuaWithResourceActionParameters(obj *unstructured.Unstructured, script string, resourceActionParameters []*applicationpkg.ResourceActionParameters) (*lua.LState, error) {
 	l := lua.NewState(lua.Options{
 		SkipOpenLibs: !vm.UseOpenLibs,
 	})
@@ -99,10 +159,54 @@ func (vm VM) runLua(obj *unstructured.Unstructured, script string) (*lua.LState,
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 	l.SetContext(ctx)
+
+	// Inject action parameters as a hash table global variable
+	actionParams := l.CreateTable(0, len(resourceActionParameters))
+	for _, resourceActionParameter := range resourceActionParameters {
+		value := decodeValue(l, resourceActionParameter.GetValue())
+		actionParams.RawSetH(lua.LString(resourceActionParameter.GetName()), value)
+	}
+	l.SetGlobal("actionParams", actionParams) // Set the actionParams table as a global variable
+
 	objectValue := decodeValue(l, obj.Object)
 	l.SetGlobal("obj", objectValue)
-	err := l.DoString(script)
+
+	fn, err := loadCompiledFunction(l, script)
+	if err == nil {
+		l.Push(fn)
+		err = l.PCall(0, lua.MultRet, nil)
+	}
+
+	// Remove the default lua stack trace from execution errors since these
+	// errors will make it back to the user
+	if apiErr, ok := errors.AsType[*lua.ApiError](err); ok {
+		if apiErr.Type == lua.ApiErrorRun {
+			apiErr.StackTrace = ""
+			err = apiErr
+		}
+	}
+
 	return l, err
+}
+
+// loadCompiledFunction returns a callable Lua function for the given script, using the
+// compiled-script cache when enabled. On a cache miss (or when the cache is disabled) the
+// script is compiled via LState.LoadString, which preserves the exact syntax-error behavior
+// of the previous DoString call path. Compilation failures are never cached so that a fresh
+// error is surfaced on each call.
+func loadCompiledFunction(l *lua.LState, script string) (*lua.LFunction, error) {
+	if !scriptCacheEnabled {
+		return l.LoadString(script)
+	}
+	if proto, ok := compiledScripts.get(script); ok {
+		return l.NewFunctionFromProto(proto), nil
+	}
+	fn, err := l.LoadString(script)
+	if err != nil {
+		return nil, err
+	}
+	compiledScripts.add(script, fn.Proto)
+	return fn, nil
 }
 
 // ExecuteHealthLua runs the lua script to generate the health status of a resource
@@ -121,7 +225,7 @@ func (vm VM) ExecuteHealthLua(obj *unstructured.Unstructured, script string) (*h
 		err = json.Unmarshal(jsonBytes, healthStatus)
 		if err != nil {
 			// Validate if the error is caused by an empty object
-			typeError := &json.UnmarshalTypeError{Value: "array", Type: reflect.TypeOf(healthStatus)}
+			typeError := &json.UnmarshalTypeError{Value: "array", Type: reflect.TypeFor[*health.HealthStatus]()}
 			if errors.As(err, &typeError) {
 				return &health.HealthStatus{}, nil
 			}
@@ -136,7 +240,7 @@ func (vm VM) ExecuteHealthLua(obj *unstructured.Unstructured, script string) (*h
 
 		return healthStatus, nil
 	} else if returnValue.Type() == lua.LTNil {
-		return &health.HealthStatus{}, nil
+		return nil, nil
 	}
 	return nil, fmt.Errorf(incorrectReturnType, "table", returnValue.Type().String())
 }
@@ -162,8 +266,16 @@ func (vm VM) GetHealthScript(obj *unstructured.Unstructured) (script string, use
 	// (as built-in scripts are files in folders, named after the GVK, currently there is no wildcard support for them)
 	builtInScript, err := vm.getPredefinedLuaScripts(key, healthScriptFile)
 	if err != nil {
-		var doesNotExist *ScriptDoesNotExistError
-		if errors.As(err, &doesNotExist) {
+		if errors.Is(err, errScriptDoesNotExist) {
+			// Try to find a wildcard built-in health script
+			builtInScript, err = getWildcardBuiltInHealthOverrideLua(key)
+			if err != nil {
+				return "", false, fmt.Errorf("error while fetching built-in health script: %w", err)
+			}
+			if builtInScript != "" {
+				return builtInScript, true, nil
+			}
+
 			// It's okay if no built-in health script exists. Just return an empty string and let the caller handle it.
 			return "", false, nil
 		}
@@ -173,8 +285,8 @@ func (vm VM) GetHealthScript(obj *unstructured.Unstructured) (script string, use
 	return builtInScript, true, err
 }
 
-func (vm VM) ExecuteResourceAction(obj *unstructured.Unstructured, script string) ([]ImpactedResource, error) {
-	l, err := vm.runLua(obj, script)
+func (vm VM) ExecuteResourceAction(obj *unstructured.Unstructured, script string, resourceActionParameters []*applicationpkg.ResourceActionParameters) ([]ImpactedResource, error) {
+	l, err := vm.runLuaWithResourceActionParameters(obj, script, resourceActionParameters)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +371,8 @@ func cleanReturnedObj(newObj, obj map[string]any) map[string]any {
 				switch oldValue := oldValueInterface.(type) {
 				case map[string]any:
 					if len(newValue) == 0 {
-						mapToReturn[key] = oldValue
+						// Lua incorrectly decoded the empty object as an empty array, so set it to an empty object
+						mapToReturn[key] = map[string]any{}
 					}
 				case []any:
 					newArray := cleanReturnedArray(newValue, oldValue)
@@ -276,6 +389,10 @@ func cleanReturnedObj(newObj, obj map[string]any) map[string]any {
 func cleanReturnedArray(newObj, obj []any) []any {
 	arrayToReturn := newObj
 	for i := range newObj {
+		if i >= len(obj) {
+			// If the new object is longer than the old one, we added an item to the array
+			break
+		}
 		switch newValue := newObj[i].(type) {
 		case map[string]any:
 			if oldValue, ok := obj[i].(map[string]any); ok {
@@ -345,6 +462,10 @@ func (vm VM) ExecuteResourceActionDiscovery(obj *unstructured.Unstructured, scri
 	for _, action := range availableActionsMap {
 		availableActions = append(availableActions, action)
 	}
+	// Sort by name, so that the actions are listed in the same order every time.
+	slices.SortFunc(availableActions, func(a, b appv1.ResourceAction) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 
 	return availableActions, nil
 }
@@ -397,8 +518,7 @@ func (vm VM) GetResourceActionDiscovery(obj *unstructured.Unstructured) ([]strin
 	discoveryKey := key + "/actions/"
 	discoveryScript, err := vm.getPredefinedLuaScripts(discoveryKey, actionDiscoveryScriptFile)
 	if err != nil {
-		var doesNotExistErr *ScriptDoesNotExistError
-		if errors.As(err, &doesNotExistErr) {
+		if errors.Is(err, errScriptDoesNotExist) {
 			// No worries, just return what we have.
 			return discoveryScripts, nil
 		}
@@ -452,7 +572,7 @@ func getWildcardHealthOverrideLua(overrides map[string]appv1.ResourceOverride, g
 	gvkKeyToMatch := GetConfigMapKey(gvk)
 
 	for key, override := range overrides {
-		if glob.Match(key, gvkKeyToMatch) && override.HealthLua != "" {
+		if override.HealthLua != "" && argoglob.Match(key, gvkKeyToMatch) {
 			return override.HealthLua, override.UseOpenLibs
 		}
 	}
@@ -463,11 +583,93 @@ func (vm VM) getPredefinedLuaScripts(objKey string, scriptFile string) (string, 
 	data, err := resource_customizations.Embedded.ReadFile(filepath.Join(objKey, scriptFile))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", &ScriptDoesNotExistError{ScriptName: objKey}
+			return "", errScriptDoesNotExist
 		}
 		return "", err
 	}
 	return string(data), nil
+}
+
+// globHealthScriptPathsOnce is a sync.Once instance to ensure that the globHealthScriptPaths are only initialized once.
+// The globs come from an embedded filesystem, so it won't change at runtime.
+var globHealthScriptPathsOnce sync.Once
+
+// globHealthScriptPaths is a cache for the glob patterns of directories containing health.lua files. Don't use this
+// directly, use getGlobHealthScriptPaths() instead.
+var globHealthScriptPaths []string
+
+// getGlobHealthScriptPaths returns the paths of the directories containing health.lua files where the path contains a
+// glob pattern. It uses a sync.Once to ensure that the paths are only initialized once.
+func getGlobHealthScriptPaths() ([]string, error) {
+	var err error
+	globHealthScriptPathsOnce.Do(func() {
+		// Walk through the embedded filesystem and get the directory names of all directories containing a health.lua.
+		var patterns []string
+		err = fs.WalkDir(resource_customizations.Embedded, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return fmt.Errorf("error walking path %q: %w", path, err)
+			}
+
+			// Skip non-directories at the top level
+			if d.IsDir() && filepath.Dir(path) == "." {
+				return nil
+			}
+
+			// Check if the directory contains a health.lua file
+			if filepath.Base(path) != healthScriptFile {
+				return nil
+			}
+
+			groupKindPath := filepath.Dir(path)
+			// Check if the path contains a wildcard. If it doesn't, skip it.
+			if !strings.Contains(groupKindPath, "_") {
+				return nil
+			}
+
+			pattern := strings.ReplaceAll(groupKindPath, "_", "*")
+			// Check that the pattern is valid.
+			if !glob.ValidatePattern(pattern) {
+				return fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+			}
+
+			patterns = append(patterns, groupKindPath)
+			return nil
+		})
+		if err != nil {
+			return
+		}
+
+		// Sort the patterns to ensure deterministic choice of wildcard directory for a given GK.
+		slices.Sort(patterns)
+
+		globHealthScriptPaths = patterns
+	})
+	if err != nil {
+		return nil, fmt.Errorf("error getting health script glob directories: %w", err)
+	}
+	return globHealthScriptPaths, nil
+}
+
+func getWildcardBuiltInHealthOverrideLua(objKey string) (string, error) {
+	// Check if the GVK matches any of the wildcard directories
+	globs, err := getGlobHealthScriptPaths()
+	if err != nil {
+		return "", fmt.Errorf("error getting health script globs: %w", err)
+	}
+	for _, g := range globs {
+		pattern := strings.ReplaceAll(g, "_", "*")
+		if !glob.PathMatchUnvalidated(pattern, objKey) {
+			continue
+		}
+
+		var script []byte
+		script, err = resource_customizations.Embedded.ReadFile(filepath.Join(g, healthScriptFile))
+		if err != nil {
+			return "", fmt.Errorf("error reading %q file in embedded filesystem: %w", filepath.Join(objKey, healthScriptFile), err)
+		}
+		return string(script), nil
+	}
+	return "", nil
 }
 
 func isValidHealthStatusCode(statusCode health.HealthStatusCode) bool {

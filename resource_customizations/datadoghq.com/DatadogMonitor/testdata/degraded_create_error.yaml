@@ -1,0 +1,21 @@
+apiVersion: datadoghq.com/v1alpha1
+kind: DatadogMonitor
+metadata:
+  name: foo-message-loss
+  namespace: foo-namespace
+spec:
+  name: "[prod] [foo] lost {{value}} messages in 1h"
+  type: query alert
+  query: sum(last_1h):default_zero(sum:foo.message_dropped{env:prod}.as_count()) > 0
+  message: "@slack-foo"
+  options:
+    thresholds:
+      critical: "0"
+      criticalRecovery: "0"
+status:
+  conditions:
+    - lastTransitionTime: "2026-11-06T11:06:50Z"
+      lastUpdateTime: "2026-11-06T11:06:50Z"
+      message: 'error validating monitor: 400 Bad Request: {"errors":["Alert recovery threshold (0.0) must be less than the alert threshold (0.0) with > comparison."]}'
+      status: "True"
+      type: Error

@@ -21,10 +21,14 @@ redis-ha:
     checkInterval: 3s
     metrics:
       enabled: true
+    extraConfig: |
+      global
+        maxconn 4096
     serviceAccount:
       automountToken: true
   image:
-    tag: 7.2.7-alpine
+    # renovate: datasource=docker packageName=docker.io/library/redis
+    tag: 8.12.2-alpine
   sentinel:
     bind: '0.0.0.0'
     lifecycle:

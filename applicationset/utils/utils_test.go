@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,14 +37,12 @@ func TestRenderTemplateParams(t *testing.T) {
 	fieldMap["Project"] = func(app *argoappsv1.Application) *string { return &app.Spec.Project }
 
 	emptyApplication := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -200,14 +200,12 @@ func TestRenderHelmValuesObjectJson(t *testing.T) {
 	}
 
 	application := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -253,14 +251,12 @@ func TestRenderHelmValuesObjectYaml(t *testing.T) {
 	}
 
 	application := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -312,14 +308,12 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 	fieldMap["Project"] = func(app *argoappsv1.Application) *string { return &app.Spec.Project }
 
 	emptyApplication := &argoappsv1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
-			Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
-			CreationTimestamp: metav1.NewTime(time.Now()),
-			UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
-			Name:              "application-one",
-			Namespace:         "default",
-		},
+		Annotations:       map[string]string{"annotation-key": "annotation-value", "annotation-key2": "annotation-value2"},
+		Labels:            map[string]string{"label-key": "label-value", "label-key2": "label-value2"},
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		UID:               types.UID("d546da12-06b7-4f9a-8ea2-3adb16a20e2b"),
+		Name:              "application-one",
+		Namespace:         "default",
 		Spec: argoappsv1.ApplicationSpec{
 			Source: &argoappsv1.ApplicationSource{
 				Path:           "",
@@ -514,7 +508,7 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 			params: map[string]any{
 				"data": `a data string`,
 			},
-			errorMessage: `failed to parse template {{functiondoesnotexist}}: template: :1: function "functiondoesnotexist" not defined`,
+			errorMessage: `failed to parse template {{functiondoesnotexist}}: template: base:1: function "functiondoesnotexist" not defined`,
 		},
 		{
 			name:        "Test template error",
@@ -523,7 +517,7 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 			params: map[string]any{
 				"data": `a data string`,
 			},
-			errorMessage: `failed to execute go template {{.data.test}}: template: :1:7: executing "" at <.data.test>: can't evaluate field test in type interface {}`,
+			errorMessage: `failed to execute go template {{.data.test}}: template: base:1:7: executing "base" at <.data.test>: can't evaluate field test in type interface {}`,
 		},
 		{
 			name:        "lookup missing value with missingkey=default",
@@ -543,7 +537,7 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 				"unused": "this is not used",
 			},
 			templateOptions: []string{"missingkey=error"},
-			errorMessage:    `failed to execute go template --> {{.doesnotexist}} <--: template: :1:6: executing "" at <.doesnotexist>: map has no entry for key "doesnotexist"`,
+			errorMessage:    `failed to execute go template --> {{.doesnotexist}} <--: template: base:1:6: executing "base" at <.doesnotexist>: map has no entry for key "doesnotexist"`,
 		},
 		{
 			name:        "toYaml",
@@ -563,7 +557,7 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 			name:         "toYaml Error",
 			fieldVal:     `{{ toYaml . | indent 2 }}`,
 			expectedVal:  "  foo:\n    bar:\n      bool: true\n      number: 2\n      str: Hello world",
-			errorMessage: "failed to execute go template {{ toYaml . | indent 2 }}: template: :1:3: executing \"\" at <toYaml .>: error calling toYaml: error marshaling into JSON: json: unsupported type: func(*string)",
+			errorMessage: "failed to execute go template {{ toYaml . | indent 2 }}: template: base:1:3: executing \"base\" at <toYaml .>: error calling toYaml: error marshaling into JSON: json: unsupported type: func(*string)",
 			params: map[string]any{
 				"foo": func(_ *string) {
 				},
@@ -581,7 +575,7 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 			name:         "fromYaml error",
 			fieldVal:     `{{ get (fromYaml .value) "hello" }}`,
 			expectedVal:  "world",
-			errorMessage: "failed to execute go template {{ get (fromYaml .value) \"hello\" }}: template: :1:8: executing \"\" at <fromYaml .value>: error calling fromYaml: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type map[string]interface {}",
+			errorMessage: "failed to execute go template {{ get (fromYaml .value) \"hello\" }}: template: base:1:8: executing \"base\" at <fromYaml .value>: error calling fromYaml: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type map[string]interface {}",
 			params: map[string]any{
 				"value": "non\n compliant\n yaml",
 			},
@@ -598,9 +592,52 @@ func TestRenderTemplateParamsGoTemplate(t *testing.T) {
 			name:         "fromYamlArray error",
 			fieldVal:     `{{ fromYamlArray .value | last }}`,
 			expectedVal:  "bonjour tout le monde",
-			errorMessage: "failed to execute go template {{ fromYamlArray .value | last }}: template: :1:3: executing \"\" at <fromYamlArray .value>: error calling fromYamlArray: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type []interface {}",
+			errorMessage: "failed to execute go template {{ fromYamlArray .value | last }}: template: base:1:3: executing \"base\" at <fromYamlArray .value>: error calling fromYamlArray: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type []interface {}",
 			params: map[string]any{
 				"value": "non\n compliant\n yaml",
+			},
+		},
+		{
+			name:        "tpl",
+			fieldVal:    "{{ tpl \"{{.value}}\" . }}",
+			expectedVal: "hello world",
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:            "tpl non-existent value with missingkey=error",
+			fieldVal:        "{{ tpl \"{{.DoesNotExist}}\" . }}",
+			errorMessage:    "failed to execute go template {{ tpl \"{{.DoesNotExist}}\" . }}: template: base:1:3: executing \"base\" at <tpl \"{{.DoesNotExist}}\" .>: error calling tpl: error during tpl function execution for \"{{.DoesNotExist}}\": template: base:1:2: executing \"base\" at <.DoesNotExist>: map has no entry for key \"DoesNotExist\"",
+			templateOptions: []string{"missingkey=error"},
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:            "tpl non-existent value with missingkey=default",
+			fieldVal:        "{{ tpl \"{{.DoesNotExist}}\" . }}",
+			expectedVal:     "",
+			templateOptions: []string{"missingkey=default"},
+			params: map[string]any{
+				"value": "hello world",
+			},
+		},
+		{
+			name:         "tpl disallow infinite recursion",
+			fieldVal:     "{{ tpl .self . }}",
+			errorMessage: "failed to execute go template {{ tpl .self . }}: template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: error during tpl function execution for \"{{ tpl .self . }}\": template: base:1:3: executing \"base\" at <tpl .self .>: error calling tpl: maximum recursion depth 3 exceeded in tpl function",
+			params: map[string]any{
+				"self": "{{ tpl .self . }}",
+			},
+		},
+		{
+			name:        "tpl allow multiple uses",
+			fieldVal:    "{{ tpl \"{{ .foo }}\" . }}-{{ tpl \"{{ .bar }}\" . }}",
+			expectedVal: "foo-bar",
+			params: map[string]any{
+				"foo": "foo",
+				"bar": "bar",
 			},
 		},
 	}
@@ -672,10 +709,8 @@ func TestRenderGeneratorParams_does_not_panic(t *testing.T) {
 func TestRenderTemplateKeys(t *testing.T) {
 	t.Run("fasttemplate", func(t *testing.T) {
 		application := &argoappsv1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Annotations: map[string]string{
-					"annotation-{{key}}": "annotation-{{value}}",
-				},
+			Annotations: map[string]string{
+				"annotation-{{key}}": "annotation-{{value}}",
 			},
 		}
 
@@ -692,10 +727,8 @@ func TestRenderTemplateKeys(t *testing.T) {
 	})
 	t.Run("gotemplate", func(t *testing.T) {
 		application := &argoappsv1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Annotations: map[string]string{
-					"annotation-{{ .key }}": "annotation-{{ .value }}",
-				},
+			Annotations: map[string]string{
+				"annotation-{{ .key }}": "annotation-{{ .value }}",
 			},
 		}
 
@@ -752,35 +785,35 @@ func TestRenderTemplateParamsFinalizers(t *testing.T) {
 		},
 		{
 			testName:           "background finalizer should be preserved",
-			existingFinalizers: []string{"resources-finalizer.argocd.argoproj.io/background"},
+			existingFinalizers: []string{argoappsv1.BackgroundPropagationPolicyFinalizer},
 			syncPolicy:         nil,
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io/background"},
+			expectedFinalizers: []string{argoappsv1.BackgroundPropagationPolicyFinalizer},
 		},
 
 		{
 			testName:           "empty finalizer and empty sync should use standard finalizer",
 			existingFinalizers: nil,
 			syncPolicy:         nil,
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io"},
+			expectedFinalizers: []string{argoappsv1.ResourcesFinalizerName},
 		},
 
 		{
 			testName:           "standard finalizer should be preserved",
-			existingFinalizers: []string{"resources-finalizer.argocd.argoproj.io"},
+			existingFinalizers: []string{argoappsv1.ResourcesFinalizerName},
 			syncPolicy:         nil,
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io"},
+			expectedFinalizers: []string{argoappsv1.ResourcesFinalizerName},
 		},
 		{
 			testName:           "empty array finalizers should use standard finalizer",
 			existingFinalizers: []string{},
 			syncPolicy:         nil,
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io"},
+			expectedFinalizers: []string{argoappsv1.ResourcesFinalizerName},
 		},
 		{
 			testName:           "non-nil sync policy should use standard finalizer",
 			existingFinalizers: nil,
 			syncPolicy:         &argoappsv1.ApplicationSetSyncPolicy{},
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io"},
+			expectedFinalizers: []string{argoappsv1.ResourcesFinalizerName},
 		},
 		{
 			testName:           "preserveResourcesOnDeletion should not have a finalizer",
@@ -792,15 +825,16 @@ func TestRenderTemplateParamsFinalizers(t *testing.T) {
 		},
 		{
 			testName:           "user-specified finalizer should overwrite preserveResourcesOnDeletion",
-			existingFinalizers: []string{"resources-finalizer.argocd.argoproj.io/background"},
+			existingFinalizers: []string{argoappsv1.BackgroundPropagationPolicyFinalizer},
 			syncPolicy: &argoappsv1.ApplicationSetSyncPolicy{
 				PreserveResourcesOnDeletion: true,
 			},
-			expectedFinalizers: []string{"resources-finalizer.argocd.argoproj.io/background"},
+			expectedFinalizers: []string{argoappsv1.BackgroundPropagationPolicyFinalizer},
 		},
 	} {
 		t.Run(c.testName, func(t *testing.T) {
 			// Clone the template application
+
 			application := emptyApplication.DeepCopy()
 			application.Finalizers = c.existingFinalizers
 
@@ -1259,6 +1293,46 @@ func TestSlugify(t *testing.T) {
 	}
 }
 
+// Expected values were produced by gosimple/slug v1.15.0, which Slugify replaced.
+func TestSlugifyMatchesGosimple(t *testing.T) {
+	for _, c := range []struct {
+		in            string
+		maxLength     int
+		smartTruncate bool
+		expected      string
+	}{
+		{"feature/Foo_Bar", 50, true, "feature-foo_bar"},
+		{"fix: a & b @ c", 50, true, "fix-a-and-b-at-c"},
+		{" Ünïcödé–branch—x ", 50, true, "unicode-branch-x"},
+		{`it's "quoted" ’x’`, 50, true, "its-quoted-x"},
+		{"日本語 тест", 50, true, "ri-ben-yu-test"},
+		{"_-a..b__-_c-_", 50, true, "a-b__-_c"},
+		{"feat/a-really-long-pull-request-name", 20, true, "feat-a-really-long"},
+		{"areallylongsingleword", 10, true, "areallylon"},
+		{"feat/a-really-long-pull-request-name", 20, false, "feat-a-really-long-p"},
+		// Hard truncation happens before cleanup, so the result can be shorter than maxLength.
+		{"--abc", 3, false, "a"},
+		{"abc", 0, false, ""},
+		{"abc", 0, true, "abc"},
+	} {
+		assert.Equal(t, c.expected, Slugify(c.in, c.maxLength, c.smartTruncate), "%q %d %v", c.in, c.maxLength, c.smartTruncate)
+	}
+}
+
+func TestSlugifyNameConcurrentOptions(t *testing.T) {
+	const name = "feat/a-really-long-pull-request-name"
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			assert.Equal(t, "feat-a-really-long", SlugifyName(20, true, name))
+		})
+		wg.Go(func() {
+			assert.Equal(t, "feat-a-really-long-p", SlugifyName(20, false, name))
+		})
+	}
+	wg.Wait()
+}
+
 func TestGetTLSConfig(t *testing.T) {
 	temppath := t.TempDir()
 	certFromFile := `
@@ -1389,4 +1463,213 @@ WkBKOclmOV2xlTVuPw==
 			}
 		})
 	}
+}
+
+func Test_getFilteredGeneratorTypes(t *testing.T) {
+	generators := getFilteredGeneratorTypes()
+	assert.Less(t, 1, len(generators))
+	for name, val := range generators {
+		assert.True(t, val)
+		assert.True(t, strings.HasSuffix(name, "Generator"))
+	}
+}
+
+func TestRenderGeneratorParams_ValuesInterpolation(t *testing.T) {
+	render := Render{}
+
+	type testInput struct {
+		name                  string
+		params                map[string]any
+		gen                   *argoappsv1.ApplicationSetGenerator
+		goTemplateOptions     []string
+		useGoTemplate         bool
+		expectedClusterValues map[string]string
+		expectedGitValues     map[string]string
+		expectErr             string
+	}
+
+	testSet := []testInput{
+		{
+			name:   "GoTemplate: cross-generator key is resolved",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"env": "{{.path.basename}}",
+					},
+				},
+			},
+			goTemplateOptions:     []string{"missingkey=error"},
+			useGoTemplate:         true,
+			expectedClusterValues: map[string]string{"env": "guestbook"},
+		},
+		{
+			name:   "GoTemplate: self-referential key is deferred (kept as template)",
+			params: map[string]any{"some": "value"},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Git: &argoappsv1.GitGenerator{
+					RepoURL: "https://git.example.com",
+					Values: map[string]string{
+						"basename": "{{.path.basename}}",
+					},
+				},
+			},
+			goTemplateOptions: []string{"missingkey=error"},
+			useGoTemplate:     true,
+			expectedGitValues: map[string]string{"basename": "{{.path.basename}}"},
+		},
+		{
+			name:   "GoTemplate: mixed — cross-generator resolves, self-referential defers",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"env":         "{{.path.basename}}",
+						"clusterName": "{{.name}}",
+					},
+				},
+			},
+			goTemplateOptions: []string{"missingkey=error"},
+			useGoTemplate:     true,
+			expectedClusterValues: map[string]string{
+				"env":         "guestbook",
+				"clusterName": "{{.name}}",
+			},
+		},
+		{
+			name:   "GoTemplate: cross-generator resolves even without missingkey=error in user options",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"env":         "{{.path.basename}}",
+						"clusterName": "{{.name}}",
+					},
+				},
+			},
+			goTemplateOptions: []string{},
+			useGoTemplate:     true,
+			expectedClusterValues: map[string]string{
+				"env":         "guestbook",
+				"clusterName": "{{.name}}",
+			},
+		},
+		{
+			name:   "GoTemplate: literal values (no template) pass through unchanged",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"static": "some-hardcoded-value",
+					},
+				},
+			},
+			goTemplateOptions:     []string{},
+			useGoTemplate:         true,
+			expectedClusterValues: map[string]string{"static": "some-hardcoded-value"},
+		},
+		{
+			name:   "No GoTemplate: cross-generator key is resolved",
+			params: map[string]any{"path.basename": "guestbook"},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"env": "{{path.basename}}",
+					},
+				},
+			},
+			expectedClusterValues: map[string]string{"env": "guestbook"},
+		},
+		{
+			name:   "No GoTemplate: self-referential key is kept as template",
+			params: map[string]any{"some": "value"},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"clusterName": "{{name}}",
+					},
+				},
+			},
+			expectedClusterValues: map[string]string{"clusterName": "{{name}}"},
+		},
+		{
+			name:   "GoTemplate: malformed template syntax in Values surfaces an error",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"bad": "{{.path.basename",
+					},
+				},
+			},
+			goTemplateOptions: []string{"missingkey=error"},
+			useGoTemplate:     true,
+			expectErr:         `failed to pre-resolve Values key "bad": failed to parse template`,
+		},
+		{
+			name:   "GoTemplate: sprig must* function error in Values surfaces an error",
+			params: map[string]any{"path": map[string]string{"basename": "guestbook"}},
+			gen: &argoappsv1.ApplicationSetGenerator{
+				Clusters: &argoappsv1.ClusterGenerator{
+					Values: map[string]string{
+						"bad": `{{mustFromJson "not-valid-json"}}`,
+					},
+				},
+			},
+			goTemplateOptions: []string{"missingkey=error"},
+			useGoTemplate:     true,
+			expectErr:         `failed to pre-resolve Values key "bad": failed to execute go template`,
+		},
+	}
+
+	for _, tt := range testSet {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := render.RenderGeneratorParams(tt.gen, tt.params, tt.useGoTemplate, tt.goTemplateOptions)
+
+			if tt.expectErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectErr)
+			} else {
+				require.NoError(t, err)
+				if tt.expectedClusterValues != nil {
+					if result.Clusters == nil {
+						t.Error("expected Clusters to be non-nil")
+					} else {
+						assert.Equal(t, tt.expectedClusterValues, result.Clusters.Values)
+					}
+				}
+				if tt.expectedGitValues != nil {
+					if result.Git == nil {
+						t.Error("expected Git to be non-nil")
+					} else {
+						assert.Equal(t, tt.expectedGitValues, result.Git.Values)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A Go template without an action is returned as it is, whatever the options. The cases with
+// an action show that the same strings still go through the template engine when they have one.
+func TestReplaceGoTemplateLiteral(t *testing.T) {
+	render := Render{}
+	params := map[string]any{"name": "cluster-1"}
+	options := []string{"missingkey=error"}
+
+	for _, literal := range []string{"", "team-07", "https://git.example.com/org/repo.git", "a } b }} c { d", "ServerSideApply=true"} {
+		rendered, err := render.Replace(literal, params, true, options)
+		require.NoError(t, err)
+		assert.Equal(t, literal, rendered)
+	}
+
+	rendered, err := render.Replace("a }} {{.name}}", params, true, options)
+	require.NoError(t, err)
+	assert.Equal(t, "a }} cluster-1", rendered)
+
+	_, err = render.Replace("{{.missing}}", params, true, options)
+	require.Error(t, err)
+
+	_, err = render.Replace("{{", params, true, options)
+	require.Error(t, err)
 }

@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/argoproj/gitops-engine/pkg/health"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	lua "github.com/yuin/gopher-lua"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	applicationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/application"
 	appv1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/grpc"
 )
@@ -78,6 +79,7 @@ func StrToUnstructured(jsonStr string) *unstructured.Unstructured {
 }
 
 func TestExecuteNewHealthStatusFunction(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, newHealthStatusFunction)
@@ -90,6 +92,7 @@ func TestExecuteNewHealthStatusFunction(t *testing.T) {
 }
 
 func TestExecuteWildcardHealthStatusFunction(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(ec2AWSCrossplaneObjJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, newWildcardHealthStatusFunction)
@@ -104,16 +107,19 @@ func TestExecuteWildcardHealthStatusFunction(t *testing.T) {
 const osLuaScript = `os.getenv("HOME")`
 
 func TestFailExternalLibCall(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	_, err := vm.ExecuteHealthLua(testObj, osLuaScript)
 	require.Error(t, err)
-	assert.IsType(t, &lua.ApiError{}, err)
+	var target *lua.ApiError
+	assert.ErrorAs(t, err, &target)
 }
 
 const returnInt = `return 1`
 
 func TestFailLuaReturnNonTable(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	_, err := vm.ExecuteHealthLua(testObj, returnInt)
@@ -126,6 +132,7 @@ return healthStatus
 `
 
 func TestInvalidHealthStatusStatus(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, invalidHealthStatusStatus)
@@ -142,12 +149,12 @@ return
 `
 
 func TestNoReturnHealthStatusStatus(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, validReturnNothingHealthStatusStatus)
 	require.NoError(t, err)
-	expectedStatus := &health.HealthStatus{}
-	assert.Equal(t, expectedStatus, status)
+	assert.Nil(t, status)
 }
 
 const validNilHealthStatusStatus = `local healthStatus = {}
@@ -155,12 +162,12 @@ return nil
 `
 
 func TestNilHealthStatusStatus(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, validNilHealthStatusStatus)
 	require.NoError(t, err)
-	expectedStatus := &health.HealthStatus{}
-	assert.Equal(t, expectedStatus, status)
+	assert.Nil(t, status)
 }
 
 const validEmptyArrayHealthStatusStatus = `local healthStatus = {}
@@ -168,6 +175,7 @@ return healthStatus
 `
 
 func TestEmptyHealthStatusStatus(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	status, err := vm.ExecuteHealthLua(testObj, validEmptyArrayHealthStatusStatus)
@@ -179,13 +187,16 @@ func TestEmptyHealthStatusStatus(t *testing.T) {
 const infiniteLoop = `while true do ; end`
 
 func TestHandleInfiniteLoop(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	_, err := vm.ExecuteHealthLua(testObj, infiniteLoop)
-	assert.IsType(t, &lua.ApiError{}, err)
+	var target *lua.ApiError
+	require.ErrorAs(t, err, &target)
 }
 
 func TestGetHealthScriptWithOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -202,6 +213,7 @@ func TestGetHealthScriptWithOverride(t *testing.T) {
 }
 
 func TestGetHealthScriptWithKindWildcardOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -219,6 +231,7 @@ func TestGetHealthScriptWithKindWildcardOverride(t *testing.T) {
 }
 
 func TestGetHealthScriptWithGroupWildcardOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -236,6 +249,7 @@ func TestGetHealthScriptWithGroupWildcardOverride(t *testing.T) {
 }
 
 func TestGetHealthScriptWithGroupAndKindWildcardOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(ec2AWSCrossplaneObjJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -253,6 +267,7 @@ func TestGetHealthScriptWithGroupAndKindWildcardOverride(t *testing.T) {
 }
 
 func TestGetHealthScriptPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	script, useOpenLibs, err := vm.GetHealthScript(testObj)
@@ -262,6 +277,7 @@ func TestGetHealthScriptPredefined(t *testing.T) {
 }
 
 func TestGetHealthScriptNoPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objWithNoScriptJSON)
 	vm := VM{}
 	script, useOpenLibs, err := vm.GetHealthScript(testObj)
@@ -271,6 +287,7 @@ func TestGetHealthScriptNoPredefined(t *testing.T) {
 }
 
 func TestGetResourceActionPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 
@@ -280,15 +297,16 @@ func TestGetResourceActionPredefined(t *testing.T) {
 }
 
 func TestGetResourceActionNoPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objWithNoScriptJSON)
 	vm := VM{}
 	action, err := vm.GetResourceAction(testObj, "test")
-	var expectedErr *ScriptDoesNotExistError
-	require.ErrorAs(t, err, &expectedErr)
+	require.ErrorIs(t, err, errScriptDoesNotExist)
 	assert.Empty(t, action.ActionLua)
 }
 
 func TestGetResourceActionWithOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	test := appv1.ResourceActionDefinition{
 		Name:      "test",
@@ -312,6 +330,7 @@ func TestGetResourceActionWithOverride(t *testing.T) {
 }
 
 func TestGetResourceActionDiscoveryPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 
@@ -321,6 +340,7 @@ func TestGetResourceActionDiscoveryPredefined(t *testing.T) {
 }
 
 func TestGetResourceActionDiscoveryNoPredefined(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objWithNoScriptJSON)
 	vm := VM{}
 	discoveryLua, err := vm.GetResourceActionDiscovery(testObj)
@@ -329,6 +349,7 @@ func TestGetResourceActionDiscoveryNoPredefined(t *testing.T) {
 }
 
 func TestGetResourceActionDiscoveryWithOverride(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -345,6 +366,7 @@ func TestGetResourceActionDiscoveryWithOverride(t *testing.T) {
 }
 
 func TestGetResourceActionsWithBuiltInActionsFlag(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{
 		ResourceOverrides: map[string]appv1.ResourceOverride{
@@ -384,6 +406,7 @@ return a
 `
 
 func TestExecuteResourceActionDiscovery(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	actions, err := vm.ExecuteResourceActionDiscovery(testObj, []string{validDiscoveryLua})
@@ -395,7 +418,6 @@ func TestExecuteResourceActionDiscovery(t *testing.T) {
 			Name: "scale",
 			Params: []appv1.ResourceActionParam{{
 				Name: "replicas",
-				Type: "number",
 			}},
 		},
 	}
@@ -405,6 +427,7 @@ func TestExecuteResourceActionDiscovery(t *testing.T) {
 }
 
 func TestExecuteResourceActionDiscoveryWithDuplicationActions(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	actions, err := vm.ExecuteResourceActionDiscovery(testObj, []string{validDiscoveryLua, additionalValidDiscoveryLua})
@@ -417,7 +440,6 @@ func TestExecuteResourceActionDiscoveryWithDuplicationActions(t *testing.T) {
 			Name: "scale",
 			Params: []appv1.ResourceActionParam{{
 				Name: "replicas",
-				Type: "number",
 			}},
 		},
 		{
@@ -429,12 +451,39 @@ func TestExecuteResourceActionDiscoveryWithDuplicationActions(t *testing.T) {
 	}
 }
 
+const unsortedDiscoveryLua = `
+actions = {}
+actions["restart"] = {}
+actions["pause"] = {}
+actions["scale"] = {}
+actions["abort"] = {}
+actions["resume"] = {}
+return actions
+`
+
+func TestExecuteResourceActionDiscoverySortsActionsByName(t *testing.T) {
+	t.Parallel()
+	testObj := StrToUnstructured(objJSON)
+	vm := VM{}
+	// The actions are collected in a map, so a single run could be sorted by chance.
+	for range 10 {
+		actions, err := vm.ExecuteResourceActionDiscovery(testObj, []string{unsortedDiscoveryLua, additionalValidDiscoveryLua})
+		require.NoError(t, err)
+		names := make([]string, 0, len(actions))
+		for _, action := range actions {
+			names = append(names, action.Name)
+		}
+		assert.Equal(t, []string{"abort", "pause", "prebuilt", "restart", "resume", "scale"}, names)
+	}
+}
+
 const discoveryLuaWithInvalidResourceAction = `
 resume = {name = 'resume', invalidField: "test""}
 a = {resume = resume}
 return a`
 
 func TestExecuteResourceActionDiscoveryInvalidResourceAction(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	actions, err := vm.ExecuteResourceActionDiscovery(testObj, []string{discoveryLuaWithInvalidResourceAction})
@@ -448,6 +497,7 @@ return a
 `
 
 func TestExecuteResourceActionDiscoveryInvalidReturn(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
 	actions, err := vm.ExecuteResourceActionDiscovery(testObj, []string{invalidDiscoveryLua})
@@ -474,10 +524,11 @@ metadata:
 
 // Test an action that returns a single k8s resource json
 func TestExecuteOldStyleResourceAction(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	expectedLuaUpdatedObj := StrToUnstructured(expectedLuaUpdatedResult)
 	vm := VM{}
-	newObjects, err := vm.ExecuteResourceAction(testObj, validActionLua)
+	newObjects, err := vm.ExecuteResourceAction(testObj, validActionLua, nil)
 	require.NoError(t, err)
 	assert.Len(t, newObjects, 1)
 	assert.Equal(t, newObjects[0].K8SOperation, K8SOperation("patch"))
@@ -516,7 +567,7 @@ const expectedCreatedMultipleJobsObjList = `
     kind: Job
     metadata:
       name: hello-2
-      namespace: test-ns	  
+      namespace: test-ns
 `
 
 const expectedActionMixedOperationObjList = `
@@ -533,9 +584,9 @@ const expectedActionMixedOperationObjList = `
     kind: CronJob
     metadata:
       name: hello
-      namespace: test-ns	  
+      namespace: test-ns
       labels:
-        test: test  
+        test: test
 `
 
 const createJobActionLua = `
@@ -643,6 +694,7 @@ return result
 `
 
 func TestExecuteNewStyleCreateActionSingleResource(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(cronJobObjYaml)
 	jsonBytes, err := yaml.YAMLToJSON([]byte(expectedCreatedJobObjList))
 	require.NoError(t, err)
@@ -650,12 +702,13 @@ func TestExecuteNewStyleCreateActionSingleResource(t *testing.T) {
 	expectedObjects, err := UnmarshalToImpactedResources(bytes.NewBuffer(jsonBytes).String())
 	require.NoError(t, err)
 	vm := VM{}
-	newObjects, err := vm.ExecuteResourceAction(testObj, createJobActionLua)
+	newObjects, err := vm.ExecuteResourceAction(testObj, createJobActionLua, nil)
 	require.NoError(t, err)
 	assert.Equal(t, expectedObjects, newObjects)
 }
 
 func TestExecuteNewStyleCreateActionMultipleResources(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(cronJobObjYaml)
 	jsonBytes, err := yaml.YAMLToJSON([]byte(expectedCreatedMultipleJobsObjList))
 	require.NoError(t, err)
@@ -663,12 +716,13 @@ func TestExecuteNewStyleCreateActionMultipleResources(t *testing.T) {
 	expectedObjects, err := UnmarshalToImpactedResources(bytes.NewBuffer(jsonBytes).String())
 	require.NoError(t, err)
 	vm := VM{}
-	newObjects, err := vm.ExecuteResourceAction(testObj, createMultipleJobsActionLua)
+	newObjects, err := vm.ExecuteResourceAction(testObj, createMultipleJobsActionLua, nil)
 	require.NoError(t, err)
 	assert.Equal(t, expectedObjects, newObjects)
 }
 
 func TestExecuteNewStyleActionMixedOperationsOk(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(cronJobObjYaml)
 	jsonBytes, err := yaml.YAMLToJSON([]byte(expectedActionMixedOperationObjList))
 	require.NoError(t, err)
@@ -676,22 +730,24 @@ func TestExecuteNewStyleActionMixedOperationsOk(t *testing.T) {
 	expectedObjects, err := UnmarshalToImpactedResources(bytes.NewBuffer(jsonBytes).String())
 	require.NoError(t, err)
 	vm := VM{}
-	newObjects, err := vm.ExecuteResourceAction(testObj, mixedOperationActionLuaOk)
+	newObjects, err := vm.ExecuteResourceAction(testObj, mixedOperationActionLuaOk, nil)
 	require.NoError(t, err)
 	assert.Equal(t, expectedObjects, newObjects)
 }
 
 func TestExecuteNewStyleActionMixedOperationsFailure(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(cronJobObjYaml)
 	vm := VM{}
-	_, err := vm.ExecuteResourceAction(testObj, createMixedOperationActionLuaFailing)
+	_, err := vm.ExecuteResourceAction(testObj, createMixedOperationActionLuaFailing, nil)
 	assert.ErrorContains(t, err, "unsupported operation")
 }
 
 func TestExecuteResourceActionNonTableReturn(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
-	_, err := vm.ExecuteResourceAction(testObj, returnInt)
+	_, err := vm.ExecuteResourceAction(testObj, returnInt, nil)
 	assert.Errorf(t, err, incorrectReturnType, "table", "number")
 }
 
@@ -701,13 +757,18 @@ return newObj
 `
 
 func TestExecuteResourceActionInvalidUnstructured(t *testing.T) {
+	t.Parallel()
 	testObj := StrToUnstructured(objJSON)
 	vm := VM{}
-	_, err := vm.ExecuteResourceAction(testObj, invalidTableReturn)
+	_, err := vm.ExecuteResourceAction(testObj, invalidTableReturn, nil)
 	require.Error(t, err)
 }
 
-const objWithEmptyStruct = `
+func TestCleanPatch(t *testing.T) {
+	t.Parallel()
+	t.Run("Empty Struct preserved", func(t *testing.T) {
+		t.Parallel()
+		const obj = `
 apiVersion: argoproj.io/v1alpha1
 kind: Test
 metadata:
@@ -719,7 +780,8 @@ metadata:
   resourceVersion: "123"
 spec:
   resources: {}
-  paused: true
+  updated:
+    something: true
   containers:
    - name: name1
      test: {}
@@ -727,8 +789,7 @@ spec:
      - name: name2
        test2: {}
 `
-
-const expectedUpdatedObjWithEmptyStruct = `
+		const expected = `
 apiVersion: argoproj.io/v1alpha1
 kind: Test
 metadata:
@@ -740,7 +801,7 @@ metadata:
   resourceVersion: "123"
 spec:
   resources: {}
-  paused: false
+  updated: {}
   containers:
    - name: name1
      test: {}
@@ -748,24 +809,139 @@ spec:
      - name: name2
        test2: {}
 `
-
-const pausedToFalseLua = `
-obj.spec.paused = false
+		const luaAction = `
+obj.spec.updated = {}
 return obj
 `
+		testObj := StrToUnstructured(obj)
+		expectedObj := StrToUnstructured(expected)
+		vm := VM{}
+		newObjects, err := vm.ExecuteResourceAction(testObj, luaAction, nil)
+		require.NoError(t, err)
+		assert.Len(t, newObjects, 1)
+		assert.Equal(t, newObjects[0].K8SOperation, K8SOperation("patch"))
+		assert.Equal(t, expectedObj, newObjects[0].UnstructuredObj)
+	})
 
-func TestCleanPatch(t *testing.T) {
-	testObj := StrToUnstructured(objWithEmptyStruct)
-	expectedObj := StrToUnstructured(expectedUpdatedObjWithEmptyStruct)
-	vm := VM{}
-	newObjects, err := vm.ExecuteResourceAction(testObj, pausedToFalseLua)
-	require.NoError(t, err)
-	assert.Len(t, newObjects, 1)
-	assert.Equal(t, newObjects[0].K8SOperation, K8SOperation("patch"))
-	assert.Equal(t, expectedObj, newObjects[0].UnstructuredObj)
+	t.Run("New item added to array", func(t *testing.T) {
+		t.Parallel()
+		const obj = `
+apiVersion: argoproj.io/v1alpha1
+kind: Test
+metadata:
+  labels:
+    app.kubernetes.io/instance: helm-guestbook
+    test: test
+  name: helm-guestbook
+  namespace: default
+  resourceVersion: "123"
+spec:
+  containers:
+   - name: name1
+     test: {}
+     anotherList:
+     - name: name2
+       test2: {}
+`
+		const expected = `
+apiVersion: argoproj.io/v1alpha1
+kind: Test
+metadata:
+  labels:
+    app.kubernetes.io/instance: helm-guestbook
+    test: test
+  name: helm-guestbook
+  namespace: default
+  resourceVersion: "123"
+spec:
+  containers:
+   - name: name1
+     test: {}
+     anotherList:
+     - name: name2
+       test2: {}
+   - name: added
+     #test: {}       ### would be decoded as an empty array and is not supported. The type is unknown
+     testArray: []   ### works since it is decoded in the correct type
+     another:
+       supported: true
+`
+		// `test: {}` in new container would be decoded as an empty array and is not supported. The type is unknown
+		// `testArray: []` works since it is decoded in the correct type
+		const luaAction = `
+table.insert(obj.spec.containers, {name = "added", testArray = {}, another = {supported = true}})
+return obj
+`
+		testObj := StrToUnstructured(obj)
+		expectedObj := StrToUnstructured(expected)
+		vm := VM{}
+		newObjects, err := vm.ExecuteResourceAction(testObj, luaAction, nil)
+		require.NoError(t, err)
+		assert.Len(t, newObjects, 1)
+		assert.Equal(t, newObjects[0].K8SOperation, K8SOperation("patch"))
+		assert.Equal(t, expectedObj, newObjects[0].UnstructuredObj)
+	})
+
+	t.Run("Last item removed from array", func(t *testing.T) {
+		t.Parallel()
+		const obj = `
+apiVersion: argoproj.io/v1alpha1
+kind: Test
+metadata:
+  labels:
+    app.kubernetes.io/instance: helm-guestbook
+    test: test
+  name: helm-guestbook
+  namespace: default
+  resourceVersion: "123"
+spec:
+  containers:
+   - name: name1
+     test: {}
+     anotherList:
+     - name: name2
+       test2: {}
+   - name: name3
+     test: {}
+     anotherList:
+     - name: name4
+       test2: {}
+`
+		const expected = `
+apiVersion: argoproj.io/v1alpha1
+kind: Test
+metadata:
+  labels:
+    app.kubernetes.io/instance: helm-guestbook
+    test: test
+  name: helm-guestbook
+  namespace: default
+  resourceVersion: "123"
+spec:
+  containers:
+   - name: name1
+     test: {}
+     anotherList:
+     - name: name2
+       test2: {}
+`
+		const luaAction = `
+table.remove(obj.spec.containers)
+return obj
+`
+		testObj := StrToUnstructured(obj)
+		expectedObj := StrToUnstructured(expected)
+		vm := VM{}
+		newObjects, err := vm.ExecuteResourceAction(testObj, luaAction, nil)
+		require.NoError(t, err)
+		assert.Len(t, newObjects, 1)
+		assert.Equal(t, newObjects[0].K8SOperation, K8SOperation("patch"))
+		assert.Equal(t, expectedObj, newObjects[0].UnstructuredObj)
+	})
 }
 
 func TestGetResourceHealth(t *testing.T) {
+	t.Parallel()
 	const testSA = `
 apiVersion: v1
 kind: ServiceAccount
@@ -825,6 +1001,7 @@ return hs`
 	}
 
 	t.Run("Enable Lua standard lib", func(t *testing.T) {
+		t.Parallel()
 		testObj := StrToUnstructured(testSA)
 		overrides := getHealthOverride(true)
 		status, err := overrides.GetResourceHealth(testObj)
@@ -837,16 +1014,19 @@ return hs`
 	})
 
 	t.Run("Disable Lua standard lib", func(t *testing.T) {
+		t.Parallel()
 		testObj := StrToUnstructured(testSA)
 		overrides := getHealthOverride(false)
 		status, err := overrides.GetResourceHealth(testObj)
-		assert.IsType(t, &lua.ApiError{}, err)
-		expectedErr := "<string>:4: attempt to index a non-table object(nil) with key 'find'\nstack traceback:\n\t<string>:4: in main chunk\n\t[G]: ?"
+		var target *lua.ApiError
+		require.ErrorAs(t, err, &target)
+		expectedErr := "<string>:4: attempt to index a non-table object(nil) with key 'find'"
 		require.EqualError(t, err, expectedErr)
 		assert.Nil(t, status)
 	})
 
 	t.Run("Get resource health for wildcard override", func(t *testing.T) {
+		t.Parallel()
 		testObj := StrToUnstructured(ec2AWSCrossplaneObjJSON)
 		overrides := getWildcardHealthOverride
 		status, err := overrides.GetResourceHealth(testObj)
@@ -858,6 +1038,7 @@ return hs`
 	})
 
 	t.Run("Get resource health for wildcard override with non-empty health.lua", func(t *testing.T) {
+		t.Parallel()
 		testObj := StrToUnstructured(ec2AWSCrossplaneObjJSON)
 		overrides := getMultipleWildcardHealthOverrides
 		status, err := overrides.GetResourceHealth(testObj)
@@ -867,7 +1048,8 @@ return hs`
 	})
 
 	t.Run("Get resource health for */* override with empty health.lua", func(t *testing.T) {
-		testObj := StrToUnstructured(ec2AWSCrossplaneObjJSON)
+		t.Parallel()
+		testObj := StrToUnstructured(objWithNoScriptJSON)
 		overrides := getBaseWildcardHealthOverrides
 		status, err := overrides.GetResourceHealth(testObj)
 		require.NoError(t, err)
@@ -875,10 +1057,103 @@ return hs`
 	})
 
 	t.Run("Resource health for wildcard override not found", func(t *testing.T) {
+		t.Parallel()
 		testObj := StrToUnstructured(testSA)
 		overrides := getWildcardHealthOverride
 		status, err := overrides.GetResourceHealth(testObj)
 		require.NoError(t, err)
 		assert.Nil(t, status)
 	})
+}
+
+func TestExecuteResourceActionWithParams(t *testing.T) {
+	t.Parallel()
+	deploymentObj := createMockResource("Deployment", "test-deployment", 1)
+	statefulSetObj := createMockResource("StatefulSet", "test-statefulset", 1)
+
+	actionLua := `
+		obj.spec.replicas = tonumber(actionParams["replicas"])
+		return obj
+		`
+
+	params := []*applicationpkg.ResourceActionParameters{
+		{
+			Name:  new("replicas"),
+			Value: new("3"),
+		},
+	}
+
+	vm := VM{}
+
+	// Test with Deployment
+	t.Run("Test with Deployment", func(t *testing.T) {
+		t.Parallel()
+		impactedResources, err := vm.ExecuteResourceAction(deploymentObj, actionLua, params)
+		require.NoError(t, err)
+
+		for _, impactedResource := range impactedResources {
+			modifiedObj := impactedResource.UnstructuredObj
+
+			// Check the replicas in the modified object
+			actualReplicas, found, err := unstructured.NestedInt64(modifiedObj.Object, "spec", "replicas")
+			require.NoError(t, err)
+			assert.True(t, found, "spec.replicas should be found in the modified object")
+			assert.Equal(t, int64(3), actualReplicas, "replicas should be updated to 3")
+		}
+	})
+
+	// Test with StatefulSet
+	t.Run("Test with StatefulSet", func(t *testing.T) {
+		t.Parallel()
+		impactedResources, err := vm.ExecuteResourceAction(statefulSetObj, actionLua, params)
+		require.NoError(t, err)
+
+		for _, impactedResource := range impactedResources {
+			modifiedObj := impactedResource.UnstructuredObj
+
+			// Check the replicas in the modified object
+			actualReplicas, found, err := unstructured.NestedInt64(modifiedObj.Object, "spec", "replicas")
+			require.NoError(t, err)
+			assert.True(t, found, "spec.replicas should be found in the modified object")
+			assert.Equal(t, int64(3), actualReplicas, "replicas should be updated to 3")
+		}
+	})
+}
+
+func createMockResource(kind string, name string, replicas int) *unstructured.Unstructured {
+	return StrToUnstructured(fmt.Sprintf(`
+    apiVersion: apps/v1
+    kind: %s
+    metadata:
+      name: %s
+      namespace: default
+    spec:
+      replicas: %d
+      template:
+        metadata:
+          labels:
+            app: test
+        spec:
+          containers:
+          - name: test-container
+            image: nginx
+    `, kind, name, replicas))
+}
+
+func Test_getHealthScriptPaths(t *testing.T) {
+	paths, err := getGlobHealthScriptPaths()
+	require.NoError(t, err)
+
+	// This test will fail any time a glob pattern is added to the health script paths. We don't expect that to happen
+	// often.
+	assert.Equal(t, []string{
+		"_.cnrm.cloud.google.com/_",
+		"_.crossplane.io/_",
+		"_.services.k8s.aws/_",
+		"_.upbound.io/_",
+		"grafana-org-operator.kubitus-project.gitlab.io/_",
+		"kro.run/_",
+		"microgateway.airlock.com/_",
+		"operator.victoriametrics.com/_",
+	}, paths)
 }

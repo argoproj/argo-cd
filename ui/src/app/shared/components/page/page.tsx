@@ -1,69 +1,71 @@
-import {DataLoader, Page as ArgoPage, Toolbar, Utils} from 'argo-ui';
+import {useQuery} from '@tanstack/react-query';
+import {Page as ArgoPage, Toolbar} from 'argo-ui';
 import * as React from 'react';
-import {BehaviorSubject, Observable} from 'rxjs';
-import {map} from 'rxjs/operators';
+import {Observable} from 'rxjs';
 
-import {Context, ContextApis} from '../../context';
-import {services} from '../../services';
+import {useViewPreferences} from '../../hooks/use-view-preferences';
+import {userQueries} from '../../queries';
 import requests from '../../services/requests';
-
-const mostRecentLoggedIn = new BehaviorSubject<boolean>(false);
+import {pauseAutoLogin} from '../../sso-auto-login';
 
 import './page.scss';
 
-function isLoggedIn(): Observable<boolean> {
-    services.users.get().then(info => mostRecentLoggedIn.next(info.loggedIn));
-    return mostRecentLoggedIn;
+export function getLoginURL(returnURL: string): string {
+    return `${requests.toAbsURL('/login')}?return_url=${encodeURIComponent(returnURL)}`;
 }
 
-export const AddAuthToToolbar = (init: Toolbar | Observable<Toolbar>, ctx: ContextApis): Observable<Toolbar> => {
-    return Utils.toObservable(init).pipe(
-        map(toolbar => {
-            toolbar = toolbar || {};
-            toolbar.tools = [
-                toolbar.tools,
-                <DataLoader key='loginPanel' load={() => isLoggedIn()}>
-                    {loggedIn =>
-                        loggedIn ? (
-                            <button className='login-logout-button' key='logout' onClick={() => (window.location.href = requests.toAbsURL('/auth/logout'))}>
-                                Log out
-                            </button>
-                        ) : (
-                            <button className='login-logout-button' key='login' onClick={() => ctx.navigation.goto(`/login?return_url=${encodeURIComponent(location.href)}`)}>
-                                Log in
-                            </button>
-                        )
-                    }
-                </DataLoader>
-            ];
-            return toolbar;
-        })
+export const AuthOption: React.FC = () => {
+    // The User Info page mounts its toolbar after loading this same query.
+    const userInfo = useQuery({...userQueries.info(), refetchOnMount: false});
+    if (!userInfo.data) {
+        return null;
+    }
+    return userInfo.data.loggedIn ? (
+        <button
+            className='login-logout-button'
+            onClick={() => {
+                pauseAutoLogin();
+                window.location.href = requests.toAbsURL('/auth/logout');
+            }}>
+            Log out
+        </button>
+    ) : (
+        <button className='login-logout-button' onClick={() => (window.location.href = getLoginURL(location.href))}>
+            Log in
+        </button>
     );
 };
 
-interface PageProps extends React.Props<any> {
+interface PageProps {
     title: string;
-    hideAuth?: boolean;
     toolbar?: Toolbar | Observable<Toolbar>;
     topBarTitle?: string;
     useTitleOnly?: boolean;
+    children?: React.ReactNode;
 }
 
+// Check if toolbar has content (tools or actionMenu)
+const hasToolbarContent = (toolbar: Toolbar | Observable<Toolbar> | undefined): boolean => {
+    if (!toolbar) {
+        return false;
+    }
+
+    // If it's an Observable, we can't check synchronously, so assume it has content
+    if (toolbar instanceof Observable) {
+        return true;
+    }
+
+    // Check if toolbar has tools or actionMenu with items
+    return !!(toolbar.tools || (toolbar.actionMenu && toolbar.actionMenu.items && toolbar.actionMenu.items.length > 0));
+};
+
 export const Page = (props: PageProps) => {
-    const ctx = React.useContext(Context);
+    const hideSidebar = useViewPreferences(pref => pref.hideSidebar);
+    const applyPageWrapper = !hasToolbarContent(props.toolbar);
+
     return (
-        <DataLoader load={() => services.viewPreferences.getPreferences()}>
-            {pref => (
-                <div className={`${props.hideAuth ? 'page-wrapper' : ''} ${pref.hideSidebar ? 'sb-page-wrapper__sidebar-collapsed' : 'sb-page-wrapper'}`}>
-                    <ArgoPage
-                        title={props.title}
-                        children={props.children}
-                        topBarTitle={props.topBarTitle}
-                        useTitleOnly={props.useTitleOnly}
-                        toolbar={!props.hideAuth ? AddAuthToToolbar(props.toolbar, ctx) : props.toolbar}
-                    />
-                </div>
-            )}
-        </DataLoader>
+        <div className={`${applyPageWrapper ? 'page-wrapper' : ''} ${hideSidebar ? 'sb-page-wrapper__sidebar-collapsed' : 'sb-page-wrapper'}`}>
+            <ArgoPage title={props.title} children={props.children} topBarTitle={props.topBarTitle} useTitleOnly={props.useTitleOnly} toolbar={props.toolbar} />
+        </div>
     );
 };

@@ -6,18 +6,12 @@ import (
 	"regexp"
 	"strings"
 
+	kubeutil "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/argoproj/argo-cd/v3/common"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/util/kube"
-	"github.com/argoproj/argo-cd/v3/util/settings"
-)
-
-const (
-	TrackingMethodAnnotation         v1alpha1.TrackingMethod = "annotation"
-	TrackingMethodLabel              v1alpha1.TrackingMethod = "label"
-	TrackingMethodAnnotationAndLabel v1alpha1.TrackingMethod = "annotation+label"
 )
 
 var (
@@ -34,6 +28,7 @@ type ResourceTracking interface {
 	BuildAppInstanceValue(value AppInstanceValue) string
 	ParseAppInstanceValue(value string) (*AppInstanceValue, error)
 	Normalize(config, live *unstructured.Unstructured, labelKey, trackingMethod string) error
+	RemoveAppInstance(un *unstructured.Unstructured, trackingMethod string) error
 }
 
 // AppInstanceValue store information about resource tracking info
@@ -51,21 +46,12 @@ func NewResourceTracking() ResourceTracking {
 	return &resourceTracking{}
 }
 
-// GetTrackingMethod retrieve tracking method from settings
-func GetTrackingMethod(settingsMgr *settings.SettingsManager) v1alpha1.TrackingMethod {
-	tm, err := settingsMgr.GetTrackingMethod()
-	if err != nil || tm == "" {
-		return TrackingMethodAnnotation
-	}
-	return v1alpha1.TrackingMethod(tm)
-}
-
 func IsOldTrackingMethod(trackingMethod string) bool {
-	return trackingMethod == "" || trackingMethod == string(TrackingMethodLabel)
+	return trackingMethod == "" || trackingMethod == string(v1alpha1.TrackingMethodLabel)
 }
 
 func (rt *resourceTracking) getAppInstanceValue(un *unstructured.Unstructured, installationID string) *AppInstanceValue {
-	if installationID != "" && un.GetAnnotations() == nil || un.GetAnnotations()[common.AnnotationInstallationID] != installationID {
+	if installationID != "" && (un.GetAnnotations() == nil || un.GetAnnotations()[common.AnnotationInstallationID] != installationID) {
 		return nil
 	}
 	appInstanceAnnotation, err := kube.GetAppInstanceAnnotation(un, common.AnnotationKeyAppInstance)
@@ -81,27 +67,18 @@ func (rt *resourceTracking) getAppInstanceValue(un *unstructured.Unstructured, i
 
 // GetAppName retrieve application name base on tracking method
 func (rt *resourceTracking) GetAppName(un *unstructured.Unstructured, key string, trackingMethod v1alpha1.TrackingMethod, instanceID string) string {
-	retrieveAppInstanceValue := func() string {
-		value := rt.getAppInstanceValue(un, instanceID)
-		if value != nil {
-			return value.ApplicationName
-		}
-		return ""
-	}
-	switch trackingMethod {
-	case TrackingMethodLabel:
+	if trackingMethod == v1alpha1.TrackingMethodLabel {
 		label, err := kube.GetAppInstanceLabel(un, key)
 		if err != nil {
 			return ""
 		}
 		return label
-	case TrackingMethodAnnotationAndLabel:
-		return retrieveAppInstanceValue()
-	case TrackingMethodAnnotation:
-		return retrieveAppInstanceValue()
-	default:
-		return retrieveAppInstanceValue()
 	}
+	value := rt.getAppInstanceValue(un, instanceID)
+	if value != nil {
+		return value.ApplicationName
+	}
+	return ""
 }
 
 // GetAppInstance returns the representation of the app instance annotation.
@@ -109,7 +86,7 @@ func (rt *resourceTracking) GetAppName(un *unstructured.Unstructured, key string
 // not be parsed, it returns nil.
 func (rt *resourceTracking) GetAppInstance(un *unstructured.Unstructured, trackingMethod v1alpha1.TrackingMethod, instanceID string) *AppInstanceValue {
 	switch trackingMethod {
-	case TrackingMethodAnnotation, TrackingMethodAnnotationAndLabel:
+	case v1alpha1.TrackingMethodAnnotation, v1alpha1.TrackingMethodAnnotationAndLabel:
 		return rt.getAppInstanceValue(un, instanceID)
 	default:
 		return nil
@@ -135,6 +112,27 @@ func UnstructuredToAppInstanceValue(un *unstructured.Unstructured, appName, name
 	}
 }
 
+// TruncateLabel truncates the given value to a length that fits within the
+// Kubernetes label value limit (63 characters). When truncation is required,
+// any trailing special characters are stripped so the result remains a valid
+// label value. Inputs that are already within the limit are returned as-is
+// without trailing-character validation; callers that need a fully validated
+// label should validate separately.
+// See https://github.com/argoproj/argo-cd/issues/18237.
+func TruncateLabel(val string) (string, error) {
+	if len(val) <= LabelMaxLength {
+		return val, nil
+	}
+	val = val[:LabelMaxLength]
+	for !OkEndPattern.MatchString(val) {
+		if len(val) <= 1 {
+			return "", errors.New("unable to truncate label to not end with a special character")
+		}
+		val = val[:len(val)-1]
+	}
+	return val, nil
+}
+
 // SetAppInstance set label/annotation base on tracking method
 func (rt *resourceTracking) SetAppInstance(un *unstructured.Unstructured, key, val, namespace string, trackingMethod v1alpha1.TrackingMethod, instanceID string) error {
 	setAppInstanceAnnotation := func() error {
@@ -150,44 +148,79 @@ func (rt *resourceTracking) SetAppInstance(un *unstructured.Unstructured, key, v
 		}
 		return kube.SetAppInstanceAnnotation(un, common.AnnotationKeyAppInstance, rt.BuildAppInstanceValue(appInstanceValue))
 	}
-	switch trackingMethod {
-	case TrackingMethodLabel:
-		err := kube.SetAppInstanceLabel(un, key, val)
+	setAppInstanceLabel := func(val string) error {
+		labelVal, err := TruncateLabel(val)
 		if err != nil {
 			return fmt.Errorf("failed to set app instance label: %w", err)
 		}
+		if err := kube.SetAppInstanceLabel(un, key, labelVal); err != nil {
+			return fmt.Errorf("failed to set app instance label: %w", err)
+		}
 		return nil
-	case TrackingMethodAnnotation:
-		return setAppInstanceAnnotation()
-	case TrackingMethodAnnotationAndLabel:
-		err := setAppInstanceAnnotation()
-		if err != nil {
+	}
+	switch trackingMethod {
+	case v1alpha1.TrackingMethodLabel:
+		// Label-only tracking uses the label value as the app name (see GetAppName),
+		// so truncating it here would break resource-to-app matching when the app
+		// name exceeds the label limit. Keep the value as-is and let Kubernetes
+		// surface the validation error to the user.
+		if err := kube.SetAppInstanceLabel(un, key, val); err != nil {
+			return fmt.Errorf("failed to set app instance label: %w", err)
+		}
+		return nil
+	case v1alpha1.TrackingMethodAnnotationAndLabel:
+		if err := setAppInstanceAnnotation(); err != nil {
 			return err
 		}
-		if len(val) > LabelMaxLength {
-			val = val[:LabelMaxLength]
-			// Prevent errors if the truncated name ends in a special character.
-			// See https://github.com/argoproj/argo-cd/issues/18237.
-			for !OkEndPattern.MatchString(val) {
-				if len(val) <= 1 {
-					return errors.New("failed to set app instance label: unable to truncate label to not end with a special character")
-				}
-				val = val[:len(val)-1]
-			}
-		}
-		err = kube.SetAppInstanceLabel(un, key, val)
-		if err != nil {
-			return fmt.Errorf("failed to set app instance label: %w", err)
-		}
-		return nil
-	default:
+		return setAppInstanceLabel(val)
+	default: // v1alpha1.TrackingMethodAnnotation, or no method set
 		return setAppInstanceAnnotation()
 	}
 }
 
+func (rt *resourceTracking) RemoveAppInstance(un *unstructured.Unstructured, trackingMethod string) error {
+	switch v1alpha1.TrackingMethod(trackingMethod) {
+	case v1alpha1.TrackingMethodLabel:
+		if err := kube.RemoveLabel(un, common.LabelKeyAppInstance); err != nil {
+			return err
+		}
+		return nil
+	case v1alpha1.TrackingMethodAnnotation:
+		if err := kube.RemoveAnnotation(un, common.AnnotationKeyAppInstance); err != nil {
+			return err
+		}
+		if err := kube.RemoveAnnotation(un, common.AnnotationInstallationID); err != nil {
+			return err
+		}
+		return nil
+	case v1alpha1.TrackingMethodAnnotationAndLabel:
+		if err := kube.RemoveAnnotation(un, common.AnnotationKeyAppInstance); err != nil {
+			return err
+		}
+		if err := kube.RemoveAnnotation(un, common.AnnotationInstallationID); err != nil {
+			return err
+		}
+		if err := kube.RemoveLabel(un, common.LabelKeyAppInstance); err != nil {
+			return err
+		}
+		return nil
+	default:
+		// By default, only app instance annotations are set and not labels
+		// hence the default case should be only to remove annotations and not labels
+		if err := kube.RemoveAnnotation(un, common.AnnotationKeyAppInstance); err != nil {
+			return err
+		}
+		if err := kube.RemoveAnnotation(un, common.AnnotationInstallationID); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // BuildAppInstanceValue build resource tracking id in format <application-name>;<group>/<kind>/<namespace>/<name>
 func (rt *resourceTracking) BuildAppInstanceValue(value AppInstanceValue) string {
-	return fmt.Sprintf("%s:%s/%s:%s/%s", value.ApplicationName, value.Group, value.Kind, value.Namespace, value.Name)
+	return value.ApplicationName + ":" + value.Group + "/" + value.Kind + ":" + value.Namespace + "/" + value.Name
 }
 
 // ParseAppInstanceValue parse resource tracking id from format <application-name>:<group>/<kind>:<namespace>/<name> to struct
@@ -232,13 +265,36 @@ func (rt *resourceTracking) Normalize(config, live *unstructured.Unstructured, l
 		return nil
 	}
 
-	annotation, err := kube.GetAppInstanceAnnotation(config, common.AnnotationKeyAppInstance)
+	if kubeutil.IsCRD(live) {
+		// CRDs don't get tracking annotations.
+		return nil
+	}
+
+	liveAnnotation, err := kube.GetAppInstanceAnnotation(live, common.AnnotationKeyAppInstance)
 	if err != nil {
 		return err
 	}
-	err = kube.SetAppInstanceAnnotation(live, common.AnnotationKeyAppInstance, annotation)
-	if err != nil {
-		return err
+	if liveAnnotation == "" {
+		// The live resource carries the instance label but no tracking annotation,
+		// which happens when it was last synced under label-based tracking.
+		// Backfill the desired annotation so that migrating to annotation-based
+		// tracking does not mark every resource OutOfSync.
+		//
+		// Note that the label is not necessarily owned by Argo CD: charts commonly
+		// render app.kubernetes.io/instance themselves (e.g. Helm's standard
+		// instance label). That is why the backfill must only happen when the
+		// tracking annotation is absent: if the live resource already has one,
+		// leave it untouched — a mismatch (e.g. the resource moved to another
+		// application) is a real difference that must surface in the diff so a
+		// sync can repair it (see issue #17965).
+		annotation, err := kube.GetAppInstanceAnnotation(config, common.AnnotationKeyAppInstance)
+		if err != nil {
+			return err
+		}
+		err = kube.SetAppInstanceAnnotation(live, common.AnnotationKeyAppInstance, annotation)
+		if err != nil {
+			return err
+		}
 	}
 
 	label, err = kube.GetAppInstanceLabel(config, labelKey)

@@ -1,52 +1,27 @@
-import {DataLoader, SlidingPanel, Tooltip} from 'argo-ui';
+import {useQuery} from '@tanstack/react-query';
+import {SlidingPanel, Tooltip} from 'argo-ui';
 import * as React from 'react';
+import {useState} from 'react';
 import {VersionMessage} from '../../models';
-import {services} from '../../services';
+import {useViewPreferences} from '../../hooks/use-view-preferences';
+import {versionQueries} from '../../queries';
+import {loading, loadFailed} from '../../query-client';
 import {ThemeWrapper} from '../layout/layout';
 
 interface VersionPanelProps {
     isShown: boolean;
     onClose: () => void;
-    version: Promise<VersionMessage>;
 }
 
 type CopyState = 'success' | 'failed' | undefined;
 
-export class VersionPanel extends React.Component<VersionPanelProps, {copyState: CopyState}> {
-    private readonly header = 'Argo CD Server Version';
+export function VersionPanel({isShown, onClose}: VersionPanelProps) {
+    const version = useQuery({...versionQueries.get(), enabled: isShown, staleTime: Infinity});
+    const theme = useViewPreferences(pref => pref.theme);
+    const [copyState, setCopyState] = useState<CopyState>(undefined);
+    const header = 'Argo CD Server Version';
 
-    constructor(props: VersionPanelProps) {
-        super(props);
-        this.state = {copyState: undefined};
-    }
-
-    public render() {
-        return (
-            <DataLoader load={() => services.viewPreferences.getPreferences()}>
-                {pref => (
-                    <DataLoader load={() => this.props.version}>
-                        {version => {
-                            return (
-                                <ThemeWrapper theme={pref.theme}>
-                                    <SlidingPanel header={this.header} isShown={this.props.isShown} onClose={() => this.props.onClose()} hasCloseButton={true} isNarrow={true}>
-                                        <div className='argo-table-list'>{this.buildVersionTable(version)}</div>
-                                        <div>
-                                            <Tooltip content='Copy all version info as JSON'>{this.getCopyButton(version)}</Tooltip>
-                                        </div>
-                                    </SlidingPanel>
-                                </ThemeWrapper>
-                            );
-                        }}
-                    </DataLoader>
-                )}
-            </DataLoader>
-        );
-    }
-
-    /**
-     * Formats the version data and renders the table rows.
-     */
-    private buildVersionTable(version: VersionMessage): JSX.Element {
+    const buildVersionTable = (version: VersionMessage): React.ReactElement => {
         const formattedVersion = {
             'Argo CD': version.Version,
             'Build Date': version.BuildDate,
@@ -60,36 +35,34 @@ export class VersionPanel extends React.Component<VersionPanelProps, {copyState:
         };
 
         return (
-            <React.Fragment>
-                {Object.entries(formattedVersion).map(([key, value]) => {
-                    return (
-                        <div className='argo-table-list__row' key={key}>
-                            <div className='row'>
-                                <div className='columns small-4' title={key}>
-                                    <strong>{key}</strong>
-                                </div>
-                                <div className='columns'>
-                                    {value && (
-                                        <Tooltip content={value}>
-                                            <span>{value}</span>
-                                        </Tooltip>
-                                    )}
-                                </div>
+            <>
+                {Object.entries(formattedVersion).map(([key, value]) => (
+                    <div className='argo-table-list__row' key={key}>
+                        <div className='row'>
+                            <div className='columns small-4' title={key}>
+                                <strong>{key}</strong>
+                            </div>
+                            <div className='columns'>
+                                {value && (
+                                    <Tooltip content={value}>
+                                        <span>{value}</span>
+                                    </Tooltip>
+                                )}
                             </div>
                         </div>
-                    );
-                })}
-            </React.Fragment>
+                    </div>
+                ))}
+            </>
         );
-    }
+    };
 
-    private getCopyButton(version: VersionMessage): JSX.Element {
+    const getCopyButton = (version: VersionMessage): React.ReactElement => {
         let img: string;
         let text: string;
-        if (this.state.copyState === 'success') {
+        if (copyState === 'success') {
             img = 'fa-check';
             text = 'Copied';
-        } else if (this.state.copyState === 'failed') {
+        } else if (copyState === 'failed') {
             img = 'fa-times';
             text = 'Copy Failed';
         } else {
@@ -98,24 +71,43 @@ export class VersionPanel extends React.Component<VersionPanelProps, {copyState:
         }
 
         return (
-            <button className='argo-button argo-button--base' style={{marginTop: '1em', minWidth: '18ch'}} onClick={() => this.onCopy(version)}>
+            <button className='argo-button argo-button--base' style={{marginTop: '1em', minWidth: '18ch'}} onClick={() => onCopy(version)}>
                 <i className={'fa ' + img} />
                 &nbsp;&nbsp;{text}
             </button>
         );
-    }
+    };
 
-    private async onCopy(version: VersionMessage): Promise<void> {
+    const onCopy = async (version: VersionMessage): Promise<void> => {
         const stringifiedVersion = JSON.stringify(version, undefined, 4) + '\n';
         try {
             await navigator.clipboard.writeText(stringifiedVersion);
-            this.setState({copyState: 'success'});
-        } catch (err) {
-            this.setState({copyState: 'failed'});
+            setCopyState('success');
+        } catch {
+            setCopyState('failed');
         }
-
         setTimeout(() => {
-            this.setState({copyState: undefined});
+            setCopyState(undefined);
         }, 750);
-    }
+    };
+
+    return (
+        <ThemeWrapper theme={theme}>
+            <SlidingPanel header={header} isShown={isShown} onClose={onClose} hasCloseButton={true} isNarrow={true}>
+                {version.data ? (
+                    <>
+                        {version.isRefetchError && !version.isFetching && loadFailed(version.refetch)}
+                        <div className='argo-table-list'>{buildVersionTable(version.data)}</div>
+                        <div>
+                            <Tooltip content='Copy all version info as JSON'>{getCopyButton(version.data)}</Tooltip>
+                        </div>
+                    </>
+                ) : version.isFetching || !version.isError ? (
+                    loading
+                ) : (
+                    loadFailed(version.refetch)
+                )}
+            </SlidingPanel>
+        </ThemeWrapper>
+    );
 }

@@ -1,6 +1,6 @@
 # Sync Applications with Kubectl
 
-You can use "kubectl" to ask Argo CD to synchronize applications the same way you can use the CLI or UI. Many configurations like "force", "prune", "apply" and even synchronize a specific list of resources are equally supported. This is done by applying or patching the Argo CD application with a document that defines an "operation".
+You can use "kubectl" to ask Argo CD to synchronize applications the same way you can use the CLI or UI. Many configurations like "force", "prune", "apply" and even synchronizing a specific list of resources are equally supported. This is done by applying or patching the Argo CD application with a document that defines an "operation".
 
 This "operation" defines how a synchronization should be done and for what resources these synchronization is to be done.
 
@@ -134,11 +134,13 @@ operation:
 In an operation, you can also pass sync-options. Each of these options is passed as "name=value" pairs. For example:
 
 ```yaml
-operations:
+operation:
   sync:
     syncOptions:
       - Validate=false
       - Prune=false
 ```
 
-For more information about sync options, please refer to [sync-options](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/)
+Argo CD does not copy the sync options from the Application's `spec.syncPolicy.syncOptions` into an operation that you create with kubectl. Application-level options that the sync reads from the operation, such as `ServerSideApply=true` and `RespectIgnoreDifferences=true`, only take effect if you list them under `operation.sync.syncOptions`. Sync options set on individual resources with the `argocd.argoproj.io/sync-options` annotation still apply. Automated syncs, by contrast, copy `spec.syncPolicy.syncOptions` into the operation they create.
+
+For more information about sync options, please refer to [sync-options](sync-options.md)

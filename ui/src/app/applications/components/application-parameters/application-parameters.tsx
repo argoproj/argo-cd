@@ -1,6 +1,6 @@
 import {AutocompleteField, DataLoader, ErrorNotification, FormField, FormSelect, getNestedField, NotificationType, SlidingPanel} from 'argo-ui';
 import * as React from 'react';
-import {FieldApi, FormApi, FormField as ReactFormField, Text, TextArea} from 'react-form';
+import {FieldApi, FormApi, FormFieldHOC as ReactFormField, Text, TextArea} from 'argo-ui';
 import {cloneDeep} from 'lodash-es';
 import {
     ArrayInputField,
@@ -24,18 +24,21 @@ import {
 import * as models from '../../../shared/models';
 import {ApplicationSourceDirectory, Plugin} from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {appQualifiedName} from '../../../shared/components/app-utils';
 import {ImageTagFieldEditor} from './kustomize';
 import * as kustomize from './kustomize-image';
 import {VarsInputField} from './vars-input-field';
+import {ARGO_WARNING_COLOR} from '../../../shared/components/colors';
 import {concatMaps} from '../../../shared/utils';
-import {deleteSourceAction, getAppDefaultSource, helpTip} from '../utils';
+import {deleteSourceAction, getAppDefaultSource, getAppDrySource, helpTip} from '../utils';
 import * as jsYaml from 'js-yaml';
 import {RevisionFormField} from '../revision-form-field/revision-form-field';
 import classNames from 'classnames';
 import {ApplicationParametersSource} from './application-parameters-source';
+import {isRefOnlySource} from '../shared/app-source-edit';
 
 import './application-parameters.scss';
-import {AppContext} from '../../../shared/context';
+import {AppContext, AuthSettingsCtx} from '../../../shared/context';
 import {SourcePanel} from './source-panel';
 
 const TextWithMetadataField = ReactFormField((props: {metadata: {value: string}; fieldApi: FieldApi; className: string}) => {
@@ -73,6 +76,11 @@ function processPath(path: string) {
     return '';
 }
 
+// An image string without a tag, digest or new name is just the bare image name and carries no override
+function isImageOverride(item: string | null | undefined): boolean {
+    return item !== null && item !== undefined && /[:=@]/.test(item);
+}
+
 function getParamsEditableItems(
     app: models.Application,
     title: string,
@@ -85,7 +93,7 @@ function getParamsEditableItems(
         original: string;
         metadata: {name: string; value: string};
     }[],
-    component: React.ComponentType = TextWithMetadataField
+    component: React.ComponentType<any> = TextWithMetadataField
 ) {
     return params
         .sort(overridesFirst)
@@ -153,8 +161,12 @@ export const ApplicationParameters = (props: {
     handleCollapse?: (i: number, isCollapsed: boolean) => void;
     appContext?: AppContext;
     tempSource?: models.ApplicationSource;
+    /** When set with `details`, render parameters for `spec.sources[index]` (multi-source create / edit). */
+    multiSourceIndex?: number;
 }) => {
     const app = cloneDeep(props.application);
+    const authSettingsCtx = React.useContext(AuthSettingsCtx);
+    const appName = appQualifiedName(app, authSettingsCtx?.appsInAnyNamespaceEnabled);
     const source = getAppDefaultSource(app); // For source field
     const appSources = app?.spec.sources;
     const [removedOverrides, setRemovedOverrides] = React.useState(new Array<boolean>());
@@ -184,7 +196,7 @@ export const ApplicationParameters = (props: {
                         props.setPageNumber(page);
                     }}>
                     {data => {
-                        const listOfPanels: JSX.Element[] = [];
+                        const listOfPanels: React.ReactElement[] = [];
                         data.forEach(appSource => {
                             const i = app.spec.sources.indexOf(appSource);
                             listOfPanels.push(getEditablePanelForSources(i, appSource));
@@ -250,43 +262,45 @@ export const ApplicationParameters = (props: {
     } else {
         // For the three other references of ApplicationParameters. They are single source.
         // Create App, Add source, Rollback and History
-        let attributes: EditablePanelItem[] = [];
         if (props.details) {
+            const ind = props.multiSourceIndex;
+            const isMulti = ind !== undefined;
+            const attrSource = isMulti ? app.spec.sources[ind] : props.tempSource ? props.tempSource : source;
+            if (isMulti && !attrSource) {
+                return null;
+            }
             return getEditablePanel(
                 gatherDetails(
-                    0,
+                    isMulti ? ind : 0,
                     props.details,
-                    attributes,
-                    props.tempSource ? props.tempSource : source,
+                    [],
+                    attrSource,
                     app,
                     setRemovedOverrides,
                     removedOverrides,
                     appParamsDeletedState,
                     setAppParamsDeletedState,
-                    false
+                    isMulti
                 ),
-                props.details
+                props.details,
+                isMulti ? ind : undefined
             );
         } else {
             // For single source field, details page where we have to do the load to retrieve repo details
             // Input changes frequently due to updates higher in the tree, do not show loading state when reloading
             return (
-                <DataLoader noLoaderOnInputChange={true} input={app} load={application => getSingleSource(application)}>
-                    {(details: models.RepoAppDetails) => {
-                        attributes = [];
-                        const attr = gatherDetails(
-                            0,
-                            details,
-                            attributes,
-                            source,
-                            app,
-                            setRemovedOverrides,
-                            removedOverrides,
-                            appParamsDeletedState,
-                            setAppParamsDeletedState,
-                            false
+                <DataLoader noLoaderOnInputChange={true} input={app} load={application => getSingleSource(application, appName)}>
+                    {({details, error}: SourceDetails) => {
+                        if (!details) {
+                            return null;
+                        }
+                        const attr = gatherDetails(0, details, [], source, app, setRemovedOverrides, removedOverrides, appParamsDeletedState, setAppParamsDeletedState, false);
+                        return (
+                            <>
+                                <SourceDetailsWarning error={error} />
+                                {getEditablePanel(attr, details)}
+                            </>
                         );
-                        return getEditablePanel(attr, details);
                     }}
                 </DataLoader>
             );
@@ -294,8 +308,8 @@ export const ApplicationParameters = (props: {
     }
 
     // Collapse button is separate
-    function getEditablePanelForSources(index: number, appSource: models.ApplicationSource): JSX.Element {
-        return (collapsible && props.collapsedSources[index] === undefined) || props.collapsedSources[index] ? (
+    function getEditablePanelForSources(index: number, appSource: models.ApplicationSource): React.ReactElement {
+        return props.collapsedSources?.[index] === true ? (
             <div
                 key={'app_params_collapsed_' + index}
                 className='settings-overview__redirect-panel'
@@ -310,7 +324,15 @@ export const ApplicationParameters = (props: {
                 <div className='settings-overview__redirect-panel__content'>
                     <div className='settings-overview__redirect-panel__title'>Source {index + 1 + (appSource.name ? ' - ' + appSource.name : '') + ': ' + appSource.repoURL}</div>
                     <div className='settings-overview__redirect-panel__description'>
-                        {(appSource.path ? 'PATH=' + appSource.path : '') + (appSource.targetRevision ? (appSource.path ? ', ' : '') + 'REVISION=' + appSource.targetRevision : '')}
+                        {[
+                            appSource.path ? 'PATH=' + appSource.path : '',
+                            appSource.chart ? 'CHART=' + appSource.chart : '',
+                            appSource.ref ? 'REF=' + appSource.ref : '',
+                            appSource.targetRevision ? 'REVISION=' + appSource.targetRevision : '',
+                            appSource.plugin?.env?.length ? 'ENV=[' + appSource.plugin.env.map(env => env.name + '=' + env.value).join(', ') + ']' : ''
+                        ]
+                            .filter(part => part !== '')
+                            .join(', ')}
                     </div>
                 </div>
             </div>
@@ -318,51 +340,56 @@ export const ApplicationParameters = (props: {
             <div key={'app_params_expanded_' + index} className={classNames('white-box', 'editable-panel')} style={{marginBottom: '18px', paddingBottom: '20px'}}>
                 <div key={'app_params_panel_' + index} className='white-box__details'>
                     {collapsible && (
-                        <React.Fragment>
-                            <div className='editable-panel__collapsible-button'>
-                                <i
-                                    className={`fa fa-angle-up filter__collapse editable-panel__collapsible-button__override`}
-                                    onClick={() => {
-                                        props.handleCollapse(index, !props.collapsedSources[index]);
-                                    }}
-                                />
-                            </div>
-                        </React.Fragment>
+                        <div className='editable-panel__collapsible-button'>
+                            <i
+                                className={`fa fa-angle-up filter__collapse editable-panel__collapsible-button__override`}
+                                onClick={() => {
+                                    props.handleCollapse(index, !props.collapsedSources[index]);
+                                }}
+                            />
+                        </div>
                     )}
-                    <DataLoader
-                        key={'app_params_source_' + index}
-                        input={app.spec.sources[index]}
-                        load={src => getSourceFromAppSources(src, app.metadata.name, app.spec.project, index, 0)}>
-                        {(details: models.RepoAppDetails) => getEditablePanelForOneSource(details, index, app.spec.sources[index])}
-                    </DataLoader>
+                    {isRefOnlySource(app.spec.sources[index]) ? (
+                        getEditablePanelForOneSource(undefined, index, app.spec.sources[index])
+                    ) : (
+                        <DataLoader
+                            key={'app_params_source_' + index}
+                            input={app.spec.sources[index]}
+                            load={src => getSourceFromAppSources(src, appName, app.spec.project, index, 0)}>
+                            {({details, error}: SourceDetails) => getEditablePanelForOneSource(details, index, app.spec.sources[index], error)}
+                        </DataLoader>
+                    )}
                 </div>
             </div>
         );
     }
 
-    function getEditablePanel(items: EditablePanelItem[], repoAppDetails: models.RepoAppDetails): any {
+    function getEditablePanel(items: EditablePanelItem[], repoAppDetails: models.RepoAppDetails, multiSourceIndex?: number): any {
+        const ind = multiSourceIndex;
+        const isMulti = ind !== undefined;
+        const jsonnetTlas = isMulti ? `spec.sources[${ind}].directory.jsonnet.tlas` : 'spec.source.directory.jsonnet.tlas';
+        const jsonnetExtVars = isMulti ? `spec.sources[${ind}].directory.jsonnet.extVars` : 'spec.source.directory.jsonnet.extVars';
+        const helmValuesPath = isMulti ? `spec.sources[${ind}].helm.values` : 'spec.source.helm.values';
+
         return (
             <div className='application-parameters'>
                 <EditablePanel
                     save={
                         props.save &&
                         (async (input: models.Application) => {
-                            const updatedSrc = input.spec.source;
+                            const updatedSrc = isMulti ? input.spec.sources[ind] : input.spec.source;
 
                             function isDefined(item: any) {
                                 return item !== null && item !== undefined;
-                            }
-                            function isDefinedWithVersion(item: any) {
-                                return item !== null && item !== undefined && item.match(/:/);
                             }
                             if (updatedSrc && updatedSrc.helm?.parameters) {
                                 updatedSrc.helm.parameters = updatedSrc.helm.parameters.filter(isDefined);
                             }
                             if (updatedSrc && updatedSrc.kustomize?.images) {
-                                updatedSrc.kustomize.images = updatedSrc.kustomize.images.filter(isDefinedWithVersion);
+                                updatedSrc.kustomize.images = updatedSrc.kustomize.images.filter(isImageOverride);
                             }
 
-                            let params = input.spec?.source?.plugin?.parameters;
+                            let params = isMulti ? input.spec?.sources[ind]?.plugin?.parameters : input.spec?.source?.plugin?.parameters;
                             if (params) {
                                 for (const param of params) {
                                     if (param.map && param.array) {
@@ -378,28 +405,37 @@ export const ApplicationParameters = (props: {
                                     }
                                 }
                                 params = params.filter(param => !appParamsDeletedState.includes(param.name));
-                                input.spec.source.plugin.parameters = params;
+                                if (isMulti) {
+                                    const ms = input.spec.sources[ind];
+                                    if (!ms.plugin) {
+                                        ms.plugin = {name: '', env: [], parameters: []};
+                                    }
+                                    ms.plugin.parameters = params;
+                                } else {
+                                    input.spec.source.plugin.parameters = params;
+                                }
                             }
-                            if (input.spec.source && input.spec.source.helm?.valuesObject) {
-                                input.spec.source.helm.valuesObject = jsYaml.load(input.spec.source.helm.values); // Deserialize json
-                                input.spec.source.helm.values = '';
+                            if (updatedSrc && updatedSrc.helm?.valuesObject) {
+                                updatedSrc.helm.valuesObject = jsYaml.load(updatedSrc.helm.values); // Deserialize json
+                                updatedSrc.helm.values = '';
                             }
                             await props.save(input, {});
                             setRemovedOverrides(new Array<boolean>());
                         })
                     }
-                    values={((repoAppDetails?.plugin || app?.spec?.source?.plugin) && cloneDeep(app)) || app}
+                    values={((repoAppDetails?.plugin || (isMulti ? app?.spec?.sources[ind]?.plugin : app?.spec?.source?.plugin)) && cloneDeep(app)) || app}
                     validate={updatedApp => {
                         const errors = {} as any;
 
-                        for (const fieldPath of ['spec.source.directory.jsonnet.tlas', 'spec.source.directory.jsonnet.extVars']) {
+                        for (const fieldPath of [jsonnetTlas, jsonnetExtVars]) {
                             const invalid = ((getNestedField(updatedApp, fieldPath) || []) as Array<models.JsonnetVar>).filter(item => !item.name && !item.code);
                             errors[fieldPath] = invalid.length > 0 ? 'All fields must have name' : null;
                         }
 
-                        if (updatedApp.spec.source && updatedApp.spec.source.helm?.values) {
-                            const parsedValues = jsYaml.load(updatedApp.spec.source.helm.values);
-                            errors['spec.source.helm.values'] = typeof parsedValues === 'object' ? null : 'Values must be a map';
+                        const helmSrc = isMulti ? updatedApp.spec.sources[ind] : updatedApp.spec.source;
+                        if (helmSrc?.helm?.values) {
+                            const parsedValues = jsYaml.load(helmSrc.helm.values);
+                            errors[helmValuesPath] = typeof parsedValues === 'object' ? null : 'Values must be a map';
                         }
 
                         return errors;
@@ -411,7 +447,7 @@ export const ApplicationParameters = (props: {
                         })
                     }
                     title={repoAppDetails?.type?.toLocaleUpperCase()}
-                    items={items as EditablePanelItem[]}
+                    items={items}
                     noReadonlyMode={props.noReadonlyMode}
                     hasMultipleSources={false}
                 />
@@ -419,26 +455,32 @@ export const ApplicationParameters = (props: {
         );
     }
 
-    function getEditablePanelForOneSource(repoAppDetails: models.RepoAppDetails, ind: number, src: models.ApplicationSource): any {
+    function getEditablePanelForOneSource(repoAppDetails: models.RepoAppDetails | undefined, ind: number, src: models.ApplicationSource, detailsError?: Error): any {
         let floatingTitle: string;
         const lowerPanelAttributes: EditablePanelItem[] = [];
         const upperPanelAttributes: EditablePanelItem[] = [];
+        const refOnly = isRefOnlySource(src);
 
         const upperPanel = gatherCoreSourceDetails(ind, upperPanelAttributes, appSources[ind], app);
-        const lowerPanel = gatherDetails(
-            ind,
-            repoAppDetails,
-            lowerPanelAttributes,
-            appSources[ind],
-            app,
-            setRemovedOverrides,
-            removedOverrides,
-            appParamsDeletedState,
-            setAppParamsDeletedState,
-            true
-        );
+        const lowerPanel =
+            refOnly || !repoAppDetails
+                ? []
+                : gatherDetails(
+                      ind,
+                      repoAppDetails,
+                      lowerPanelAttributes,
+                      appSources[ind],
+                      app,
+                      setRemovedOverrides,
+                      removedOverrides,
+                      appParamsDeletedState,
+                      setAppParamsDeletedState,
+                      true
+                  );
 
-        if (repoAppDetails.type === 'Directory') {
+        if (refOnly) {
+            floatingTitle = 'Source ' + (ind + 1) + ': REF=' + src.ref + ', URL=' + src.repoURL + (src.targetRevision ? ', TARGET REVISION=' + src.targetRevision : '');
+        } else if (repoAppDetails?.type === 'Directory') {
             floatingTitle =
                 'Source ' +
                 (ind + 1) +
@@ -448,7 +490,7 @@ export const ApplicationParameters = (props: {
                 src.repoURL +
                 (repoAppDetails.path ? ', PATH=' + repoAppDetails.path : '') +
                 (src.targetRevision ? ', TARGET REVISION=' + src.targetRevision : '');
-        } else if (repoAppDetails.type === 'Helm') {
+        } else if (repoAppDetails?.type === 'Helm') {
             floatingTitle =
                 'Source ' +
                 (ind + 1) +
@@ -459,7 +501,7 @@ export const ApplicationParameters = (props: {
                 (src.chart ? ', CHART=' + src.chart + ':' + src.targetRevision : '') +
                 (src.path ? ', PATH=' + src.path : '') +
                 (src.targetRevision ? ', REVISION=' + src.targetRevision : '');
-        } else if (repoAppDetails.type === 'Kustomize') {
+        } else if (repoAppDetails?.type === 'Kustomize') {
             floatingTitle =
                 'Source ' +
                 (ind + 1) +
@@ -469,7 +511,7 @@ export const ApplicationParameters = (props: {
                 src.repoURL +
                 (repoAppDetails.path ? ', PATH=' + repoAppDetails.path : '') +
                 (src.targetRevision ? ', TARGET REVISION=' + src.targetRevision : '');
-        } else if (repoAppDetails.type === 'Plugin') {
+        } else if (repoAppDetails?.type === 'Plugin') {
             floatingTitle =
                 'Source ' +
                 (ind + 1) +
@@ -483,6 +525,7 @@ export const ApplicationParameters = (props: {
         return (
             <ApplicationParametersSource
                 index={ind}
+                banner={<SourceDetailsWarning error={detailsError} />}
                 saveTop={props.save}
                 saveBottom={
                     props.save &&
@@ -492,15 +535,12 @@ export const ApplicationParameters = (props: {
                         function isDefined(item: any) {
                             return item !== null && item !== undefined;
                         }
-                        function isDefinedWithVersion(item: any) {
-                            return item !== null && item !== undefined && item.match(/:/);
-                        }
 
                         if (appSrc.helm && appSrc.helm.parameters) {
                             appSrc.helm.parameters = appSrc.helm.parameters.filter(isDefined);
                         }
                         if (appSrc.kustomize && appSrc.kustomize.images) {
-                            appSrc.kustomize.images = appSrc.kustomize.images.filter(isDefinedWithVersion);
+                            appSrc.kustomize.images = appSrc.kustomize.images.filter(isImageOverride);
                         }
 
                         let params = input.spec?.sources[ind]?.plugin?.parameters;
@@ -531,8 +571,8 @@ export const ApplicationParameters = (props: {
                         setRemovedOverrides(new Array<boolean>());
                     })
                 }
-                valuesTop={(app?.spec?.sources && (repoAppDetails.plugin || app?.spec?.sources[ind]?.plugin) && cloneDeep(app)) || app}
-                valuesBottom={(app?.spec?.sources && (repoAppDetails.plugin || app?.spec?.sources[ind]?.plugin) && cloneDeep(app)) || app}
+                valuesTop={(app?.spec?.sources && (repoAppDetails?.plugin || app?.spec?.sources[ind]?.plugin) && cloneDeep(app)) || app}
+                valuesBottom={(app?.spec?.sources && (repoAppDetails?.plugin || app?.spec?.sources[ind]?.plugin) && cloneDeep(app)) || app}
                 validateTop={updatedApp => {
                     const errors = [] as any;
                     const repoURL = updatedApp.spec.sources[ind].repoURL;
@@ -559,18 +599,19 @@ export const ApplicationParameters = (props: {
                     return errors;
                 }}
                 onModeSwitch={
-                    repoAppDetails.plugin &&
+                    repoAppDetails?.plugin &&
                     (() => {
                         setAppParamsDeletedState([]);
                     })
                 }
-                titleBottom={repoAppDetails.type.toLocaleUpperCase()}
+                titleBottom={repoAppDetails?.type?.toLocaleUpperCase()}
                 titleTop={'SOURCE ' + (ind + 1)}
                 floatingTitle={floatingTitle ? floatingTitle : null}
-                itemsBottom={lowerPanel as EditablePanelItem[]}
-                itemsTop={upperPanel as EditablePanelItem[]}
+                itemsBottom={lowerPanel}
+                itemsTop={upperPanel}
                 noReadonlyMode={props.noReadonlyMode}
                 collapsible={collapsible}
+                hideBottom={refOnly}
                 numberOfSources={app?.spec?.sources.length}
                 deleteSource={() => {
                     deleteSourceAction(app, app.spec.sources.at(ind), props.appContext);
@@ -611,7 +652,9 @@ function gatherCoreSourceDetails(i: number, attributes: EditablePanelItem[], sou
                     </span>
                 ),
                 edit: (formApi: FormApi) => (
-                    <DataLoader input={{repoURL: source.repoURL}} load={src => services.repos.charts(src.repoURL).catch(() => new Array<models.HelmChart>())}>
+                    <DataLoader
+                        input={{repoURL: source.repoURL, appProject: app.spec.project}}
+                        load={src => services.repos.charts(src.repoURL, src.appProject).catch(() => new Array<models.HelmChart>())}>
                         {(charts: models.HelmChart[]) => (
                             <div className='row'>
                                 <div className='columns small-8'>
@@ -766,8 +809,12 @@ function gatherDetails(
     } else if (repoDetails.type === 'Helm' && repoDetails.helm) {
         const isValuesObject = source?.helm?.valuesObject;
         const helmValues = isValuesObject ? jsYaml.dump(source.helm.valuesObject) : source?.helm?.values;
+        const valueFilesHint = isMultiSource
+            ? 'To use a file from another Git source, set its Ref and enter $<ref>/path/to/values.yaml. The path is relative to that repository root.'
+            : undefined;
         attributes.push({
             title: 'VALUES FILES',
+            hint: valueFilesHint,
             view: (source.helm && (source.helm.valueFiles || []).join(', ')) || 'No values files selected',
             edit: (formApi: FormApi) => (
                 <FormField
@@ -776,7 +823,10 @@ function gatherDetails(
                     component={TagsInputField}
                     componentProps={{
                         options: repoDetails.helm.valueFiles,
-                        noTagsLabel: 'No values files selected'
+                        noTagsLabel: 'No values files selected',
+                        ariaLabel: 'Values files',
+                        description: valueFilesHint,
+                        placeholder: isMultiSource ? '$<ref>/path/to/values.yaml' : 'path/to/values.yaml'
                     }}
                 />
             )
@@ -852,7 +902,7 @@ function gatherDetails(
     } else if (repoDetails.type === 'Plugin') {
         attributes.push({
             title: 'NAME',
-            view: <div style={{marginTop: 15, marginBottom: 5}}>{ValueEditor(app.spec.source?.plugin?.name, null)}</div>,
+            view: <div style={{marginTop: 15, marginBottom: 5}}>{ValueEditor(source?.plugin?.name, null)}</div>,
             edit: (formApi: FormApi) => (
                 <DataLoader load={() => services.authService.plugins()}>
                     {(plugins: Plugin[]) => (
@@ -870,7 +920,7 @@ function gatherDetails(
             title: 'ENV',
             view: (
                 <div style={{marginTop: 15}}>
-                    {(app.spec.source?.plugin?.env || []).map(val => (
+                    {(source?.plugin?.env || []).map(val => (
                         <span key={val.name} style={{display: 'block', marginBottom: 5}}>
                             {NameValueEditor(val, null)}
                         </span>
@@ -887,8 +937,8 @@ function gatherDetails(
                 parametersSet.add(announcement.name);
             }
         }
-        if (app.spec.source?.plugin?.parameters) {
-            for (const appParameter of app.spec.source.plugin.parameters) {
+        if (source?.plugin?.parameters) {
+            for (const appParameter of source.plugin.parameters) {
                 parametersSet.add(appParameter.name);
             }
         }
@@ -898,7 +948,7 @@ function gatherDetails(
         }
         parametersSet.forEach(name => {
             const announcement = repoDetails.plugin.parametersAnnouncement?.find(param => param.name === name);
-            const liveParam = app.spec.source?.plugin?.parameters?.find(param => param.name === name);
+            const liveParam = source?.plugin?.parameters?.find(param => param.name === name);
             const pluginIcon =
                 announcement && liveParam ? 'This parameter has been provided by plugin, but is overridden in application manifest.' : 'This parameter is provided by the plugin.';
             const isPluginPar = !!announcement;
@@ -1081,23 +1131,63 @@ function gatherDetails(
     return attributes;
 }
 
+interface SourceDetails {
+    details: models.RepoAppDetails;
+    error?: Error;
+}
+
 // For Sources field. Get one source with index i from the list
-async function getSourceFromAppSources(aSource: models.ApplicationSource, name: string, project: string, index: number, version: number) {
-    const repoDetail = await services.repos.appDetails(aSource, name, project, index, version).catch(() => ({
-        type: 'Directory' as models.AppSourceType,
-        path: aSource.path
-    }));
-    return repoDetail;
+async function getSourceFromAppSources(aSource: models.ApplicationSource, name: string, project: string, index: number, version: number): Promise<SourceDetails> {
+    try {
+        return {details: applyExplicitSourceType(aSource, await services.repos.appDetails(aSource, name, project, index, version))};
+    } catch (error) {
+        return {details: getExplicitSourceDetails(aSource), error};
+    }
 }
 
 // Delete when source field is removed
-async function getSingleSource(app: models.Application) {
+async function getSingleSource(app: models.Application, appName: string): Promise<SourceDetails> {
     if (app.spec.source || app.spec.sourceHydrator) {
-        const repoDetail = await services.repos.appDetails(getAppDefaultSource(app), app.metadata.name, app.spec.project, 0, 0).catch(() => ({
-            type: 'Directory' as models.AppSourceType,
-            path: getAppDefaultSource(app).path
-        }));
-        return repoDetail;
+        const source = getAppDrySource(app);
+        return getSourceFromAppSources(source, appName, app.spec.project, 0, 0);
     }
-    return null;
+    return {details: null};
+}
+
+const SourceDetailsWarning = ({error}: {error?: Error}) =>
+    error ? (
+        <p role='alert'>
+            <i className='fa fa-exclamation-triangle' style={{color: ARGO_WARNING_COLOR}} />{' '}
+            <ErrorNotification title='Unable to load repository details. The source settings shown may be incomplete' e={error} />
+        </p>
+    ) : null;
+
+function applyExplicitSourceType(source: models.ApplicationSource, details: models.RepoAppDetails): models.RepoAppDetails {
+    const explicitDetails = getExplicitSourceDetails(source);
+    if (!hasExplicitSourceType(source) || details.type === explicitDetails.type) {
+        return details;
+    }
+    return {...details, ...explicitDetails};
+}
+
+function hasExplicitSourceType(source: models.ApplicationSource): boolean {
+    return !!(source.chart || source.helm || source.kustomize || source.directory || source.plugin);
+}
+
+function getExplicitSourceDetails(source: models.ApplicationSource): models.RepoAppDetails {
+    const path = source.path || '';
+    if (source.chart || source.helm) {
+        return {
+            type: 'Helm',
+            path,
+            helm: {name: source.chart || '', path, valueFiles: [], parameters: [], fileParameters: []}
+        };
+    }
+    if (source.kustomize) {
+        return {type: 'Kustomize', path, kustomize: {path}};
+    }
+    if (source.plugin) {
+        return {type: 'Plugin', path, plugin: {name: source.plugin.name || '', env: source.plugin.env || []}};
+    }
+    return {type: 'Directory', path, directory: {}};
 }

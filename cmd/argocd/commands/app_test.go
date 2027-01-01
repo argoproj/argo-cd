@@ -1,19 +1,24 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/argoproj/gitops-engine/pkg/health"
-	"github.com/argoproj/gitops-engine/pkg/utils/kube"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/health"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -21,10 +26,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
-	corev1 "k8s.io/api/core/v1"
+	grpccodes "google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
@@ -35,6 +41,7 @@ import (
 	applicationsetpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/applicationset"
 	certificatepkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/certificate"
 	clusterpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/cluster"
+	eventspkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/events"
 	gpgkeypkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/gpgkey"
 	notificationpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/notification"
 	projectpkg "github.com/argoproj/argo-cd/v3/pkg/apiclient/project"
@@ -46,6 +53,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/argoproj/argo-cd/v3/reposerver/apiclient"
+	"github.com/argoproj/argo-cd/v3/util/argo"
 )
 
 func Test_getInfos(t *testing.T) {
@@ -116,12 +124,11 @@ func TestFindRevisionHistoryWithoutPassedId(t *testing.T) {
 	status := v1alpha1.ApplicationStatus{
 		Resources:      nil,
 		Sync:           v1alpha1.SyncStatus{},
-		Health:         v1alpha1.HealthStatus{},
+		Health:         v1alpha1.AppHealthStatus{},
 		History:        histories,
 		Conditions:     nil,
 		ReconciledAt:   nil,
 		OperationState: nil,
-		ObservedAt:     nil,
 		SourceType:     "",
 		Summary:        v1alpha1.ApplicationSummary{},
 	}
@@ -224,12 +231,11 @@ func TestFindRevisionHistoryWithoutPassedIdWithMultipleSources(t *testing.T) {
 	status := v1alpha1.ApplicationStatus{
 		Resources:      nil,
 		Sync:           v1alpha1.SyncStatus{},
-		Health:         v1alpha1.HealthStatus{},
+		Health:         v1alpha1.AppHealthStatus{},
 		History:        histories,
 		Conditions:     nil,
 		ReconciledAt:   nil,
 		OperationState: nil,
-		ObservedAt:     nil,
 		SourceType:     "",
 		Summary:        v1alpha1.ApplicationSummary{},
 	}
@@ -277,12 +283,11 @@ func TestFindRevisionHistoryWithoutPassedIdAndEmptyHistoryList(t *testing.T) {
 	status := v1alpha1.ApplicationStatus{
 		Resources:      nil,
 		Sync:           v1alpha1.SyncStatus{},
-		Health:         v1alpha1.HealthStatus{},
+		Health:         v1alpha1.AppHealthStatus{},
 		History:        histories,
 		Conditions:     nil,
 		ReconciledAt:   nil,
 		OperationState: nil,
-		ObservedAt:     nil,
 		SourceType:     "",
 		Summary:        v1alpha1.ApplicationSummary{},
 	}
@@ -308,12 +313,11 @@ func TestFindRevisionHistoryWithPassedId(t *testing.T) {
 	status := v1alpha1.ApplicationStatus{
 		Resources:      nil,
 		Sync:           v1alpha1.SyncStatus{},
-		Health:         v1alpha1.HealthStatus{},
+		Health:         v1alpha1.AppHealthStatus{},
 		History:        histories,
 		Conditions:     nil,
 		ReconciledAt:   nil,
 		OperationState: nil,
-		ObservedAt:     nil,
 		SourceType:     "",
 		Summary:        v1alpha1.ApplicationSummary{},
 	}
@@ -338,12 +342,11 @@ func TestFindRevisionHistoryWithPassedIdThatNotExist(t *testing.T) {
 	status := v1alpha1.ApplicationStatus{
 		Resources:      nil,
 		Sync:           v1alpha1.SyncStatus{},
-		Health:         v1alpha1.HealthStatus{},
+		Health:         v1alpha1.AppHealthStatus{},
 		History:        histories,
 		Conditions:     nil,
 		ReconciledAt:   nil,
 		OperationState: nil,
-		ObservedAt:     nil,
 		SourceType:     "",
 		Summary:        v1alpha1.ApplicationSummary{},
 	}
@@ -357,59 +360,6 @@ func TestFindRevisionHistoryWithPassedIdThatNotExist(t *testing.T) {
 	require.Error(t, err, "Find revision history should fail with errors")
 	require.Nil(t, history, "History should be not found")
 	require.EqualError(t, err, "application '' does not have deployment id '4' in history", "Find revision history should fail with correct error message")
-}
-
-func Test_groupObjsByKey(t *testing.T) {
-	localObjs := []*unstructured.Unstructured{
-		{
-			Object: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Pod",
-				"metadata": map[string]any{
-					"name":      "pod-name",
-					"namespace": "default",
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"apiVersion": "apiextensions.k8s.io/v1",
-				"kind":       "CustomResourceDefinition",
-				"metadata": map[string]any{
-					"name": "certificates.cert-manager.io",
-				},
-			},
-		},
-	}
-	liveObjs := []*unstructured.Unstructured{
-		{
-			Object: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Pod",
-				"metadata": map[string]any{
-					"name":      "pod-name",
-					"namespace": "default",
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"apiVersion": "apiextensions.k8s.io/v1",
-				"kind":       "CustomResourceDefinition",
-				"metadata": map[string]any{
-					"name": "certificates.cert-manager.io",
-				},
-			},
-		},
-	}
-
-	expected := map[kube.ResourceKey]*unstructured.Unstructured{
-		{Group: "", Kind: "Pod", Namespace: "default", Name: "pod-name"}:                                                       localObjs[0],
-		{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition", Namespace: "", Name: "certificates.cert-manager.io"}: localObjs[1],
-	}
-
-	objByKey := groupObjsByKey(localObjs, liveObjs, "default")
-	assert.Equal(t, expected, objByKey)
 }
 
 func TestFormatSyncPolicy(t *testing.T) {
@@ -440,7 +390,7 @@ func TestFormatSyncPolicy(t *testing.T) {
 			Spec: v1alpha1.ApplicationSpec{
 				SyncPolicy: &v1alpha1.SyncPolicy{
 					Automated: &v1alpha1.SyncPolicyAutomated{
-						Prune: true,
+						Prune: new(true),
 					},
 				},
 			},
@@ -452,13 +402,112 @@ func TestFormatSyncPolicy(t *testing.T) {
 	})
 }
 
+func TestResolveEffectiveDryRun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("flag wins when set", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)}}
+		assert.False(t, resolveEffectiveDryRun(sp, false, true))
+		assert.True(t, resolveEffectiveDryRun(sp, true, true))
+	})
+
+	t.Run("falls back to manualDefaults when flag omitted", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{DryRun: new(true)}}
+		assert.True(t, resolveEffectiveDryRun(sp, false, false))
+	})
+
+	t.Run("legacy false when no manualDefaults and flag omitted", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, resolveEffectiveDryRun(nil, false, false))
+		assert.False(t, resolveEffectiveDryRun(&v1alpha1.SyncPolicy{}, false, false))
+	})
+}
+
+func TestResolveSyncStrategyFromFlags(t *testing.T) {
+	t.Parallel()
+
+	applyOnlyForce := &v1alpha1.SyncPolicy{
+		ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+			ApplyOnly: new(true),
+			Force:     new(true),
+		},
+	}
+
+	t.Run("neither flag changed leaves strategy nil for server defaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "", false, false, false)
+		require.NoError(t, err)
+		assert.Nil(t, syncStrategy)
+	})
+
+	t.Run("force alone keeps applyOnly from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "", true, false, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Apply)
+		assert.Nil(t, syncStrategy.Hook)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("strategy apply alone keeps force from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		sp := &v1alpha1.SyncPolicy{
+			ManualDefaults: &v1alpha1.SyncPolicyManualDefaults{
+				Force: new(true),
+			},
+		}
+		syncStrategy, err := resolveSyncStrategyFromFlags(sp, "apply", false, true, false)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Apply)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("strategy hook alone keeps force from manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "hook", false, true, false)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.Nil(t, syncStrategy.Apply)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("both flags override manualDefaults", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(applyOnlyForce, "hook", false, true, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.False(t, syncStrategy.Force())
+	})
+
+	t.Run("force alone without manualDefaults uses hook", func(t *testing.T) {
+		t.Parallel()
+		syncStrategy, err := resolveSyncStrategyFromFlags(nil, "", true, false, true)
+		require.NoError(t, err)
+		require.NotNil(t, syncStrategy)
+		require.NotNil(t, syncStrategy.Hook)
+		assert.True(t, syncStrategy.Force())
+	})
+
+	t.Run("unknown strategy returns error", func(t *testing.T) {
+		t.Parallel()
+		_, err := resolveSyncStrategyFromFlags(nil, "banana", false, true, false)
+		require.Error(t, err)
+	})
+}
+
 func TestFormatConditionSummary(t *testing.T) {
 	t.Run("No conditions are defined", func(t *testing.T) {
 		app := v1alpha1.Application{
 			Spec: v1alpha1.ApplicationSpec{
 				SyncPolicy: &v1alpha1.SyncPolicy{
 					Automated: &v1alpha1.SyncPolicyAutomated{
-						Prune: true,
+						Prune: new(true),
 					},
 				},
 			},
@@ -666,14 +715,12 @@ func TestPrintApplicationHistoryTableWithMultipleSources(t *testing.T) {
 func TestPrintAppSummaryTable(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		app := &v1alpha1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test",
-				Namespace: "argocd",
-			},
+			Name:      "test",
+			Namespace: "argocd",
 			Spec: v1alpha1.ApplicationSpec{
 				SyncPolicy: &v1alpha1.SyncPolicy{
 					Automated: &v1alpha1.SyncPolicyAutomated{
-						Prune: true,
+						Prune: new(true),
 					},
 				},
 				Project:     "default",
@@ -692,9 +739,8 @@ func TestPrintAppSummaryTable(t *testing.T) {
 				Sync: v1alpha1.SyncStatus{
 					Status: v1alpha1.SyncStatusCodeOutOfSync,
 				},
-				Health: v1alpha1.HealthStatus{
-					Status:  health.HealthStatusProgressing,
-					Message: "health-message",
+				Health: v1alpha1.AppHealthStatus{
+					Status: health.HealthStatusProgressing,
 				},
 			},
 		}
@@ -747,22 +793,112 @@ SyncWindow:         Sync Denied
 Assigned Windows:   allow:0 0 * * *:24h,deny:0 0 * * *:24h,allow:0 0 * * *:24h
 Sync Policy:        Automated (Prune)
 Sync Status:        OutOfSync from master
-Health Status:      Progressing (health-message)
+Health Status:      Progressing
 `
 	assert.Equalf(t, expectation, output, "Incorrect print app summary output %q, should be %q", output, expectation)
+}
+
+func TestPrintAppSummaryTable_AutoSyncPausedByRollback(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+	const code = "k3v9x2m7q4t8w1zp"
+	newApp := func() *v1alpha1.Application {
+		return &v1alpha1.Application{
+			Name: "test", Namespace: "argocd",
+			Spec: v1alpha1.ApplicationSpec{
+				SyncPolicy:  &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{RollbackAware: new(true)}},
+				Project:     "default",
+				Destination: v1alpha1.ApplicationDestination{Server: "local", Namespace: "argocd"},
+				Source:      &v1alpha1.ApplicationSource{RepoURL: "test", TargetRevision: "master", Path: "/test"},
+			},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:               v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: rolledBack},
+				Health:             v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				RolledBackRevision: rolledBack,
+				AutoSyncResumeCode: code,
+				Conditions:         []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionAutoSyncPausedWarning}},
+			},
+		}
+	}
+	summary := func(app *v1alpha1.Application) string {
+		output, _ := captureOutput(func() error {
+			printAppSummaryTable(app, "url", nil)
+			return nil
+		})
+		return output
+	}
+
+	t.Run("shows the pause and the trailer", func(t *testing.T) {
+		output := summary(newApp())
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.Contains(t, output, "Resume Trailer:     Argocd-Resume: "+code+"\n")
+	})
+
+	t.Run("shows every rolled back revision of a multi-source application", func(t *testing.T) {
+		app := newApp()
+		app.Status.RolledBackRevision = ""
+		app.Status.RolledBackRevisions = []string{rolledBack, "1.0.1"}
+		assert.Contains(t, summary(app), "Auto Sync:          Paused after rollback from 9f3c1ab, 1.0.1\n")
+	})
+
+	t.Run("shows no trailer without a resume code", func(t *testing.T) {
+		app := newApp()
+		app.Status.AutoSyncResumeCode = ""
+		output := summary(app)
+		assert.Contains(t, output, "Auto Sync:          Paused after rollback from 9f3c1ab\n")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+
+	t.Run("shows nothing once automated sync is no longer paused", func(t *testing.T) {
+		app := newApp()
+		app.Status.Conditions = nil
+		output := summary(app)
+		assert.NotContains(t, output, "Auto Sync:")
+		assert.NotContains(t, output, "Resume Trailer:")
+	})
+}
+
+func TestPrintRollbackPause(t *testing.T) {
+	const rolledBack = "9f3c1abaa0f1e2d3c4b5a6978899aabbccddeeff"
+
+	t.Run("prints the trailer to put in the fixing commit", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack, AutoSyncResumeCode: "k3v9x2m7q4t8w1zp"}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab.\nIt resumes on a commit that carries this trailer in its message:\n\n  Argocd-Resume: k3v9x2m7q4t8w1zp\n", out.String())
+	})
+
+	t.Run("prints no trailer without a resume code", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{RolledBackRevisions: []string{"1.0.1", "1.2.0"}}})
+		assert.Equal(t, "\nAutomated sync is paused for revision 1.0.1, 1.2.0 until a new revision is available.\n", out.String())
+	})
+
+	t.Run("names the sync path a hydrated application waits on", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{
+			Spec: v1alpha1.ApplicationSpec{SourceHydrator: &v1alpha1.SourceHydrator{
+				SyncSource: v1alpha1.SyncSource{TargetBranch: "env/prod", Path: "envs/prod"},
+			}},
+			Status: v1alpha1.ApplicationStatus{RolledBackRevision: rolledBack},
+		})
+		assert.Equal(t, "\nAutomated sync is paused for revision 9f3c1ab until a new revision changes the files under path \"envs/prod\".\n", out.String())
+	})
+
+	t.Run("prints nothing when the rollback recorded no revision", func(t *testing.T) {
+		var out bytes.Buffer
+		printRollbackPause(&out, &v1alpha1.Application{})
+		assert.Empty(t, out.String())
+	})
 }
 
 func TestPrintAppSummaryTable_MultipleSources(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		app := &v1alpha1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test",
-				Namespace: "argocd",
-			},
+			Name:      "test",
+			Namespace: "argocd",
 			Spec: v1alpha1.ApplicationSpec{
 				SyncPolicy: &v1alpha1.SyncPolicy{
 					Automated: &v1alpha1.SyncPolicyAutomated{
-						Prune: true,
+						Prune: new(true),
 					},
 				},
 				Project:     "default",
@@ -787,9 +923,8 @@ func TestPrintAppSummaryTable_MultipleSources(t *testing.T) {
 				Sync: v1alpha1.SyncStatus{
 					Status: v1alpha1.SyncStatusCodeOutOfSync,
 				},
-				Health: v1alpha1.HealthStatus{
-					Status:  health.HealthStatusProgressing,
-					Message: "health-message",
+				Health: v1alpha1.AppHealthStatus{
+					Status: health.HealthStatusProgressing,
 				},
 			},
 		}
@@ -845,7 +980,7 @@ SyncWindow:         Sync Denied
 Assigned Windows:   allow:0 0 * * *:24h,deny:0 0 * * *:24h,allow:0 0 * * *:24h
 Sync Policy:        Automated (Prune)
 Sync Status:        OutOfSync from master
-Health Status:      Progressing (health-message)
+Health Status:      Progressing
 `
 	assert.Equalf(t, expectation, output, "Incorrect print app summary output %q, should be %q", output, expectation)
 }
@@ -1029,24 +1164,142 @@ func TestTargetObjects_invalid(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestCheckForDeleteEvent(t *testing.T) {
-	fakeClient := new(fakeAcdClient)
+// deletingAppServiceClient answers each Get with the next entry of errs, repeating the last one. A nil
+// entry returns the app with UID 1, or with a new UID per call if recreated.
+type deletingAppServiceClient struct {
+	*fakeAppServiceClient
+	errs      []error
+	recreated bool
+	gets      int
+	query     *applicationpkg.ApplicationQuery
+}
 
-	checkForDeleteEvent(t.Context(), fakeClient, "testApp")
+func (c *deletingAppServiceClient) Get(ctx context.Context, q *applicationpkg.ApplicationQuery, opts ...grpc.CallOption) (*v1alpha1.Application, error) {
+	c.gets++
+	c.query = q
+	if err := c.errs[min(c.gets, len(c.errs))-1]; err != nil {
+		return nil, err
+	}
+	app, err := c.fakeAppServiceClient.Get(ctx, q, opts...)
+	app.UID = "1"
+	if c.recreated {
+		app.UID = types.UID(strconv.Itoa(c.gets))
+	}
+	return app, err
+}
+
+type deletingAppSetServiceClient struct {
+	applicationsetpkg.ApplicationSetServiceClient
+	getErr error
+	gets   int
+}
+
+// Without getErr, Get returns UID 1 first and a new UID after, as if the ApplicationSet is recreated.
+func (c *deletingAppSetServiceClient) Get(_ context.Context, _ *applicationsetpkg.ApplicationSetGetQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationSet, error) {
+	c.gets++
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	return &v1alpha1.ApplicationSet{UID: types.UID(strconv.Itoa(c.gets))}, nil
+}
+
+func TestCheckForDeleteEvent(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	notFound := grpcstatus.Error(grpccodes.NotFound, "application not found")
+	for name, tc := range map[string]struct {
+		errs      []error
+		recreated bool
+		gets      int
+	}{
+		"gone before wait":      {errs: []error{notFound}, gets: 1},
+		"deleted while waiting": {errs: []error{nil, nil, notFound}, gets: 3},
+		// The API also returns PermissionDenied for transient errors, so it does not end the wait.
+		"permission denied while waiting": {errs: []error{nil, grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), notFound}, gets: 3},
+		"recreated while waiting":         {errs: []error{nil}, recreated: true, gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A wait that never returns polls until the timeout and fails the gets count below.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppServiceClient{fakeAppServiceClient: &fakeAppServiceClient{}, errs: tc.errs, recreated: tc.recreated}
+			// No spec.project: the query must still name one, or the API hides a missing app behind PermissionDenied.
+			app := &v1alpha1.Application{Name: "demo", Namespace: "argocd", UID: "1"}
+			checkForDeleteEvent(ctx, appIf, app)
+			assert.Equal(t, tc.gets, appIf.gets)
+			assert.Equal(t, []string{"default"}, appIf.query.Project)
+		})
+	}
+}
+
+func TestWaitForApplicationSetDeletion(t *testing.T) {
+	interval := deletionPollInterval
+	deletionPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { deletionPollInterval = interval })
+
+	for name, tc := range map[string]struct {
+		getErr error
+		gets   int
+	}{
+		"gone":                    {getErr: grpcstatus.Error(grpccodes.NotFound, "applicationset not found"), gets: 1},
+		"access lost":             {getErr: grpcstatus.Error(grpccodes.PermissionDenied, "permission denied"), gets: 1},
+		"recreated while waiting": {gets: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			appIf := &deletingAppSetServiceClient{getErr: tc.getErr}
+			waitForApplicationSetDeletion(ctx, appIf, "demo", "argocd", "1")
+			assert.Equal(t, tc.gets, appIf.gets)
+		})
+	}
 }
 
 func TestPrintApplicationNames(t *testing.T) {
 	output, _ := captureOutput(func() error {
 		app := &v1alpha1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "test",
-			},
+			Name: "test",
 		}
 		printApplicationNames([]v1alpha1.Application{*app, *app})
 		return nil
 	})
 	expectation := "test\ntest\n"
 	require.Equalf(t, output, expectation, "Incorrect print params output %q, should be %q", output, expectation)
+}
+
+func TestNewApplicationUnsetCommand_Validation(t *testing.T) {
+	if os.Getenv("BE_CRASHER") == "1" {
+		cmd := NewApplicationUnsetCommand(nil)
+		cmd.SetArgs([]string{"my-app", "--source-position", "1", "--source-name", "test"})
+		_ = cmd.Execute()
+	}
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=TestNewApplicationUnsetCommand_Validation")
+	cmd.Env = append(os.Environ(), "BE_CRASHER=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	if e, ok := errors.AsType[*exec.ExitError](err); ok && !e.Success() {
+		assert.Contains(t, stderr.String(), "Only one of source-position and source-name can be specified.")
+		return
+	}
+	t.Fatalf("process ran with err %v, want exit status 1", err)
+}
+
+func TestNewApplicationUnsetCommand_Flags(t *testing.T) {
+	cmd := NewApplicationUnsetCommand(nil)
+	assert.NotNil(t, cmd)
+
+	flag := cmd.Flags().Lookup("source-name")
+	assert.NotNil(t, flag)
+	assert.Equal(t, "source-name", flag.Name)
+
+	flag = cmd.Flags().Lookup("source-position")
+	assert.NotNil(t, flag)
+	assert.Equal(t, "source-position", flag.Name)
 }
 
 func Test_unset(t *testing.T) {
@@ -1146,6 +1399,15 @@ func Test_unset(t *testing.T) {
 	assert.False(t, updated)
 	assert.False(t, nothingToUnset)
 
+	kustomizeSource.Kustomize.Images = v1alpha1.KustomizeImages{
+		"registry.example.com:5000/team/foo:1.0",
+		"registry.example.com:5000/team/bar:1.0",
+	}
+	updated, nothingToUnset = unset(kustomizeSource, unsetOpts{kustomizeImages: []string{"registry.example.com:5000/team/bar"}})
+	assert.True(t, updated)
+	assert.False(t, nothingToUnset)
+	assert.Equal(t, v1alpha1.KustomizeImages{"registry.example.com:5000/team/foo:1.0"}, kustomizeSource.Kustomize.Images)
+
 	assert.Len(t, kustomizeSource.Kustomize.Replicas, 2)
 	updated, nothingToUnset = unset(kustomizeSource, unsetOpts{kustomizeReplicas: []string{"my-deployment"}})
 	assert.Len(t, kustomizeSource.Kustomize.Replicas, 1)
@@ -1233,8 +1495,6 @@ func Test_unset_nothingToUnset(t *testing.T) {
 		testCaseCopy := testCase
 
 		t.Run(testCaseCopy.name, func(t *testing.T) {
-			t.Parallel()
-
 			updated, nothingToUnset := unset(&testCaseCopy.source, unsetOpts{})
 			assert.False(t, updated)
 			assert.True(t, nothingToUnset)
@@ -1548,9 +1808,7 @@ func TestParseSelectedResourcesEmptyList(t *testing.T) {
 func TestPrintApplicationTableNotWide(t *testing.T) {
 	output, err := captureOutput(func() error {
 		app := &v1alpha1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "app-name",
-			},
+			Name: "app-name",
 			Spec: v1alpha1.ApplicationSpec{
 				Destination: v1alpha1.ApplicationDestination{
 					Server:    "http://localhost:8080",
@@ -1562,7 +1820,7 @@ func TestPrintApplicationTableNotWide(t *testing.T) {
 				Sync: v1alpha1.SyncStatus{
 					Status: "OutOfSync",
 				},
-				Health: v1alpha1.HealthStatus{
+				Health: v1alpha1.AppHealthStatus{
 					Status: "Healthy",
 				},
 			},
@@ -1579,9 +1837,7 @@ func TestPrintApplicationTableNotWide(t *testing.T) {
 func TestPrintApplicationTableWide(t *testing.T) {
 	output, err := captureOutput(func() error {
 		app := &v1alpha1.Application{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "app-name",
-			},
+			Name: "app-name",
 			Spec: v1alpha1.ApplicationSpec{
 				Destination: v1alpha1.ApplicationDestination{
 					Server:    "http://localhost:8080",
@@ -1598,7 +1854,7 @@ func TestPrintApplicationTableWide(t *testing.T) {
 				Sync: v1alpha1.SyncStatus{
 					Status: "OutOfSync",
 				},
-				Health: v1alpha1.HealthStatus{
+				Health: v1alpha1.AppHealthStatus{
 					Status: "Healthy",
 				},
 			},
@@ -1709,7 +1965,7 @@ func TestCheckResourceStatus(t *testing.T) {
 			suspended: true,
 			health:    true,
 			degraded:  true,
-		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Degraded, Suspended and health status failed", func(t *testing.T) {
@@ -1717,57 +1973,64 @@ func TestCheckResourceStatus(t *testing.T) {
 			suspended: true,
 			health:    true,
 			degraded:  true,
-		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.False(t, res)
 	})
 	t.Run("Suspended and health status passed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: true,
 			health:    true,
-		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Suspended and health status failed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: true,
 			health:    true,
-		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.False(t, res)
 	})
 	t.Run("Suspended passed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: true,
 			health:    false,
-		}, string(health.HealthStatusSuspended), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusSuspended), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Suspended failed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: true,
 			health:    false,
-		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.False(t, res)
 	})
 	t.Run("Health passed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: false,
 			health:    true,
-		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusHealthy), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Health failed", func(t *testing.T) {
 		res := checkResourceStatus(watchOpts{
 			suspended: false,
 			health:    true,
-		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.False(t, res)
 	})
+	t.Run("Health check passes when resource has no health status", func(t *testing.T) {
+		res := checkResourceStatus(watchOpts{
+			suspended: false,
+			health:    true,
+		}, "", string(v1alpha1.SyncStatusCodeSynced))
+		assert.True(t, res)
+	})
 	t.Run("Synced passed", func(t *testing.T) {
-		res := checkResourceStatus(watchOpts{}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		res := checkResourceStatus(watchOpts{}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Synced failed", func(t *testing.T) {
-		res := checkResourceStatus(watchOpts{}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeOutOfSync), &v1alpha1.Operation{}, true)
+		res := checkResourceStatus(watchOpts{}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeOutOfSync))
 		assert.True(t, res)
 	})
 	t.Run("Degraded passed", func(t *testing.T) {
@@ -1775,7 +2038,7 @@ func TestCheckResourceStatus(t *testing.T) {
 			suspended: false,
 			health:    false,
 			degraded:  true,
-		}, string(health.HealthStatusDegraded), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusDegraded), string(v1alpha1.SyncStatusCodeSynced))
 		assert.True(t, res)
 	})
 	t.Run("Degraded failed", func(t *testing.T) {
@@ -1783,7 +2046,7 @@ func TestCheckResourceStatus(t *testing.T) {
 			suspended: false,
 			health:    false,
 			degraded:  true,
-		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced), &v1alpha1.Operation{}, true)
+		}, string(health.HealthStatusProgressing), string(v1alpha1.SyncStatusCodeSynced))
 		assert.False(t, res)
 	})
 }
@@ -1854,12 +2117,10 @@ func Test_hasAppChanged(t *testing.T) {
 
 func testApp(name, project string, labels map[string]string, annotations map[string]string, finalizers []string) *v1alpha1.Application {
 	return &v1alpha1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Labels:      labels,
-			Annotations: annotations,
-			Finalizers:  finalizers,
-		},
+		Name:        name,
+		Labels:      labels,
+		Annotations: annotations,
+		Finalizers:  finalizers,
 		Spec: v1alpha1.ApplicationSpec{
 			Source: &v1alpha1.ApplicationSource{
 				RepoURL: "https://github.com/argoproj/argocd-example-apps.git",
@@ -1867,6 +2128,12 @@ func testApp(name, project string, labels map[string]string, annotations map[str
 			Project: project,
 		},
 	}
+}
+
+var resourceTimestampRegex = regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}`)
+
+func maskResourceTimestamps(output string) string {
+	return resourceTimestampRegex.ReplaceAllString(output, "YYYY-MM-DDTHH:MM:SS+HH:MM")
 }
 
 func TestWaitOnApplicationStatus_JSON_YAML_WideOutput(t *testing.T) {
@@ -1881,10 +2148,11 @@ func TestWaitOnApplicationStatus_JSON_YAML_WideOutput(t *testing.T) {
 	}
 	watch = getWatchOpts(watch)
 
-	output, err := captureOutput(func() error {
-		_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, selectResource, "json")
-		return nil
-	},
+	output, err := captureOutput(
+		func() error {
+			_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, selectResource, "json")
+			return nil
+		},
 	)
 	require.NoError(t, err)
 	assert.True(t, json.Valid([]byte(output)))
@@ -1902,11 +2170,11 @@ func TestWaitOnApplicationStatus_JSON_YAML_WideOutput(t *testing.T) {
 		_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, selectResource, "")
 		return nil
 	})
-	timeStr := time.Now().Format("2006-01-02T15:04:05-07:00")
+	output = maskResourceTimestamps(output)
 
 	expectation := `TIMESTAMP                  GROUP        KIND   NAMESPACE                  NAME    STATUS   HEALTH        HOOK  MESSAGE
-%s            Service     default         service-name1    Synced  Healthy              
-%s   apps  Deployment     default                  test    Synced  Healthy              
+YYYY-MM-DDTHH:MM:SS+HH:MM            Service     default         service-name1    Synced  Healthy
+YYYY-MM-DDTHH:MM:SS+HH:MM   apps  Deployment     default                  test    Synced  Healthy
 
 Name:               argocd/test
 Project:            default
@@ -1922,29 +2190,509 @@ Source:
 SyncWindow:         Sync Allowed
 Sync Policy:        Automated (Prune)
 Sync Status:        OutOfSync from master
-Health Status:      Progressing (health-message)
+Health Status:      Progressing
 
 Operation:          Sync
 Sync Revision:      revision
-Phase:              
+Phase:
 Start:              0001-01-01 00:00:00 +0000 UTC
 Finished:           2020-11-10 23:00:00 +0000 UTC
 Duration:           2333448h16m18.871345152s
 Message:            test
 
 GROUP  KIND        NAMESPACE  NAME           STATUS  HEALTH   HOOK  MESSAGE
-       Service     default    service-name1  Synced  Healthy        
-apps   Deployment  default    test           Synced  Healthy        
+       Service     default    service-name1  Synced  Healthy
+apps   Deployment  default    test           Synced  Healthy
 `
-	expectation = fmt.Sprintf(expectation, timeStr, timeStr)
 	expectationParts := strings.Split(expectation, "\n")
+	// Trim trailing whitespace from each line
+	for i := range expectationParts {
+		expectationParts[i] = strings.TrimRight(expectationParts[i], " \t")
+	}
 	slices.Sort(expectationParts)
 	expectationSorted := strings.Join(expectationParts, "\n")
 	outputParts := strings.Split(output, "\n")
+	// Trim trailing whitespace from each line
+	for i := range outputParts {
+		outputParts[i] = strings.TrimRight(outputParts[i], " \t")
+	}
 	slices.Sort(outputParts)
 	outputSorted := strings.Join(outputParts, "\n")
 	// Need to compare sorted since map entries may not keep a specific order during serialization, leading to flakiness.
 	assert.Equalf(t, expectationSorted, outputSorted, "Incorrect output %q, should be %q (items order doesn't matter)", output, expectation)
+}
+
+func TestWaitOnApplicationStatus_JSON_YAML_WideOutput_With_Timeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		acdClient := &customAcdClient{&fakeAcdClient{simulateTimeout: 15}}
+		ctx := t.Context()
+		var selectResource []*v1alpha1.SyncOperationResource
+		watch := watchOpts{
+			sync:      false,
+			health:    false,
+			operation: true,
+			suspended: false,
+		}
+		watch = getWatchOpts(watch)
+
+		output, _ := captureOutput(func() error {
+			_, _, _ = waitOnApplicationStatus(ctx, acdClient, "app-name", 5, watch, selectResource, "")
+			return nil
+		})
+		output = maskResourceTimestamps(output)
+
+		expectation := `TIMESTAMP                  GROUP        KIND   NAMESPACE                  NAME    STATUS   HEALTH        HOOK  MESSAGE
+YYYY-MM-DDTHH:MM:SS+HH:MM            Service     default         service-name1    Synced  Healthy
+YYYY-MM-DDTHH:MM:SS+HH:MM   apps  Deployment     default                  test    Synced  Healthy
+
+The command timed out waiting for the conditions to be met.
+
+This is the state of the app after wait timed out:
+
+Name:               argocd/test
+Project:            default
+Server:             local
+Namespace:          argocd
+URL:                http://localhost:8080/applications/app-name
+Source:
+- Repo:             test
+  Target:           master
+  Path:             /test
+  Helm Values:      path1,path2
+  Name Prefix:      prefix
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        OutOfSync from master
+Health Status:      Progressing
+
+Operation:          Sync
+Sync Revision:      revision
+Phase:
+Start:              0001-01-01 00:00:00 +0000 UTC
+Finished:           2020-11-10 23:00:00 +0000 UTC
+Duration:           2333448h16m18.871345152s
+Message:            test
+
+GROUP  KIND        NAMESPACE  NAME           STATUS  HEALTH   HOOK  MESSAGE
+       Service     default    service-name1  Synced  Healthy
+apps   Deployment  default    test           Synced  Healthy
+`
+		expectationParts := strings.Split(expectation, "\n")
+		// Trim trailing whitespace from each line
+		for i := range expectationParts {
+			expectationParts[i] = strings.TrimRight(expectationParts[i], " \t")
+		}
+		slices.Sort(expectationParts)
+		expectationSorted := strings.Join(expectationParts, "\n")
+		outputParts := strings.Split(output, "\n")
+		// Trim trailing whitespace from each line
+		for i := range outputParts {
+			outputParts[i] = strings.TrimRight(outputParts[i], " \t")
+		}
+		slices.Sort(outputParts)
+		outputSorted := strings.Join(outputParts, "\n")
+		// Need to compare sorted since map entries may not keep a specific order during serialization, leading to flakiness.
+		assert.Equalf(t, expectationSorted, outputSorted, "Incorrect output %q, should be %q (items order doesn't matter)", output, expectation)
+	})
+}
+
+// TestCheckAppWaitConditions covers the branches of the pure readiness helper
+// used by `waitOnApplicationStatus`. Related to #12211.
+func TestCheckAppWaitConditions(t *testing.T) {
+	syncHealth := watchOpts{sync: true, health: true, operation: true}
+	finishedAt := metav1.NewTime(time.Date(2020, time.November, 10, 23, 0, 0, 0, time.UTC))
+	afterFinished := metav1.NewTime(finishedAt.Add(time.Minute))
+	beforeFinished := metav1.NewTime(finishedAt.Add(-time.Minute))
+
+	appWith := func(sync v1alpha1.SyncStatusCode, h health.HealthStatusCode) *v1alpha1.Application {
+		return &v1alpha1.Application{
+			Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: sync},
+				Health: v1alpha1.AppHealthStatus{Status: h},
+			},
+		}
+	}
+
+	tests := []struct {
+		name              string
+		app               *v1alpha1.Application
+		watch             watchOpts
+		selectedResources []*v1alpha1.SyncOperationResource
+		wantReady         bool
+		wantOpInProgress  bool
+	}{
+		{
+			name:      "synced and healthy with no operation returns ready",
+			app:       appWith(v1alpha1.SyncStatusCodeSynced, health.HealthStatusHealthy),
+			watch:     syncHealth,
+			wantReady: true,
+		},
+		{
+			name:             "pending operation marks operation in progress",
+			app:              &v1alpha1.Application{Operation: &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}, Status: v1alpha1.ApplicationStatus{Sync: v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced}, Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy}}},
+			watch:            syncHealth,
+			wantReady:        false, // !watch.operation || operationStatus == nil -> false when operation pending and watch.operation
+			wantOpInProgress: true,
+		},
+		{
+			name: "operation state without FinishedAt marks operation in progress",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				OperationState: &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}},
+			}},
+			watch:            syncHealth,
+			wantReady:        false,
+			wantOpInProgress: true,
+		},
+		{
+			name: "finished operation not yet reconciled marks operation in progress",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				OperationState: &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}, FinishedAt: &finishedAt},
+				ReconciledAt:   &beforeFinished,
+			}},
+			watch:            syncHealth,
+			wantReady:        false,
+			wantOpInProgress: true,
+		},
+		{
+			name: "finished operation reconciled afterwards is not in progress",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				OperationState: &v1alpha1.OperationState{Operation: v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}}, FinishedAt: &finishedAt},
+				ReconciledAt:   &afterFinished,
+			}},
+			watch:     syncHealth,
+			wantReady: true,
+		},
+		{
+			name:      "out of sync app is not ready",
+			app:       appWith(v1alpha1.SyncStatusCodeOutOfSync, health.HealthStatusHealthy),
+			watch:     syncHealth,
+			wantReady: false,
+		},
+		{
+			name:      "delete blocks ready",
+			app:       &v1alpha1.Application{},
+			watch:     watchOpts{delete: true},
+			wantReady: false,
+		},
+		{
+			name: "selected resources all ready returns ready",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Resources: []v1alpha1.ResourceStatus{
+					{Kind: "Deployment", Name: "a", Namespace: "default", Status: v1alpha1.SyncStatusCodeSynced, Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}},
+				},
+			}},
+			watch:             syncHealth,
+			selectedResources: []*v1alpha1.SyncOperationResource{{Kind: "Deployment", Name: "a", Namespace: "default"}},
+			wantReady:         true,
+		},
+		{
+			name: "selected resources with one not ready returns not ready",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Resources: []v1alpha1.ResourceStatus{
+					{Kind: "Deployment", Name: "a", Namespace: "default", Status: v1alpha1.SyncStatusCodeSynced, Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}},
+					{Kind: "Deployment", Name: "b", Namespace: "default", Status: v1alpha1.SyncStatusCodeOutOfSync, Health: &v1alpha1.HealthStatus{Status: health.HealthStatusProgressing}},
+				},
+			}},
+			watch: syncHealth,
+			selectedResources: []*v1alpha1.SyncOperationResource{
+				{Kind: "Deployment", Name: "a", Namespace: "default"},
+				{Kind: "Deployment", Name: "b", Namespace: "default"},
+			},
+			wantReady: false,
+		},
+		{
+			// Regression: CurrentOperation set without LastSuccessfulOperation
+			// must not panic on the hydration check.
+			name: "hydration in progress without prior successful hydration does not panic",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				SourceHydrator: v1alpha1.SourceHydratorStatus{
+					CurrentOperation: &v1alpha1.HydrateOperation{Phase: v1alpha1.HydrateOperationPhaseHydrating},
+				},
+			}},
+			watch:     watchOpts{sync: true, health: true, hydrated: true},
+			wantReady: false, // hydration not finished yet
+		},
+		{
+			// Regression for hydration blocking when resources are selected
+			name: "hydration in progress blocks ready even when selected resources are ready",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				Resources: []v1alpha1.ResourceStatus{
+					{Kind: "Deployment", Name: "a", Namespace: "default", Status: v1alpha1.SyncStatusCodeSynced, Health: &v1alpha1.HealthStatus{Status: health.HealthStatusHealthy}},
+				},
+				SourceHydrator: v1alpha1.SourceHydratorStatus{
+					CurrentOperation: &v1alpha1.HydrateOperation{Phase: v1alpha1.HydrateOperationPhaseHydrating},
+				},
+			}},
+			watch:             watchOpts{sync: true, health: true, hydrated: true},
+			selectedResources: []*v1alpha1.SyncOperationResource{{Kind: "Deployment", Name: "a", Namespace: "default"}},
+			wantReady:         false, // hydration not finished yet
+		},
+		{
+			name: "successful hydration returns ready",
+			app: &v1alpha1.Application{Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+				SourceHydrator: v1alpha1.SourceHydratorStatus{
+					CurrentOperation: &v1alpha1.HydrateOperation{
+						Phase:       v1alpha1.HydrateOperationPhaseHydrated,
+						DrySHA:      "some-sha",
+						HydratedSHA: "some-sha",
+						SourceHydrator: v1alpha1.SourceHydrator{
+							DrySource:  v1alpha1.DrySource{RepoURL: "repo"},
+							SyncSource: v1alpha1.SyncSource{TargetBranch: "main"},
+						},
+					},
+					LastSuccessfulOperation: &v1alpha1.SuccessfulHydrateOperation{
+						DrySHA:      "some-sha",
+						HydratedSHA: "some-sha",
+						SourceHydrator: v1alpha1.SourceHydrator{
+							DrySource:  v1alpha1.DrySource{RepoURL: "repo"},
+							SyncSource: v1alpha1.SyncSource{TargetBranch: "main"},
+						},
+					},
+				},
+			}},
+			watch:     watchOpts{sync: true, health: true, hydrated: true},
+			wantReady: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ready, opInProgress := checkAppWaitConditions(tc.app, tc.watch, tc.selectedResources)
+			assert.Equal(t, tc.wantReady, ready, "ready")
+			assert.Equal(t, tc.wantOpInProgress, opInProgress, "operationInProgress")
+		})
+	}
+}
+
+// TestWaitOnApplicationStatus_ReturnsImmediatelyWhenAlreadyInDesiredState verifies
+// that `argocd app wait` returns right away when the application already matches
+// the requested conditions, instead of hanging on the watch stream until timeout.
+// Regression test for https://github.com/argoproj/argo-cd/issues/12211.
+func TestWaitOnApplicationStatus_ReturnsImmediatelyWhenAlreadyInDesiredState(t *testing.T) {
+	// simulateTimeout controls how long the fake watch blocks before emitting an
+	// event. If the fix is removed, waitOnApplicationStatus would block for this
+	// long before observing the readiness condition; with the fix it returns
+	// from the initial Get result without touching the watch channel.
+	acdClient := &readyAcdClient{&fakeAcdClient{simulateTimeout: 10}}
+	ctx := t.Context()
+	var selectResource []*v1alpha1.SyncOperationResource
+	watch := watchOpts{
+		sync:      true,
+		health:    true,
+		operation: true,
+	}
+
+	start := time.Now()
+	_, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, selectResource, "json")
+	elapsed := time.Since(start)
+
+	require.NoError(t, err)
+	assert.Less(t, elapsed, 2*time.Second, "wait should return immediately when app is already in desired state, took %s", elapsed)
+}
+
+// TestWaitOnApplicationStatus_DeleteWatchSkipsEarlyReturn verifies that
+// `argocd app wait --delete` does not short-circuit on the initial Get and
+// instead consumes the watch for the Deleted event - the Get can only return
+// an existing application, so its state cannot satisfy the delete condition.
+func TestWaitOnApplicationStatus_DeleteWatchSkipsEarlyReturn(t *testing.T) {
+	acdClient := &deleteAcdClient{fakeAcdClient: &fakeAcdClient{}}
+	ctx := t.Context()
+	watch := watchOpts{delete: true}
+
+	app, opState, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, "")
+	require.NoError(t, err)
+	assert.Nil(t, app)
+	assert.Nil(t, opState)
+}
+
+// TestWaitOnApplicationStatus_DeleteOutput verifies that `argocd app wait --delete`
+// only prints the human-readable deletion message for text output formats, so that
+// json/yaml output stays machine-parseable.
+func TestWaitOnApplicationStatus_DeleteOutput(t *testing.T) {
+	ctx := t.Context()
+	watch := watchOpts{delete: true}
+
+	for _, format := range []string{"json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			acdClient := &deleteAcdClient{fakeAcdClient: &fakeAcdClient{}}
+			output, err := captureOutput(func() error {
+				_, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, format)
+				return err
+			})
+			require.NoError(t, err)
+			assert.Empty(t, output)
+		})
+	}
+
+	t.Run("wide", func(t *testing.T) {
+		acdClient := &deleteAcdClient{fakeAcdClient: &fakeAcdClient{}}
+		output, err := captureOutput(func() error {
+			_, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, "wide")
+			return err
+		})
+		require.NoError(t, err)
+		assert.Contains(t, output, "Application 'argocd/test' deleted")
+	})
+}
+
+// TestWaitOnApplicationStatus_ReturnsFromWatchLoopWhenEventSatisfiesConditions
+// exercises the watch loop path: the initial Get returns an OutOfSync app so the
+// early return is skipped, and a subsequent event carries the desired state.
+// Covers the helper call and readiness return inside the watch loop.
+func TestWaitOnApplicationStatus_ReturnsFromWatchLoopWhenEventSatisfiesConditions(t *testing.T) {
+	acdClient := &readyEventAcdClient{fakeAcdClient: &fakeAcdClient{}}
+	ctx := t.Context()
+	watch := watchOpts{sync: true, health: true}
+
+	app, _, err := waitOnApplicationStatus(ctx, acdClient, "app-name", 0, watch, nil, "json")
+	require.NoError(t, err)
+	// The function returns via the readiness path inside the watch loop.
+	// The returned app may be re-fetched by printFinalStatus so we only
+	// assert the function returned successfully rather than matching on its
+	// status fields.
+	assert.NotNil(t, app)
+}
+
+// readyEventAcdClient returns an OutOfSync app from Get so the early-return is
+// skipped, then emits a single event carrying a Synced+Healthy app with a
+// pending non-dry-run Operation (to exercise the refresh side-effect branch in
+// the watch loop).
+type readyEventAcdClient struct {
+	*fakeAcdClient
+}
+
+func (c *readyEventAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent, 1)
+	appEventsCh <- &v1alpha1.ApplicationWatchEvent{
+		Type: watch.Modified,
+		Application: v1alpha1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "argocd"},
+			Operation:  &v1alpha1.Operation{Sync: &v1alpha1.SyncOperation{}},
+			Status: v1alpha1.ApplicationStatus{
+				Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+				Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+			},
+		},
+	}
+	close(appEventsCh)
+	return appEventsCh
+}
+
+func (c *readyEventAcdClient) NewApplicationClientOrDie() (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return &fakeConnection{}, &fakeAppServiceClient{}
+}
+
+func (c *readyEventAcdClient) NewSettingsClientOrDie() (io.Closer, settingspkg.SettingsServiceClient) {
+	return &fakeConnection{}, &fakeSettingsServiceClient{}
+}
+
+func (c *readyEventAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *readyEventAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
+}
+
+// deleteAcdClient emits a single Deleted event immediately so the watch loop
+// can return without relying on a timeout.
+type deleteAcdClient struct {
+	*fakeAcdClient
+}
+
+func (c *deleteAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent, 1)
+	appEventsCh <- &v1alpha1.ApplicationWatchEvent{
+		Type: watch.Deleted,
+		Application: v1alpha1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "argocd"},
+		},
+	}
+	close(appEventsCh)
+	return appEventsCh
+}
+
+func (c *deleteAcdClient) NewApplicationClientOrDie() (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return &fakeConnection{}, &readyFakeAppServiceClient{}
+}
+
+func (c *deleteAcdClient) NewSettingsClientOrDie() (io.Closer, settingspkg.SettingsServiceClient) {
+	return &fakeConnection{}, &fakeSettingsServiceClient{}
+}
+
+func (c *deleteAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *deleteAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
+}
+
+// readyAcdClient is like customAcdClient but returns an application that is
+// already Synced and Healthy with no operation pending.
+type readyAcdClient struct {
+	*fakeAcdClient
+}
+
+func (c *readyAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
+	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent)
+	go func() {
+		// Block long enough that the test would clearly fail if the early
+		// return regresses. Never emit an event - mirrors the real-world
+		// behavior reported in #12211 where no events arrive because the
+		// application CR is not changing.
+		time.Sleep(time.Duration(c.simulateTimeout) * time.Second)
+		close(appEventsCh)
+	}()
+	return appEventsCh
+}
+
+func (c *readyAcdClient) NewApplicationClientOrDie() (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return &fakeConnection{}, &readyFakeAppServiceClient{}
+}
+
+func (c *readyAcdClient) NewSettingsClientOrDie() (io.Closer, settingspkg.SettingsServiceClient) {
+	return &fakeConnection{}, &fakeSettingsServiceClient{}
+}
+
+func (c *readyAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *readyAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
+}
+
+type readyFakeAppServiceClient struct {
+	fakeAppServiceClient
+}
+
+func (c *readyFakeAppServiceClient) Get(_ context.Context, _ *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.Application, error) {
+	return &v1alpha1.Application{
+		Name:      "test",
+		Namespace: "argocd",
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "default",
+			Destination: v1alpha1.ApplicationDestination{Server: "local", Namespace: "argocd"},
+			Source:      &v1alpha1.ApplicationSource{RepoURL: "test", TargetRevision: "master", Path: "/test"},
+		},
+		Status: v1alpha1.ApplicationStatus{
+			Sync:   v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeSynced},
+			Health: v1alpha1.AppHealthStatus{Status: health.HealthStatusHealthy},
+		},
+	}, nil
 }
 
 type customAcdClient struct {
@@ -1965,6 +2713,7 @@ func (c *customAcdClient) WatchApplicationWithRetry(ctx context.Context, _ strin
 	}
 
 	go func() {
+		time.Sleep(time.Duration(c.simulateTimeout) * time.Second)
 		appEventsCh <- &v1alpha1.ApplicationWatchEvent{
 			Type:        watch.Bookmark,
 			Application: newApp,
@@ -1981,6 +2730,14 @@ func (c *customAcdClient) NewApplicationClientOrDie() (io.Closer, applicationpkg
 
 func (c *customAcdClient) NewSettingsClientOrDie() (io.Closer, settingspkg.SettingsServiceClient) {
 	return &fakeConnection{}, &fakeSettingsServiceClient{}
+}
+
+func (c *customAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *customAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
 }
 
 type fakeConnection struct{}
@@ -2006,14 +2763,12 @@ type fakeAppServiceClient struct{}
 func (c *fakeAppServiceClient) Get(_ context.Context, _ *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.Application, error) {
 	time := metav1.Date(2020, time.November, 10, 23, 0, 0, 0, time.UTC)
 	return &v1alpha1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "argocd",
-		},
+		Name:      "test",
+		Namespace: "argocd",
 		Spec: v1alpha1.ApplicationSpec{
 			SyncPolicy: &v1alpha1.SyncPolicy{
 				Automated: &v1alpha1.SyncPolicyAutomated{
-					Prune: true,
+					Prune: new(true),
 				},
 			},
 			Project:     "default",
@@ -2063,9 +2818,8 @@ func (c *fakeAppServiceClient) Get(_ context.Context, _ *applicationpkg.Applicat
 			Sync: v1alpha1.SyncStatus{
 				Status: v1alpha1.SyncStatusCodeOutOfSync,
 			},
-			Health: v1alpha1.HealthStatus{
-				Status:  health.HealthStatusProgressing,
-				Message: "health-message",
+			Health: v1alpha1.AppHealthStatus{
+				Status: health.HealthStatusProgressing,
 			},
 		},
 	}, nil
@@ -2075,7 +2829,7 @@ func (c *fakeAppServiceClient) List(_ context.Context, _ *applicationpkg.Applica
 	return nil, nil
 }
 
-func (c *fakeAppServiceClient) ListResourceEvents(_ context.Context, _ *applicationpkg.ApplicationResourceEventsQuery, _ ...grpc.CallOption) (*corev1.EventList, error) {
+func (c *fakeAppServiceClient) ListResourceEvents(_ context.Context, _ *applicationpkg.ApplicationResourceEventsQuery, _ ...grpc.CallOption) (*eventspkg.EventList, error) {
 	return nil, nil
 }
 
@@ -2088,6 +2842,10 @@ func (c *fakeAppServiceClient) Create(_ context.Context, _ *applicationpkg.Appli
 }
 
 func (c *fakeAppServiceClient) GetApplicationSyncWindows(_ context.Context, _ *applicationpkg.ApplicationSyncWindowsQuery, _ ...grpc.CallOption) (*applicationpkg.ApplicationSyncWindowsResponse, error) {
+	return nil, nil
+}
+
+func (c *fakeAppServiceClient) GetOCIMetadata(_ context.Context, _ *applicationpkg.RevisionMetadataQuery, _ ...grpc.CallOption) (*v1alpha1.OCIMetadata, error) {
 	return nil, nil
 }
 
@@ -2159,7 +2917,12 @@ func (c *fakeAppServiceClient) ListResourceActions(_ context.Context, _ *applica
 	return nil, nil
 }
 
+// nolint:staticcheck // ResourceActionRunRequest is deprecated, but we still need to implement it to satisfy the server interface.
 func (c *fakeAppServiceClient) RunResourceAction(_ context.Context, _ *applicationpkg.ResourceActionRunRequest, _ ...grpc.CallOption) (*applicationpkg.ApplicationResponse, error) {
+	return nil, nil
+}
+
+func (c *fakeAppServiceClient) RunResourceActionV2(_ context.Context, _ *applicationpkg.ResourceActionRunRequestV2, _ ...grpc.CallOption) (*applicationpkg.ApplicationResponse, error) {
 	return nil, nil
 }
 
@@ -2179,7 +2942,17 @@ func (c *fakeAppServiceClient) ListResourceLinks(_ context.Context, _ *applicati
 	return nil, nil
 }
 
-type fakeAcdClient struct{}
+func (c *fakeAppServiceClient) ServerSideDiff(_ context.Context, _ *applicationpkg.ApplicationServerSideDiffQuery, _ ...grpc.CallOption) (*applicationpkg.ApplicationServerSideDiffResponse, error) {
+	return nil, nil
+}
+
+func (c *fakeAppServiceClient) InspectGitSourceIntegrity(_ context.Context, _ *applicationpkg.InspectGitSourceIntegrityQuery, _ ...grpc.CallOption) (*applicationpkg.InspectGitSourceIntegrityListResponse, error) {
+	return nil, nil
+}
+
+type fakeAcdClient struct {
+	simulateTimeout uint
+}
 
 func (c *fakeAcdClient) ClientOptions() argocdclient.ClientOptions {
 	return argocdclient.ClientOptions{}
@@ -2293,6 +3066,110 @@ func (c *fakeAcdClient) NewAccountClientOrDie() (io.Closer, accountpkg.AccountSe
 	return nil, nil
 }
 
+func (c *fakeAcdClient) NewRepoClientWithContext(_ context.Context) (io.Closer, repositorypkg.RepositoryServiceClient, error) {
+	return c.NewRepoClient()
+}
+
+func (c *fakeAcdClient) NewRepoClientOrDieWithContext(_ context.Context) (io.Closer, repositorypkg.RepositoryServiceClient) {
+	return c.NewRepoClientOrDie()
+}
+
+func (c *fakeAcdClient) NewRepoCredsClientWithContext(_ context.Context) (io.Closer, repocredspkg.RepoCredsServiceClient, error) {
+	return c.NewRepoCredsClient()
+}
+
+func (c *fakeAcdClient) NewRepoCredsClientOrDieWithContext(_ context.Context) (io.Closer, repocredspkg.RepoCredsServiceClient) {
+	return c.NewRepoCredsClientOrDie()
+}
+
+func (c *fakeAcdClient) NewCertClientWithContext(_ context.Context) (io.Closer, certificatepkg.CertificateServiceClient, error) {
+	return c.NewCertClient()
+}
+
+func (c *fakeAcdClient) NewCertClientOrDieWithContext(_ context.Context) (io.Closer, certificatepkg.CertificateServiceClient) {
+	return c.NewCertClientOrDie()
+}
+
+func (c *fakeAcdClient) NewClusterClientWithContext(_ context.Context) (io.Closer, clusterpkg.ClusterServiceClient, error) {
+	return c.NewClusterClient()
+}
+
+func (c *fakeAcdClient) NewClusterClientOrDieWithContext(_ context.Context) (io.Closer, clusterpkg.ClusterServiceClient) {
+	return c.NewClusterClientOrDie()
+}
+
+func (c *fakeAcdClient) NewGPGKeyClientWithContext(_ context.Context) (io.Closer, gpgkeypkg.GPGKeyServiceClient, error) {
+	return c.NewGPGKeyClient()
+}
+
+func (c *fakeAcdClient) NewGPGKeyClientOrDieWithContext(_ context.Context) (io.Closer, gpgkeypkg.GPGKeyServiceClient) {
+	return c.NewGPGKeyClientOrDie()
+}
+
+func (c *fakeAcdClient) NewApplicationClientWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient, error) {
+	return c.NewApplicationClient()
+}
+
+func (c *fakeAcdClient) NewApplicationClientOrDieWithContext(_ context.Context) (io.Closer, applicationpkg.ApplicationServiceClient) {
+	return c.NewApplicationClientOrDie()
+}
+
+func (c *fakeAcdClient) NewApplicationSetClientWithContext(_ context.Context) (io.Closer, applicationsetpkg.ApplicationSetServiceClient, error) {
+	return c.NewApplicationSetClient()
+}
+
+func (c *fakeAcdClient) NewApplicationSetClientOrDieWithContext(_ context.Context) (io.Closer, applicationsetpkg.ApplicationSetServiceClient) {
+	return c.NewApplicationSetClientOrDie()
+}
+
+func (c *fakeAcdClient) NewNotificationClientWithContext(_ context.Context) (io.Closer, notificationpkg.NotificationServiceClient, error) {
+	return c.NewNotificationClient()
+}
+
+func (c *fakeAcdClient) NewNotificationClientOrDieWithContext(_ context.Context) (io.Closer, notificationpkg.NotificationServiceClient) {
+	return c.NewNotificationClientOrDie()
+}
+
+func (c *fakeAcdClient) NewSessionClientWithContext(_ context.Context) (io.Closer, sessionpkg.SessionServiceClient, error) {
+	return c.NewSessionClient()
+}
+
+func (c *fakeAcdClient) NewSessionClientOrDieWithContext(_ context.Context) (io.Closer, sessionpkg.SessionServiceClient) {
+	return c.NewSessionClientOrDie()
+}
+
+func (c *fakeAcdClient) NewSettingsClientWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient, error) {
+	return c.NewSettingsClient()
+}
+
+func (c *fakeAcdClient) NewSettingsClientOrDieWithContext(_ context.Context) (io.Closer, settingspkg.SettingsServiceClient) {
+	return c.NewSettingsClientOrDie()
+}
+
+func (c *fakeAcdClient) NewVersionClientWithContext(_ context.Context) (io.Closer, versionpkg.VersionServiceClient, error) {
+	return c.NewVersionClient()
+}
+
+func (c *fakeAcdClient) NewVersionClientOrDieWithContext(_ context.Context) (io.Closer, versionpkg.VersionServiceClient) {
+	return c.NewVersionClientOrDie()
+}
+
+func (c *fakeAcdClient) NewProjectClientWithContext(_ context.Context) (io.Closer, projectpkg.ProjectServiceClient, error) {
+	return c.NewProjectClient()
+}
+
+func (c *fakeAcdClient) NewProjectClientOrDieWithContext(_ context.Context) (io.Closer, projectpkg.ProjectServiceClient) {
+	return c.NewProjectClientOrDie()
+}
+
+func (c *fakeAcdClient) NewAccountClientWithContext(_ context.Context) (io.Closer, accountpkg.AccountServiceClient, error) {
+	return c.NewAccountClient()
+}
+
+func (c *fakeAcdClient) NewAccountClientOrDieWithContext(_ context.Context) (io.Closer, accountpkg.AccountServiceClient) {
+	return c.NewAccountClientOrDie()
+}
+
 func (c *fakeAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationWatchEvent {
 	appEventsCh := make(chan *v1alpha1.ApplicationWatchEvent)
 
@@ -2305,4 +3182,163 @@ func (c *fakeAcdClient) WatchApplicationWithRetry(_ context.Context, _ string, _
 		appEventsCh <- deletedEvent
 	}()
 	return appEventsCh
+}
+
+func (c *fakeAcdClient) WatchApplicationSetWithRetry(_ context.Context, _ string, _ string) chan *v1alpha1.ApplicationSetWatchEvent {
+	appSetEventsCh := make(chan *v1alpha1.ApplicationSetWatchEvent)
+	go func() {
+		defer close(appSetEventsCh)
+		addedEvent := &v1alpha1.ApplicationSetWatchEvent{
+			Type: watch.Added,
+			ApplicationSet: v1alpha1.ApplicationSet{
+				Status: v1alpha1.ApplicationSetStatus{
+					Conditions: []v1alpha1.ApplicationSetCondition{
+						{Type: v1alpha1.ApplicationSetConditionResourcesUpToDate, Status: v1alpha1.ApplicationSetConditionStatusTrue},
+					},
+				},
+			},
+		}
+		appSetEventsCh <- addedEvent
+	}()
+	return appSetEventsCh
+}
+
+func TestIsContextCanceledErr(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil error returns false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, isContextCanceledErr(nil))
+	})
+
+	t.Run("context.Canceled returns true", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, isContextCanceledErr(context.Canceled))
+	})
+
+	t.Run("context.DeadlineExceeded returns true", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, isContextCanceledErr(context.DeadlineExceeded))
+	})
+
+	t.Run("gRPC Canceled status returns true", func(t *testing.T) {
+		t.Parallel()
+		grpcErr := grpcstatus.Error(grpccodes.Canceled, "context canceled")
+		assert.True(t, isContextCanceledErr(grpcErr))
+	})
+
+	t.Run("gRPC DeadlineExceeded status returns true", func(t *testing.T) {
+		t.Parallel()
+		grpcErr := grpcstatus.Error(grpccodes.DeadlineExceeded, "deadline exceeded")
+		assert.True(t, isContextCanceledErr(grpcErr))
+	})
+
+	t.Run("unrelated error returns false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, isContextCanceledErr(errors.New("some other error")))
+	})
+}
+
+func TestNewApplicationListQuery(t *testing.T) {
+	q := newApplicationListQuery("team=a", "argocd", "https://repo", []string{"p1"}, "wide", false)
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, "https://repo", q.GetRepo())
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.NotContains(t, q.GetFields(), "annotations")
+
+	assert.Contains(t, newApplicationListQuery("", "", "", nil, "name", true).GetFields(), "items.metadata.annotations")
+	for _, output := range []string{"json", "yaml"} {
+		assert.Nil(t, newApplicationListQuery("", "", "", nil, output, false).Fields, output)
+	}
+}
+
+// The server's projection of the query's fields must print and filter exactly like the whole app.
+func TestNewApplicationListQueryKeepsPrintedFields(t *testing.T) {
+	app := v1alpha1.Application{
+		Name:        "app",
+		Namespace:   "team-ns",
+		Annotations: map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "/other"},
+		Spec: v1alpha1.ApplicationSpec{
+			Project:     "prj",
+			Destination: v1alpha1.ApplicationDestination{Name: "in-cluster", Namespace: "default"},
+			Sources: v1alpha1.ApplicationSources{
+				{RepoURL: "https://repo", Path: "guestbook", TargetRevision: "main"},
+			},
+			SyncPolicy: &v1alpha1.SyncPolicy{Automated: &v1alpha1.SyncPolicyAutomated{Prune: new(true)}},
+		},
+		Status: v1alpha1.ApplicationStatus{
+			Sync:           v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync},
+			Health:         v1alpha1.AppHealthStatus{Status: health.HealthStatusDegraded},
+			Conditions:     []v1alpha1.ApplicationCondition{{Type: v1alpha1.ApplicationConditionComparisonError}},
+			History:        v1alpha1.RevisionHistories{{ID: 1, Revision: "abc"}},
+			OperationState: &v1alpha1.OperationState{Message: "done"},
+			Resources:      []v1alpha1.ResourceStatus{{Kind: "Deployment", Name: "guestbook"}},
+		},
+	}
+	render := func(apps []v1alpha1.Application) string {
+		out, err := captureOutput(func() error {
+			for _, output := range []string{"wide", ""} {
+				printApplicationTable(apps, &output)
+			}
+			printApplicationNames(apps)
+			fmt.Println("matches other/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"other/file.yaml"}))
+			fmt.Println("matches guestbook/file.yaml:")
+			printApplicationNames(argo.FilterByFiles(apps, []string{"guestbook/file.yaml"}))
+			return nil
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	q := newApplicationListQuery("", "", "", nil, "wide", true)
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, render([]v1alpha1.Application{app}), render([]v1alpha1.Application{projected}))
+	assert.Contains(t, render([]v1alpha1.Application{projected}), "ComparisonError")
+	assert.Empty(t, projected.Status.History)
+	assert.Nil(t, projected.Status.OperationState)
+	assert.Empty(t, projected.Status.Resources)
+}
+
+// projectingAppServiceClient answers List like a server that applies the query's field selection.
+type projectingAppServiceClient struct {
+	fakeAppServiceClient
+	apps  []v1alpha1.Application
+	query *applicationpkg.ApplicationQuery
+}
+
+func (c *projectingAppServiceClient) List(_ context.Context, q *applicationpkg.ApplicationQuery, _ ...grpc.CallOption) (*v1alpha1.ApplicationList, error) {
+	c.query = q
+	projection := applicationpkg.NewListProjection(q.GetFields())
+	list := &v1alpha1.ApplicationList{}
+	for i := range c.apps {
+		list.Items = append(list.Items, projection.Apply(&c.apps[i]))
+	}
+	return list, nil
+}
+
+func TestGetAppNamesBySelectorRequestsOnlyNames(t *testing.T) {
+	client := &projectingAppServiceClient{apps: []v1alpha1.Application{
+		{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}},
+		{Name: "b"},
+	}}
+	names, err := getAppNamesBySelector(t.Context(), client, "team=a")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-ns/a", "b"}, names)
+	assert.Equal(t, appNameFields, client.query.GetFields())
+}
+
+func TestNewAppNamesQuery(t *testing.T) {
+	q := newAppNamesQuery("team=a", "argocd", []string{"p1"})
+	assert.Equal(t, "team=a", q.GetSelector())
+	assert.Equal(t, "argocd", q.GetAppNamespace())
+	assert.Equal(t, []string{"p1"}, q.Projects)
+	assert.Equal(t, appNameFields, q.GetFields())
+
+	// The projection must keep what QualifiedName reads and drop the rest.
+	app := v1alpha1.Application{Name: "a", Namespace: "team-ns", Status: v1alpha1.ApplicationStatus{History: v1alpha1.RevisionHistories{{ID: 1}}}}
+	projected := applicationpkg.NewListProjection(q.GetFields()).Apply(&app)
+	assert.Equal(t, "team-ns/a", projected.QualifiedName())
+	assert.Empty(t, projected.Status.History)
 }

@@ -3,6 +3,7 @@ package jwt
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,8 +12,13 @@ import (
 
 // MapClaims converts a jwt.Claims to a MapClaims
 func MapClaims(claims jwtgo.Claims) (jwtgo.MapClaims, error) {
-	if mapClaims, ok := claims.(*jwtgo.MapClaims); ok {
-		return *mapClaims, nil
+	switch c := claims.(type) {
+	case jwtgo.MapClaims:
+		return c, nil
+	case *jwtgo.MapClaims:
+		if c != nil {
+			return *c, nil
+		}
 	}
 	claimsBytes, err := json.Marshal(claims)
 	if err != nil {
@@ -123,10 +129,8 @@ func IsMember(claims jwtgo.Claims, groups []string, scopes []string) bool {
 	}
 	// O(n^2) loop
 	for _, userGroup := range GetGroups(mapClaims, scopes) {
-		for _, group := range groups {
-			if userGroup == group {
-				return true
-			}
+		if slices.Contains(groups, userGroup) {
+			return true
 		}
 	}
 	return false
@@ -138,4 +142,30 @@ func GetGroups(mapClaims jwtgo.MapClaims, scopes []string) []string {
 
 func IsValid(token string) bool {
 	return len(strings.SplitN(token, ".", 3)) == 3
+}
+
+// GetUserIdentifier returns a consistent user identifier, checking federated_claims.user_id when Dex is in use
+func GetUserIdentifier(c jwtgo.MapClaims) string {
+	if c == nil {
+		return ""
+	}
+
+	// Fallback to sub if federated_claims.user_id is not set.
+	fallback := StringField(c, "sub")
+
+	f := c["federated_claims"]
+	if f == nil {
+		return fallback
+	}
+	federatedClaims, ok := f.(map[string]any)
+	if !ok {
+		return fallback
+	}
+
+	userId, ok := federatedClaims["user_id"].(string)
+	if !ok || userId == "" {
+		return fallback
+	}
+
+	return userId
 }

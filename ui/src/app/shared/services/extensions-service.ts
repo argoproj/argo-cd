@@ -1,5 +1,5 @@
 import * as React from 'react';
-import * as minimatch from 'minimatch';
+import {minimatch} from 'minimatch';
 
 import {Application, ApplicationTree, State} from '../models';
 
@@ -50,8 +50,8 @@ function registerSystemLevelExtension(component: ExtensionComponent, title: stri
     extensions.eventTarget.emit('systemLevel', ext);
 }
 
-function registerAppViewExtension(component: ExtensionComponent, title: string, icon: string) {
-    const ext = {component, title, icon};
+function registerAppViewExtension(component: AppViewExtensionComponent, title: string, icon: string, shouldDisplay?: (app: Application) => boolean) {
+    const ext = {component, title, icon, shouldDisplay: shouldDisplay || (() => true)};
     extensions.appViewExtensions.push(ext);
     extensions.eventTarget.emit('appView', ext);
 }
@@ -109,6 +109,7 @@ export interface AppViewExtension {
     component: AppViewExtensionComponent;
     title: string;
     icon?: string;
+    shouldDisplay: (app: Application) => boolean;
 }
 
 export interface StatusPanelExtension {
@@ -176,6 +177,9 @@ export interface TopBarActionMenuExtFlyoutProps {
 export class ExtensionsService {
     public addEventListener(evtType: ExtensionsEventType, cb: (ext: ExtensionsType) => void) {
         extensions.eventTarget.addEventListener(evtType, cb);
+        if (evtType === 'systemLevel') {
+            extensions.systemLevelExtensions.forEach(extension => cb(extension));
+        }
     }
 
     public removeEventListener(evtType: ExtensionsEventType, cb: (ext: ExtensionsType) => void) {

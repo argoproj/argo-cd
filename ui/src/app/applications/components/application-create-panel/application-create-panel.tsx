@@ -1,28 +1,32 @@
-/* eslint-disable no-prototype-builtins */
 import {AutocompleteField, Checkbox, DataLoader, DropDownMenu, FormField, HelpIcon, Select} from 'argo-ui';
-import * as deepMerge from 'deepmerge';
+import deepMerge from 'deepmerge';
 import * as React from 'react';
-import {FieldApi, Form, FormApi, FormField as ReactFormField, Text} from 'react-form';
-import {RevisionHelpIcon, YamlEditor} from '../../../shared/components';
+import {FieldApi, Form, FormApi, FormFieldHOC as ReactFormField, Text} from 'argo-ui';
+import {cloneDeep, debounce, DebouncedFunc} from 'lodash-es';
+import {YamlEditor} from '../../../shared/components/yaml-editor/yaml-editor';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
+import {AuthSettingsCtx} from '../../../shared/context';
 import {ApplicationParameters} from '../application-parameters/application-parameters';
 import {ApplicationRetryOptions} from '../application-retry-options/application-retry-options';
 import {ApplicationSyncOptionsField} from '../application-sync-options/application-sync-options';
-import {RevisionFormField} from '../revision-form-field/revision-form-field';
 import {SetFinalizerOnApplication} from './set-finalizer-on-application';
+import {HydratorSourcePanel} from './hydrator-source-panel';
+import {CollapsibleMultiSourceSection} from './collapsible-multi-source-section';
+import {SourcePanel} from './source-panel';
 import './application-create-panel.scss';
-import {getAppDefaultSource} from '../utils';
-import {debounce} from 'lodash-es';
+import {getClusterOptions} from '../utils';
+import {
+    APP_SOURCE_TYPES,
+    getConfiguredSourceType,
+    normalizeRefOnlySource,
+    normalizeTypeFieldsForSource,
+    sourceDiscoveryKey,
+    sourceKeyForTypeOverride
+} from '../shared/app-source-edit';
+import {validateApplicationCreate} from './application-create-panel-validation';
 
 const jsonMergePatch = require('json-merge-patch');
-
-const appTypes = new Array<{field: string; type: models.AppSourceType}>(
-    {type: 'Helm', field: 'helm'},
-    {type: 'Kustomize', field: 'kustomize'},
-    {type: 'Directory', field: 'directory'},
-    {type: 'Plugin', field: 'plugin'}
-);
 
 const DEFAULT_APP: Partial<models.Application> = {
     apiVersion: 'argoproj.io/v1alpha1',
@@ -86,23 +90,41 @@ const AutoSyncFormField = ReactFormField((props: {fieldApi: FieldApi; className:
     );
 });
 
-function normalizeAppSource(app: models.Application, type: string): boolean {
-    const source = getAppDefaultSource(app);
-    const repoType = (source.hasOwnProperty('chart') && 'helm') || 'git';
-    if (repoType !== type) {
-        if (type === 'git') {
-            source.path = source.chart;
-            delete source.chart;
-            source.targetRevision = 'HEAD';
-        } else {
-            source.chart = source.path;
-            delete source.path;
-            source.targetRevision = '';
-        }
-        return true;
-    }
-    return false;
-}
+const ManualSyncDefaultsFormField = ReactFormField((props: {fieldApi: FieldApi}) => {
+    const {
+        fieldApi: {getValue, setValue}
+    } = props;
+    const configured = getValue() as models.ManualDefaults | undefined;
+    const manualDefaults = configured || {};
+    // Creating manualDefaults for a non-prune field must not opt into the API's
+    // true-when-nil prune default; keep legacy prune=false until prune is set.
+    const update = (patch: Partial<models.ManualDefaults>) => setValue({...(configured ? manualDefaults : {prune: false}), ...patch});
+
+    return (
+        <div className='application-create-panel__sync-params'>
+            <div className='checkbox-container'>
+                <Checkbox onChange={val => update({prune: val})} checked={configured ? (manualDefaults.prune ?? true) : false} id='policyManualPrune' />
+                <label htmlFor='policyManualPrune'>Prune on Manual Sync</label>
+                <HelpIcon title='Set default prune for manual syncs (only applies once configured; default when set: true)' />
+            </div>
+            <div className='checkbox-container'>
+                <Checkbox onChange={val => update({dryRun: val})} checked={!!manualDefaults.dryRun} id='policyManualDryRun' />
+                <label htmlFor='policyManualDryRun'>Dry Run on Manual Sync</label>
+                <HelpIcon title='Set default dry-run for manual syncs (only applies once configured; default when set: false)' />
+            </div>
+            <div className='checkbox-container'>
+                <Checkbox onChange={val => update({applyOnly: val})} checked={!!manualDefaults.applyOnly} id='policyManualApplyOnly' />
+                <label htmlFor='policyManualApplyOnly'>Apply Only on Manual Sync</label>
+                <HelpIcon title='Set default apply-only strategy for manual syncs (only applies once configured; default when set: false)' />
+            </div>
+            <div className='checkbox-container'>
+                <Checkbox onChange={val => update({force: val})} checked={!!manualDefaults.force} id='policyManualForce' />
+                <label htmlFor='policyManualForce'>Force on Manual Sync</label>
+                <HelpIcon title='Set default force for manual syncs (only applies once configured; default when set: false)' />
+            </div>
+        </div>
+    );
+});
 
 export const ApplicationCreatePanel = (props: {
     app: models.Application;
@@ -111,39 +133,41 @@ export const ApplicationCreatePanel = (props: {
     getFormApi: (api: FormApi) => any;
 }) => {
     const [yamlMode, setYamlMode] = React.useState(false);
-    const [explicitPathType, setExplicitPathType] = React.useState<{path: string; type: models.AppSourceType}>(null);
+    const [explicitPathType, setExplicitPathType] = React.useState<{sourceKey: string; type: models.AppSourceType}>(null);
     const [retry, setRetry] = React.useState(false);
     const app = deepMerge(DEFAULT_APP, props.app || {});
-    const debouncedOnAppChanged = debounce(props.onAppChanged, 800);
+    const onAppChangedRef = React.useRef(props.onAppChanged);
+    const debouncedOnAppChangedRef = React.useRef<DebouncedFunc<(value: models.Application) => void> | null>(null);
     const [destinationFieldChanges, setDestinationFieldChanges] = React.useState({destFormat: 'URL', destFormatChanged: null});
-    const comboSwitchedFromPanel = React.useRef(false);
+    const [comboSwitchedFromPanel, setComboSwitchedFromPanel] = React.useState(false);
+    const lastGitOrHelmUrl = React.useRef('');
+    const lastOciUrl = React.useRef('');
+    const [isHydratorEnabled, setIsHydratorEnabled] = React.useState(!!app.spec.sourceHydrator);
+    const [savedSyncSource, setSavedSyncSource] = React.useState(app.spec.sourceHydrator?.syncSource || {targetBranch: '', path: ''});
     let destinationComboValue = destinationFieldChanges.destFormat;
+    const authSettingsCtx = React.useContext(AuthSettingsCtx);
+
+    const [multiSourceMode, setMultiSourceMode] = React.useState(() => (app.spec?.sources?.length ?? 0) >= 2);
 
     React.useEffect(() => {
-        comboSwitchedFromPanel.current = false;
-    }, []);
+        onAppChangedRef.current = props.onAppChanged;
+    });
 
+    // The parent passes a new onAppChanged on every render. Keep a single debounced function for the
+    // lifetime of the panel so that a parent re-render does not cancel the pending update.
     React.useEffect(() => {
+        const debouncedOnAppChanged = debounce((value: models.Application) => onAppChangedRef.current(value), 800);
+        debouncedOnAppChangedRef.current = debouncedOnAppChanged;
         return () => {
             debouncedOnAppChanged.cancel();
         };
-    }, [debouncedOnAppChanged]);
-
-    function normalizeTypeFields(formApi: FormApi, type: models.AppSourceType) {
-        const appToNormalize = formApi.getFormState().values;
-        for (const item of appTypes) {
-            if (item.type !== type) {
-                delete appToNormalize.spec.source[item.field];
-            }
-        }
-        formApi.setAllValues(appToNormalize);
-    }
+    }, []);
 
     const currentName = app.spec.destination.name;
     const currentServer = app.spec.destination.server;
     if (destinationFieldChanges.destFormatChanged !== null) {
         if (destinationComboValue == 'NAME') {
-            if (currentName === undefined && currentServer !== undefined && comboSwitchedFromPanel.current === false) {
+            if (currentName === undefined && currentServer !== undefined && comboSwitchedFromPanel === false) {
                 destinationComboValue = 'URL';
             } else {
                 delete app.spec.destination.server;
@@ -152,7 +176,7 @@ export const ApplicationCreatePanel = (props: {
                 }
             }
         } else {
-            if (currentServer === undefined && currentName !== undefined && comboSwitchedFromPanel.current === false) {
+            if (currentServer === undefined && currentName !== undefined && comboSwitchedFromPanel === false) {
                 destinationComboValue = 'NAME';
             } else {
                 delete app.spec.destination.name;
@@ -181,69 +205,98 @@ export const ApplicationCreatePanel = (props: {
             delete data.spec.destination.server;
         }
 
+        if (data.spec.sourceHydrator && !data.spec.sourceHydrator.hydrateTo?.targetBranch) {
+            delete data.spec.sourceHydrator.hydrateTo;
+        }
+
+        if (multiSourceMode && data.spec.sources && data.spec.sources.length > 0) {
+            // Clearing a path may be temporary: normalize only the submitted copy, preserving the editable draft.
+            data = {...data, spec: {...data.spec, sources: data.spec.sources.map(normalizeRefOnlySource)}};
+            delete data.spec.source;
+        }
+
         props.createApp(data);
     };
 
+    function handleAddSource(api: FormApi) {
+        const updated = cloneDeep(api.getFormState().values) as models.Application;
+        if (!multiSourceMode) {
+            updated.spec.sources = [{...(updated.spec.source || {path: '', repoURL: '', targetRevision: 'HEAD'})}, {path: '', repoURL: '', targetRevision: 'HEAD'}];
+            delete updated.spec.source;
+            delete updated.spec.sourceHydrator;
+            setIsHydratorEnabled(false);
+            setMultiSourceMode(true);
+        } else {
+            if (!updated.spec.sources) {
+                updated.spec.sources = [];
+            }
+            updated.spec.sources.push({path: '', repoURL: '', targetRevision: 'HEAD'});
+        }
+        api.setAllValues(updated);
+    }
+
+    function handleRemoveSource(api: FormApi, index: number) {
+        const updated = cloneDeep(api.getFormState().values) as models.Application;
+        const sources = updated.spec.sources;
+        if (!sources || index < 0 || index >= sources.length) {
+            return;
+        }
+        sources.splice(index, 1);
+        if (sources.length === 0) {
+            updated.spec.source = {path: '', repoURL: '', targetRevision: 'HEAD'};
+            delete updated.spec.sources;
+            setMultiSourceMode(false);
+        } else if (sources.length === 1) {
+            updated.spec.source = sources[0];
+            delete updated.spec.sources;
+            setMultiSourceMode(false);
+        }
+        api.setAllValues(updated);
+    }
+
     return (
-        <React.Fragment>
-            <DataLoader
-                key='creation-deps'
-                load={() =>
-                    Promise.all([
-                        services.projects.list('items.metadata.name').then(projects => projects.map(proj => proj.metadata.name).sort()),
-                        services.clusters.list().then(clusters => clusters.sort()),
-                        services.repos.list()
-                    ]).then(([projects, clusters, reposInfo]) => ({projects, clusters, reposInfo}))
-                }>
-                {({projects, clusters, reposInfo}) => {
-                    const repos = reposInfo.map(info => info.repo).sort();
-                    const repoInfo = reposInfo.find(info => info.repo === app.spec.source.repoURL);
-                    if (repoInfo) {
-                        normalizeAppSource(app, repoInfo.type || 'git');
-                    }
-                    return (
-                        <div className='application-create-panel'>
-                            {(yamlMode && (
-                                <YamlEditor
-                                    minHeight={800}
-                                    initialEditMode={true}
-                                    input={app}
-                                    onCancel={() => setYamlMode(false)}
-                                    onSave={async patch => {
-                                        props.onAppChanged(jsonMergePatch.apply(app, JSON.parse(patch)));
-                                        setYamlMode(false);
-                                        return true;
-                                    }}
-                                />
-                            )) || (
-                                <Form
-                                    validateError={(a: models.Application) => ({
-                                        'metadata.name': !a.metadata.name && 'Application Name is required',
-                                        'spec.project': !a.spec.project && 'Project Name is required',
-                                        'spec.source.repoURL': !a.spec.source.repoURL && 'Repository URL is required',
-                                        'spec.source.targetRevision': !a.spec.source.targetRevision && a.spec.source.hasOwnProperty('chart') && 'Version is required',
-                                        'spec.source.path': !a.spec.source.path && !a.spec.source.chart && 'Path is required',
-                                        'spec.source.chart': !a.spec.source.path && !a.spec.source.chart && 'Chart is required',
-                                        // Verify cluster URL when there is no cluster name field or the name value is empty
-                                        'spec.destination.server':
-                                            !a.spec.destination.server &&
-                                            (!a.spec.destination.hasOwnProperty('name') || a.spec.destination.name === '') &&
-                                            'Cluster URL is required',
-                                        // Verify cluster name when there is no cluster URL field or the URL value is empty
-                                        'spec.destination.name':
-                                            !a.spec.destination.name &&
-                                            (!a.spec.destination.hasOwnProperty('server') || a.spec.destination.server === '') &&
-                                            'Cluster name is required'
-                                    })}
-                                    defaultValues={app}
-                                    formDidUpdate={state => debouncedOnAppChanged(state.values as any)}
-                                    onSubmit={onCreateApp}
-                                    getApi={props.getFormApi}>
-                                    {api => {
-                                        const generalPanel = () => (
-                                            <div className='white-box'>
-                                                <p>GENERAL</p>
-                                                {/*
+        <DataLoader
+            key='creation-deps'
+            load={() =>
+                Promise.all([
+                    services.projects.list('items.metadata.name').then(projects => projects.map(proj => proj.metadata.name).sort()),
+                    services.clusters.list(),
+                    services.repos.list()
+                ]).then(([projects, clusters, reposInfo]) => ({projects, clusters, reposInfo}))
+            }>
+            {({projects, clusters, reposInfo}) => {
+                const repos = [...reposInfo].sort((curr, next) => curr.repo.localeCompare(next.repo));
+                return (
+                    <div className='application-create-panel'>
+                        {(yamlMode && (
+                            <YamlEditor
+                                minHeight={800}
+                                initialEditMode={true}
+                                input={app}
+                                onCancel={() => setYamlMode(false)}
+                                onSave={async patch => {
+                                    const next = jsonMergePatch.apply(app, JSON.parse(patch)) as models.Application;
+                                    props.onAppChanged(next);
+                                    setYamlMode(false);
+                                    setMultiSourceMode((next.spec?.sources?.length ?? 0) >= 2);
+                                    return true;
+                                }}
+                            />
+                        )) || (
+                            <Form
+                                validateError={(a: models.Application) => validateApplicationCreate(a, multiSourceMode)}
+                                defaultValues={app}
+                                formDidUpdate={state => debouncedOnAppChangedRef.current?.(state.values as any)}
+                                onSubmit={onCreateApp}
+                                getApi={props.getFormApi}>
+                                {api => {
+                                    const formApp = api.getFormState().values as models.Application;
+                                    const repoInfo = reposInfo.find(info => info.repo === formApp.spec.source?.repoURL);
+
+                                    const generalPanel = () => (
+                                        <div className='white-box'>
+                                            <p>GENERAL</p>
+                                            {/*
                                                     Need to specify "type='button'" because the default type 'submit'
                                                     will activate yaml mode whenever enter is pressed while in the panel.
                                                     This causes problems with some entry fields that require enter to be
@@ -251,291 +304,260 @@ export const ApplicationCreatePanel = (props: {
 
                                                     See https://github.com/argoproj/argo-cd/issues/4576
                                                 */}
-                                                {!yamlMode && (
-                                                    <button
-                                                        type='button'
-                                                        className='argo-button argo-button--base application-create-panel__yaml-button'
-                                                        onClick={() => setYamlMode(true)}>
-                                                        Edit as YAML
-                                                    </button>
-                                                )}
-                                                <div className='argo-form-row'>
-                                                    <FormField
-                                                        formApi={api}
-                                                        label='Application Name'
-                                                        qeId='application-create-field-app-name'
-                                                        field='metadata.name'
-                                                        component={Text}
-                                                    />
-                                                </div>
-                                                <div className='argo-form-row'>
-                                                    <FormField
-                                                        formApi={api}
-                                                        label='Project Name'
-                                                        qeId='application-create-field-project'
-                                                        field='spec.project'
-                                                        component={AutocompleteField}
-                                                        componentProps={{
-                                                            items: projects,
-                                                            filterSuggestions: true
-                                                        }}
-                                                    />
-                                                </div>
-                                                <div className='argo-form-row'>
-                                                    <FormField
-                                                        formApi={api}
-                                                        field='spec.syncPolicy.automated'
-                                                        qeId='application-create-field-sync-policy'
-                                                        component={AutoSyncFormField}
-                                                    />
-                                                </div>
-                                                <div className='argo-form-row'>
-                                                    <FormField formApi={api} field='metadata.finalizers' component={SetFinalizerOnApplication} />
-                                                </div>
-                                                <div className='argo-form-row'>
-                                                    <label>Sync Options</label>
-                                                    <FormField formApi={api} field='spec.syncPolicy.syncOptions' component={ApplicationSyncOptionsField} />
-                                                    <ApplicationRetryOptions
-                                                        formApi={api}
-                                                        field='spec.syncPolicy.retry'
-                                                        retry={retry || (api.getFormState().values.spec.syncPolicy && api.getFormState().values.spec.syncPolicy.retry)}
-                                                        setRetry={setRetry}
-                                                        initValues={api.getFormState().values.spec.syncPolicy ? api.getFormState().values.spec.syncPolicy.retry : null}
-                                                    />
-                                                </div>
+                                            {!yamlMode && (
+                                                <button
+                                                    type='button'
+                                                    className='argo-button argo-button--base application-create-panel__yaml-button'
+                                                    onClick={() => {
+                                                        // The YAML editor snapshots the app when it opens, so apply the pending form change first.
+                                                        debouncedOnAppChangedRef.current?.flush();
+                                                        setYamlMode(true);
+                                                    }}>
+                                                    Edit as YAML
+                                                </button>
+                                            )}
+                                            <div className='argo-form-row'>
+                                                <FormField formApi={api} label='Application Name' qeId='application-create-field-app-name' field='metadata.name' component={Text} />
                                             </div>
-                                        );
+                                            <div className='argo-form-row'>
+                                                <FormField
+                                                    formApi={api}
+                                                    label='Project Name'
+                                                    qeId='application-create-field-project'
+                                                    field='spec.project'
+                                                    component={AutocompleteField}
+                                                    componentProps={{
+                                                        items: projects,
+                                                        filterSuggestions: true
+                                                    }}
+                                                />
+                                            </div>
+                                            <div className='argo-form-row'>
+                                                <FormField
+                                                    formApi={api}
+                                                    field='spec.syncPolicy.automated'
+                                                    qeId='application-create-field-sync-policy'
+                                                    component={AutoSyncFormField}
+                                                />
+                                                <FormField formApi={api} field='spec.syncPolicy.manualDefaults' component={ManualSyncDefaultsFormField} />
+                                            </div>
+                                            <div className='argo-form-row'>
+                                                <FormField formApi={api} field='metadata.finalizers' component={SetFinalizerOnApplication} />
+                                            </div>
+                                            <div className='argo-form-row'>
+                                                <label>Sync Options</label>
+                                                <FormField formApi={api} field='spec.syncPolicy.syncOptions' component={ApplicationSyncOptionsField} />
+                                                <ApplicationRetryOptions
+                                                    formApi={api}
+                                                    field='spec.syncPolicy.retry'
+                                                    retry={retry || (api.getFormState().values.spec.syncPolicy && api.getFormState().values.spec.syncPolicy.retry)}
+                                                    setRetry={setRetry}
+                                                    initValues={api.getFormState().values.spec.syncPolicy ? api.getFormState().values.spec.syncPolicy.retry : null}
+                                                />
+                                            </div>
+                                        </div>
+                                    );
 
-                                        const repoType = (api.getFormState().values.spec.source.hasOwnProperty('chart') && 'helm') || 'git';
-                                        const sourcePanel = () => (
+                                    const sourcePanel = () => {
+                                        if (multiSourceMode) {
+                                            const count = formApp.spec.sources?.length ?? 0;
+                                            return (
+                                                <div className='white-box'>
+                                                    <p>SOURCES</p>
+                                                    {Array.from({length: count}, (_, i) => (
+                                                        <CollapsibleMultiSourceSection
+                                                            key={`msrc-${i}`}
+                                                            index={i}
+                                                            formApi={api}
+                                                            repos={repos}
+                                                            reposInfo={reposInfo}
+                                                            formApp={formApp}
+                                                            canRemove={count >= 2}
+                                                            onRemove={() => handleRemoveSource(api, i)}
+                                                        />
+                                                    ))}
+                                                    <div className='application-create-panel__add-source'>
+                                                        <button type='button' className='argo-button argo-button--base' onClick={() => handleAddSource(api)}>
+                                                            <i className='fa fa-plus' style={{marginLeft: '-5px', marginRight: '5px'}} />
+                                                            Add Source
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        }
+
+                                        return (
                                             <div className='white-box'>
                                                 <p>SOURCE</p>
-                                                <div className='row argo-form-row'>
+                                                {authSettingsCtx?.hydratorEnabled && (
+                                                    <div className='row argo-form-row'>
+                                                        <div className='columns small-12'>
+                                                            <div className='checkbox-container'>
+                                                                <Checkbox
+                                                                    onChange={(val: boolean) => {
+                                                                        const updatedApp = api.getFormState().values as models.Application;
+                                                                        if (val) {
+                                                                            if (!updatedApp.spec.sourceHydrator) {
+                                                                                updatedApp.spec.sourceHydrator = {
+                                                                                    drySource: {
+                                                                                        repoURL: updatedApp.spec.source.repoURL,
+                                                                                        targetRevision: updatedApp.spec.source.targetRevision,
+                                                                                        path: updatedApp.spec.source.path
+                                                                                    },
+                                                                                    syncSource: savedSyncSource
+                                                                                };
+                                                                                delete updatedApp.spec.source;
+                                                                            }
+                                                                        } else if (updatedApp.spec.sourceHydrator) {
+                                                                            setSavedSyncSource(updatedApp.spec.sourceHydrator.syncSource);
+                                                                            updatedApp.spec.source = updatedApp.spec.sourceHydrator.drySource;
+                                                                            delete updatedApp.spec.sourceHydrator;
+                                                                        }
+                                                                        api.setAllValues(updatedApp);
+                                                                        setIsHydratorEnabled(val);
+                                                                    }}
+                                                                    checked={!!(api.getFormState().values as models.Application).spec.sourceHydrator}
+                                                                    id='enable-source-hydrator'
+                                                                />
+                                                                <label htmlFor='enable-source-hydrator'>enable source hydrator</label>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                )}
+                                                {isHydratorEnabled ? (
+                                                    <HydratorSourcePanel formApi={api} repos={repos} />
+                                                ) : (
+                                                    <React.Fragment>
+                                                        <SourcePanel formApi={api} repos={repos} repoInfo={repoInfo} lastGitOrHelmUrl={lastGitOrHelmUrl} lastOciUrl={lastOciUrl} />
+                                                        <div className='application-create-panel__add-source'>
+                                                            <button type='button' className='argo-button argo-button--base' onClick={() => handleAddSource(api)}>
+                                                                <i className='fa fa-plus' style={{marginLeft: '-5px', marginRight: '5px'}} />
+                                                                Add Source
+                                                            </button>
+                                                        </div>
+                                                    </React.Fragment>
+                                                )}
+                                            </div>
+                                        );
+                                    };
+                                    const destinationPanel = () => (
+                                        <div className='white-box'>
+                                            <p>DESTINATION</p>
+                                            <div className='row argo-form-row'>
+                                                {(destinationComboValue.toUpperCase() === 'URL' && (
                                                     <div className='columns small-10'>
                                                         <FormField
                                                             formApi={api}
-                                                            label='Repository URL'
-                                                            qeId='application-create-field-repository-url'
-                                                            field='spec.source.repoURL'
-                                                            component={AutocompleteField}
+                                                            label='Cluster URL'
+                                                            qeId='application-create-field-cluster-url'
+                                                            field='spec.destination.server'
                                                             componentProps={{
-                                                                items: repos,
+                                                                items: getClusterOptions(clusters, 'server'),
                                                                 filterSuggestions: true
                                                             }}
+                                                            component={AutocompleteField}
                                                         />
                                                     </div>
-                                                    <div className='columns small-2'>
-                                                        <div style={{paddingTop: '1.5em'}}>
-                                                            {(repoInfo && (
-                                                                <React.Fragment>
-                                                                    <span>{(repoInfo.type || 'git').toUpperCase()}</span> <i className='fa fa-check' />
-                                                                </React.Fragment>
-                                                            )) || (
-                                                                <DropDownMenu
-                                                                    anchor={() => (
-                                                                        <p>
-                                                                            {repoType.toUpperCase()} <i className='fa fa-caret-down' />
-                                                                        </p>
-                                                                    )}
-                                                                    qeId='application-create-dropdown-source-repository'
-                                                                    items={['git', 'helm'].map((type: 'git' | 'helm') => ({
-                                                                        title: type.toUpperCase(),
-                                                                        action: () => {
-                                                                            if (repoType !== type) {
-                                                                                const updatedApp = api.getFormState().values as models.Application;
-                                                                                if (normalizeAppSource(updatedApp, type)) {
-                                                                                    api.setAllValues(updatedApp);
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }))}
-                                                                />
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                {(repoType === 'git' && (
-                                                    <React.Fragment>
-                                                        <RevisionFormField formApi={api} helpIconTop={'2.5em'} repoURL={app.spec.source.repoURL} />
-                                                        <div className='argo-form-row'>
-                                                            <DataLoader
-                                                                input={{repoURL: app.spec.source.repoURL, revision: app.spec.source.targetRevision}}
-                                                                load={async src =>
-                                                                    (src.repoURL &&
-                                                                        services.repos
-                                                                            .apps(src.repoURL, src.revision, app.metadata.name, app.spec.project)
-                                                                            .then(apps => Array.from(new Set(apps.map(item => item.path))).sort())
-                                                                            .catch(() => new Array<string>())) ||
-                                                                    new Array<string>()
-                                                                }>
-                                                                {(apps: string[]) => (
-                                                                    <FormField
-                                                                        formApi={api}
-                                                                        label='Path'
-                                                                        qeId='application-create-field-path'
-                                                                        field='spec.source.path'
-                                                                        component={AutocompleteField}
-                                                                        componentProps={{
-                                                                            items: apps,
-                                                                            filterSuggestions: true
-                                                                        }}
-                                                                    />
-                                                                )}
-                                                            </DataLoader>
-                                                        </div>
-                                                    </React.Fragment>
                                                 )) || (
-                                                    <DataLoader
-                                                        input={{repoURL: app.spec.source.repoURL}}
-                                                        load={async src =>
-                                                            (src.repoURL && services.repos.charts(src.repoURL).catch(() => new Array<models.HelmChart>())) ||
-                                                            new Array<models.HelmChart>()
-                                                        }>
-                                                        {(charts: models.HelmChart[]) => {
-                                                            const selectedChart = charts.find(chart => chart.name === api.getFormState().values.spec.source.chart);
-                                                            return (
-                                                                <div className='row argo-form-row'>
-                                                                    <div className='columns small-10'>
-                                                                        <FormField
-                                                                            formApi={api}
-                                                                            label='Chart'
-                                                                            field='spec.source.chart'
-                                                                            component={AutocompleteField}
-                                                                            componentProps={{
-                                                                                items: charts.map(chart => chart.name),
-                                                                                filterSuggestions: true
-                                                                            }}
-                                                                        />
-                                                                    </div>
-                                                                    <div className='columns small-2'>
-                                                                        <FormField
-                                                                            formApi={api}
-                                                                            field='spec.source.targetRevision'
-                                                                            component={AutocompleteField}
-                                                                            componentProps={{
-                                                                                items: (selectedChart && selectedChart.versions) || [],
-                                                                                filterSuggestions: true
-                                                                            }}
-                                                                        />
-                                                                        <RevisionHelpIcon type='helm' />
-                                                                    </div>
-                                                                </div>
-                                                            );
-                                                        }}
-                                                    </DataLoader>
+                                                    <div className='columns small-10'>
+                                                        <FormField
+                                                            formApi={api}
+                                                            label='Cluster Name'
+                                                            qeId='application-create-field-cluster-name'
+                                                            field='spec.destination.name'
+                                                            componentProps={{
+                                                                items: getClusterOptions(clusters, 'name'),
+                                                                filterSuggestions: true
+                                                            }}
+                                                            component={AutocompleteField}
+                                                        />
+                                                    </div>
                                                 )}
-                                            </div>
-                                        );
-                                        const destinationPanel = () => (
-                                            <div className='white-box'>
-                                                <p>DESTINATION</p>
-                                                <div className='row argo-form-row'>
-                                                    {(destinationComboValue.toUpperCase() === 'URL' && (
-                                                        <div className='columns small-10'>
-                                                            <FormField
-                                                                formApi={api}
-                                                                label='Cluster URL'
-                                                                qeId='application-create-field-cluster-url'
-                                                                field='spec.destination.server'
-                                                                componentProps={{
-                                                                    items: clusters.map(cluster => cluster.server),
-                                                                    filterSuggestions: true
-                                                                }}
-                                                                component={AutocompleteField}
-                                                            />
-                                                        </div>
-                                                    )) || (
-                                                        <div className='columns small-10'>
-                                                            <FormField
-                                                                formApi={api}
-                                                                label='Cluster Name'
-                                                                qeId='application-create-field-cluster-name'
-                                                                field='spec.destination.name'
-                                                                componentProps={{
-                                                                    items: clusters.map(cluster => cluster.name),
-                                                                    filterSuggestions: true
-                                                                }}
-                                                                component={AutocompleteField}
-                                                            />
-                                                        </div>
-                                                    )}
-                                                    <div className='columns small-2'>
-                                                        <div style={{paddingTop: '1.5em'}}>
-                                                            <DropDownMenu
-                                                                anchor={() => (
-                                                                    <p>
-                                                                        {destinationComboValue} <i className='fa fa-caret-down' />
-                                                                    </p>
-                                                                )}
-                                                                qeId='application-create-dropdown-destination'
-                                                                items={['URL', 'NAME'].map((type: 'URL' | 'NAME') => ({
-                                                                    title: type,
-                                                                    action: () => {
-                                                                        if (destinationComboValue !== type) {
-                                                                            destinationComboValue = type;
-                                                                            comboSwitchedFromPanel.current = true;
-                                                                            setDestinationFieldChanges({destFormat: type, destFormatChanged: 'changed'});
-                                                                        }
+                                                <div className='columns small-2'>
+                                                    <div style={{paddingTop: '1.5em'}}>
+                                                        <DropDownMenu
+                                                            anchor={() => (
+                                                                <p>
+                                                                    {destinationComboValue} <i className='fa fa-caret-down' />
+                                                                </p>
+                                                            )}
+                                                            qeId='application-create-dropdown-destination'
+                                                            items={['URL', 'NAME'].map((type: 'URL' | 'NAME') => ({
+                                                                title: type,
+                                                                action: () => {
+                                                                    if (destinationComboValue !== type) {
+                                                                        destinationComboValue = type;
+                                                                        setComboSwitchedFromPanel(true);
+                                                                        setDestinationFieldChanges({destFormat: type, destFormatChanged: 'changed'});
                                                                     }
-                                                                }))}
-                                                            />
-                                                        </div>
+                                                                }
+                                                            }))}
+                                                        />
                                                     </div>
                                                 </div>
-                                                <div className='argo-form-row'>
-                                                    <FormField
-                                                        qeId='application-create-field-namespace'
-                                                        formApi={api}
-                                                        label='Namespace'
-                                                        field='spec.destination.namespace'
-                                                        component={Text}
-                                                    />
-                                                </div>
                                             </div>
-                                        );
+                                            <div className='argo-form-row'>
+                                                <FormField
+                                                    qeId='application-create-field-namespace'
+                                                    formApi={api}
+                                                    label='Namespace'
+                                                    field='spec.destination.namespace'
+                                                    component={Text}
+                                                />
+                                            </div>
+                                        </div>
+                                    );
 
-                                        const typePanel = () => (
+                                    const typePanel = () => {
+                                        const liveApp = api.getFormState().values as models.Application;
+                                        const liveSrc = liveApp.spec.source;
+                                        return (
                                             <DataLoader
+                                                key={sourceDiscoveryKey(liveSrc, liveApp.metadata.name, liveApp.spec.project)}
                                                 input={{
-                                                    repoURL: app.spec.source.repoURL,
-                                                    path: app.spec.source.path,
-                                                    chart: app.spec.source.chart,
-                                                    targetRevision: app.spec.source.targetRevision,
-                                                    appName: app.metadata.name
+                                                    repoURL: liveSrc?.repoURL,
+                                                    path: liveSrc?.path,
+                                                    chart: liveSrc?.chart,
+                                                    targetRevision: liveSrc?.targetRevision,
+                                                    appName: liveApp.metadata.name,
+                                                    project: liveApp.spec.project
                                                 }}
                                                 load={async src => {
                                                     if (src.repoURL && src.targetRevision && (src.path || src.chart)) {
-                                                        return services.repos.appDetails(src, src.appName, app.spec.project, 0, 0).catch(() => ({
+                                                        return services.repos.appDetails(src, src.appName, src.project, 0, 0).catch(() => ({
                                                             type: 'Directory',
                                                             details: {}
                                                         }));
-                                                    } else {
-                                                        return {
-                                                            type: 'Directory',
-                                                            details: {}
-                                                        };
                                                     }
+                                                    return {
+                                                        type: 'Directory',
+                                                        details: {}
+                                                    };
                                                 }}>
                                                 {(details: models.RepoAppDetails) => {
-                                                    const type = (explicitPathType && explicitPathType.path === app.spec.source.path && explicitPathType.type) || details.type;
-                                                    if (details.type !== type) {
+                                                    const sourceKey = sourceKeyForTypeOverride(liveSrc);
+                                                    const type =
+                                                        (explicitPathType && explicitPathType.sourceKey === sourceKey && explicitPathType.type) ||
+                                                        getConfiguredSourceType(liveSrc) ||
+                                                        details.type;
+                                                    let d = details;
+                                                    if (d.type !== type) {
                                                         switch (type) {
                                                             case 'Helm':
-                                                                details = {
+                                                                d = {
                                                                     type,
-                                                                    path: details.path,
+                                                                    path: d.path,
                                                                     helm: {name: '', valueFiles: [], path: '', parameters: [], fileParameters: []}
                                                                 };
                                                                 break;
                                                             case 'Kustomize':
-                                                                details = {type, path: details.path, kustomize: {path: ''}};
+                                                                d = {type, path: d.path, kustomize: {path: ''}};
                                                                 break;
                                                             case 'Plugin':
-                                                                details = {type, path: details.path, plugin: {name: '', env: []}};
+                                                                d = {type, path: d.path, plugin: {name: '', env: []}};
                                                                 break;
-                                                            // Directory
                                                             default:
-                                                                details = {type, path: details.path, directory: {}};
+                                                                d = {type, path: d.path, directory: {}};
                                                                 break;
                                                         }
                                                     }
@@ -548,18 +570,18 @@ export const ApplicationCreatePanel = (props: {
                                                                     </p>
                                                                 )}
                                                                 qeId='application-create-dropdown-source'
-                                                                items={appTypes.map(item => ({
+                                                                items={APP_SOURCE_TYPES.map(item => ({
                                                                     title: item.type,
                                                                     action: () => {
-                                                                        setExplicitPathType({type: item.type, path: app.spec.source.path});
-                                                                        normalizeTypeFields(api, item.type);
+                                                                        setExplicitPathType({type: item.type, sourceKey});
+                                                                        normalizeTypeFieldsForSource(api, item.type, undefined);
                                                                     }
                                                                 }))}
                                                             />
                                                             <ApplicationParameters
                                                                 noReadonlyMode={true}
-                                                                application={app}
-                                                                details={details}
+                                                                application={liveApp}
+                                                                details={d}
                                                                 save={async updatedApp => {
                                                                     api.setAllValues(updatedApp);
                                                                 }}
@@ -569,25 +591,25 @@ export const ApplicationCreatePanel = (props: {
                                                 }}
                                             </DataLoader>
                                         );
+                                    };
 
-                                        return (
-                                            <form onSubmit={api.submitForm} role='form' className='width-control'>
-                                                {generalPanel()}
+                                    return (
+                                        <form onSubmit={api.submitForm} role='form' className='width-control'>
+                                            {generalPanel()}
 
-                                                {sourcePanel()}
+                                            {sourcePanel()}
 
-                                                {destinationPanel()}
+                                            {destinationPanel()}
 
-                                                {typePanel()}
-                                            </form>
-                                        );
-                                    }}
-                                </Form>
-                            )}
-                        </div>
-                    );
-                }}
-            </DataLoader>
-        </React.Fragment>
+                                            {!multiSourceMode && typePanel()}
+                                        </form>
+                                    );
+                                }}
+                            </Form>
+                        )}
+                    </div>
+                );
+            }}
+        </DataLoader>
     );
 };
