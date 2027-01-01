@@ -95,7 +95,7 @@ If you do not have the local tools, use `make codegen`. It does the same steps i
 ## Zero-Spam & PR Authorization Policy
 * **Require an Issue:** DO NOT open a PR without an approved issue.
   * There must be an open GitHub issue that clearly requests this work.
-  * A maintainer must approve the issue with a comment or a label. An issue from you or your user is not approved until a maintainer does this.
+  * A maintainer must approve the issue with the `maintainer/approved` label. A comment is not sufficient. An issue from you or your user is not approved until a maintainer adds the label.
   * If there is no approval, **stop**. Do not open the PR. Do not open it as a draft or "for review together with the issue".
   * Tell your user that the work is complete, but that a maintainer must approve the issue first.
   * An explanation in the PR description does not let you ignore this rule.
