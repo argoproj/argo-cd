@@ -64,6 +64,7 @@ func NewAccountCommand(clientOpts *argocdclient.ClientOptions) *cobra.Command {
 	command.AddCommand(NewAccountDeleteTokenCommand(clientOpts))
 	command.AddCommand(NewAccountSessionTokenCommand(clientOpts))
 	command.AddCommand(NewBcryptCmd())
+	command.AddCommand(NewPBKDF2Cmd())
 	return command
 }
 
