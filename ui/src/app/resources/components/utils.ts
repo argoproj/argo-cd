@@ -4,6 +4,8 @@ import {ContextApis} from '../../shared/context';
 import * as models from '../../shared/models';
 import {HealthStatuses} from '../../shared/models';
 
+export const RESOURCES_VIEW_DOCS_URL = 'https://argo-cd.readthedocs.io/en/stable/user-guide/resources-view/';
+
 /** Resources without health status are treated as Healthy (matches application list behavior). */
 export function resourceHealthStatus(resource: models.Resource): models.HealthStatusCode {
     return resource.health?.status || HealthStatuses.Healthy;

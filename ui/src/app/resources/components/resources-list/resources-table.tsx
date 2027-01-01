@@ -57,6 +57,7 @@ export const ResourcesTable = (props: {
     onOpenDetails?: (resource: models.Resource) => void;
     useVirtualScrolling?: boolean;
     statusBarVisible?: boolean;
+    warningExpanded?: boolean;
 }) => {
     const [selectedResource, navResource, reset] = useNav(props.resources.length);
     const ctx = React.useContext(Context);
@@ -123,7 +124,7 @@ export const ResourcesTable = (props: {
     }, [selectedResource, shouldVirtualize]);
 
     const layoutKey = React.useMemo(() => (shouldVirtualize ? resourcesLayoutKey(props.resources) : ''), [shouldVirtualize, props.resources]);
-    useWindowScrollerPosition(windowScrollerRef, shouldVirtualize, `${layoutKey}:${!!props.statusBarVisible}`);
+    useWindowScrollerPosition(windowScrollerRef, shouldVirtualize, `${layoutKey}:${!!props.statusBarVisible}:${!!props.warningExpanded}`);
 
     const renderRow = (resource: models.Resource, i: number) => {
         const groupKind = [resource.group, resource.kind].filter(Boolean).join('/');

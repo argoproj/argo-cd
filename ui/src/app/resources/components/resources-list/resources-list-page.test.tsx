@@ -43,9 +43,11 @@ jest.mock('../../../sidebar/sidebar', () => {
 });
 
 let tableRenders = 0;
+let lastWarningExpanded: boolean | undefined;
 jest.mock('./resources-table', () => ({
-    ResourcesTable: ({resources}: {resources: Resource[]}) => {
+    ResourcesTable: ({resources, warningExpanded}: {resources: Resource[]; warningExpanded?: boolean}) => {
         tableRenders++;
+        lastWarningExpanded = warningExpanded;
         return <ul>{resources.map(r => <li key={r.name}>{`${r.kind}/${r.name}`}</li>)}</ul>;
     }
 }));
@@ -56,7 +58,7 @@ jest.mock('./resources-filter', () => ({
         <div data-testid='filter'>{`collapsed=${!!collapsed} kinds=${pref.kindFilter.join(',')}`}</div>
     )
 }));
-jest.mock('./resources-summary', () => ({ResourcesSummary: (): null => null}));
+jest.mock('./resources-summary', () => ({ResourcesSummary: () => <div data-testid='summary' />}));
 jest.mock('./resources-status-bar', () => ({ResourcesStatusBar: (): null => null}));
 jest.mock('./resources-details-panel', () => ({ResourcesDetailsPanel: (): null => null}));
 
@@ -82,6 +84,7 @@ beforeAll(() => {
 
 beforeEach(() => {
     tableRenders = 0;
+    lastWarningExpanded = undefined;
     jest.mocked(services.applications.list).mockResolvedValue({items: [app], metadata: {resourceVersion: '1'}} as any);
     jest.mocked(services.applications.watch).mockReturnValue(new Subject());
     // The service keeps its state across tests; put back the sections these tests change.
@@ -160,4 +163,40 @@ test('clear filters resets the stored filters and the URL', async () => {
     await waitFor(() => expect(screen.getByText('Deployment/a-deploy')).toBeInTheDocument());
     expect(services.viewPreferences.getCurrentPreferences().resourcesList.kindFilter).toEqual([]);
     expect(new URLSearchParams(history.location.search).get('kind')).toBeFalsy();
+});
+
+test('shows the persistent child-resources warning banner in list view and expands to the docs link', async () => {
+    renderAt('/resources');
+    await screen.findByText('Deployment/a-deploy');
+
+    const toggle = screen.getByRole('button', {name: /Children of managed resources are excluded/i});
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(lastWarningExpanded).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(lastWarningExpanded).toBe(true);
+    expect(screen.getByRole('link', {name: 'Resources view documentation'})).toHaveAttribute(
+        'href',
+        'https://argo-cd.readthedocs.io/en/stable/user-guide/resources-view/#resources-view'
+    );
+});
+
+test('keeps the child-resources warning banner visible when filters return no matches', async () => {
+    renderAt('/resources?kind=Pod');
+    expect(await screen.findByText('No matching resources found')).toBeInTheDocument();
+    expect(screen.getByRole('note', {name: 'Children of managed resources are excluded'})).toBeInTheDocument();
+});
+
+test('shows the child-resources warning banner in summary view', async () => {
+    renderAt('/resources?view=summary');
+    expect(await screen.findByTestId('summary')).toBeInTheDocument();
+    expect(screen.getByRole('note', {name: 'Children of managed resources are excluded'})).toBeInTheDocument();
+});
+
+test('does not show the child-resources warning banner when no resources are available', async () => {
+    jest.mocked(services.applications.list).mockResolvedValue({items: [], metadata: {resourceVersion: '1'}} as any);
+    renderAt('/resources');
+    expect(await screen.findByText('No resources available to you just yet')).toBeInTheDocument();
+    expect(screen.queryByRole('note', {name: 'Children of managed resources are excluded'})).not.toBeInTheDocument();
 });
