@@ -3641,6 +3641,9 @@ func (ctrl *ApplicationController) resyncAppsAfterShardChange() error {
 		if err == nil {
 			ctrl.invalidateAppLocalCache(app)
 			ctrl.appRefreshQueue.AddRateLimited(key)
+			if ctrl.shouldProcessOperation(app) {
+				ctrl.appOperationQueue.AddRateLimited(key)
+			}
 			ctrl.clusterSharding.AddApp(app)
 		}
 	}
@@ -3676,6 +3679,9 @@ func (ctrl *ApplicationController) applicationEventHandlerFuncs() cache.Resource
 			}
 			newApp, newOK := obj.(*appv1.Application)
 			if err == nil && newOK {
+				if ctrl.shouldProcessOperation(newApp) {
+					ctrl.appOperationQueue.AddRateLimited(key)
+				}
 				ctrl.clusterSharding.AddApp(newApp)
 			}
 		},
