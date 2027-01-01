@@ -3962,8 +3962,12 @@ func (w *InlineSyncWindow) Validate() error {
 	if _, err := parseSyncWindowSchedule(w.Schedule); err != nil {
 		return err
 	}
-	if _, err := time.ParseDuration(w.Duration); err != nil {
+	duration, err := time.ParseDuration(w.Duration)
+	if err != nil {
 		return fmt.Errorf("cannot parse duration '%s': %w", w.Duration, err)
+	}
+	if duration <= 0 {
+		return fmt.Errorf("duration '%s' must be greater than zero", w.Duration)
 	}
 
 	if len(w.Description) > 255 {

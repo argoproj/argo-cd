@@ -1581,6 +1581,16 @@ func TestAppProject_ValidateSyncWindowList(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "requires one of application, cluster or namespace")
 	})
+
+	t.Run("HasNonPositiveDuration", func(t *testing.T) {
+		for _, duration := range []string{"0s", "-1h"} {
+			p := newTestProjectWithSyncWindows()
+			p.Spec.SyncWindows[0].Duration = duration
+			err := p.ValidateProject()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be greater than zero")
+		}
+	})
 }
 
 // TestInvalidPolicyRules checks various errors in policy rules
@@ -4390,6 +4400,14 @@ func TestSyncWindow_Validate(t *testing.T) {
 		window.Schedule = "* * * * *"
 		window.Duration = "1000days"
 		require.Error(t, window.Validate())
+	})
+	t.Run("NonPositiveDuration", func(t *testing.T) {
+		for _, duration := range []string{"0s", "-1h"} {
+			window.Duration = duration
+			err := window.Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be greater than zero")
+		}
 	})
 }
 
