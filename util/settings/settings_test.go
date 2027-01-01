@@ -1489,8 +1489,13 @@ func Test_validateExternalURL(t *testing.T) {
 		errMsg string
 	}{
 		{name: "Valid URL", url: "https://my.domain.com"},
+		{name: "Valid URL with path and port", url: "https://my.domain.com:8443/argocd"},
 		{name: "No URL - Valid", url: ""},
 		{name: "Invalid URL", url: "my.domain.com", errMsg: "URL must include http or https protocol"},
+		{name: "Hostless URL with path", url: "https:///path", errMsg: "URL must include a host"},
+		{name: "Hostless URL with query", url: "https://?query", errMsg: "URL must include a host"},
+		{name: "Hostless URL with fragment", url: "http://#fragment", errMsg: "URL must include a host"},
+		{name: "Scheme-only URL", url: "https://", errMsg: "URL must include a host"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

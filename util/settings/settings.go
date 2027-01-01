@@ -1935,6 +1935,9 @@ func ValidateExternalURL(u string) error {
 	if URL.Scheme != "http" && URL.Scheme != "https" {
 		return errors.New("URL must include http or https protocol")
 	}
+	if URL.Host == "" {
+		return errors.New("URL must include a host")
+	}
 	return nil
 }
 
