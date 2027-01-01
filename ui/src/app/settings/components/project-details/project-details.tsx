@@ -529,7 +529,7 @@ export const ProjectDetails: React.FC<RouteComponentProps<{name: string}> & {obj
                     title={
                         <React.Fragment>
                             SCOPED REPOSITORIES
-                            {helpTip('Git repositories configured specifically for this project and available only to applications and ApplicationSets in the project')}
+                            {helpTip('Git repositories configured specifically for this project and available only to applications and application sets in the project')}
                         </React.Fragment>
                     }
                     view={
