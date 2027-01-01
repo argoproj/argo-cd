@@ -7,6 +7,7 @@ import {Context} from '../../../shared/context';
 import * as models from '../../../shared/models';
 import {services} from '../../../shared/services';
 import * as utils from '../utils';
+import {formatSyncResultMessage} from './sync-result-message';
 
 import './application-operation-state.scss';
 
@@ -298,7 +299,7 @@ export const ApplicationOperationState: React.FC<Props> = ({application, operati
                                             {resource.hookType}
                                         </div>
                                         <div className='columns large-3 small-4' title={resource.message}>
-                                            <div className='application-operation-state__message'>{resource.message}</div>
+                                            <div className='application-operation-state__message'>{formatSyncResultMessage(resource)}</div>
                                         </div>
                                         <div className='columns large-1  small-2'>
                                             {resource.images && resource.images.length > 0 ? (
