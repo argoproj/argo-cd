@@ -1,10 +1,13 @@
 package normalizers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/itchyny/gojq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -326,4 +329,77 @@ func TestNormalizeFailureLogIncludesResourceContext(t *testing.T) {
 	assert.Contains(t, out, "Failed to apply normalization patch")
 	assert.Contains(t, out, "kind=ConfigMap")
 	assert.Contains(t, out, "name=my-configmap")
+}
+
+func TestIgnoreNormalizerFailOnJQTimeout(t *testing.T) {
+	t.Parallel()
+
+	ignore := []v1alpha1.ResourceIgnoreDifferences{{
+		Group:             "apps",
+		Kind:              "Deployment",
+		JQPathExpressions: []string{"until(true==false; [.] + [1])"},
+	}}
+
+	t.Run("default ignores timeout", func(t *testing.T) {
+		t.Parallel()
+		normalizer, err := NewIgnoreNormalizer(ignore, nil, IgnoreNormalizerOpts{
+			JQExecutionTimeout: 50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		deployment := test.NewDeployment()
+		err = normalizer.Normalize(deployment)
+		require.NoError(t, err)
+	})
+
+	t.Run("opt-in returns ErrJQExecutionTimeout without wrapping DeadlineExceeded", func(t *testing.T) {
+		t.Parallel()
+		normalizer, err := NewIgnoreNormalizer(ignore, nil, IgnoreNormalizerOpts{
+			JQExecutionTimeout: 50 * time.Millisecond,
+			FailOnJQTimeout:    true,
+		})
+		require.NoError(t, err)
+
+		deployment := test.NewDeployment()
+		err = normalizer.Normalize(deployment)
+		require.ErrorIs(t, err, ErrJQExecutionTimeout)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+func TestJQNormalizerPatchSecondObjectTimeout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deadline exceeded while reading the second object returns ErrJQExecutionTimeout", func(t *testing.T) {
+		t.Parallel()
+		query, err := gojq.Parse("., until(false; .)")
+		require.NoError(t, err)
+		code, err := gojq.Compile(query)
+		require.NoError(t, err)
+
+		patch := &jqNormalizerPatch{
+			code:               code,
+			jqExecutionTimeout: 50 * time.Millisecond,
+		}
+
+		_, err = patch.Apply([]byte(`{"kind":"Deployment"}`))
+		require.ErrorIs(t, err, ErrJQExecutionTimeout)
+		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("genuine second object still reports multiple objects", func(t *testing.T) {
+		t.Parallel()
+		query, err := gojq.Parse("., .")
+		require.NoError(t, err)
+		code, err := gojq.Compile(query)
+		require.NoError(t, err)
+
+		patch := &jqNormalizerPatch{
+			code:               code,
+			jqExecutionTimeout: 50 * time.Millisecond,
+		}
+
+		_, err = patch.Apply([]byte(`{"kind":"Deployment"}`))
+		require.ErrorContains(t, err, "JQ patch returned multiple objects")
+	})
 }

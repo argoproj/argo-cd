@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/pkg/ratelimiter"
 	applog "github.com/argoproj/argo-cd/v3/util/app/log"
 	"github.com/argoproj/argo-cd/v3/util/argo"
+	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/settings"
 	testutil "github.com/argoproj/argo-cd/v3/util/test"
@@ -6127,4 +6129,101 @@ func TestStatusWritersHandleGetErrors(t *testing.T) {
 			require.ErrorIs(t, w.call(r), errGet)
 		})
 	}
+}
+
+func TestCreateOrUpdateInClusterJQTimeoutEmitsWarningAndContinuesSiblings(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	appSet := v1alpha1.ApplicationSet{
+		Name:      "test-appset",
+		Namespace: "argocd",
+		UID:       "test-uid",
+		Spec: v1alpha1.ApplicationSetSpec{
+			IgnoreApplicationDifferences: v1alpha1.ApplicationSetIgnoreDifferences{
+				{
+					JQPathExpressions: []string{
+						`.spec.syncPolicy.automated | select(. != null) | until(true==false; [.] + [1])`,
+					},
+				},
+			},
+		},
+	}
+
+	newApp := func(name string, automated *v1alpha1.SyncPolicyAutomated, targetRevision string) v1alpha1.Application {
+		var syncPolicy *v1alpha1.SyncPolicy
+		if automated != nil {
+			syncPolicy = &v1alpha1.SyncPolicy{Automated: automated}
+		}
+		return v1alpha1.Application{
+			APIVersion: "argoproj.io/v1alpha1",
+			Kind:       "Application",
+			Name:       name,
+			Namespace:  "argocd",
+			Spec: v1alpha1.ApplicationSpec{
+				Project: "default",
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL:        "https://github.com/argoproj/argocd-example-apps.git",
+					Path:           "guestbook",
+					TargetRevision: targetRevision,
+				},
+				Destination: v1alpha1.ApplicationDestination{
+					Server:    "https://kubernetes.default.svc",
+					Namespace: "guestbook",
+				},
+				SyncPolicy: syncPolicy,
+			},
+		}
+	}
+
+	liveA := newApp("app-a", &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(true), SelfHeal: boolPtr(true)}, "v1")
+	liveB := newApp("app-b", nil, "v1")
+	liveC := newApp("app-c", &v1alpha1.SyncPolicyAutomated{Prune: boolPtr(true), SelfHeal: boolPtr(true)}, "v1")
+
+	desiredA := newApp("app-a", nil, "v2")
+	desiredB := newApp("app-b", nil, "v2")
+	desiredC := newApp("app-c", nil, "v2")
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appSet, liveA.DeepCopy(), liveB.DeepCopy(), liveC.DeepCopy()).Build()
+	recorder := record.NewFakeRecorder(10)
+
+	r := &ApplicationSetReconciler{
+		Client:                       c,
+		Scheme:                       scheme,
+		Recorder:                     recorder,
+		ConcurrentApplicationUpdates: 3,
+	}
+
+	logCtx := log.WithField("applicationset", appSet.Name)
+	err := r.createOrUpdateInCluster(t.Context(), logCtx, appSet, []v1alpha1.Application{desiredA, desiredB, desiredC})
+
+	require.ErrorIs(t, err, normalizers.ErrJQExecutionTimeout)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+
+	for _, live := range []v1alpha1.Application{liveA, liveC} {
+		persisted := &v1alpha1.Application{}
+		require.NoError(t, c.Get(t.Context(), crtclient.ObjectKeyFromObject(&live), persisted))
+		require.NotNil(t, persisted.Spec.SyncPolicy)
+		assert.Equal(t, live.Spec.SyncPolicy.Automated, persisted.Spec.SyncPolicy.Automated)
+		assert.Equal(t, "v1", persisted.Spec.Source.TargetRevision)
+	}
+
+	persistedB := &v1alpha1.Application{}
+	require.NoError(t, c.Get(t.Context(), crtclient.ObjectKeyFromObject(&liveB), persistedB))
+	assert.Equal(t, "v2", persistedB.Spec.Source.TargetRevision)
+
+	var warningEvents []string
+	for len(recorder.Events) > 0 {
+		ev := <-recorder.Events
+		if strings.Contains(ev, corev1.EventTypeWarning) && strings.Contains(ev, "JQNormalizationTimeout") {
+			warningEvents = append(warningEvents, ev)
+		}
+	}
+	require.Len(t, warningEvents, 1, "expected exactly 1 aggregated Warning JQNormalizationTimeout event, got: %v", warningEvents)
+	assert.Contains(t, warningEvents[0], "2 Applications")
+	assert.Contains(t, warningEvents[0], "app-a")
 }

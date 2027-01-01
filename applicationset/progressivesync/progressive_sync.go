@@ -509,7 +509,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 
 	// Built once per call, as CreateOrUpdate documents. Fatal on failure, matching
 	// createOrUpdateInCluster: a nil config would skip the ignore rules entirely.
-	diffConfig, err := utils.BuildIgnoreDiffConfig(applicationSet.Spec.IgnoreApplicationDifferences, normalizers.IgnoreNormalizerOpts{})
+	diffConfig, err := utils.BuildIgnoreDiffConfig(applicationSet.Spec.IgnoreApplicationDifferences, normalizers.IgnoreNormalizerOpts{FailOnJQTimeout: true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ignore diff config: %w", err)
 	}
