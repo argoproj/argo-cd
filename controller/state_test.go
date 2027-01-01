@@ -2845,6 +2845,48 @@ func TestGetRepoObjs_CallUpdateRevisionForPaths_ForShallowClone(t *testing.T) {
 	require.False(t, revisionsMayHaveChanges)
 }
 
+func TestGetRepoObjs_ManifestCacheCarriesOverWhileOutOfSync(t *testing.T) {
+	revW := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	revX := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	unrelatedCommits := []string{"cccccccccccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddddddddddd"}
+
+	head := ""
+	cached := map[string]bool{revX: true}
+	var cacheHits []bool
+	manifest := &apiclient.ManifestResponse{Namespace: test.FakeDestNamespace, Server: test.FakeClusterURL}
+	data := &fakeData{
+		manifestResponses: []*apiclient.ManifestResponse{manifest, manifest},
+		updateRevisionForPaths: func(req *apiclient.UpdateRevisionForPathsRequest) (*apiclient.UpdateRevisionForPathsResponse, error) {
+			if cached[req.SyncedRevision] {
+				delete(cached, req.SyncedRevision)
+				cached[head] = true
+			}
+			return &apiclient.UpdateRevisionForPathsResponse{Revision: head}, nil
+		},
+		onGenerateManifest: func(req *apiclient.ManifestRequest) {
+			cacheHits = append(cacheHits, cached[req.Revision])
+			cached[req.Revision] = true
+		},
+	}
+
+	app := newFakeApp()
+	app.SetAnnotations(map[string]string{v1alpha1.AnnotationKeyManifestGeneratePaths: "."})
+	app.Spec.Source.TargetRevision = "HEAD"
+	app.Status.OperationState.SyncResult.Source.TargetRevision = "HEAD"
+	require.Equal(t, revW, app.Status.OperationState.SyncResult.Revision)
+	app.Status.Sync = v1alpha1.SyncStatus{Status: v1alpha1.SyncStatusCodeOutOfSync, Revision: revX}
+	ctrl := newFakeController(t.Context(), data, nil)
+
+	for _, commit := range unrelatedCommits {
+		head = commit
+		_, _, revisionsMayHaveChanges, err := ctrl.appStateManager.GetRepoObjs(t.Context(), app, []v1alpha1.ApplicationSource{app.Spec.GetSource()}, "", []string{"HEAD"}, false, false, defaultProj.EffectiveSourceIntegrity(), &defaultProj, false)
+		require.NoError(t, err)
+		assert.False(t, revisionsMayHaveChanges)
+		app.Status.Sync.Revision = head
+	}
+	assert.Equal(t, []bool{true, true}, cacheHits, "manifests of each unrelated commit must come from the cache")
+}
+
 func TestGetRepoObjs_CallUpdateRevisionForPaths_ForMultiSource(t *testing.T) {
 	app := newFakeApp()
 	// Enable the manifest-generate-paths annotation and set a synced revision
