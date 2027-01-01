@@ -1,0 +1,51 @@
+apiVersion: db.atlasgo.io/v1alpha1
+kind: AtlasMigration
+metadata:
+  creationTimestamp: "2026-12-29T13:11:14Z"
+  generation: 2
+  name: atlasmigration-sample
+  namespace: demo
+  resourceVersion: "1472"
+  uid: bc592976-c740-4fce-97be-39791bd923c4
+spec:
+  backoffLimit: 20
+  dir:
+    local:
+      20230316085611.sql: |
+        create table users (id int not null, primary key (id));
+      20230317000000.sql: |
+        alter table users add column name text;
+      atlas.sum: |
+        h1:CjqHwdh0/fYt0RcwkKUgp+lIq5YI28gsv2QT4GmNWD0=
+        20230316085611.sql h1:ACvC9xA9kfyU9Xk+GjilxxZpp5kV3LAo6wpCU4ckHRI=
+        20230317000000.sql h1:x3hP5vIpEbtzusRuwZiAMqw9D9xah4jGVdeV2mvUoNw=
+  execOrder: linear
+  urlFrom:
+    secretKeyRef:
+      key: fqdn-uri
+      name: db-app
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-29T13:11:30Z"
+    message: ""
+    observedGeneration: 1
+    reason: Applied
+    status: "True"
+    type: Ready
+  - lastTransitionTime: "2026-12-29T13:11:30Z"
+    message: ""
+    observedGeneration: 1
+    reason: Applied
+    status: "False"
+    type: Reconciling
+  - lastTransitionTime: "2026-12-29T13:11:30Z"
+    message: ""
+    observedGeneration: 1
+    reason: Applied
+    status: "False"
+    type: Stalled
+  failed: 0
+  lastApplied: 1798549890
+  lastAppliedVersion: "20230316085611"
+  observed_hash: 72201749ba2a89c12f449fdf9d3f6b3e9b857846661acacc1983089119f32db0
+  observedGeneration: 1

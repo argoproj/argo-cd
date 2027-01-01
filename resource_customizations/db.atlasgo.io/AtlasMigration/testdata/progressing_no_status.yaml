@@ -1,0 +1,26 @@
+apiVersion: db.atlasgo.io/v1alpha1
+kind: AtlasMigration
+metadata:
+  creationTimestamp: "2027-01-01T13:08:42Z"
+  generation: 1
+  name: atlasmigration-sample
+  namespace: demo
+  resourceVersion: "4912"
+  uid: 07b5bfd7-9a96-4f4a-98ba-79b88e4eec7a
+spec:
+  backoffLimit: 20
+  dir:
+    local:
+      20230316085611.sql: |
+        create table users (id int not null, primary key (id));
+      atlas.sum: |
+        h1:0jOyFPkW38HqvrwNvSVtovykbXmXdGUc3Wi8xfTeHEE=
+        20230316085611.sql h1:ACvC9xA9kfyU9Xk+GjilxxZpp5kV3LAo6wpCU4ckHRI=
+  execOrder: linear
+  urlFrom:
+    secretKeyRef:
+      key: fqdn-uri
+      name: db-app
+status:
+  failed: 0
+  observedGeneration: -1

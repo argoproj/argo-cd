@@ -1,9 +1,11 @@
+-- AtlasMigration follows kstatus since Atlas Operator v0.7.16. Older versions only set the Ready condition.
+-- https://github.com/ariga/atlas-operator/blob/v0.10.0/api/v1alpha1/atlasmigration_types.go
 hs = {}
 
-local function readyCond(obj)
+local function getCondition(obj, conditionType)
   if obj.status ~= nil and obj.status.conditions ~= nil then
     for _, condition in ipairs(obj.status.conditions) do
-      if condition.type == "Ready" then
+      if condition.type == conditionType then
         return condition
       end
     end
@@ -11,9 +13,10 @@ local function readyCond(obj)
   return nil
 end
 
-local ready = readyCond(obj)
+local ready = getCondition(obj, "Ready")
+local reconciling = getCondition(obj, "Reconciling")
 
-if ready == nil then
+if ready == nil or (obj.status.observedGeneration ~= nil and obj.status.observedGeneration ~= obj.metadata.generation) then
   hs.status = "Progressing"
   hs.message = "Waiting for Atlas Operator"
   return hs
@@ -25,7 +28,7 @@ if ready.status == "True" then
   return hs
 end
 
-if ready.reason == "Reconciling" then
+if ready.reason == "Reconciling" or (reconciling ~= nil and reconciling.status == "True") then
   hs.status = "Progressing"
 else
   hs.status = "Degraded"

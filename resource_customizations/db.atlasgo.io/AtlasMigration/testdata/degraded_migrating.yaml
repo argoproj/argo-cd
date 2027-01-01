@@ -1,0 +1,60 @@
+apiVersion: db.atlasgo.io/v1alpha1
+kind: AtlasMigration
+metadata:
+  creationTimestamp: "2026-12-29T13:11:14Z"
+  generation: 4
+  name: atlasmigration-sample
+  namespace: demo
+  resourceVersion: "1639"
+  uid: bc592976-c740-4fce-97be-39791bd923c4
+spec:
+  backoffLimit: 20
+  dir:
+    local:
+      20230316085611.sql: |
+        create table users (id int not null, primary key (id));
+      20230317000000.sql: |
+        alter table users add column name text;
+      20230318000000.sql: |
+        alter table missing add column x int;
+      atlas.sum: |
+        h1:M2DKDS86DQz4wgIvtH3NKCKoiJEae/2768lxScW5Xnk=
+        20230316085611.sql h1:ACvC9xA9kfyU9Xk+GjilxxZpp5kV3LAo6wpCU4ckHRI=
+        20230317000000.sql h1:x3hP5vIpEbtzusRuwZiAMqw9D9xah4jGVdeV2mvUoNw=
+        20230318000000.sql h1:Yn8EG+25Kr0E0qPWAIqUDnrqxkehG6k7zjf10GU+mRQ=
+  execOrder: linear
+  urlFrom:
+    secretKeyRef:
+      key: fqdn-uri
+      name: db-app
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-29T13:11:47Z"
+    message: |-
+      sql/migrate: executing statement "alter table missing add column x int;" from version "20230318000000": pq: relation "missing" does not exist (42P01)
+      sql/migrate: write revision: pq: current transaction is aborted, commands ignored until end of transaction block (25P02)
+    observedGeneration: 4
+    reason: Migrating
+    status: "False"
+    type: Ready
+  - lastTransitionTime: "2026-12-29T13:11:58Z"
+    message: |-
+      sql/migrate: executing statement "alter table missing add column x int;" from version "20230318000000": pq: relation "missing" does not exist (42P01)
+      sql/migrate: write revision: pq: current transaction is aborted, commands ignored until end of transaction block (25P02)
+    observedGeneration: 4
+    reason: Migrating
+    status: "False"
+    type: Reconciling
+  - lastTransitionTime: "2026-12-29T13:11:58Z"
+    message: |-
+      sql/migrate: executing statement "alter table missing add column x int;" from version "20230318000000": pq: relation "missing" does not exist (42P01)
+      sql/migrate: write revision: pq: current transaction is aborted, commands ignored until end of transaction block (25P02)
+    observedGeneration: 4
+    reason: Migrating
+    status: "True"
+    type: Stalled
+  failed: 4
+  lastApplied: 1798549905
+  lastAppliedVersion: "20230317000000"
+  observed_hash: 2392c54bc7ff61fcb62fee45b2ff2bb77357dafc429835e8964770b00afb6fc6
+  observedGeneration: 4

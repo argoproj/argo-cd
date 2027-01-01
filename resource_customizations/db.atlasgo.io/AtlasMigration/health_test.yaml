@@ -4,9 +4,25 @@ tests:
     message: "Reconciling"
   inputPath: testdata/progressing.yaml
 - healthStatus:
+    status: Progressing
+    message: "GettingDevDB"
+  inputPath: testdata/progressing_getting_dev_db.yaml
+- healthStatus:
+    status: Progressing
+    message: "Waiting for Atlas Operator"
+  inputPath: testdata/progressing_stale_generation.yaml
+- healthStatus:
+    status: Progressing
+    message: "Waiting for Atlas Operator"
+  inputPath: testdata/progressing_no_status.yaml
+- healthStatus:
     status: Degraded
     message: "Migrating"
   inputPath: testdata/degraded.yaml
+- healthStatus:
+    status: Degraded
+    message: "Migrating"
+  inputPath: testdata/degraded_migrating.yaml
 - healthStatus:
     status: Healthy
     message: "Applied"
