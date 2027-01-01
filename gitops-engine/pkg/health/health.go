@@ -131,6 +131,20 @@ func GetResourceHealth(obj *unstructured.Unstructured, healthOverride HealthOver
 		return health, err
 	}
 
+	if health, err = getKStatusHealth(obj); err != nil {
+		health = &HealthStatus{
+			Status:  HealthStatusUnknown,
+			Message: err.Error(),
+		}
+		return health, err
+	}
+	if health != nil {
+		if deletionHealth := pendingDeletionHealth(obj, health); deletionHealth != nil {
+			return deletionHealth, nil
+		}
+		return health, nil
+	}
+
 	// No health check matched. Preserve the historical "Pending deletion" behavior for terminating resources.
 	if deletionHealth := pendingDeletionHealth(obj, nil); deletionHealth != nil {
 		return deletionHealth, nil

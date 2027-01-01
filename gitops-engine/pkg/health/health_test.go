@@ -415,3 +415,52 @@ type staticHealthOverride struct {
 func (o staticHealthOverride) GetResourceHealth(_ *unstructured.Unstructured) (*HealthStatus, error) {
 	return o.health, nil
 }
+
+func TestGetKStatusHealth(t *testing.T) {
+	newObj := func(annotations map[string]any, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.com/v1",
+			"kind":       "Widget",
+			"metadata": map[string]any{
+				"name":        "w",
+				"generation":  int64(2),
+				"annotations": annotations,
+			},
+			"status": spec,
+		}}
+	}
+	optIn := map[string]any{annotationKStatusHealth: "true"}
+
+	t.Run("without label returns nil", func(t *testing.T) {
+		h, err := getKStatusHealth(newObj(nil, nil))
+		require.NoError(t, err)
+		assert.Nil(t, h)
+	})
+
+	t.Run("observed generation behind is progressing", func(t *testing.T) {
+		h, err := getKStatusHealth(newObj(optIn, map[string]any{"observedGeneration": int64(1)}))
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		assert.Equal(t, HealthStatusProgressing, h.Status)
+	})
+
+	t.Run("ready condition is healthy", func(t *testing.T) {
+		h, err := getKStatusHealth(newObj(optIn, map[string]any{
+			"observedGeneration": int64(2),
+			"conditions":         []any{map[string]any{"type": "Ready", "status": "True"}},
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		assert.Equal(t, HealthStatusHealthy, h.Status)
+	})
+
+	t.Run("stalled condition is degraded", func(t *testing.T) {
+		h, err := getKStatusHealth(newObj(optIn, map[string]any{
+			"observedGeneration": int64(2),
+			"conditions":         []any{map[string]any{"type": "Stalled", "status": "True", "reason": "Boom"}},
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		assert.Equal(t, HealthStatusDegraded, h.Status)
+	})
+}
