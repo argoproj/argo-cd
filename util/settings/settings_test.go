@@ -1320,6 +1320,139 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 	})
 }
 
+func TestGetSettings_UserSessionDuration(t *testing.T) {
+	defaultDuration := 24 * time.Hour
+
+	tests := []struct {
+		name         string
+		value        string
+		expected     time.Duration
+		warnContains string
+	}{
+		{
+			name:         "zero seconds falls back to default",
+			value:        "0s",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero minutes falls back to default",
+			value:        "0m",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero hours falls back to default",
+			value:        "0h",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero days falls back to default",
+			value:        "0d",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "negative duration falls back to default",
+			value:        "-1h",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "overflowed negative duration falls back to default",
+			value:        "3000000h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "multi-wrap positive overflow falls back to default",
+			value:        "5124096h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "multi-wrap sub-second overflow falls back to default",
+			value:        "18446744074s",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "int64 parse overflow falls back to default without panic",
+			value:        "9999999999999999999999h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "invalid string falls back to default",
+			value:        "invalid",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "empty string falls back to default",
+			value:        "",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "whitespace padded string falls back to default",
+			value:        " 10h ",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:     "valid positive duration in hours",
+			value:    "10h",
+			expected: 10 * time.Hour,
+		},
+		{
+			name:     "valid positive duration in minutes",
+			value:    "30m",
+			expected: 30 * time.Minute,
+		},
+		{
+			name:     "valid positive duration in days",
+			value:    "7d",
+			expected: 7 * 24 * time.Hour,
+		},
+	}
+
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hook.Reset()
+			_, settingsManager := fixtures(t.Context(), map[string]string{
+				userSessionDurationKey: tt.value,
+			}, func(secret *corev1.Secret) {
+				secret.Data["server.secretkey"] = []byte("test")
+			})
+
+			s, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, s.UserSessionDuration)
+
+			matchedWarn := false
+			anyWarn := false
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == log.WarnLevel && strings.Contains(entry.Message, userSessionDurationKey) {
+					anyWarn = true
+					if tt.warnContains != "" && strings.Contains(entry.Message, tt.warnContains) {
+						matchedWarn = true
+					}
+				}
+			}
+			if tt.warnContains != "" {
+				assert.True(t, matchedWarn, "expected warning containing %q for value %q", tt.warnContains, tt.value)
+			} else {
+				assert.False(t, anyWarn, "expected no warning for valid value %q", tt.value)
+			}
+		})
+	}
+}
+
 func TestSettingsManager_GetManifestCodecSettings(t *testing.T) {
 	_, settingsManager := fixtures(t.Context(), map[string]string{
 		"resource.manifest.storage":     "msgpack",
