@@ -2,6 +2,11 @@
 @import 'node_modules/argo-ui/src/styles/theme';
 @import '../../config.scss';
 
+html[data-theme='dark'] body {
+    background-color: $dark-theme-background-1;
+    color: $argo-color-gray-3;
+}
+
 .theme-light,
 .theme-dark {
     height: 100%;

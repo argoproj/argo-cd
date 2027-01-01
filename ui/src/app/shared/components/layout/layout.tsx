@@ -1,7 +1,7 @@
 import * as React from 'react';
 import {Sidebar} from '../../../sidebar/sidebar';
 import {ViewPreferences} from '../../services';
-import {useTheme} from '../../utils';
+import {applyDocumentTheme, useTheme} from '../../utils';
 
 require('./layout.scss');
 
@@ -12,8 +12,6 @@ export interface LayoutProps {
     pref: ViewPreferences;
 }
 
-const getBGColor = (theme: string): string => (theme === 'light' ? '#dee6eb' : '#100f0f');
-
 export const ThemeWrapper = (props: {children: React.ReactNode; theme: string}) => {
     const [systemTheme] = useTheme({
         theme: props.theme
@@ -23,9 +21,9 @@ export const ThemeWrapper = (props: {children: React.ReactNode; theme: string}) 
 
 export const Layout = (props: LayoutProps) => {
     const [theme] = useTheme({theme: props.pref.theme});
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         if (theme) {
-            document.body.style.background = getBGColor(theme);
+            applyDocumentTheme(theme);
         }
     }, [theme]);
 

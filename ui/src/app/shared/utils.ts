@@ -87,9 +87,30 @@ export function getTheme(theme: string) {
         return theme;
     }
 
+    if (typeof window.matchMedia !== 'function') {
+        return 'light';
+    }
+
     const dark = window.matchMedia(colorSchemes.dark);
 
     return dark.matches ? 'dark' : 'light';
+}
+
+export function applyDocumentTheme(theme: string): void {
+    const isDark = theme === 'dark';
+    const bgColor = isDark ? '#100f0f' : '#dee6eb';
+    if (isDark) {
+        document.documentElement.dataset.theme = 'dark';
+        document.documentElement.style.backgroundColor = bgColor;
+        document.documentElement.style.colorScheme = 'dark';
+    } else {
+        delete document.documentElement.dataset.theme;
+        document.documentElement.style.backgroundColor = '';
+        document.documentElement.style.colorScheme = 'light';
+    }
+    if (document.body) {
+        document.body.style.background = bgColor;
+    }
 }
 
 /**
@@ -98,6 +119,10 @@ export function getTheme(theme: string) {
  * @returns destroy listener
  */
 const subscribeSystemTheme = (cb: (theme: string) => void) => {
+    if (typeof window.matchMedia !== 'function') {
+        return (): void => undefined;
+    }
+
     const dark = window.matchMedia(colorSchemes.dark);
     const light = window.matchMedia(colorSchemes.light);
 
