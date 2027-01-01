@@ -315,6 +315,12 @@ Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 | `argocd_redis_request_total`                    |  counter  | Number of redis requests executed during application reconciliation, labeled by `command` and `failed`.                                                                                        |
 | `argocd_repo_pending_request_total`             |   gauge   | Number of pending requests requiring repository lock                                                                                                                                           |
 | `argocd_repo_parallelism_wait_duration_seconds` | histogram | Time spent waiting for the repo-server manifest generation parallelism semaphore (`--parallelismlimit`). Observed on every acquire attempt, including those that fail (e.g. context canceled). |
+| `argocd_repo_revision_resolution_duration_seconds` | histogram | Time spent resolving the source revision and referenced sources, labeled by bounded `source_kind` and `outcome` values. |
+| `argocd_repo_cache_checks_total`                |  counter  | Repository cache lookups and explicit bypasses, labeled by `cache` and `outcome`. A cache miss or bypass is not an error. |
+| `argocd_repo_lock_wait_duration_seconds`        | histogram | Time spent waiting for repository lock availability, including contention during another operation's initialization. The caller's own checkout and initialization are excluded. |
+| `argocd_repo_lock_waiters`                      |   gauge   | Current number of repository operations waiting for lock availability. |
+| `argocd_repo_checkout_duration_seconds`         | histogram | Time spent initializing, fetching, and checking out a repository revision, labeled by `outcome`. |
+| `argocd_repo_manifest_render_duration_seconds`  | histogram | Time spent detecting and rendering manifests, labeled by bounded `render_type` and `outcome` values. |
 | `argocd_repo_server_active_requests`            |   gauge   | Number of in-flight gRPC requests admitted and counted by the concurrency limiter (`--max-concurrent-grpc-requests`). Health-check, client-streaming, and bidirectional-streaming RPCs (including `GenerateManifestWithFiles`) are excluded.                |
 | `argocd_oci_request_total`                      |  counter  | Number of OCI requests performed by repo server                                                                                                                                                |
 | `argocd_oci_request_duration_seconds`           | histogram | Duration of OCI requests performed by the repo server.                                                                                                                                         |
@@ -328,6 +334,17 @@ Scraped at the `argocd-repo-server:8084/metrics` endpoint.
 > `argocd_repo_server_active_requests` counts only requests the concurrency limiter admits. Health-check,
 > client-streaming, and bidirectional-streaming RPCs (such as `GenerateManifestWithFiles`) are excluded, so an
 > HPA driven by this gauge may under-scale while those requests are in flight.
+
+Repository phase durations use bounded label values. `source_kind` distinguishes Git, Helm
+repository, and OCI inputs; `render_type` distinguishes Helm, Kustomize, directory, and plugin
+rendering. `outcome` is one of `success`, `error`, `cancelled`, `timeout`, or `unknown`. Cache
+outcomes describe each lookup as `hit`, `miss`, `bypass`, or `error`, so a cache-hit ratio must be
+calculated from lookup counts rather than request counts. The `cache` label currently distinguishes
+`manifest` and `revision_metadata` lookups.
+
+These metrics describe local repo-server phases. They do not represent end-to-end deployment time:
+controller queueing, synchronization, workload scheduling, and readiness can occur in separate
+asynchronous stages.
 
 ## Commit Server Metrics
 

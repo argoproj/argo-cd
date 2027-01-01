@@ -36,6 +36,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	appsv1 "k8s.io/api/apps/v1"
@@ -290,6 +293,197 @@ func TestGenerateYamlManifestInDir(t *testing.T) {
 	res2, err := GenerateManifests(t.Context(), "./testdata/concatenated", "/", "", &q, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil)
 	require.NoError(t, err)
 	assert.Len(t, res2.Manifests, 3)
+}
+
+func TestLockRepositoryReportsWaitDuringInitialization(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previousTracer := tracer
+	tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/reposerver/repository")
+	t.Cleanup(func() {
+		tracer = previousTracer
+		assert.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	service := &Service{repoLock: NewRepositoryLock(), metricsServer: metrics.NewMetricsServer()}
+	initStarted := make(chan struct{})
+	allowInit := make(chan struct{})
+	releaseInit := sync.OnceFunc(func() { close(allowInit) })
+	defer releaseInit()
+	type result struct {
+		closer goio.Closer
+		err    error
+	}
+	first := make(chan result, 1)
+	go func() {
+		closer, err := service.repoLock.Lock("repo", "revision", true, func(bool) (goio.Closer, error) {
+			close(initStarted)
+			<-allowInit
+			return utilio.NopCloser, nil
+		})
+		first <- result{closer: closer, err: err}
+	}()
+	<-initStarted
+	second := make(chan result, 1)
+	go func() {
+		closer, err := service.lockRepository(t.Context(), "repo", "revision", true, func(bool) (goio.Closer, error) {
+			return utilio.NopCloser, nil
+		})
+		second <- result{closer: closer, err: err}
+	}()
+
+	require.Eventually(t, func() bool {
+		families, err := service.metricsServer.PrometheusRegistry.Gather()
+		if err != nil {
+			return false
+		}
+		for _, family := range families {
+			if family.GetName() == "argocd_repo_lock_waiters" {
+				return family.GetMetric()[0].GetGauge().GetValue() == 1
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	releaseInit()
+	firstResult := <-first
+	require.NoError(t, firstResult.err)
+	defer utilio.Close(firstResult.closer)
+	secondResult := <-second
+	require.NoError(t, secondResult.err)
+	defer utilio.Close(secondResult.closer)
+
+	families, err := service.metricsServer.PrometheusRegistry.Gather()
+	require.NoError(t, err)
+	var foundGauge, foundHistogram bool
+	for _, family := range families {
+		switch family.GetName() {
+		case "argocd_repo_lock_waiters":
+			foundGauge = true
+			assert.InDelta(t, 0, family.GetMetric()[0].GetGauge().GetValue(), 0)
+		case "argocd_repo_lock_wait_duration_seconds":
+			foundHistogram = true
+			assert.Equal(t, uint64(1), family.GetMetric()[0].GetHistogram().GetSampleCount())
+		}
+	}
+	assert.True(t, foundGauge)
+	assert.True(t, foundHistogram)
+	var waitSpan sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "reposerver.repository_lock_wait" {
+			waitSpan = span
+		}
+	}
+	require.NotNil(t, waitSpan)
+	assert.Equal(t, otelcodes.Unset, waitSpan.Status().Code)
+}
+
+func TestGenerateManifestsRecordsRenderTelemetry(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest string
+		outcome  string
+	}{
+		{name: "success", manifest: `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: example
+`, outcome: "success"},
+		{name: "invalid manifest", manifest: "apiVersion: [invalid\nkind: ConfigMap\nmetadata:\n  name: example\n", outcome: "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			previousTracer := tracer
+			tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/reposerver/repository")
+			t.Cleanup(func() {
+				tracer = previousTracer
+				assert.NoError(t, provider.Shutdown(context.Background()))
+			})
+
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "configmap.yaml"), []byte(tt.manifest), 0o600))
+			source := v1alpha1.ApplicationSource{Path: ".", Directory: &v1alpha1.ApplicationSourceDirectory{}}
+			request := &apiclient.ManifestRequest{
+				Repo:              &v1alpha1.Repository{},
+				ApplicationSource: &source,
+			}
+			var observedRenderType, observedOutcome string
+			_, err := GenerateManifests(t.Context(), root, root, "revision", request, false, &git.NoopCredsStore{}, resource.MustParse("0"), nil, withManifestRenderObserver(func(renderType, outcome string, _ time.Duration) {
+				observedRenderType = renderType
+				observedOutcome = outcome
+			}))
+			if tt.outcome == "error" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, "directory", observedRenderType)
+			assert.Equal(t, tt.outcome, observedOutcome)
+
+			var renderSpan sdktrace.ReadOnlySpan
+			for _, span := range recorder.Ended() {
+				if span.Name() == "reposerver.GenerateManifests" {
+					renderSpan = span
+				}
+			}
+			require.NotNil(t, renderSpan)
+			if tt.outcome == "error" {
+				assert.Equal(t, otelcodes.Error, renderSpan.Status().Code)
+			}
+			attributes := map[string]string{}
+			for _, attr := range renderSpan.Attributes() {
+				attributes[string(attr.Key)] = attr.Value.AsString()
+			}
+			assert.Equal(t, "directory", attributes["argocd.render.type"])
+			assert.Equal(t, tt.outcome, attributes["argocd.outcome"])
+		})
+	}
+}
+
+func TestManifestCacheRecordsMissTelemetry(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previousTracer := tracer
+	tracer = provider.Tracer("github.com/argoproj/argo-cd/v3/reposerver/repository")
+	t.Cleanup(func() {
+		tracer = previousTracer
+		assert.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	service := newService(t, t.TempDir())
+	source := v1alpha1.ApplicationSource{Path: "."}
+	request := &apiclient.ManifestRequest{
+		Repo:              &v1alpha1.Repository{},
+		ApplicationSource: &source,
+	}
+	for _, tt := range []struct {
+		firstInvocation bool
+		stage           string
+	}{{true, "initial"}, {false, "after_lock"}} {
+		t.Run(tt.stage, func(t *testing.T) {
+			before := len(recorder.Ended())
+			found, _, err := service.getManifestCacheEntry(t.Context(), "revision", request, nil, tt.firstInvocation)
+			require.NoError(t, err)
+			assert.False(t, found)
+
+			var cacheSpan sdktrace.ReadOnlySpan
+			for _, span := range recorder.Ended()[before:] {
+				if span.Name() == "reposerver.manifest_cache" {
+					cacheSpan = span
+				}
+			}
+			require.NotNil(t, cacheSpan)
+			attributes := map[string]string{}
+			for _, attr := range cacheSpan.Attributes() {
+				attributes[string(attr.Key)] = attr.Value.AsString()
+			}
+			assert.Equal(t, tt.stage, attributes["argocd.cache.stage"])
+			assert.Equal(t, "miss", attributes["argocd.cache.outcome"])
+			assert.Equal(t, "success", attributes["argocd.outcome"])
+		})
+	}
 }
 
 func Test_GenerateManifest_KustomizeWithVersionOverride(t *testing.T) {

@@ -18,6 +18,12 @@ type MetricsServer struct {
 	gitRequestHistogram           *prometheus.HistogramVec
 	repoPendingRequestsGauge      *prometheus.GaugeVec
 	parallelismWaitHistogram      prometheus.Histogram
+	revisionResolutionHistogram   *prometheus.HistogramVec
+	repoCacheCounter              *prometheus.CounterVec
+	lockWaitHistogram             prometheus.Histogram
+	lockWaitersGauge              prometheus.Gauge
+	checkoutHistogram             *prometheus.HistogramVec
+	manifestRenderHistogram       *prometheus.HistogramVec
 	redisRequestCounter           *prometheus.CounterVec
 	redisRequestHistogram         *prometheus.HistogramVec
 	ociExtractFailCounter         *prometheus.CounterVec
@@ -97,6 +103,64 @@ func NewMetricsServer() *MetricsServer {
 		},
 	)
 	registry.MustRegister(parallelismWaitHistogram)
+
+	repoOperationDurationBuckets := []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120}
+
+	revisionResolutionHistogram := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "argocd_repo_revision_resolution_duration_seconds",
+			Help:    "Time spent resolving repository source revisions, including referenced sources.",
+			Buckets: repoOperationDurationBuckets,
+		},
+		[]string{"source_kind", "outcome"},
+	)
+	registry.MustRegister(revisionResolutionHistogram)
+
+	repoCacheCounter := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "argocd_repo_cache_checks_total",
+			Help: "Number of repository cache lookups by cache and outcome.",
+		},
+		[]string{"cache", "outcome"},
+	)
+	registry.MustRegister(repoCacheCounter)
+
+	lockWaitHistogram := prometheus.NewHistogram(
+		prometheus.HistogramOpts{
+			Name:    "argocd_repo_lock_wait_duration_seconds",
+			Help:    "Time spent waiting for repository lock availability, excluding the caller's checkout and initialization.",
+			Buckets: repoOperationDurationBuckets,
+		},
+	)
+	registry.MustRegister(lockWaitHistogram)
+
+	lockWaitersGauge := prometheus.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "argocd_repo_lock_waiters",
+			Help: "Number of repository operations currently waiting for lock availability.",
+		},
+	)
+	registry.MustRegister(lockWaitersGauge)
+
+	checkoutHistogram := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "argocd_repo_checkout_duration_seconds",
+			Help:    "Time spent initializing, fetching, and checking out a repository revision.",
+			Buckets: repoOperationDurationBuckets,
+		},
+		[]string{"outcome"},
+	)
+	registry.MustRegister(checkoutHistogram)
+
+	manifestRenderHistogram := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "argocd_repo_manifest_render_duration_seconds",
+			Help:    "Time spent detecting and rendering manifests with the selected source renderer.",
+			Buckets: repoOperationDurationBuckets,
+		},
+		[]string{"render_type", "outcome"},
+	)
+	registry.MustRegister(manifestRenderHistogram)
 
 	redisRequestCounter := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -189,6 +253,12 @@ func NewMetricsServer() *MetricsServer {
 		gitRequestHistogram:           gitRequestHistogram,
 		repoPendingRequestsGauge:      repoPendingRequestsGauge,
 		parallelismWaitHistogram:      parallelismWaitHistogram,
+		revisionResolutionHistogram:   revisionResolutionHistogram,
+		repoCacheCounter:              repoCacheCounter,
+		lockWaitHistogram:             lockWaitHistogram,
+		lockWaitersGauge:              lockWaitersGauge,
+		checkoutHistogram:             checkoutHistogram,
+		manifestRenderHistogram:       manifestRenderHistogram,
 		redisRequestCounter:           redisRequestCounter,
 		redisRequestHistogram:         redisRequestHistogram,
 		ociRequestCounter:             ociRequestCounter,
@@ -237,6 +307,41 @@ func (m *MetricsServer) DecPendingRepoRequest(repo string) {
 // capture.
 func (m *MetricsServer) ObserveParallelismWaitDuration(duration time.Duration) {
 	m.parallelismWaitHistogram.Observe(duration.Seconds())
+}
+
+// ObserveRevisionResolutionDuration records repository revision-resolution duration.
+func (m *MetricsServer) ObserveRevisionResolutionDuration(sourceKind, outcome string, duration time.Duration) {
+	m.revisionResolutionHistogram.WithLabelValues(sourceKind, outcome).Observe(duration.Seconds())
+}
+
+// IncRepoCacheCheck records a repository cache lookup or explicit bypass.
+func (m *MetricsServer) IncRepoCacheCheck(cache, outcome string) {
+	m.repoCacheCounter.WithLabelValues(cache, outcome).Inc()
+}
+
+// IncRepoLockWaiters records that a repository operation is waiting for lock availability.
+func (m *MetricsServer) IncRepoLockWaiters() {
+	m.lockWaitersGauge.Inc()
+}
+
+// DecRepoLockWaiters records that a repository operation stopped waiting for lock availability.
+func (m *MetricsServer) DecRepoLockWaiters() {
+	m.lockWaitersGauge.Dec()
+}
+
+// ObserveRepoLockWaitDuration records completed repository lock wait duration.
+func (m *MetricsServer) ObserveRepoLockWaitDuration(duration time.Duration) {
+	m.lockWaitHistogram.Observe(duration.Seconds())
+}
+
+// ObserveCheckoutDuration records repository checkout duration.
+func (m *MetricsServer) ObserveCheckoutDuration(outcome string, duration time.Duration) {
+	m.checkoutHistogram.WithLabelValues(outcome).Observe(duration.Seconds())
+}
+
+// ObserveManifestRenderDuration records manifest detection and rendering duration.
+func (m *MetricsServer) ObserveManifestRenderDuration(renderType, outcome string, duration time.Duration) {
+	m.manifestRenderHistogram.WithLabelValues(renderType, outcome).Observe(duration.Seconds())
 }
 
 func (m *MetricsServer) IncRedisRequest(command string, failed bool) {
