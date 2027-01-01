@@ -525,7 +525,6 @@ export const ApplicationsFilter = (props: AppFilterProps) => {
 };
 
 export const AppSetsFilter = (props: AppSetFilterProps) => {
-    // Read here, not in the page, so toggling the sidebar re-renders only the filters.
     const collapsed = useViewPreferences(pref => pref.hideSidebar);
     const labels = React.useMemo(() => collectMetadataValues(props.apps, 'labels'), [props.apps]);
     const appliedFilter = [...(props.pref.healthFilter || []), ...(props.pref.labelsFilter || []), ...(props.pref.showFavorites ? ['favorites'] : [])];
