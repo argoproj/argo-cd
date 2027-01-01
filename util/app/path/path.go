@@ -74,7 +74,12 @@ func CheckOutOfBoundsSymlinks(basePath string, skipPaths ...string) error {
 			return fmt.Errorf("failed to walk for symlinks in %s: %w", absBasePath, err)
 		}
 		if skipPathsSet[path] {
-			return filepath.SkipDir
+			// filepath.SkipDir skips the parent directory when returned for a
+			// non-directory (e.g. a .git file in a worktree or submodule).
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if files.IsSymlink(info) {
 			// We don't use filepath.EvalSymlinks because it fails without returning a path

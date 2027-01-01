@@ -3,6 +3,8 @@ package path
 import (
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -126,6 +128,111 @@ func TestAbsSymlink(t *testing.T) {
 	var oobError *OutOfBoundsSymlinkError
 	require.ErrorAs(t, err, &oobError)
 	assert.Equal(t, "abslink", oobError.File)
+}
+
+func TestCheckOutOfBoundsSymlinks_SkippedFileDoesNotSkipSiblings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("root .git file with sibling out-of-bounds symlink", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /elsewhere/.git\n"), 0o644))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "outside"), filepath.Join(root, "evil")))
+
+		err := CheckOutOfBoundsSymlinks(root, ".git")
+		var oobError *OutOfBoundsSymlinkError
+		require.ErrorAs(t, err, &oobError)
+		assert.Equal(t, "evil", oobError.File)
+	})
+
+	t.Run("root .git file with nested app out-of-bounds symlink", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /elsewhere/.git\n"), 0o644))
+		appDir := filepath.Join(root, "apps", "my-app")
+		require.NoError(t, os.MkdirAll(appDir, 0o755))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "..", "..", "outside"), filepath.Join(appDir, "evil")))
+
+		err := CheckOutOfBoundsSymlinks(root, ".git")
+		var oobError *OutOfBoundsSymlinkError
+		require.ErrorAs(t, err, &oobError)
+		assert.Equal(t, filepath.Join("apps", "my-app", "evil"), oobError.File)
+	})
+
+	t.Run("nested .git file with sibling out-of-bounds symlink", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		appDir := filepath.Join(root, "apps", "sub")
+		require.NoError(t, os.MkdirAll(appDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, ".git"), []byte("gitdir: ../../.git/modules/apps/sub\n"), 0o644))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "..", "..", "outside"), filepath.Join(appDir, "evil")))
+
+		err := CheckOutOfBoundsSymlinks(root, filepath.Join("apps", "sub", ".git"))
+		var oobError *OutOfBoundsSymlinkError
+		require.ErrorAs(t, err, &oobError)
+		assert.Equal(t, filepath.Join("apps", "sub", "evil"), oobError.File)
+	})
+
+	t.Run("skipped symlink to directory does not skip sibling out-of-bounds symlink", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		require.NoError(t, fileutil.CreateSymlink(t, "..", filepath.Join(root, "a_skipped")))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "outside"), filepath.Join(root, "z_evil")))
+
+		err := CheckOutOfBoundsSymlinks(root, "a_skipped")
+		var oobError *OutOfBoundsSymlinkError
+		require.ErrorAs(t, err, &oobError)
+		assert.Equal(t, "z_evil", oobError.File)
+	})
+}
+
+func TestCheckOutOfBoundsSymlinks_SkippedDirStillSkipped(t *testing.T) {
+	t.Parallel()
+
+	t.Run("symlink inside skipped directory is ignored", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		gitDir := filepath.Join(root, ".git")
+		require.NoError(t, os.MkdirAll(gitDir, 0o755))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "..", "outside"), filepath.Join(gitDir, "evil")))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "manifest.yaml"), []byte("kind: ConfigMap\n"), 0o644))
+
+		err := CheckOutOfBoundsSymlinks(root, ".git")
+		require.NoError(t, err)
+	})
+
+	t.Run("sibling symlink outside skipped directory is still caught", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		gitDir := filepath.Join(root, ".git")
+		require.NoError(t, os.MkdirAll(gitDir, 0o755))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "..", "outside"), filepath.Join(gitDir, "evil")))
+		require.NoError(t, fileutil.CreateSymlink(t, filepath.Join("..", "outside"), filepath.Join(root, "z_evil")))
+
+		err := CheckOutOfBoundsSymlinks(root, ".git")
+		var oobError *OutOfBoundsSymlinkError
+		require.ErrorAs(t, err, &oobError)
+		assert.Equal(t, "z_evil", oobError.File)
+	})
+}
+
+func TestCheckOutOfBoundsSymlinks_UnreadableEntryAfterSkippedFile(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 0000 does not prevent reading directories on Windows or as root")
+	}
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /elsewhere/.git\n"), 0o644))
+	unreadableDir := filepath.Join(root, "unreadable")
+	require.NoError(t, os.Mkdir(unreadableDir, 0o755))
+	require.NoError(t, os.Chmod(unreadableDir, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(unreadableDir, 0o755)
+	})
+
+	err := CheckOutOfBoundsSymlinks(root, ".git")
+	require.ErrorIs(t, err, os.ErrPermission)
 }
 
 func getApp(annotation *string, sourcePath *string) *v1alpha1.Application {
