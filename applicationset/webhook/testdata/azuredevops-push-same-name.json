@@ -1,0 +1,18 @@
+{
+  "eventType": "git.push",
+  "resource": {
+    "refUpdates": [
+      {
+        "name": "refs/heads/master"
+      }
+    ],
+    "repository": {
+      "name": "repo",
+      "project": {
+        "name": "repo"
+      },
+      "defaultBranch": "refs/heads/master",
+      "remoteUrl": "https://dev.azure.com/org/DefaultCollection/_git/repo"
+    }
+  }
+}

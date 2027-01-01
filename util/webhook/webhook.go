@@ -364,7 +364,7 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 	}
 
 	for _, webURL := range webURLs {
-		repoRegexp, err := GetWebURLRegex(webURL)
+		repoRegexp, err := GetPushURLRegex(webURL, payload)
 		if err != nil {
 			log.Errorf("Failed to get repoRegexp: %s", err)
 			continue
@@ -461,6 +461,16 @@ func (a *ArgoCDWebhookHandler) HandleEvent(payload any) {
 // the given webURL. webURL is expected to be a URL from an SCM webhook payload pointing to the web
 // page for the repo.
 func GetWebURLRegex(webURL string) (*regexp.Regexp, error) {
+	return GetPushURLRegex(webURL, nil)
+}
+
+// GetPushURLRegex uses push metadata to disambiguate Azure DevOps collection URLs.
+func GetPushURLRegex(webURL string, payload any) (*regexp.Regexp, error) {
+	var project string
+	if push, ok := payload.(azuredevops.GitPushEvent); ok {
+		project = push.Resource.Repository.Project.Name
+	}
+
 	// 1. Optional: protocol (`http`, `https`, or `ssh`) followed by `://`
 	// 2. Optional: username followed by `@`
 	// 3. Optional: `ssh` or `altssh` subdomain
@@ -469,7 +479,9 @@ func GetWebURLRegex(webURL string) (*regexp.Regexp, error) {
 	// 6. Required: `:` or `/`
 	// 7. Required: path parsed from `webURL`
 	// 8. Optional: `.git` extension
-	return getURLRegex(webURL, `(?i)^((https?|ssh)://)?(%[1]s@)?((alt)?ssh\.)?%[2]s(:\d+)?[:/]%[3]s(\.git)?$`)
+	return getURLRegex(webURL, `(?i)^((https?|ssh)://)?(%[1]s@)?((alt)?ssh\.)?%[2]s(:\d+)?[:/]%[3]s(\.git)?$`, func(u *url.URL) string {
+		return azureDevOpsSSHPattern(u, project)
+	})
 }
 
 // GetAPIURLRegex compiles a regex that will match any targetRevision referring to the same repo as
@@ -480,10 +492,50 @@ func GetAPIURLRegex(apiURL string) (*regexp.Regexp, error) {
 	// 3. Required: hostname parsed from `webURL`
 	// 4. Optional: `:` followed by port number
 	// 5. Optional: `/`
-	return getURLRegex(apiURL, `(?i)^(https?://)?(%[1]s@)?%[2]s(:\d+)?/?$`)
+	return getURLRegex(apiURL, `(?i)^(https?://)?(%[1]s@)?%[2]s(:\d+)?/?$`, nil)
 }
 
-func getURLRegex(originalURL string, regexpFormat string) (*regexp.Regexp, error) {
+// Azure DevOps puts the organization in the host or path of the webhook URL,
+// but both forms use the same v3 path for SSH clones.
+func azureDevOpsSSHPattern(u *url.URL, project string) string {
+	if u.Scheme != "https" {
+		return ""
+	}
+
+	host := strings.ToLower(u.Hostname())
+	repoPath := strings.TrimPrefix(u.EscapedPath(), "/")
+	if host != "dev.azure.com" {
+		org, ok := strings.CutSuffix(host, ".visualstudio.com")
+		if !ok || org == "" || strings.Contains(org, ".") {
+			return ""
+		}
+
+		// DefaultCollection can also be the project name.
+		if path, ok := strings.CutPrefix(repoPath, "DefaultCollection/"); ok && strings.Count(path, "/") == 2 {
+			repoPath = path
+		}
+		repoPath = org + "/" + repoPath
+	}
+
+	parts := strings.SplitN(repoPath, "/", 5)
+	if len(parts) != 4 || parts[0] == "" || parts[1] == "" || parts[2] != "_git" || parts[3] == "" {
+		return ""
+	}
+
+	// Azure can omit the project from the HTTPS path when the project
+	// and repository have the same name.
+	escaped := url.PathEscape(project)
+	if strings.EqualFold(parts[1], "DefaultCollection") && strings.EqualFold(parts[3], escaped) {
+		parts[1] = escaped
+	}
+
+	// Legacy SSH URLs can use the organization as the SSH username.
+	sshTarget := `(git@ssh\.dev\.azure\.com|(git|` + regexp.QuoteMeta(parts[0]) + `)@vs-ssh\.visualstudio\.com)`
+	sshPath := regexp.QuoteMeta(parts[0] + "/" + parts[1] + "/" + parts[3])
+	return `^(` + sshTarget + `:|ssh://` + sshTarget + `(:\d+)?/)v3/` + sshPath + `(\.git)?$`
+}
+
+func getURLRegex(originalURL, regexpFormat string, alternate func(*url.URL) string) (*regexp.Regexp, error) {
 	urlObj, err := url.Parse(originalURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse URL '%s'", originalURL)
@@ -493,6 +545,11 @@ func getURLRegex(originalURL string, regexpFormat string) (*regexp.Regexp, error
 	const urlPathSeparator = "/"
 	regexEscapedPath := regexp.QuoteMeta(strings.TrimPrefix(urlObj.EscapedPath(), urlPathSeparator))
 	regexpStr := fmt.Sprintf(regexpFormat, usernameRegex, regexEscapedHostname, regexEscapedPath)
+	if alternate != nil {
+		if pattern := alternate(urlObj); pattern != "" {
+			regexpStr += "|" + pattern
+		}
+	}
 	repoRegexp, err := regexp.Compile(regexpStr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile regexp for URL '%s'", originalURL)
