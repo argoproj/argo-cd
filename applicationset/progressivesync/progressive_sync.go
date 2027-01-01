@@ -625,7 +625,22 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			newAppStatus.LastTransitionTime = &now
 		}
 
-		if newAppStatus.Status == argov1alpha1.ProgressiveSyncWaiting {
+		// A spec change detected in this pass must keep the app Waiting: the live
+		// sync status still describes the old spec, which is only replaced later
+		// in the reconcile, so it cannot show that the new spec has synced. The
+		// pass after the write needs the comparedTo check in syncStatusMatchesSpec
+		// for the same reason: specChanged is false by then, but the sync status
+		// may still have been computed for the old spec.
+		switch {
+		case specChanged:
+			// The app leaves any counted Pending/Progressing status for Waiting,
+			// so release its maxUpdate slot for applications evaluated later in
+			// this call, as the Waiting branch below does for a reset.
+			if step, inStep := appStepMap[app.Name]; inStep && updateCountMap != nil &&
+				(currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending || currentAppStatus.Status == argov1alpha1.ProgressiveSyncProgressing) {
+				updateCountMap[step]--
+			}
+		case newAppStatus.Status == argov1alpha1.ProgressiveSyncWaiting:
 			// App has changed to waiting because the TargetRevisions changed or it is a new selected app
 			// This does not mean we should always sync the app. The app may not be OutOfSync
 			// and may not require a sync if it does not have differences.
@@ -638,7 +653,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			// must not reserve a second one.
 			wasCounted := inStep && updateCountMap != nil &&
 				(currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending || currentAppStatus.Status == argov1alpha1.ProgressiveSyncProgressing)
-			if appSyncStatus == argov1alpha1.SyncStatusCodeSynced {
+			if appSyncStatus == argov1alpha1.SyncStatusCodeSynced && syncStatusMatchesSpec(&app) {
 				if app.Status.Health.Status == health.HealthStatusHealthy {
 					newAppStatus.LastTransitionTime = &now
 					newAppStatus.Status = argov1alpha1.ProgressiveSyncHealthy
@@ -690,7 +705,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 				// Pending.
 				updateCountMap[step]--
 			}
-		} else {
+		default:
 			// The target revision is the same, so we need to evaluate the current revision progress
 			if currentAppStatus.Status == argov1alpha1.ProgressiveSyncPending {
 				// No need to evaluate status health further if the application did not change since our last transition
@@ -723,7 +738,7 @@ func (m *Manager) UpdateApplicationSetApplicationStatus(ctx context.Context, log
 			if currentAppStatus.Status == argov1alpha1.ProgressiveSyncProgressing {
 				// If the status has reached progressing, we know a sync has been triggered. No matter the result of that operation,
 				// we want an the app to reach the Healthy state for the current revision.
-				if appHealthStatus == health.HealthStatusHealthy && appSyncStatus == argov1alpha1.SyncStatusCodeSynced {
+				if appHealthStatus == health.HealthStatusHealthy && appSyncStatus == argov1alpha1.SyncStatusCodeSynced && syncStatusMatchesSpec(&app) {
 					newAppStatus.LastTransitionTime = &now
 					newAppStatus.Status = argov1alpha1.ProgressiveSyncHealthy
 					newAppStatus.Message = "Application resource became Healthy, updating status from Progressing to Healthy"
@@ -859,6 +874,26 @@ func GetLatestWaitingTransitionTimeOfAppset(appset *argov1alpha1.ApplicationSet)
 		}
 	}
 	return latest
+}
+
+// syncStatusMatchesSpec reports whether the Application's sync status was computed for its
+// current spec, using the same fields the application controller checks in needRefreshAppStatus.
+// status.sync.comparedTo records what the comparison used; if it differs from the current spec,
+// the sync status describes an older spec and must not promote the app. Managed namespace
+// metadata is not part of comparedTo, so it is checked the way the controller checks it:
+// against the metadata recorded by the last sync.
+func syncStatusMatchesSpec(app *argov1alpha1.Application) bool {
+	comparedTo := app.Status.Sync.ComparedTo
+	if app.Spec.HasMultipleSources() {
+		if !app.Spec.Sources.Equals(comparedTo.Sources) {
+			return false
+		}
+	} else if source := app.Spec.GetSource(); !source.Equals(&comparedTo.Source) {
+		return false
+	}
+	return reflect.DeepEqual(app.Spec.Destination, comparedTo.Destination) &&
+		app.Spec.IgnoreDifferences.Equals(comparedTo.IgnoreDifferences) &&
+		!app.HasChangedManagedNamespaceMetadata()
 }
 
 func hasPendingChanges(appStatus argov1alpha1.ApplicationSetApplicationStatus) bool {
