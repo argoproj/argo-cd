@@ -29,6 +29,16 @@ func TestCmd_template_kubeVersion(t *testing.T) {
 	assert.NotEmpty(t, s)
 }
 
+func TestCmd_template_quotesParametersInError(t *testing.T) {
+	t.Parallel()
+	cmd, err := NewCmdWithVersion(".", false, "", "")
+	require.NoError(t, err)
+	_, _, err = cmd.template("testdata/chart-does-not-exist", &TemplateOpts{
+		Set: map[string]string{"groups": "a,b"},
+	})
+	assert.ErrorContains(t, err, `--set 'groups=a\,b' `)
+}
+
 func TestCmd_template_noApiVersionsInError(t *testing.T) {
 	t.Parallel()
 	cmd, err := NewCmdWithVersion(".", false, "", "")

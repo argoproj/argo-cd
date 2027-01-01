@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -99,12 +100,32 @@ func Test_getCommandArgsToLog(t *testing.T) {
 		{
 			name:     "spaces",
 			args:     []string{"sh", "-c", `echo "hello world"`},
-			expected: `sh -c "echo \"hello world\""`,
+			expected: `sh -c 'echo "hello world"'`,
 		},
 		{
 			name:     "empty string arg",
 			args:     []string{"sh", "-c", ""},
 			expected: `sh -c ""`,
+		},
+		{
+			name:     "escaped comma",
+			args:     []string{"helm", "template", ".", "--set", `groups=a\,b`},
+			expected: `helm template . --set 'groups=a\,b'`,
+		},
+		{
+			name:     "helm list",
+			args:     []string{"helm", "template", ".", "--set", "groups={a,b}"},
+			expected: `helm template . --set 'groups={a,b}'`,
+		},
+		{
+			name:     "single quote",
+			args:     []string{"echo", "it's"},
+			expected: `echo 'it'\''s'`,
+		},
+		{
+			name:     "no special characters",
+			args:     []string{"git", "fetch", "https://example.com/a_b-c.git", "user@host:80", "100%", "a+b,c=d"},
+			expected: "git fetch https://example.com/a_b-c.git user@host:80 100% a+b,c=d",
 		},
 	}
 
@@ -115,6 +136,20 @@ func Test_getCommandArgsToLog(t *testing.T) {
 			assert.Equal(t, tcc.expected, GetCommandArgsToLog(exec.CommandContext(t.Context(), tcc.args[0], tcc.args[1:]...)))
 		})
 	}
+}
+
+func Test_getCommandArgsToLog_canBePastedIntoShell(t *testing.T) {
+	t.Parallel()
+
+	args := []string{
+		"", " ", "plain", `a\,b`, "{a,b}", "it's", `"double"`, "$HOME", "`id`", "$(id)", "a;b", "a&b", "a|b",
+		"<in", ">out", "*", "?", "[a]", "~", "#a", "!a", "line1\nline2", "tab\there", "h\u00e9llo",
+	}
+	pasted := GetCommandArgsToLog(exec.CommandContext(t.Context(), "printf", append([]string{`%s\0`}, args...)...))
+
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", pasted).Output()
+	require.NoError(t, err)
+	assert.Equal(t, args, strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
 }
 
 func TestRunCommand(t *testing.T) {
@@ -130,7 +165,7 @@ func TestRunCommand(t *testing.T) {
 
 	entry := hook.Entries[0]
 	assert.Equal(t, log.InfoLevel, entry.Level)
-	assert.Equal(t, "echo hello ******", entry.Message)
+	assert.Equal(t, "echo 'hello ******'", entry.Message)
 	assert.Contains(t, entry.Data, "dir")
 	assert.Contains(t, entry.Data, "execID")
 
@@ -149,7 +184,7 @@ func TestRunCommandSignal(t *testing.T) {
 	timeoutBehavior := TimeoutBehavior{Signal: syscall.SIGTERM, ShouldWait: true}
 	output, err := RunCommand("sh", CmdOpts{Timeout: 200 * time.Millisecond, TimeoutBehavior: timeoutBehavior}, "-c", "trap 'trap - 15 && echo captured && exit' 15 && sleep 2")
 	assert.Equal(t, "captured", output)
-	require.EqualError(t, err, "`sh -c trap 'trap - 15 && echo captured && exit' 15 && sleep 2` failed timeout after 200ms")
+	require.EqualError(t, err, "`sh -c 'trap '\\''trap - 15 && echo captured && exit'\\'' 15 && sleep 2'` failed timeout after 200ms")
 
 	assert.Len(t, hook.Entries, 3)
 }
@@ -167,13 +202,13 @@ func TestRunCommandExitErr(t *testing.T) {
 
 	output, err := RunCommand("sh", CmdOpts{Redactor: Redact([]string{"world"})}, "-c", "echo hello world && echo my-error >&2 && exit 1")
 	assert.Equal(t, "hello world", output)
-	require.EqualError(t, err, "`sh -c echo hello ****** && echo my-error >&2 && exit 1` failed exit status 1: my-error")
+	require.EqualError(t, err, "`sh -c 'echo hello ****** && echo my-error >&2 && exit 1'` failed exit status 1: my-error")
 
 	assert.Len(t, hook.Entries, 3)
 
 	entry := hook.Entries[0]
 	assert.Equal(t, log.InfoLevel, entry.Level)
-	assert.Equal(t, "sh -c echo hello ****** && echo my-error >&2 && exit 1", entry.Message)
+	assert.Equal(t, "sh -c 'echo hello ****** && echo my-error >&2 && exit 1'", entry.Message)
 	assert.Contains(t, entry.Data, "dir")
 	assert.Contains(t, entry.Data, "execID")
 
@@ -185,7 +220,7 @@ func TestRunCommandExitErr(t *testing.T) {
 
 	entry = hook.Entries[2]
 	assert.Equal(t, log.ErrorLevel, entry.Level)
-	assert.Equal(t, "`sh -c echo hello ****** && echo my-error >&2 && exit 1` failed exit status 1: my-error", entry.Message)
+	assert.Equal(t, "`sh -c 'echo hello ****** && echo my-error >&2 && exit 1'` failed exit status 1: my-error", entry.Message)
 	assert.Contains(t, entry.Data, "execID")
 }
 
@@ -195,7 +230,50 @@ func TestRunCommandErr(t *testing.T) {
 
 	output, err := RunCommand("sh", CmdOpts{Redactor: Redact([]string{"world"})}, "-c", ">&2 echo 'failure'; false")
 	assert.Empty(t, output)
-	assert.EqualError(t, err, "`sh -c >&2 echo 'failure'; false` failed exit status 1: failure")
+	assert.EqualError(t, err, "`sh -c '>&2 echo '\\''failure'\\''; false'` failed exit status 1: failure")
+}
+
+func TestRunCommandErrQuotesArgs(t *testing.T) {
+	_, err := RunCommand("sh", CmdOpts{}, "-c", "exit 1", "sh", `groups=a\,b`)
+	assert.EqualError(t, err, "`sh -c 'exit 1' sh 'groups=a\\,b'` failed exit status 1")
+}
+
+func TestRunCommandErrRedactsQuotedArgs(t *testing.T) {
+	testCases := []struct {
+		name     string
+		redactor func(text string) string
+		args     []string
+		expected string
+	}{
+		{
+			name:     "secret changed by quoting",
+			redactor: Redact([]string{"pa'ss"}),
+			args:     []string{"https://user:pa'ss@example.com"},
+			expected: "`sh -c 'exit 1' sh 'https://user:******@example.com'` failed exit status 1",
+		},
+		{
+			name: "redactor that needs the flag and its value",
+			redactor: func(text string) string {
+				return regexp.MustCompile("--password [^ ]*").ReplaceAllString(text, "--password ******")
+			},
+			args:     []string{"--password", "pa$$"},
+			expected: "`sh -c 'exit 1' sh --password ******` failed exit status 1",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := test.NewGlobal()
+
+			_, err := RunCommand("sh", CmdOpts{Redactor: tc.redactor}, append([]string{"-c", "exit 1", "sh"}, tc.args...)...)
+			require.EqualError(t, err, tc.expected)
+
+			for _, entry := range hook.AllEntries() {
+				assert.NotContains(t, entry.Message, tc.args[len(tc.args)-1])
+				assert.NotContains(t, entry.Message, "pa'")
+			}
+		})
+	}
 }
 
 func TestRunInDir(t *testing.T) {
@@ -223,13 +301,13 @@ func TestRunCommandTimeout(t *testing.T) {
 
 	output, err := RunCommand("sh", CmdOpts{Timeout: 500 * time.Millisecond}, "-c", "echo hello world && echo my-error >&2 && sleep 2")
 	assert.Equal(t, "hello world", output)
-	require.EqualError(t, err, "`sh -c echo hello world && echo my-error >&2 && sleep 2` failed timeout after 500ms")
+	require.EqualError(t, err, "`sh -c 'echo hello world && echo my-error >&2 && sleep 2'` failed timeout after 500ms")
 
 	assert.Len(t, hook.Entries, 3)
 
 	entry := hook.Entries[0]
 	assert.Equal(t, log.InfoLevel, entry.Level)
-	assert.Equal(t, "sh -c echo hello world && echo my-error >&2 && sleep 2", entry.Message)
+	assert.Equal(t, "sh -c 'echo hello world && echo my-error >&2 && sleep 2'", entry.Message)
 	assert.Contains(t, entry.Data, "dir")
 	assert.Contains(t, entry.Data, "execID")
 
@@ -241,7 +319,7 @@ func TestRunCommandTimeout(t *testing.T) {
 
 	entry = hook.Entries[2]
 	assert.Equal(t, log.ErrorLevel, entry.Level)
-	assert.Equal(t, "`sh -c echo hello world && echo my-error >&2 && sleep 2` failed timeout after 500ms", entry.Message)
+	assert.Equal(t, "`sh -c 'echo hello world && echo my-error >&2 && sleep 2'` failed timeout after 500ms", entry.Message)
 	assert.Contains(t, entry.Data, "execID")
 }
 

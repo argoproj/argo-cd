@@ -8,11 +8,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/tracing"
 	"github.com/sirupsen/logrus"
@@ -86,31 +85,28 @@ func RunWithExecRunOpts(cmd *exec.Cmd, opts ExecRunOpts) (string, error) {
 	return RunCommandExt(cmd, cmdOpts)
 }
 
+// needsShellQuotes matches any character that a shell may not take literally
+var needsShellQuotes = regexp.MustCompile(`[^\w@%+=:,./-]`)
+
 // GetCommandArgsToLog represents the given command in a way that we can copy-and-paste into a terminal
 func GetCommandArgsToLog(cmd *exec.Cmd) string {
-	var argsToLog []string
-	for _, arg := range cmd.Args {
-		if arg == "" {
-			argsToLog = append(argsToLog, `""`)
-			continue
-		}
+	return quoteArgs(cmd.Args)
+}
 
-		containsSpace := false
-		for _, r := range arg {
-			if unicode.IsSpace(r) {
-				containsSpace = true
-				break
-			}
-		}
-		if containsSpace {
-			// add quotes and escape any internal quotes
-			argsToLog = append(argsToLog, strconv.Quote(arg))
-		} else {
-			argsToLog = append(argsToLog, arg)
+func quoteArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		switch {
+		case arg == "":
+			quoted[i] = `""`
+		case needsShellQuotes.MatchString(arg):
+			// a single quote cannot be escaped inside single quotes, so close them, add it, and reopen them
+			quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		default:
+			quoted[i] = arg
 		}
 	}
-	args := strings.Join(argsToLog, " ")
-	return args
+	return strings.Join(quoted, " ")
 }
 
 type CmdError struct {
@@ -193,8 +189,14 @@ func RunCommandExt(cmd *exec.Cmd, opts CmdOpts) (string, error) {
 		redactor = opts.Redactor
 	}
 
+	// Redact each argument before quoting it, because quoting can change a secret so that the redactor misses it.
+	// The joined text is redacted again below, for redactors that match a flag together with its value.
+	redactedArgs := make([]string, len(cmd.Args))
+	for i, arg := range cmd.Args {
+		redactedArgs[i] = redactor(arg)
+	}
 	// log in a way we can copy-and-paste into a terminal
-	args := strings.Join(cmd.Args, " ")
+	args := quoteArgs(redactedArgs)
 	logCtx.WithFields(logrus.Fields{"dir": cmd.Dir}).Info(redactor(args))
 
 	var stdout bytes.Buffer
