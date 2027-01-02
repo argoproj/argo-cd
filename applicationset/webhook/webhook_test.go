@@ -337,7 +337,10 @@ func TestWebhookHandler(t *testing.T) {
 }
 
 func mockGenerators() map[string]generators.Generator {
-	// generatorMockList := generatorMock{}
+	return mockGeneratorsWithList(generators.NewListGenerator())
+}
+
+func mockGeneratorsWithList(listGenerator generators.Generator) map[string]generators.Generator {
 	generatorMockGit := &generatorMock{}
 	generatorMockPR := &generatorMock{}
 	generatorMockPlugin := &generatorMock{}
@@ -363,7 +366,7 @@ func mockGenerators() map[string]generators.Generator {
 	generatorMockSCM := generators.NewTestSCMProviderGenerator(mockSCMProvider)
 
 	terminalMockGenerators := map[string]generators.Generator{
-		"List":        generators.NewListGenerator(),
+		"List":        listGenerator,
 		"Git":         generatorMockGit,
 		"SCMProvider": generatorMockSCM,
 		"PullRequest": generatorMockPR,
@@ -392,6 +395,44 @@ func mockGenerators() map[string]generators.Generator {
 		"Matrix":      generators.NewMatrixGenerator(nestedGenerators),
 		"Merge":       generators.NewMergeGenerator(nestedGenerators),
 	}
+}
+
+type countingGenerator struct {
+	generators.Generator
+	calls *int
+}
+
+func (g *countingGenerator) GenerateParams(appSetGenerator *v1alpha1.ApplicationSetGenerator, appSet *v1alpha1.ApplicationSet, c client.Client) ([]map[string]any, error) {
+	(*g.calls)++
+	return g.Generator.GenerateParams(appSetGenerator, appSet, c)
+}
+
+func TestShouldRefreshMatrixGeneratorDoesNotCheckRawSecondChildAfterParams(t *testing.T) {
+	t.Parallel()
+
+	appSet := &v1alpha1.ApplicationSet{Spec: v1alpha1.ApplicationSetSpec{
+		GoTemplate:        true,
+		GoTemplateOptions: []string{"missingkey=error"},
+		Generators: []v1alpha1.ApplicationSetGenerator{{Matrix: &v1alpha1.MatrixGenerator{
+			Generators: []v1alpha1.ApplicationSetNestedGenerator{
+				{List: &v1alpha1.ListGenerator{Elements: []apiextensionsv1.JSON{{Raw: []byte(`{"repo":"other/repo"}`)}}}},
+				{Matrix: &apiextensionsv1.JSON{Raw: []byte(`{"generators":[{"list":{"elements":[{"repo":"inner/repo"}]}},{"git":{"repoURL":"https://github.com/{{ .repo }}","revision":"main"}}]}`)}},
+			},
+		}}},
+	}}
+
+	repoRegexp, err := webhook.GetWebURLRegex("https://github.com/example/repo")
+	require.NoError(t, err)
+	var listCalls int
+	h := &WebhookHandler{generators: mockGeneratorsWithList(&countingGenerator{
+		Generator: generators.NewListGenerator(),
+		calls:     &listCalls,
+	})}
+	assert.False(t, h.shouldRefreshMatrixGenerator(appSet.Spec.Generators[0].Matrix, appSet, &gitGeneratorInfo{
+		RepoRegexp: repoRegexp,
+		Revision:   "main",
+	}, nil, nil))
+	assert.Equal(t, 2, listCalls, "nested Matrix first child should only be generated for interpolated parameters")
 }
 
 // TestWebhookHandlerRejectsRequests covers the responses the ApplicationSet webhook

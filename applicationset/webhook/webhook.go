@@ -515,6 +515,11 @@ func (h *WebhookHandler) shouldRefreshMatrixGenerator(gen *v1alpha1.MatrixGenera
 				return true
 			}
 		}
+		// The second child has already been checked with every parameter set
+		// returned by the first child. Checking it again without parameters
+		// would evaluate templates against the raw generator and may produce
+		// spurious errors (especially for nested generators).
+		return false
 	}
 
 	// First child generator didn't return any params, just check the second child generator
