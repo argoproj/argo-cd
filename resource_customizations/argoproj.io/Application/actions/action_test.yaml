@@ -1,0 +1,35 @@
+discoveryTests:
+- inputPath: testdata/autosync_default.yaml
+  result:
+  - name: toggle-auto-sync
+    disabled: false
+    displayName: Disable Auto-Sync
+- inputPath: testdata/autosync_default_toggled.yaml
+  result:
+  - name: toggle-auto-sync
+    disabled: false
+    displayName: Enable Auto-Sync
+- inputPath: testdata/autosync_enabled.yaml
+  result:
+  - name: toggle-auto-sync
+    disabled: false
+    displayName: Disable Auto-Sync
+- inputPath: testdata/no_sync_policy.yaml
+  result:
+  - name: toggle-auto-sync
+    disabled: false
+    displayName: Enable Auto-Sync
+actionTests:
+# enabled unset means auto-sync is on; disabling keeps prune and selfHeal.
+- action: toggle-auto-sync
+  inputPath: testdata/autosync_default.yaml
+  expectedOutputPath: testdata/autosync_default_toggled.yaml
+- action: toggle-auto-sync
+  inputPath: testdata/autosync_default_toggled.yaml
+  expectedOutputPath: testdata/autosync_disabled_toggled.yaml
+- action: toggle-auto-sync
+  inputPath: testdata/autosync_enabled.yaml
+  expectedOutputPath: testdata/autosync_enabled_toggled.yaml
+- action: toggle-auto-sync
+  inputPath: testdata/no_sync_policy.yaml
+  expectedOutputPath: testdata/no_sync_policy_toggled.yaml
