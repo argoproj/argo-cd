@@ -20,8 +20,10 @@ dex.config: |
     - type: oidc
       id: github-actions
       name: GitHub Actions
+      grantTypes:
+        - urn:ietf:params:oauth:grant-type:token-exchange
       config:
-        issuer: https://token.actions.githubusercontent.com/
+        issuer: https://token.actions.githubusercontent.com
         # If using GitHub Enterprise Server, then use this issuer:
         #issuer: https://github.example.com/_services/token
         scopes: [openid]

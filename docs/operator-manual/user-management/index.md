@@ -749,6 +749,8 @@ dex.config: |
     - type: oidc
       id: <your-ci-connector-id>
       name: <Your CI Provider>
+      grantTypes:
+        - urn:ietf:params:oauth:grant-type:token-exchange
       config:
         issuer: <issuer-url-of-ci-identity-provider>
         scopes: [openid]
