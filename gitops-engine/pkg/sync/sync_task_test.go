@@ -68,4 +68,10 @@ func Test_syncTask_deleteBeforeCreation(t *testing.T) {
 func Test_syncTask_wave(t *testing.T) {
 	assert.Equal(t, 0, (&syncTask{targetObj: testingutils.NewPod()}).wave())
 	assert.Equal(t, 1, (&syncTask{targetObj: testingutils.Annotate(testingutils.NewPod(), "argocd.argoproj.io/sync-wave", "1")}).wave())
+	assert.Equal(t, "Default", (&syncTask{targetObj: testingutils.NewPod()}).waveGroup())
+	assert.Equal(t, "1", (&syncTask{targetObj: testingutils.Annotate(testingutils.NewPod(), "argocd.argoproj.io/sync-wave-group", "1")}).waveGroup())
+	assert.Equal(t, []string{}, (&syncTask{targetObj: testingutils.NewPod()}).waveGroupDependencies())
+	assert.Equal(t, []string{"Group1", "Group2"}, (&syncTask{targetObj: testingutils.Annotate(testingutils.NewPod(), "argocd.argoproj.io/depends-on", "Group1,Group2")}).waveGroupDependencies())
+	// wave group dependencies should be independent of the wave group itself, next example would fail cycle validation in an actual sync
+	assert.Equal(t, []string{"Group1", "Group2"}, (&syncTask{targetObj: testingutils.Annotate(testingutils.Annotate(testingutils.NewPod(), "argocd.argoproj.io/depends-on", "Group1,Group2"), "argocd.argoproj.io/sync-wave-group", "Group2")}).waveGroupDependencies())
 }

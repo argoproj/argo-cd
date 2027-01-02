@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
+	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/syncwaves"
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 )
 
@@ -251,6 +252,93 @@ func (s syncTasks) wave() int {
 		return s[0].wave()
 	}
 	return 0
+}
+
+func (s syncTasks) getDependencyGraph() (common.WaveDependencyGraph, bool) {
+	dependencyGraph := common.WaveDependencyGraph{Dependencies: make(map[common.GroupIdentity][]common.GroupIdentity)}
+	for _, task := range s {
+		if task.targetObj != nil {
+			origin := common.GroupIdentity{Phase: task.phase, WaveGroup: task.waveGroup()}
+			for _, dependency := range task.waveGroupDependencies() {
+				destination := common.GroupIdentity{Phase: task.phase, WaveGroup: dependency}
+				cycleFree := dependencyGraph.AddDependency(&origin, &destination)
+				if !cycleFree {
+					emptydependencyGraph := common.WaveDependencyGraph{Dependencies: make(map[common.GroupIdentity][]common.GroupIdentity)}
+					return emptydependencyGraph, false
+				}
+			}
+		}
+	}
+	return dependencyGraph, true
+}
+
+func (s syncTasks) applyWaveGroupOverrides(dependencyGraph common.WaveDependencyGraph) {
+	type waveRange struct {
+		min int
+		max int
+	}
+
+	wavesByGroup := make(map[common.GroupIdentity]waveRange)
+	for _, task := range s {
+		identity := common.GroupIdentity{Phase: task.phase, WaveGroup: task.waveGroup()}
+		wave := syncwaves.Wave(task.obj())
+		waves, ok := wavesByGroup[identity]
+		if !ok {
+			wavesByGroup[identity] = waveRange{min: wave, max: wave}
+			continue
+		}
+		if wave < waves.min {
+			waves.min = wave
+		}
+		if wave > waves.max {
+			waves.max = wave
+		}
+		wavesByGroup[identity] = waves
+	}
+
+	offsets := make(map[common.GroupIdentity]int)
+	calculated := make(map[common.GroupIdentity]bool)
+	var calculateOffset func(common.GroupIdentity) int
+	calculateOffset = func(identity common.GroupIdentity) int {
+		if calculated[identity] {
+			return offsets[identity]
+		}
+		calculated[identity] = true
+
+		waves, ok := wavesByGroup[identity]
+		if !ok {
+			return 0
+		}
+		offset := 0
+		for _, dependency := range dependencyGraph.Dependencies[identity] {
+			dependencyWaves, exists := wavesByGroup[dependency]
+			if !exists {
+				continue
+			}
+			dependencyLastWave := dependencyWaves.max + calculateOffset(dependency)
+			if dependencyLastWave >= waves.min {
+				requiredOffset := dependencyLastWave - waves.min + 1
+				if requiredOffset > offset {
+					offset = requiredOffset
+				}
+			}
+		}
+		offsets[identity] = offset
+		return offset
+	}
+
+	for identity := range wavesByGroup {
+		calculateOffset(identity)
+	}
+	for _, task := range s {
+		identity := common.GroupIdentity{Phase: task.phase, WaveGroup: task.waveGroup()}
+		offset := offsets[identity]
+		if offset == 0 {
+			continue
+		}
+		wave := syncwaves.Wave(task.obj()) + offset
+		task.waveOverride = &wave
+	}
 }
 
 func (s syncTasks) lastPhase() common.SyncPhase {

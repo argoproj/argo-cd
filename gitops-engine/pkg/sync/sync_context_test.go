@@ -2570,6 +2570,90 @@ func TestSync_SyncWaveHook(t *testing.T) {
 	assert.True(t, called)
 }
 
+func TestSyncWaveGroup(t *testing.T) {
+	syncCtx := newTestSyncCtx(nil, WithOperationSettings(false, false, false, false))
+
+	makePod := func(name, wave, group, dependsOn string) *unstructured.Unstructured {
+		pod := testingutils.NewPod()
+		pod.SetName(name)
+		annotations := map[string]string{}
+		if wave != "" {
+			annotations[synccommon.AnnotationSyncWave] = wave
+		}
+		if group != "" {
+			annotations[synccommon.AnnotationSyncWaveGroup] = group
+		}
+		if dependsOn != "" {
+			annotations[synccommon.AnnotationSyncWaveDependsOn] = dependsOn
+		}
+		pod.SetAnnotations(annotations)
+		return pod
+	}
+
+	defaultEarly := makePod("default-early", "-2", "", "")
+	defaultLate := makePod("default-late", "-1", "", "")
+	databaseService := makePod("database-service", "0", "database", "Default")
+	databaseStatefulSet := makePod("database-statefulset", "1", "database", "Default")
+	databaseService2 := makePod("database-service2", "0", "database2", "Default")
+	databaseStatefulSet2 := makePod("database-statefulset2", "1", "database2", "Default")
+	migration := makePod("migration", "0", "migration", "database")
+	applicationService := makePod("application-service", "0", "application", "migration")
+	applicationDeployment := makePod("application-deployment", "1", "application", "")
+
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live: []*unstructured.Unstructured{nil, nil, nil, nil, nil, nil, nil, nil, nil},
+		Target: []*unstructured.Unstructured{
+			defaultEarly, defaultLate, databaseService, databaseStatefulSet,
+			databaseService2, databaseStatefulSet2,
+			migration, applicationService, applicationDeployment,
+		},
+	})
+
+	tasks, successful := syncCtx.getSyncTasks(context.Background())
+	require.True(t, successful)
+	effectiveWaves := make(map[string]int, len(tasks))
+	for _, task := range tasks {
+		effectiveWaves[task.name()] = task.wave()
+	}
+	assert.Equal(t, map[string]int{
+		"default-early":          -2,
+		"default-late":           -1,
+		"database-service":       0,
+		"database-statefulset":   1,
+		"database-service2":      0,
+		"database-statefulset2":  1,
+		"migration":              2,
+		"application-service":    3,
+		"application-deployment": 4,
+	}, effectiveWaves)
+}
+
+func TestSyncWaveGroupCircularDependencyFails(t *testing.T) {
+	first := testingutils.NewPod()
+	first.SetName("first")
+	first.SetAnnotations(map[string]string{
+		synccommon.AnnotationSyncWaveGroup:     "first",
+		synccommon.AnnotationSyncWaveDependsOn: "second",
+	})
+	second := testingutils.NewPod()
+	second.SetName("second")
+	second.SetAnnotations(map[string]string{
+		synccommon.AnnotationSyncWaveGroup:     "second",
+		synccommon.AnnotationSyncWaveDependsOn: "first",
+	})
+
+	syncCtx := newTestSyncCtx(nil, WithOperationSettings(false, false, false, false))
+	syncCtx.resources = groupResources(ReconciliationResult{
+		Live:   []*unstructured.Unstructured{nil, nil},
+		Target: []*unstructured.Unstructured{first, second},
+	})
+	syncCtx.Sync(context.Background())
+
+	phase, message, _ := syncCtx.GetState()
+	assert.Equal(t, synccommon.OperationFailed, phase)
+	assert.Equal(t, "Sync Wave groups contain circular dependencies", message)
+}
+
 func TestSync_SyncWaveHookError(t *testing.T) {
 	syncCtx := newTestSyncCtx(nil, WithOperationSettings(false, false, false, false))
 	pod1 := testingutils.NewPod()

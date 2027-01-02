@@ -76,6 +76,30 @@ that runs before all other resources. The `argocd.argoproj.io/sync-wave` annotat
 	  annotations:
 	    argocd.argoproj.io/sync-wave: "5"
 
+# Sync Wave Groups and Dependencies
+
+The `argocd.argoproj.io/sync-wave-group` annotation groups resources into components. Hooks and
+resources without this annotation belong to the "Default" group:
+
+	metadata:
+	  annotations:
+	    argocd.argoproj.io/sync-wave: "5"
+	    argocd.argoproj.io/sync-wave-group: "MyCustomComponent"
+
+The `argocd.argoproj.io/depends-on` annotation defines the comma-separated list of groups that must
+be synced before the resource's group:
+
+	metadata:
+	  annotations:
+	    argocd.argoproj.io/sync-wave: "5"
+	    argocd.argoproj.io/sync-wave-group: "MyCustomComponent"
+	    argocd.argoproj.io/depends-on: "Kafka,FrontEnd"
+
+Group dependencies are translated into ordinary numeric waves before sync. Argo CD shifts a group's
+waves only as far as necessary to put them after the last wave of their dependencies. The declared
+wave values still determine ordering within a group, and the normal phase, wave, kind, and name
+ordering is used to execute the sync. Circular group dependencies fail the sync.
+
 # Sync Options
 
 The sync options allows customizing the synchronization of selected resources. The options are specified using the
