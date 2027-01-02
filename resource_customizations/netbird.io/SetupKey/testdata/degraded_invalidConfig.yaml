@@ -1,0 +1,23 @@
+apiVersion: netbird.io/v1alpha1
+kind: SetupKey
+metadata:
+  name: example
+  namespace: netbird
+  generation: 1
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  name: example
+  ephemeral: true
+  allowExtraDnsLabels: false
+  autoGroups:
+  - localRef:
+      name: example
+status:
+  observedGeneration: 1
+  conditions:
+  - type: Ready
+    status: "False"
+    reason: InvalidConfig
+    message: "setup key is overused"
+    observedGeneration: 1
+    lastTransitionTime: "2026-01-01T00:01:00Z"

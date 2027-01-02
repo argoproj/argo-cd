@@ -1,0 +1,17 @@
+tests:
+- healthStatus:
+    status: Healthy
+    message: ''
+  inputPath: testdata/healthy_reconciled.yaml
+- healthStatus:
+    status: Progressing
+    message: 'Waiting for the NetBird operator'
+  inputPath: testdata/progressing_staleGeneration.yaml
+- healthStatus:
+    status: Progressing
+    message: 'Waiting for the NetBird operator'
+  inputPath: testdata/progressing_noStatus.yaml
+- healthStatus:
+    status: Progressing
+    message: '1 of 3 routing peers ready'
+  inputPath: testdata/progressing_routingPeersNotReady.yaml

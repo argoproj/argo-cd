@@ -1,0 +1,16 @@
+apiVersion: netbird.io/v1alpha1
+kind: NetworkResource
+metadata:
+  name: example
+  namespace: netbird
+  generation: 1
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  networkRouterRef:
+    name: example
+    namespace: netbird
+  serviceRef:
+    name: example
+  groups:
+  - localRef:
+      name: example
