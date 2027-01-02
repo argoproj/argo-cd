@@ -42,8 +42,9 @@ stays enabled, so you don't need to change the ApplicationSet at all.
 ## Automatic Pruning
 
 By default (and as a safety mechanism), automated sync will not delete resources when Argo CD detects
-the resource is no longer defined in Git. To prune the resources, a manual sync can always be
-performed (with pruning checked), or you can opt in to [default prune for manual sync](#default-manual-sync-options)
+the resource is no longer defined in Git. To prune the resources, perform a manual sync with pruning
+enabled: check **Prune** in the UI's sync panel, or run `argocd app sync <APPNAME> --prune`. You choose
+this for each sync, unless you opt in to [default prune for manual sync](#default-manual-sync-options)
 via `syncPolicy.manualDefaults.prune`. Pruning can also be enabled to happen automatically as part of the
 automated sync by running:
 
@@ -59,6 +60,10 @@ spec:
     automated:
       prune: true
 ```
+
+> [!NOTE]
+> `syncPolicy.automated.prune` (**PRUNE RESOURCES** under **SYNC POLICY** in the UI) does not affect
+> manual syncs, even when automated sync is disabled.
 
 ## Default Manual Sync Options
 
