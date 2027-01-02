@@ -104,16 +104,16 @@ changelog:
   abbrev: 0
   groups: # Regex use RE2 syntax as defined here: https://github.com/google/re2/wiki/Syntax.
     - title: 'Breaking Changes'
-      regexp: '^.*?(\([[:word:]]+\))??!:.+$'
+      regexp: '^.*?(\([[:word:]-]+\))??!:.+$'
       order: 0
     - title: 'Features'
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?feat(\([[:word:]-]+\))??!?:.+$'
       order: 100
     - title: 'Bug fixes'
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?fix(\([[:word:]-]+\))??!?:.+$'
       order: 200
     - title: 'Documentation'
-      regexp: '^.*?docs(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?docs(\([[:word:]-]+\))??!?:.+$'
       order: 300
     - title: 'Dependency updates'
       regexp: '^.*?(feat|fix|chore)\(deps?.+\)!?:.+$'
@@ -123,6 +123,6 @@ changelog:
   filters:
     exclude:
       - '^test:'
-      - '^.*?Bump(\([[:word:]]+\))?.+$'
-      - '^.*?\[Bot\](\([[:word:]]+\))?.+$'
+      - '^.*?Bump(\([[:word:]-]+\))?.+$'
+      - '^.*?\[Bot\](\([[:word:]-]+\))?.+$'
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
