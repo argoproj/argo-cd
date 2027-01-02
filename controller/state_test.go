@@ -39,6 +39,7 @@ import (
 	"github.com/argoproj/argo-cd/v3/test"
 	argodiff "github.com/argoproj/argo-cd/v3/util/argo/diff"
 	"github.com/argoproj/argo-cd/v3/util/argo/normalizers"
+	"github.com/argoproj/argo-cd/v3/util/helm"
 )
 
 func newSecretManagedResource(name string, targetData, liveData map[string][]byte) managedResource {
@@ -768,6 +769,41 @@ func TestCompareAppStateExtra(t *testing.T) {
 	assert.NotNil(t, compRes)
 	assert.Equal(t, v1alpha1.SyncStatusCodeOutOfSync, compRes.syncStatus.Status)
 	assert.Len(t, compRes.resources, 1)
+	assert.Len(t, compRes.managedResources, 1)
+	assert.Empty(t, app.Status.Conditions)
+}
+
+// TestCompareAppStateExtraHelmResourcePolicyKeep checks that an extra object with helm.sh/resource-policy: keep
+// is listed, but does not make the app OutOfSync, as with IgnoreExtraneous
+func TestCompareAppStateExtraHelmResourcePolicyKeep(t *testing.T) {
+	pod := NewPod()
+	pod.SetNamespace(test.FakeDestNamespace)
+	pod.SetAnnotations(map[string]string{helm.ResourcePolicyAnnotation: helm.ResourcePolicyKeep})
+	app := newFakeApp()
+	key := kube.ResourceKey{Group: "", Kind: "Pod", Namespace: test.FakeDestNamespace, Name: app.Name}
+	data := fakeData{
+		manifestResponse: &apiclient.ManifestResponse{
+			Manifests: []string{},
+			Namespace: test.FakeDestNamespace,
+			Server:    test.FakeClusterURL,
+			Revision:  "abc123",
+		},
+		managedLiveObjs: map[kube.ResourceKey]*unstructured.Unstructured{
+			key: pod,
+		},
+	}
+	ctrl := newFakeController(t.Context(), &data, nil)
+	sources := make([]v1alpha1.ApplicationSource, 0)
+	sources = append(sources, app.Spec.GetSource())
+	revisions := make([]string, 0)
+	revisions = append(revisions, "")
+	compRes, err := ctrl.appStateManager.CompareAppState(t.Context(), app, &defaultProj, revisions, sources, false, false, nil, false)
+	require.NoError(t, err)
+	assert.NotNil(t, compRes)
+	assert.Equal(t, v1alpha1.SyncStatusCodeSynced, compRes.syncStatus.Status)
+	require.Len(t, compRes.resources, 1)
+	assert.Equal(t, v1alpha1.SyncStatusCodeOutOfSync, compRes.resources[0].Status)
+	assert.True(t, compRes.resources[0].RequiresPruning)
 	assert.Len(t, compRes.managedResources, 1)
 	assert.Empty(t, app.Status.Conditions)
 }
@@ -3019,6 +3055,46 @@ func Test_isObjRequiresDeletionConfirmation(t *testing.T) {
 			app.Spec.SyncPolicy.SyncOptions = tt.appSyncOptions
 
 			require.Equal(t, tt.expected, isObjRequiresDeletionConfirmation(obj, app))
+		})
+	}
+}
+
+func Test_isResourceRequiresDeletionConfirmation(t *testing.T) {
+	newPod := func(annotations map[string]string) *unstructured.Unstructured {
+		pod := NewPod()
+		pod.SetAnnotations(annotations)
+		return pod
+	}
+	const confirm = "Prune=confirm,Delete=confirm"
+	plain := newPod(nil)
+	confirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm})
+	kept := newPod(map[string]string{helm.ResourcePolicyAnnotation: helm.ResourcePolicyKeep})
+	keptConfirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm, helm.ResourcePolicyAnnotation: helm.ResourcePolicyKeep})
+	otherPolicyConfirmed := newPod(map[string]string{synccommon.AnnotationSyncOptions: confirm, helm.ResourcePolicyAnnotation: "delete"})
+
+	for _, tt := range []struct {
+		name           string
+		target         *unstructured.Unstructured
+		live           *unstructured.Unstructured
+		appSyncOptions []string
+		expected       bool
+	}{
+		{name: "no options", target: plain, live: plain, expected: false},
+		{name: "confirm on target only", target: confirmed, live: plain, expected: true},
+		{name: "confirm on live only", target: plain, live: confirmed, expected: true},
+		{name: "live keep overrides resource confirm", target: keptConfirmed, live: keptConfirmed, expected: false},
+		{name: "live keep overrides resource confirm when removed from Git", live: keptConfirmed, expected: false},
+		{name: "live keep overrides app confirm", target: kept, live: kept, appSyncOptions: []string{"Prune=confirm", "Delete=confirm"}, expected: false},
+		{name: "unsynced keep on target does not override target confirm", target: keptConfirmed, live: plain, expected: true},
+		{name: "unsynced keep on target does not override live confirm", target: kept, live: confirmed, expected: true},
+		{name: "unsynced keep on target does not override app confirm", target: kept, live: plain, appSyncOptions: []string{"Delete=confirm"}, expected: true},
+		{name: "other helm resource policy does not override confirm", target: otherPolicyConfirmed, live: otherPolicyConfirmed, expected: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Spec.SyncPolicy.SyncOptions = tt.appSyncOptions
+
+			require.Equal(t, tt.expected, isResourceRequiresDeletionConfirmation(tt.target, tt.live, app))
 		})
 	}
 }

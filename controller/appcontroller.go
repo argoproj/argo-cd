@@ -1458,7 +1458,10 @@ func (ctrl *ApplicationController) finalizeApplicationDeletion(ctx context.Conte
 
 			if ctrl.shouldBeDeleted(app, objsMap[k]) {
 				objs = append(objs, objsMap[k])
-				if res, ok := app.Status.FindResource(k); ok && res.RequiresDeletionConfirmation && !deletionApproved {
+				// The status can be older than the live object (e.g. helm.sh/resource-policy: keep was just removed),
+				// so check the options of the live object too
+				if res, ok := app.Status.FindResource(k); ok && !deletionApproved &&
+					(res.RequiresDeletionConfirmation || isObjRequiresDeletionConfirmation(objsMap[k], app)) {
 					logCtx.Infof("Resource %v requires manual confirmation to delete", k)
 					return nil
 				}

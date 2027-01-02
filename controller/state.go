@@ -49,6 +49,7 @@ import (
 	appstatecache "github.com/argoproj/argo-cd/v3/util/cache/appstate"
 	"github.com/argoproj/argo-cd/v3/util/db"
 	"github.com/argoproj/argo-cd/v3/util/git"
+	"github.com/argoproj/argo-cd/v3/util/helm"
 	utilio "github.com/argoproj/argo-cd/v3/util/io"
 	"github.com/argoproj/argo-cd/v3/util/rand"
 	"github.com/argoproj/argo-cd/v3/util/settings"
@@ -1033,7 +1034,7 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 			Group:                        gvk.Group,
 			Hook:                         isHook(obj),
 			RequiresPruning:              targetObj == nil && liveObj != nil && isSelfReferencedObj,
-			RequiresDeletionConfirmation: isObjRequiresDeletionConfirmation(targetObj, app) || isObjRequiresDeletionConfirmation(liveObj, app),
+			RequiresDeletionConfirmation: isResourceRequiresDeletionConfirmation(targetObj, liveObj, app),
 		}
 		if targetObj != nil {
 			resState.SyncWave = int64(syncwaves.Wave(targetObj))
@@ -1074,9 +1075,12 @@ func (m *appStateManager) CompareAppState(ctx context.Context, app *v1alpha1.App
 			// * target resource not defined and live resource is extra
 			// * target resource present but live resource is missing
 			resState.Status = v1alpha1.SyncStatusCodeOutOfSync
-			// we ignore the status if the obj needs pruning AND we have the annotation
+			// we ignore the status if the obj needs pruning AND we have the annotation.
+			// helm.sh/resource-policy: keep implies IgnoreExtraneous, since the obj is never pruned
 			needsPruning := targetObj == nil && liveObj != nil
-			if !needsPruning || !resourceutil.HasAnnotationOption(obj, common.AnnotationCompareOptions, "IgnoreExtraneous") {
+			ignoreExtraneous := resourceutil.HasAnnotationOption(obj, common.AnnotationCompareOptions, "IgnoreExtraneous") ||
+				resourceutil.HasAnnotationOption(obj, helm.ResourcePolicyAnnotation, helm.ResourcePolicyKeep)
+			if !needsPruning || !ignoreExtraneous {
 				syncCode = v1alpha1.SyncStatusCodeOutOfSync
 			}
 		default:
@@ -1387,6 +1391,16 @@ func specEqualsCompareTo(spec v1alpha1.ApplicationSpec, sources []v1alpha1.Appli
 	// spec is passed by value and BuildComparedToStatus only reads it, so the original is not mutated.
 	compareToSpec := spec.BuildComparedToStatus(sources)
 	return reflect.DeepEqual(comparedTo, compareToSpec)
+}
+
+// isResourceRequiresDeletionConfirmation returns whether pruning or deleting the resource needs a user confirmation.
+// A live object with helm.sh/resource-policy: keep is never pruned or deleted, so there is nothing to confirm. Keep on
+// the target object alone does not count, because it does not protect the live object until it is synced.
+func isResourceRequiresDeletionConfirmation(targetObj, liveObj *unstructured.Unstructured, app *v1alpha1.Application) bool {
+	if liveObj != nil && resourceutil.HasAnnotationOption(liveObj, helm.ResourcePolicyAnnotation, helm.ResourcePolicyKeep) {
+		return false
+	}
+	return isObjRequiresDeletionConfirmation(targetObj, app) || isObjRequiresDeletionConfirmation(liveObj, app)
 }
 
 func isObjRequiresDeletionConfirmation(obj *unstructured.Unstructured, app *v1alpha1.Application) bool {

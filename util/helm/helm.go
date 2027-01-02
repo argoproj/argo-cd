@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	synccommon "github.com/argoproj/argo-cd/gitops-engine/v3/pkg/sync/common"
 	log "github.com/sirupsen/logrus"
 	"sigs.k8s.io/yaml"
 
@@ -19,8 +20,9 @@ import (
 )
 
 const (
-	ResourcePolicyAnnotation = "helm.sh/resource-policy"
-	ResourcePolicyKeep       = "keep"
+	// ResourcePolicyAnnotation and ResourcePolicyKeep alias the gitops-engine constants, so both use one source
+	ResourcePolicyAnnotation = synccommon.AnnotationHelmResourcePolicy
+	ResourcePolicyKeep       = synccommon.HelmResourcePolicyKeep
 )
 
 type HelmRepository struct {

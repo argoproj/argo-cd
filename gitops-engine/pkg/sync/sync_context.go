@@ -335,6 +335,10 @@ func groupDiffResults(diffResultList *diff.DiffResultList) map[kubeutil.Resource
 }
 
 func objRequiresPruneConfirmation(obj *unstructured.Unstructured, defaultPruneOption *string) bool {
+	if hasHelmResourcePolicyKeep(obj) {
+		// the object is never pruned, so there is nothing to confirm
+		return false
+	}
 	var pruneOptionValue *string
 	if obj != nil {
 		pruneOptionValue = resourceutil.GetAnnotationOptionValue(obj, common.AnnotationSyncOptions, common.SyncOptionPrune)
@@ -345,7 +349,15 @@ func objRequiresPruneConfirmation(obj *unstructured.Unstructured, defaultPruneOp
 	return pruneOptionValue != nil && *pruneOptionValue == common.SyncValueConfirm
 }
 
+// hasHelmResourcePolicyKeep returns whether the object is annotated with helm.sh/resource-policy: keep
+func hasHelmResourcePolicyKeep(obj *unstructured.Unstructured) bool {
+	return obj != nil && resourceutil.HasAnnotationOption(obj, common.AnnotationHelmResourcePolicy, common.HelmResourcePolicyKeep)
+}
+
 func isPruningDisabled(obj *unstructured.Unstructured, defaultPruneOption *string) bool {
+	if hasHelmResourcePolicyKeep(obj) {
+		return true
+	}
 	var pruneOptionValue *string
 	if obj != nil {
 		pruneOptionValue = resourceutil.GetAnnotationOptionValue(obj, common.AnnotationSyncOptions, common.SyncOptionPrune)
