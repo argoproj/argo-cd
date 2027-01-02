@@ -1,5 +1,6 @@
 import * as React from 'react';
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {act, fireEvent, render as rtlRender, screen, waitFor} from '@testing-library/react';
 import * as models from '../../../shared/models';
 import {COLORS} from '../../../shared/components/colors';
 import {Context} from '../../../shared/context';
@@ -48,6 +49,12 @@ const appSet = {
         conditions: [{type: 'ResourcesUpToDate', status: 'True', message: 'all good', lastTransitionTime: '2026-01-01T00:00:00Z'}]
     }
 } as unknown as models.ApplicationSet;
+
+// A fresh cache per render, so one test's cached metadata doesn't satisfy the next.
+const render = (ui: React.ReactElement) => {
+    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    return rtlRender(ui, {wrapper: ({children}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>});
+};
 
 describe('ApplicationStatusPanel', () => {
     it('colors the health status text by its status', () => {

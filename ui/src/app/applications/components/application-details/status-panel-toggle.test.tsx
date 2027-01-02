@@ -1,7 +1,9 @@
-import {AppContext, AppContextReact} from 'argo-ui';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {NotificationsApi} from 'argo-ui';
 import * as React from 'react';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import * as models from '../../../shared/models';
+import {newQueryClient} from '../../../shared/query-client';
 import {AppDetailsPreferences, services} from '../../../shared/services';
 import {ApplicationStatusPanel} from '../application-status-panel/application-status-panel';
 import {StatusPanelToggle} from './status-panel-toggle';
@@ -60,15 +62,16 @@ describe('StatusPanelToggle', () => {
     });
 
     it('switches the status panel between full and collapsed rendering', () => {
+        const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
         let setHide: (hide: boolean) => void;
         const Harness = () => {
             const [hide, setHideState] = React.useState(false);
             setHide = setHideState;
             return (
-                <>
+                <QueryClientProvider client={client}>
                     <StatusPanelToggle pref={{...basePref, hideStatusPanel: hide}} />
                     <ApplicationStatusPanel application={application} collapsed={hide} />
-                </>
+                </QueryClientProvider>
             );
         };
         (services.viewPreferences.updatePreferences as jest.Mock).mockImplementation(change => setHide(change.appDetails.hideStatusPanel));
@@ -92,16 +95,16 @@ describe('StatusPanelToggle', () => {
     it('does not re-show the loader error toast after collapsing and re-expanding', async () => {
         (services.applications.revisionMetadata as jest.Mock).mockRejectedValue(new Error('metadata unavailable'));
         const show = jest.fn();
-        const appContext = {apis: {notifications: {show}}} as unknown as AppContext;
+        const client = newQueryClient({show} as unknown as NotificationsApi);
         let setHide: (hide: boolean) => void;
         const Harness = () => {
             const [hide, setHideState] = React.useState(false);
             setHide = setHideState;
             return (
-                <AppContextReact.Provider value={appContext}>
+                <QueryClientProvider client={client}>
                     <StatusPanelToggle pref={{...basePref, hideStatusPanel: hide}} />
                     <ApplicationStatusPanel application={application} collapsed={hide} />
-                </AppContextReact.Provider>
+                </QueryClientProvider>
             );
         };
         (services.viewPreferences.updatePreferences as jest.Mock).mockImplementation(change => setHide(change.appDetails.hideStatusPanel));
