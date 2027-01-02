@@ -5,6 +5,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/tools/cache"
 )
 
 // EventFunc creates a watch event from an object and event type.
@@ -110,6 +111,11 @@ func (b *Handler[T, E]) OnUpdate(_, newObj any) {
 }
 
 func (b *Handler[T, E]) OnDelete(obj any) {
+	// When the informer misses a delete and detects it on relist, it passes a tombstone
+	// wrapping the last known state of the object instead of the object itself.
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
 	if typedObj, ok := obj.(*T); ok {
 		event := b.eventFunc(typedObj, watch.Deleted)
 		b.notify(event, typedObj)

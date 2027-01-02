@@ -100,7 +100,13 @@ func (s *Server) Watch(q *applicationset.ApplicationSetWatchQuery, ws applicatio
 		}
 	}
 	sendIfPermitted := func(a v1alpha1.ApplicationSet, eventType watch.EventType) {
-		permitted := s.isApplicationsetPermitted(selector, minVersion, claims, appsetName, appsetNs, projects, a)
+		// A deletion detected on relist carries the last known version, which can be below the
+		// requested version, so the version floor applies to other events only.
+		eventMinVersion := minVersion
+		if eventType == watch.Deleted {
+			eventMinVersion = 0
+		}
+		permitted := s.isApplicationsetPermitted(selector, eventMinVersion, claims, appsetName, appsetNs, projects, a)
 		if !permitted {
 			return
 		}

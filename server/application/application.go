@@ -1333,13 +1333,20 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 	// sendIfPermitted is a helper to send the application to the client's streaming channel if the
 	// caller has RBAC privileges permissions to view it
 	sendIfPermitted := func(a v1alpha1.Application, eventType watch.EventType) {
-		permitted := s.isApplicationPermitted(selector, minVersion, claims, appName, appNs, projects, names, a)
+		// A deletion detected on relist carries the last known version, which can be below the
+		// requested version, so the version floor applies to other events only.
+		eventMinVersion := minVersion
+		if eventType == watch.Deleted {
+			eventMinVersion = 0
+		}
+		permitted := s.isApplicationPermitted(selector, eventMinVersion, claims, appName, appNs, projects, names, a)
 		if !permitted {
 			return
 		}
 		// Inferring resource health reads the application's resource tree from Redis, so skip it
-		// when the projection leaves out status.resources, the only field it changes.
-		if projection.Keeps("status.resources") {
+		// when the projection leaves out status.resources, the only field it changes. Also skip it
+		// for deletions: the tree cached under this name may belong to a newer application.
+		if eventType != watch.Deleted && projection.Keeps("status.resources") {
 			a.Status.Resources = s.resourcesWithInferredHealth(&a)
 		}
 		a = projection.Apply(&a)
@@ -1387,8 +1394,9 @@ func (s *Server) Watch(q *application.ApplicationQuery, ws application.Applicati
 			// from the subscription. Sending that older event would move the
 			// client backward. Later events are not recorded: the informer
 			// delivers them in order, and storing every name would grow for the
-			// life of the watch.
-			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil {
+			// life of the watch. DELETED events are always sent: one built from a
+			// tombstone carries the last known version, which can equal the listed one.
+			if rv, err := strconv.Atoi(event.Application.ResourceVersion); err == nil && event.Type != watch.Deleted {
 				if sent, ok := sentVersion[event.Application.QualifiedName()]; ok && rv <= sent {
 					continue
 				}
