@@ -178,7 +178,10 @@ func TestHelmArgCleaner(t *testing.T) {
 		`a\,b,c`:     `a\,b\,c`,
 		`{a,b,c}`:    `{a,b,c}`,
 		`,,,,,\,`:    `\,\,\,\,\,\,`,
-		`\,,\\,,`:    `\,\,\\,\,`,
+		`\,,\\,,`:    `\,\,\\\,\,`,
+		`a\\,b`:      `a\\\,b`,
+		`a\\\,b`:     `a\\\,b`,
+		`a\\\\,b`:    `a\\\\\,b`,
 	} {
 		cleaned := cleanSetParameters(input)
 		assert.Equal(t, expected, cleaned)

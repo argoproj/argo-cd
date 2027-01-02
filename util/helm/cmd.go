@@ -455,18 +455,21 @@ func cleanSetParameters(val string) string {
 
 func replaceAllWithLookbehind(val string, old rune, newV string, lookbehind rune) string {
 	var result strings.Builder
-	var prevR rune
+	// A comma is already escaped only after an odd number of backslashes:
+	// each pair of backslashes is itself an escaped backslash, so a comma
+	// after an even number still needs escaping.
+	lookbehindCount := 0
 	for _, r := range val {
-		if r == old {
-			if prevR != lookbehind {
-				result.WriteString(newV)
-			} else {
-				result.WriteRune(old)
-			}
+		if r == old && lookbehindCount%2 == 0 {
+			result.WriteString(newV)
 		} else {
 			result.WriteRune(r)
 		}
-		prevR = r
+		if r == lookbehind {
+			lookbehindCount++
+		} else {
+			lookbehindCount = 0
+		}
 	}
 	return result.String()
 }
