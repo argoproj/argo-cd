@@ -21,6 +21,9 @@ A working Single Sign-On configuration using Okta via at least two methods was a
     * ![Okta SAML App 1](../../assets/saml-1.png)
         I've disabled `App Visibility` because Dex doesn't support Provider-initiated login flows.
     * ![Okta SAML App 2](../../assets/saml-2.png)
+    * In the SAML settings, add the following statements. Their names must match the `usernameAttr`, `emailAttr` and `groupsAttr` values in the Dex configuration below.
+        * **Attribute Statements:** name `email`, name format `Basic`, value `user.email`.
+        * **Group Attribute Statements:** name `group`, name format `Basic`, filter `Matches regex` with the value `argocd-.*`.
 1. Click `View setup instructions` after creating the application in Okta.
     * ![Okta SAML App 3](../../assets/saml-3.png)
 1. Copy the Argo CD URL to the `argocd-cm` in the data.url
@@ -105,7 +108,7 @@ dex.config: |
 
 ### Connect Okta Groups to Argo CD Roles
 Argo CD is aware of user memberships of Okta groups that match the *Group Attribute Statements* regex.
-The example above uses the `argocd-*` regex, so Argo CD would be aware of a group named `argocd-admins`.
+The example above uses the `argocd-.*` regex, so Argo CD would be aware of a group named `argocd-admins`.
 
 Modify the `argocd-rbac-cm` ConfigMap to connect the `argocd-admins` Okta group to the builtin Argo CD `admin` role.
 <!-- markdownlint-disable MD046 -->
@@ -119,6 +122,8 @@ data:
     g, argocd-admins, role:admin
   scopes: '[email,groups]'
 ```
+
+To grant a role to a single user instead of a group, use the user's email address as the subject, for example `g, user@example.org, role:admin`. The address comes from the `email` attribute statement, and the `email` scope in `scopes` above makes Argo CD use it. See [Using SSO Users/Groups](../rbac.md#using-sso-usersgroups) for more.
 
 ## OIDC (without Dex)
 
