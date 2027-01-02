@@ -19,6 +19,8 @@ run Argo CD in a highly available manner. This runs more containers, and runs Re
 The `argocd-repo-server` is responsible for cloning Git repository, keeping it up to date and generating manifests using
 the appropriate tool.
 
+* The bundled readiness probe checks that the repo-server is serving gRPC requests before Kubernetes routes Service traffic to it.
+
 * `argocd-repo-server` fork/exec config management tools to generate manifests. The fork can fail due to lack of memory
   or limit on the number of OS threads.
   The `--parallelismlimit` flag controls how many manifests generations are running concurrently and helps avoid OOM
