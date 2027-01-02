@@ -1621,6 +1621,32 @@ func TestFilterByNameP(t *testing.T) {
 		res := FilterByNameP(apps, "foobar")
 		assert.Empty(t, res)
 	})
+
+	t.Run("Same name in different namespaces returns every match", func(t *testing.T) {
+		t.Parallel()
+		// With apps-in-any-namespace, the same name can exist in several
+		// namespaces. All matches must be returned so that the caller's
+		// namespace and RBAC filters cannot drop the only result while a
+		// visible application with the same name exists.
+		namespacedApps := []*argoappv1.Application{
+			{
+				Name:      "foo",
+				Namespace: "ns1",
+			},
+			{
+				Name:      "foo",
+				Namespace: "ns2",
+			},
+			{
+				Name:      "bar",
+				Namespace: "ns1",
+			},
+		}
+		res := FilterByNameP(namespacedApps, "foo")
+		require.Len(t, res, 2)
+		assert.Equal(t, "ns1", res[0].Namespace)
+		assert.Equal(t, "ns2", res[1].Namespace)
+	})
 }
 
 func TestFilterByNamesP(t *testing.T) {
