@@ -1416,6 +1416,11 @@ message InlineSyncWindow {
   // For deny windows: allows syncs that started before the deny window became active to continue running
   // For allow windows: allows syncs that started during the allow window to continue after the window ends
   optional bool syncOverrun = 11;
+
+  // SelfHeal keeps self-heal running while a deny window is active, pinning the application to its last
+  // synced revision: automated syncs to the already synced revision are allowed, while syncs to a new
+  // revision keep waiting until the window closes. Only applies to deny windows; defaults to false.
+  optional bool selfHeal = 12;
 }
 
 // JWTToken holds the issuedAt and expiresAt values of a token

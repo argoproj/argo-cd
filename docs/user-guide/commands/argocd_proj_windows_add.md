@@ -45,6 +45,7 @@ argocd proj windows add PROJECT \
       --manual-sync[=true|false]        Allow manual syncs for both deny and allow windows
       --namespaces strings              Namespaces that the schedule will be applied to. Comma separated, wildcards supported (e.g. --namespaces default,\*-prod)
       --schedule string                 Sync window schedule in cron format. (e.g. --schedule "0 22 * * *")
+      --self-heal[=true|false]          Keep self-heal to the last synced revision running during a deny window, while new revisions wait until it closes
       --sync-overrun[=true|false]       Allow syncs to continue: for deny windows, syncs that started before the window; for allow windows, syncs that started during the window
       --time-zone string                Time zone of the sync window (default "UTC")
       --use-and-operator[=true|false]   Use AND operator for matching applications, namespaces and clusters instead of the default OR operator

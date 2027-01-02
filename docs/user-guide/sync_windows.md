@@ -78,6 +78,38 @@ Here are some common scenarios and their behavior:
 1. **Multiple allows with overrun → All end**: Sync continues (all allow windows have overrun)
 1. **Multiple allows, one without overrun → All end**: Sync is **blocked** (not all allow windows have overrun)
 
+### Self-Heal During Deny Windows
+
+By default a `deny` window blocks self-heal along with every other automated sync, so drift (for example a
+`kubectl edit` or a deleted resource) is left in place until the window closes or someone syncs by hand. The
+`selfHeal` option lets self-heal keep running during a deny window while still holding back new revisions:
+
+```yaml
+spec:
+  syncWindows:
+    - kind: deny
+      schedule: "0 8 * * 1-5"
+      duration: 12h
+      timeZone: Europe/London
+      applications:
+        - production-*
+      selfHeal: true # defaults to false (current behaviour)
+```
+
+While a deny window with `selfHeal: true` is active:
+
+- An automated sync proceeds only when it targets the revision of the last successful sync
+  (`status.operationState.syncResult.revision`), so the application stays pinned to what is already running
+  and drift is corrected.
+- An automated sync to a new revision is still blocked, and rolls forward once the window closes, exactly as
+  it does today.
+- **All active deny windows matching the application must have `selfHeal` enabled** for self-heal to be
+  allowed; a single active deny window without it keeps self-heal blocked.
+
+> [!NOTE]
+> `selfHeal` only takes effect for `deny` windows and for applications whose sync policy enables self-heal
+> (`spec.syncPolicy.automated.selfHeal: true`). It has no effect on `allow` windows.
+
 The UI and the CLI will both display the state of the sync windows. The UI has a panel which will display different colours depending
 on the state. The colours are as follows. `Red: sync denied`, `Orange: manual allowed` and `Green: sync allowed`.
 
@@ -196,6 +228,27 @@ To disable:
 argocd proj windows disable-sync-overrun PROJECT ID
 ```
 
+To keep self-heal running during a deny window, add `--self-heal` when creating the window, or toggle it on an
+existing window:
+
+```bash
+# Deny window that still lets self-heal pin the app to its last synced revision
+argocd proj windows add PROJECT \
+    --kind deny \
+    --schedule "0 8 * * 1-5" \
+    --duration 12h \
+    --applications "production-*" \
+    --self-heal
+
+argocd proj windows enable-self-heal PROJECT ID
+```
+
+To disable:
+
+```bash
+argocd proj windows disable-self-heal PROJECT ID
+```
+
 Windows can be listed using the CLI or viewed in the UI:
 
 ```bash
@@ -203,11 +256,11 @@ argocd proj windows list PROJECT
 ```
 
 ```bash
-ID  STATUS    KIND   SCHEDULE    DURATION  APPLICATIONS  NAMESPACES  CLUSTERS  MANUALSYNC  SYNCOVERRUN  TIMEZONE  USEANDOPERATOR
-0   Active    allow  * * * * *   1h        -             -           prod1     Disabled    Disabled     UTC       Disabled
-1   Inactive  deny   * * * * 1   3h        -             default     -         Disabled    Enabled      UTC       Disabled
-2   Inactive  allow  1 2 * * *   1h        prod-*        -           -         Enabled     Disabled     UTC       Disabled
-3   Active    deny   * * * * *   1h        -             default     -         Disabled    Disabled     UTC       Disabled
+ID  STATUS    KIND   SCHEDULE    DURATION  APPLICATIONS  NAMESPACES  CLUSTERS  MANUALSYNC  SYNCOVERRUN  SELFHEAL  TIMEZONE  USEANDOPERATOR
+0   Active    allow  * * * * *   1h        -             -           prod1     Disabled    Disabled     Disabled  UTC       Disabled
+1   Inactive  deny   * * * * 1   3h        -             default     -         Disabled    Enabled      Disabled  UTC       Disabled
+2   Inactive  allow  1 2 * * *   1h        prod-*        -           -         Enabled     Disabled     Disabled  UTC       Disabled
+3   Active    deny   * * * * *   1h        -             default     -         Disabled    Disabled     Enabled   UTC       Disabled
 ```
 
 All fields of a window can be updated using either the CLI or UI. The `applications`, `namespaces` and `clusters` fields
