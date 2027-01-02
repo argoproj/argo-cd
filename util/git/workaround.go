@@ -37,7 +37,8 @@ func newClient(url string, insecure bool, creds Creds, proxy string, noProxy str
 		if proxy != "" {
 			parsedProxyURL, err := neturl.Parse(proxy)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to create client for url '%s', error parsing proxy url '%s': %w", url, proxy, err)
+				// The proxy URL and the parse error, which quotes it, may contain a password.
+				return nil, nil, fmt.Errorf("failed to create client for url '%s': the proxy URL could not be parsed", url)
 			}
 			var proxyUsername, proxyPasswd string
 			if parsedProxyURL.User != nil {

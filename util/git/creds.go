@@ -104,54 +104,64 @@ func init() {
 }
 
 func validateProxyURL(rawURL string) error {
-	return validateProxyURLWithSchemes(rawURL, "socks5", "socks5h")
+	_, err := parseSSHProxyURL(rawURL)
+	return err
+}
+
+// parseSSHProxyURL parses and validates the proxy URL of an SSH repository, which must be SOCKS5.
+func parseSSHProxyURL(rawURL string) (*url.URL, error) {
+	return parseProxyURL(rawURL, "socks5", "socks5h")
 }
 
 // ValidateHTTPProxyURL validates a proxy URL for HTTP/HTTPS creds (GitHub App,
 // Azure Service Principal, HTTPS creds). It accepts http, https, socks5 and
 // socks5h schemes.
 func ValidateHTTPProxyURL(rawURL string) error {
-	return validateProxyURLWithSchemes(rawURL, "http", "https", "socks5", "socks5h")
+	_, err := parseProxyURL(rawURL, "http", "https", "socks5", "socks5h")
+	return err
 }
 
-func validateProxyURLWithSchemes(rawURL string, allowedSchemes ...string) error {
+// parseProxyURL parses rawURL and checks that it is a proxy URL with one of allowedSchemes and a
+// host and port that are safe to pass on. Its errors never include the password.
+func parseProxyURL(rawURL string, allowedSchemes ...string) (*url.URL, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid proxy URL: %w", err)
+		// The parse error quotes the whole URL, password included, so it must not be passed on.
+		return nil, errors.New("invalid proxy URL: it could not be parsed")
 	}
 
 	schemeOK := slices.Contains(allowedSchemes, parsed.Scheme)
 	if !schemeOK {
-		return fmt.Errorf("invalid proxy scheme %q: only %v are supported", parsed.Scheme, allowedSchemes)
+		return nil, fmt.Errorf("invalid proxy scheme %q: only %v are supported", parsed.Scheme, allowedSchemes)
 	}
 
 	host := parsed.Hostname()
 	if host == "" {
-		return errors.New("proxy URL has empty hostname")
+		return nil, errors.New("proxy URL has empty hostname")
 	}
 	if strings.Contains(host, ":") {
 		// Treat as IPv6 — validate with net.ParseIP which understands all
 		// valid IPv6 formats and rejects anything containing shell metacharacters.
 		if net.ParseIP(host) == nil {
-			return fmt.Errorf("proxy hostname %q is not a valid IPv6 address", host)
+			return nil, fmt.Errorf("proxy hostname %q is not a valid IPv6 address", host)
 		}
 	} else {
 		// DNS name or IPv4 — allow only alphanumerics, hyphens, and dots.
 		if !validProxyHostRegexp.MatchString(host) {
-			return fmt.Errorf("proxy hostname %q contains unsafe characters: only alphanumerics, hyphens, and dots are allowed", host)
+			return nil, fmt.Errorf("proxy hostname %q contains unsafe characters: only alphanumerics, hyphens, and dots are allowed", host)
 		}
 	}
 
 	portStr := parsed.Port()
 	if portStr == "" {
-		return errors.New("proxy URL has no port")
+		return nil, errors.New("proxy URL has no port")
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("proxy port %q is not a valid TCP port (must be 1-65535)", portStr)
+		return nil, fmt.Errorf("proxy port %q is not a valid TCP port (must be 1-65535)", portStr)
 	}
 
-	return nil
+	return parsed, nil
 }
 
 type NoopCredsStore struct{}
@@ -402,8 +412,16 @@ func (f authFilePaths) Close() error {
 	return retErr
 }
 
-// createTemp is swapped in tests to exercise write failures.
-var createTemp = os.CreateTemp
+// sshProxyCommand is the ProxyCommand ssh runs for SSH repositories that have a SOCKS5 proxy
+// configured: the argocd binary as argocd-ssh-proxy (see ProxySSHConnection), which reads the
+// proxy URL from SSHProxyURLEnv. It is a constant on purpose: nothing from the repository
+// configuration ends up in this shell-interpreted string. env sets ARGOCD_BINARY_NAME explicitly
+// because the Argo CD component running git may have it set to its own name.
+//
+// Like GIT_ASKPASS (see askpass.Server), it runs whichever argocd binary comes first on PATH, which
+// must be one that has the argocd-ssh-proxy command. The Argo CD images always have the right one;
+// when running components locally, make sure a stale argocd binary doesn't shadow it.
+const sshProxyCommand = "env ARGOCD_BINARY_NAME=" + common.CommandSSHProxy + " argocd %h %p"
 
 func (c SSHCreds) Environ() (io.Closer, []string, error) {
 	// use the SHM temp dir from util, more secure
@@ -444,79 +462,22 @@ func (c SSHCreds) Environ() (io.Closer, []string, error) {
 		args = append(args, "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+knownHostsFile)
 	}
 
-	// Handle SSH socks5 proxy settings
+	// SOCKS5 proxy: ssh connects through argocd-ssh-proxy, which gets the proxy URL (credentials
+	// included) from the environment rather than from the command line.
 	var proxyEnv []string
-	var proxyScriptPath string
-
 	if c.proxy != "" {
 		if err := validateProxyURL(c.proxy); err != nil {
 			sshCloser.Close()
 			return nil, nil, fmt.Errorf("unsafe proxy URL rejected: %w", err)
 		}
-
-		parsedProxyURL, err := url.Parse(c.proxy)
-		if err != nil {
-			sshCloser.Close()
-			return nil, nil, fmt.Errorf("failed to set environment variables related to socks5 proxy, could not parse proxy URL '%s': %w", c.proxy, err)
-		}
-
-		// Write a temporary wrapper script instead of embedding the hostname and port directly into the
-		// shell-interpreted GIT_SSH_COMMAND string.
-		proxyScriptContent := fmt.Sprintf(
-			"#!/bin/sh\nexec connect-proxy -5 -S %s:%s \"$@\"\n",
-			parsedProxyURL.Hostname(),
-			parsedProxyURL.Port(),
-		)
-
-		proxyScript, err := createTemp(argoio.TempDir, "argocd-proxy-cmd-*")
-		if err != nil {
-			sshCloser.Close()
-			return nil, nil, fmt.Errorf("failed to create proxy command script: %w", err)
-		}
-		proxyScriptPath = proxyScript.Name()
-
-		if _, err := proxyScript.WriteString(proxyScriptContent); err != nil {
-			_ = proxyScript.Close()
-			_ = os.Remove(proxyScriptPath)
-			sshCloser.Close()
-			return nil, nil, fmt.Errorf("failed to write proxy command script: %w", err)
-		}
-		if err := proxyScript.Close(); err != nil {
-			_ = os.Remove(proxyScriptPath)
-			sshCloser.Close()
-			return nil, nil, fmt.Errorf("failed to close proxy command script: %w", err)
-		}
-		args = append(args, "-o", "ProxyCommand="+shellquote.Join("/bin/sh", proxyScriptPath)+" %h %p")
-
-		if parsedProxyURL.User != nil {
-			proxyEnv = append(proxyEnv, "SOCKS5_USER="+parsedProxyURL.User.Username())
-			if socks5Passwd, isPasswdSet := parsedProxyURL.User.Password(); isPasswdSet {
-				proxyEnv = append(proxyEnv, "SOCKS5_PASSWD="+socks5Passwd)
-			}
-		}
+		args = append(args, "-o", "ProxyCommand="+sshProxyCommand)
+		proxyEnv = append(proxyEnv, SSHProxyURLEnv+"="+c.proxy)
 	}
 
 	env = append(env, []string{"GIT_SSH_COMMAND=" + shellquote.Join(args...)}...)
 	env = append(env, proxyEnv...)
 
-	// We need a combined closer that removes both the SSH private key tempfile
-	// and the proxy script tempfile (if one was created).
-	combinedCloser := utilio.NewCloser(func() error {
-		keyErr := sshCloser.Close()
-		var proxyErr error
-		if proxyScriptPath != "" {
-			proxyErr = os.Remove(proxyScriptPath)
-			if os.IsNotExist(proxyErr) {
-				proxyErr = nil
-			}
-		}
-		if keyErr != nil {
-			return keyErr
-		}
-		return proxyErr
-	})
-
-	return combinedCloser, env, nil
+	return sshCloser, env, nil
 }
 
 // GitHubAppCreds to authenticate as GitHub application

@@ -46,6 +46,13 @@ func WithDepth(depth int64) AddRepoOpts {
 	}
 }
 
+// WithProxy sets the repository's proxy (argocd repo add --proxy).
+func WithProxy(proxyURL string) AddRepoOpts {
+	return func(args []string) []string {
+		return append(args, "--proxy", proxyURL)
+	}
+}
+
 func WithSparsePaths(paths ...string) AddRepoOpts {
 	return func(args []string) []string {
 		for _, path := range paths {
