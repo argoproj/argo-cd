@@ -206,7 +206,14 @@ func SetProjSpecOptions(flags *pflag.FlagSet, spec *v1alpha1.AppProjectSpec, pro
 		}
 	})
 	if flags.Changed("orphaned-resources") || flags.Changed("orphaned-resources-warn") {
-		spec.OrphanedResources = GetOrphanedResourcesSettings(flags, *projOpts)
+		settings := GetOrphanedResourcesSettings(flags, *projOpts)
+		if settings != nil && spec.OrphanedResources != nil {
+			settings.Ignore = spec.OrphanedResources.Ignore
+			if settings.Warn == nil {
+				settings.Warn = spec.OrphanedResources.Warn
+			}
+		}
+		spec.OrphanedResources = settings
 		visited++
 	}
 	return visited
