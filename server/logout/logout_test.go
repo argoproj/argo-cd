@@ -598,6 +598,46 @@ func TestHandlerRevokeToken(t *testing.T) {
 		require.Equal(t, http.StatusSeeOther, rec.Code)
 	})
 
+	t.Run("Client disconnect does not cancel revocation", func(t *testing.T) {
+		t.Parallel()
+		var revokeCtxErr, verifyCtxErr error
+		var revokeHasDeadline, revokeCalled bool
+
+		handler := NewHandler(settingsMgr, sessionMgr, "", baseHRef)
+		handler.verifyToken = func(ctx context.Context, _ string) (jwt.Claims, string, error) {
+			// SSO tokens are verified against the identity provider, which fails on a cancelled context.
+			verifyCtxErr = ctx.Err()
+			if verifyCtxErr != nil {
+				return nil, "", verifyCtxErr
+			}
+			return jwt.MapClaims{
+				"iss": session.SessionManagerClaimsIssuer,
+				"jti": "token-id-disconnect",
+				"exp": float64(time.Now().Add(time.Hour).Unix()),
+			}, "", nil
+		}
+		handler.revokeToken = func(ctx context.Context, _ string, _ time.Duration) error {
+			revokeCalled = true
+			revokeCtxErr = ctx.Err()
+			_, revokeHasDeadline = ctx.Deadline()
+			return ctx.Err()
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost:4000/api/logout", http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Cookie", "argocd.token="+nonOidcToken)
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		require.NoError(t, verifyCtxErr, "token verification context must not inherit the request's cancellation")
+		require.True(t, revokeCalled, "revokeToken should have been called")
+		require.NoError(t, revokeCtxErr, "revocation context must not inherit the request's cancellation")
+		require.True(t, revokeHasDeadline, "revocation context must be bounded by a timeout")
+	})
+
 	t.Run("Expired token skips revocation", func(t *testing.T) {
 		t.Parallel()
 		revokeCalled := false

@@ -2848,7 +2848,7 @@ func (s *Server) logAppEvent(ctx context.Context, a *v1alpha1.Application, reaso
 	}
 	message := fmt.Sprintf("%s %s", user, action)
 	eventLabels := argo.GetAppEventLabels(ctx, a, applisters.NewAppProjectLister(s.projInformer.GetIndexer()), s.ns, s.settingsMgr, s.db)
-	s.auditLogger.LogAppEvent(a, eventInfo, message, user, eventLabels)
+	s.auditLogger.LogAppEvent(ctx, a, eventInfo, message, user, eventLabels)
 }
 
 func (s *Server) logResourceEvent(ctx context.Context, config *rest.Config, res *v1alpha1.ResourceNode, reason string, action string) {
@@ -2863,7 +2863,7 @@ func (s *Server) logResourceEvent(ctx context.Context, config *rest.Config, res 
 		log.WithError(err).Warn("Unable to create kube client for resource audit event")
 		return
 	}
-	s.auditLogger.LogResourceEvent(kubeClientset, res, eventInfo, message, user)
+	s.auditLogger.LogResourceEvent(ctx, kubeClientset, res, eventInfo, message, user)
 }
 
 func (s *Server) ListResourceActions(ctx context.Context, q *application.ApplicationResourceRequest) (*application.ResourceActionsListResponse, error) {

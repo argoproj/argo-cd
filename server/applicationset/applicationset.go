@@ -619,7 +619,7 @@ func (s *Server) logAppSetEvent(ctx context.Context, a *v1alpha1.ApplicationSet,
 		user = "Unknown user"
 	}
 	message := fmt.Sprintf("%s %s", user, action)
-	s.auditLogger.LogAppSetEvent(a, eventInfo, message, user)
+	s.auditLogger.LogAppSetEvent(ctx, a, eventInfo, message, user)
 }
 
 func (s *Server) appsetNamespaceOrDefault(appNs string) string {
