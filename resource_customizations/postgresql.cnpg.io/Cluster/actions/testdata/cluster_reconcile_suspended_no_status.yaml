@@ -1,0 +1,12 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  annotations:
+    cnpg.io/reconciliationLoop: disabled
+  name: cluster-example
+  namespace: default
+spec:
+  imageName: ghcr.io/cloudnative-pg/postgresql:13
+  instances: 3
+  storage:
+    size: 1Gi
