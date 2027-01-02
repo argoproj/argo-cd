@@ -7,9 +7,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1318,6 +1320,200 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, time.Hour*10, s.UserSessionDuration)
 	})
+}
+
+func TestGetSettings_UserSessionDuration(t *testing.T) {
+	defaultDuration := 24 * time.Hour
+	const (
+		maxSeconds = math.MaxInt64 / int64(time.Second)
+		maxMinutes = math.MaxInt64 / int64(time.Minute)
+		maxHours   = math.MaxInt64 / int64(time.Hour)
+		maxDays    = math.MaxInt64 / int64(24*time.Hour)
+	)
+
+	tests := []struct {
+		name         string
+		value        string
+		expected     time.Duration
+		warnContains string
+	}{
+		{
+			name:         "zero seconds falls back to default",
+			value:        "0s",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero minutes falls back to default",
+			value:        "0m",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero hours falls back to default",
+			value:        "0h",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "zero days falls back to default",
+			value:        "0d",
+			expected:     defaultDuration,
+			warnContains: "must be > 0",
+		},
+		{
+			name:         "negative duration falls back to default",
+			value:        "-1h",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "overflowed negative duration falls back to default",
+			value:        "3000000h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "multi-wrap positive overflow falls back to default",
+			value:        "5124096h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "multi-wrap sub-second overflow falls back to default",
+			value:        "18446744074s",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "int64 parse overflow falls back to default without panic",
+			value:        "9999999999999999999999h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:         "invalid string falls back to default",
+			value:        "invalid",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "empty string falls back to default",
+			value:        "",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "whitespace padded string falls back to default",
+			value:        " 10h ",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:         "composite duration falls back to default matching timeutil.ParseDuration",
+			value:        "1h30m",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:     "exact max seconds boundary is accepted",
+			value:    strconv.FormatInt(maxSeconds, 10) + "s",
+			expected: time.Duration(maxSeconds) * time.Second,
+		},
+		{
+			name:         "exact max seconds boundary plus one overflows",
+			value:        strconv.FormatInt(maxSeconds+1, 10) + "s",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max minutes boundary is accepted",
+			value:    strconv.FormatInt(maxMinutes, 10) + "m",
+			expected: time.Duration(maxMinutes) * time.Minute,
+		},
+		{
+			name:         "exact max minutes boundary plus one overflows",
+			value:        strconv.FormatInt(maxMinutes+1, 10) + "m",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max hours boundary is accepted",
+			value:    strconv.FormatInt(maxHours, 10) + "h",
+			expected: time.Duration(maxHours) * time.Hour,
+		},
+		{
+			name:         "exact max hours boundary plus one overflows",
+			value:        strconv.FormatInt(maxHours+1, 10) + "h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max days boundary is accepted",
+			value:    strconv.FormatInt(maxDays, 10) + "d",
+			expected: time.Duration(maxDays) * 24 * time.Hour,
+		},
+		{
+			name:         "exact max days boundary plus one overflows",
+			value:        strconv.FormatInt(maxDays+1, 10) + "d",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "valid positive duration in seconds",
+			value:    "45s",
+			expected: 45 * time.Second,
+		},
+		{
+			name:     "valid positive duration in hours",
+			value:    "10h",
+			expected: 10 * time.Hour,
+		},
+		{
+			name:     "valid positive duration in minutes",
+			value:    "30m",
+			expected: 30 * time.Minute,
+		},
+		{
+			name:     "valid positive duration in days",
+			value:    "7d",
+			expected: 7 * 24 * time.Hour,
+		},
+	}
+
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hook.Reset()
+			_, settingsManager := fixtures(t.Context(), map[string]string{
+				userSessionDurationKey: tt.value,
+			}, func(secret *corev1.Secret) {
+				secret.Data["server.secretkey"] = []byte("test")
+			})
+
+			s, err := settingsManager.GetSettings()
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, s.UserSessionDuration)
+
+			matchedWarn := false
+			anyWarn := false
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == log.WarnLevel && strings.Contains(entry.Message, userSessionDurationKey) {
+					anyWarn = true
+					if tt.warnContains != "" && strings.Contains(entry.Message, tt.warnContains) {
+						matchedWarn = true
+					}
+				}
+			}
+			if tt.warnContains != "" {
+				assert.True(t, matchedWarn, "expected warning containing %q for value %q", tt.warnContains, tt.value)
+			} else {
+				assert.False(t, anyWarn, "expected no warning for valid value %q", tt.value)
+			}
+		})
+	}
 }
 
 func TestSettingsManager_GetManifestCodecSettings(t *testing.T) {

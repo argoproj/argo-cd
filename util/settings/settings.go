@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -1848,10 +1849,10 @@ func updateSettingsFromConfigMap(settings *ArgoCDSettings, argoCDCM *corev1.Conf
 	settings.UiBannerURL = argoCDCM.Data[settingUIBannerURLKey]
 	settings.UserSessionDuration = time.Hour * 24
 	if userSessionDurationStr, ok := argoCDCM.Data[userSessionDurationKey]; ok {
-		if val, err := timeutil.ParseDuration(userSessionDurationStr); err != nil {
-			log.Warnf("Failed to parse '%s' key: %v", userSessionDurationKey, err)
+		if val, err := parsePositiveSessionDuration(userSessionDurationStr); err != nil {
+			log.Warnf("Invalid '%s' value '%s': %v, using default %s", userSessionDurationKey, userSessionDurationStr, err, settings.UserSessionDuration)
 		} else {
-			settings.UserSessionDuration = *val
+			settings.UserSessionDuration = val
 		}
 	}
 	settings.PasswordPattern = argoCDCM.Data[settingsPasswordPatternKey]
@@ -3161,4 +3162,44 @@ func ConfigureGoClientFeatures() {
 		wrapper := myFeatureGates{parent: gates}
 		clientgofeatures.ReplaceFeatureGates(wrapper)
 	}
+}
+
+// parsePositiveSessionDuration parses a `<digits><unit>` duration (unit in s, m, h, d),
+// matching timeutil.ParseDuration's `^(\d+)([smhd])$` grammar while rejecting non-positive
+// values, int64 parse overflows (which cause timeutil.ParseDuration to call log.Fatal),
+// and int64 nanosecond overflows before multiplying.
+func parsePositiveSessionDuration(raw string) (time.Duration, error) {
+	if len(raw) < 2 {
+		return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
+	}
+	var unit time.Duration
+	switch raw[len(raw)-1] {
+	case 's':
+		unit = time.Second
+	case 'm':
+		unit = time.Minute
+	case 'h':
+		unit = time.Hour
+	case 'd':
+		unit = 24 * time.Hour
+	default:
+		return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
+	}
+	digits := raw[:len(raw)-1]
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
+		}
+	}
+	amount, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("duration '%s' overflows int64", raw)
+	}
+	if amount <= 0 {
+		return 0, errors.New("duration must be > 0")
+	}
+	if amount > math.MaxInt64/int64(unit) {
+		return 0, fmt.Errorf("duration '%s' overflows time.Duration", raw)
+	}
+	return time.Duration(amount) * unit, nil
 }
