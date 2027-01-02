@@ -3165,7 +3165,9 @@ func ConfigureGoClientFeatures() {
 }
 
 // parsePositiveSessionDuration parses a `<digits><unit>` duration (unit in s, m, h, d),
-// rejecting non-positive values and int64 nanosecond overflows before multiplying.
+// matching timeutil.ParseDuration's `^(\d+)([smhd])$` grammar while rejecting non-positive
+// values, int64 parse overflows (which cause timeutil.ParseDuration to call log.Fatal),
+// and int64 nanosecond overflows before multiplying.
 func parsePositiveSessionDuration(raw string) (time.Duration, error) {
 	if len(raw) < 2 {
 		return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
@@ -3184,7 +3186,7 @@ func parsePositiveSessionDuration(raw string) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
 	}
 	digits := raw[:len(raw)-1]
-	for i := 0; i < len(digits); i++ {
+	for i := range len(digits) {
 		if digits[i] < '0' || digits[i] > '9' {
 			return 0, fmt.Errorf("invalid duration format '%s', expected format <duration><unit> (e.g. 3h)", raw)
 		}

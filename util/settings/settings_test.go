@@ -7,9 +7,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1322,6 +1324,12 @@ func TestSettingsManager_GetSettings(t *testing.T) {
 
 func TestGetSettings_UserSessionDuration(t *testing.T) {
 	defaultDuration := 24 * time.Hour
+	const (
+		maxSeconds = math.MaxInt64 / int64(time.Second)
+		maxMinutes = math.MaxInt64 / int64(time.Minute)
+		maxHours   = math.MaxInt64 / int64(time.Hour)
+		maxDays    = math.MaxInt64 / int64(24*time.Hour)
+	)
 
 	tests := []struct {
 		name         string
@@ -1400,6 +1408,61 @@ func TestGetSettings_UserSessionDuration(t *testing.T) {
 			value:        " 10h ",
 			expected:     defaultDuration,
 			warnContains: "expected format",
+		},
+		{
+			name:         "composite duration falls back to default matching timeutil.ParseDuration",
+			value:        "1h30m",
+			expected:     defaultDuration,
+			warnContains: "expected format",
+		},
+		{
+			name:     "exact max seconds boundary is accepted",
+			value:    strconv.FormatInt(maxSeconds, 10) + "s",
+			expected: time.Duration(maxSeconds) * time.Second,
+		},
+		{
+			name:         "exact max seconds boundary plus one overflows",
+			value:        strconv.FormatInt(maxSeconds+1, 10) + "s",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max minutes boundary is accepted",
+			value:    strconv.FormatInt(maxMinutes, 10) + "m",
+			expected: time.Duration(maxMinutes) * time.Minute,
+		},
+		{
+			name:         "exact max minutes boundary plus one overflows",
+			value:        strconv.FormatInt(maxMinutes+1, 10) + "m",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max hours boundary is accepted",
+			value:    strconv.FormatInt(maxHours, 10) + "h",
+			expected: time.Duration(maxHours) * time.Hour,
+		},
+		{
+			name:         "exact max hours boundary plus one overflows",
+			value:        strconv.FormatInt(maxHours+1, 10) + "h",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "exact max days boundary is accepted",
+			value:    strconv.FormatInt(maxDays, 10) + "d",
+			expected: time.Duration(maxDays) * 24 * time.Hour,
+		},
+		{
+			name:         "exact max days boundary plus one overflows",
+			value:        strconv.FormatInt(maxDays+1, 10) + "d",
+			expected:     defaultDuration,
+			warnContains: "overflows",
+		},
+		{
+			name:     "valid positive duration in seconds",
+			value:    "45s",
+			expected: 45 * time.Second,
 		},
 		{
 			name:     "valid positive duration in hours",
