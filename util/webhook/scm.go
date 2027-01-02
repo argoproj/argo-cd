@@ -48,6 +48,7 @@ type ParserOptions struct {
 	Harbor                bool
 	GHCR                  bool
 	DockerHub             bool
+	ACR                   bool
 }
 
 // EnvWebhookAllowUnauthenticated makes providers with no webhook secret
@@ -118,6 +119,10 @@ func NewParsers(set *settings.ArgoCDSettings, opts ParserOptions) []Extractor {
 	}
 
 	// OCI Registries parsers
+	// ACR goes before Harbor: Harbor claims any request whose Authorization matches its secret.
+	if opts.ACR {
+		parsers = append(parsers, newACRParser(set.GetWebhookACRSecret()))
+	}
 	if opts.Harbor {
 		parsers = append(parsers, newHarborParser(set.GetWebhookHarborSecret()))
 	}
