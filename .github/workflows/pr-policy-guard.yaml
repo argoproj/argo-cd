@@ -1,0 +1,179 @@
+name: PR Policy Guard
+
+on:
+  # pull_request_target is required so the token can write to PRs opened from
+  # forks. This workflow never checks out or executes code from the PR; it only
+  # calls the GitHub API with the PR number.
+  # Only "opened": a PR that a maintainer reopens must stay open.
+  pull_request_target:
+    types: [opened]
+    branches: [master]
+
+permissions: {}
+
+env:
+  # a workaround to disable harden runner
+  STEP_SECURITY_HARDEN_RUNNER: ${{ vars.disable_harden_runner }}
+
+jobs:
+  guard:
+    permissions:
+      pull-requests: write # to comment on and close the PR
+      issues: read # to read the labels of linked issues
+      contents: read # to read PR check results and the author's repository permission
+      checks: read # to read the check runs of other PRs for the same issue
+      statuses: read # to read the commit statuses of other PRs for the same issue
+    name: Check the PR authorization policy
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: ${{ vars.disable_harden_runner != 'true' }}
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Evaluate the policy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Set to "false" to let the job comment on and close PRs.
+          DRY_RUN: "true"
+          APPROVED_LABEL: maintainer/approved
+          # Keep these two in step with "Small Change Exception" in AGENTS.md.
+          MAX_FIX_LINES: "20"
+          MAX_OPEN_PRS: "3"
+          SIBLING_ACTIVE_DAYS: "30"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          policy_url="https://github.com/${REPO}/blob/master/AGENTS.md#zero-spam--pr-authorization-policy"
+
+          finish() { # <action: none|close> <reason>
+            echo "::notice::PR #${PR_NUMBER}: action=$1 dry_run=${DRY_RUN} reason=$2"
+            if [[ "$1" == "none" || "${DRY_RUN}" != "false" ]]; then
+              exit 0
+            fi
+            local body="Thanks for the PR. $2"$'\n\n'
+            body+="A bot closed this PR because of the [PR authorization policy](${policy_url}). If this is wrong, leave a comment and a maintainer can reopen it."
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body "${body}"
+            gh pr close "${PR_NUMBER}" --repo "${REPO}"
+            exit 0
+          }
+
+          # shellcheck disable=SC2016 # GraphQL variables, not shell variables
+          fetch_pr() {
+            gh api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F number="${PR_NUMBER}" -f query='
+            query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  title createdAt
+                  author {
+                    login
+                    ... on User {
+                      pullRequests(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+                        nodes { number createdAt closedAt repository { nameWithOwner } }
+                      }
+                    }
+                  }
+                  closingIssuesReferences(first: 20) {
+                    nodes {
+                      number state
+                      repository { nameWithOwner }
+                      labels(first: 100) { nodes { name } }
+                      closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
+                        nodes {
+                          number state isDraft mergeable reviewDecision
+                          repository { nameWithOwner }
+                          commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }' | jq '.data.repository.pullRequest'
+          }
+
+          # GitHub computes "mergeable" on demand and reports UNKNOWN until then.
+          for attempt in 1 2 3; do
+            pr=$(fetch_pr)
+            if ((attempt == 3)) || ! jq -e '
+              any(.closingIssuesReferences.nodes[].closedByPullRequestsReferences.nodes[];
+                .state == "OPEN" and .mergeable == "UNKNOWN")' <<<"${pr}" >/dev/null; then
+              break
+            fi
+            sleep 5
+          done
+          author=$(jq -r '.author.login // ""' <<<"${pr}")
+
+          # The API reports "maintain" as "write" and "triage" as "read".
+          permission=$(gh api "repos/${REPO}/collaborators/${author}/permission" --jq '.permission')
+          if [[ "${permission}" == "admin" || "${permission}" == "write" ]]; then
+            finish none "the author has write access"
+          fi
+
+          issues=$(jq -c --arg repo "${REPO}" '
+            [.closingIssuesReferences.nodes[]
+             | select(.repository.nameWithOwner == $repo and .state == "OPEN")]' <<<"${pr}")
+
+          # Only an older PR counts, so the first PR for an issue is never closed
+          # in favor of a later one. A sibling with conflicts, requested changes
+          # or failing checks does not block a new attempt, nor does one without a
+          # commit in the last SIBLING_ACTIVE_DAYS days, which may be abandoned.
+          duplicate=$(jq -r --arg repo "${REPO}" --argjson self "${PR_NUMBER}" --argjson days "${SIBLING_ACTIVE_DAYS}" '
+            [.[].closedByPullRequestsReferences.nodes[]
+             | select(.repository.nameWithOwner == $repo and .state == "OPEN" and .number < $self)
+             | select(.isDraft | not)
+             | select(.mergeable == "MERGEABLE" and .reviewDecision != "CHANGES_REQUESTED")
+             | select((.commits.nodes[0].commit.statusCheckRollup.state // "") | IN("FAILURE", "ERROR") | not)
+             | select((.commits.nodes[0].commit.committedDate | fromdate) > now - $days * 86400)
+             | .number] | unique | map("#\(.)") | join(", ")' <<<"${issues}")
+          if [[ -n "${duplicate}" ]]; then
+            finish close "An open PR already addresses the same issue: ${duplicate}."
+          fi
+
+          approved=$(jq -r --arg label "${APPROVED_LABEL}" '
+            any(.[]; any(.labels.nodes[]; .name == $label))' <<<"${issues}")
+          if [[ "${approved}" == "true" ]]; then
+            finish none "a linked issue is approved"
+          fi
+
+          # Count the PRs that were open when this one was created, so a batch
+          # opened within seconds is judged the same whatever order the jobs run in.
+          open_prs=$(jq -r --arg repo "${REPO}" --argjson self "${PR_NUMBER}" '
+            .createdAt as $created
+            | [.author.pullRequests.nodes[]?
+               | select(.repository.nameWithOwner == $repo and .number < $self)
+               | select(.closedAt == null or .closedAt > $created)] | length' <<<"${pr}")
+
+          files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" | jq -s '
+            def docs: test("^docs/|\\.md$") and (test("(^|/)(AGENTS|CLAUDE)\\.md$") | not);
+            def tests: test("_test\\.go$|\\.test\\.tsx?$|\\.snap$|(^|/)testdata/|^test/");
+            def generated: test("\\.pb\\.go$|\\.pb\\.gw\\.go$|/zz_generated[^/]*$|/openapi_generated\\.go$|/generated\\.proto$|(^|/)go\\.sum$|(^|/)mocks/|^assets/swagger\\.json$|^manifests/([^/]+/)?[^/]*install[^/]*\\.yaml$|^manifests/crds/|^pkg/client/|/resource-customizations\\.ts$");
+            add // []
+            | {
+                docs_only: (length > 0 and all(.[]; (.filename | docs) and ((.previous_filename // .filename) | docs))),
+                lines: ([.[] | select(.filename | (docs or tests or generated) | not) | .changes] | add // 0)
+              }')
+          docs_only=$(jq -r '.docs_only' <<<"${files}")
+          lines=$(jq -r '.lines' <<<"${files}")
+          title=$(jq -r '.title' <<<"${pr}")
+          fix_title='^fix(\([^)]*\))?!?:'
+          echo "author=${author} open_prs=${open_prs} docs_only=${docs_only} lines=${lines}"
+
+          small=false
+          if [[ "${docs_only}" == "true" ]] || { [[ "${title}" =~ ${fix_title} ]] && ((lines < MAX_FIX_LINES)); }; then
+            small=true
+          fi
+          if [[ "${small}" == "true" ]] && ((open_prs < MAX_OPEN_PRS)); then
+            finish none "small change exception"
+          fi
+
+          reason="This PR is not linked to an open issue with the \`${APPROVED_LABEL}\` label."
+          if [[ "${small}" == "true" ]]; then
+            reason+=" Small changes normally do not need one, but you already had ${open_prs} open PRs."
+          fi
+          finish close "${reason}"
