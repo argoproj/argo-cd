@@ -255,7 +255,9 @@ stringData:
   webhook.github.secret: <your-webhook-secret>
 ```
 
-After saving, restart the ApplicationSet controller for the changes to take effect.
+The ApplicationSet controller uses the new secret as soon as it is saved, no restart is needed.
+This relies on `argocd-secret` keeping the `app.kubernetes.io/part-of: argocd` label, which the
+default install sets. Without it, changes are only picked up after a restart.
 
 The ApplicationSet webhook also rejects payloads larger than `webhook.maxPayloadSizeMB` in the `argocd-cm`
 ConfigMap. See [Git generator webhook configuration](Generators-Git.md#1-create-the-webhook-in-the-git-provider) for details.

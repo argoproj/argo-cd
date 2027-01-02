@@ -33,6 +33,7 @@ const panicMsgAppSet = "panic while processing applicationset-controller webhook
 
 type WebhookHandler struct {
 	sync.WaitGroup // for testing
+	parsersMu      sync.RWMutex
 	parsers        []webhook.Extractor
 	// maxWebhookPayloadSizeB is the webhook.maxPayloadSizeMB limit from argocd-cm, in bytes
 	maxWebhookPayloadSizeB int64
@@ -90,10 +91,15 @@ func appSetParserOptions() webhook.ParserOptions {
 	}
 }
 
-func NewWebhookHandler(webhookParallelism int, argocdSettingsMgr *argosettings.SettingsManager, client client.Client, generators map[string]generators.Generator) (*WebhookHandler, error) {
+func NewWebhookHandler(ctx context.Context, webhookParallelism int, argocdSettingsMgr *argosettings.SettingsManager, client client.Client, generators map[string]generators.Generator) (*WebhookHandler, error) {
+	// Subscribe before reading the settings, so a change in between is not missed.
+	updateCh := make(chan *argosettings.ArgoCDSettings, 1)
+	argocdSettingsMgr.Subscribe(updateCh)
+
 	// register the webhook secrets stored under "argocd-secret" for verifying incoming payloads
 	argocdSettings, err := argocdSettingsMgr.GetSettings()
 	if err != nil {
+		argocdSettingsMgr.Unsubscribe(updateCh)
 		return nil, fmt.Errorf("failed to get argocd settings: %w", err)
 	}
 	webhookHandler := &WebhookHandler{
@@ -105,8 +111,33 @@ func NewWebhookHandler(webhookParallelism int, argocdSettingsMgr *argosettings.S
 	}
 
 	webhook.StartWorkers(&webhookHandler.WaitGroup, webhookParallelism, webhookHandler.queue, webhookHandler.HandleEvent, "applicationset-webhook", panicMsgAppSet)
+	go webhookHandler.watchSettings(ctx, argocdSettingsMgr, updateCh)
 
 	return webhookHandler, nil
+}
+
+// watchSettings rebuilds the parsers when argocd-secret changes, so a rotated
+// webhook secret takes effect without restarting the controller.
+func (h *WebhookHandler) watchSettings(ctx context.Context, argocdSettingsMgr *argosettings.SettingsManager, updateCh chan *argosettings.ArgoCDSettings) {
+	defer argocdSettingsMgr.Unsubscribe(updateCh)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-updateCh:
+			// Notifications are sent from separate goroutines and can arrive out of
+			// order, so read the current settings instead of trusting the snapshot.
+			newSettings, err := argocdSettingsMgr.GetSettings()
+			if err != nil {
+				log.Warnf("Failed to reload webhook secrets, keeping the previous ones: %v", err)
+				continue
+			}
+			parsers := webhook.NewParsers(newSettings, appSetParserOptions())
+			h.parsersMu.Lock()
+			h.parsers = parsers
+			h.parsersMu.Unlock()
+		}
+	}
 }
 
 func (h *WebhookHandler) HandleEvent(payload any) {
@@ -150,7 +181,10 @@ func (h *WebhookHandler) HandleEvent(payload any) {
 }
 
 func (h *WebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
-	webhook.HandleRequest(w, r, h.parsers, h.maxWebhookPayloadSizeB, h.queue)
+	h.parsersMu.RLock()
+	parsers := h.parsers
+	h.parsersMu.RUnlock()
+	webhook.HandleRequest(w, r, parsers, h.maxWebhookPayloadSizeB, h.queue)
 }
 
 func getGitGeneratorInfo(payload any) *gitGeneratorInfo {
