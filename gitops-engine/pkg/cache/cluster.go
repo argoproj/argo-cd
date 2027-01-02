@@ -890,16 +890,24 @@ func (c *store) handleAPIServiceEvent(engine syncEngine, event watch.EventType, 
 // is served by the cluster (i.e. a watch for it has been started) or the attempts
 // are exhausted. For deletions it reconciles once.
 func (c *store) reconcileAPIServiceWatches(engine syncEngine, group string, waitForGroup bool) {
+	// Discovery is expected to lag behind the APIService, so a failure on one attempt is only
+	// logged at error level if the last attempt also failed.
+	var lastErr error
 	err := wait.ExponentialBackoff(wait.Backoff{
 		Duration: 500 * time.Millisecond,
 		Factor:   1.5,
 		Steps:    9,
 	}, func() (bool, error) {
-		if err := runSynced(&c.lock, engine.startMissingWatches); err != nil {
-			c.log.Error(err, "Failed to start missing watches after APIService event")
+		lastErr = runSynced(&c.lock, engine.startMissingWatches)
+		done := !waitForGroup || group == "" || c.isGroupWatched(group)
+		if lastErr != nil && !done {
+			c.log.V(1).Info("Failed to start missing watches after APIService event, retrying", "group", group, "error", lastErr.Error())
 		}
-		return !waitForGroup || group == "" || c.isGroupWatched(group), nil
+		return done, nil
 	})
+	if lastErr != nil {
+		c.log.Error(lastErr, "Failed to start missing watches after APIService event", "group", group)
+	}
 	if err != nil {
 		c.log.Info("Aggregated API group is not served by discovery yet after retries; it will be picked up on the next resync", "group", group)
 	}
