@@ -227,7 +227,7 @@ func populateIngressInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 
 				subPath := ""
 				if nestedPath, ok, err := unstructured.NestedString(path, "path"); ok && err == nil {
-					subPath = strings.TrimSuffix(nestedPath, "*")
+					subPath = truncateIngressRegexPath(nestedPath)
 				}
 				externalURL += subPath
 				urlsSet[externalURL] = true
@@ -611,6 +611,18 @@ func isRestartableInitContainer(initContainer *corev1.Container) bool {
 
 func isPodPhaseTerminal(phase corev1.PodPhase) bool {
 	return phase == corev1.PodFailed || phase == corev1.PodSucceeded
+}
+
+func truncateIngressRegexPath(path string) string {
+	path = strings.TrimSuffix(path, "*")
+	if idx := strings.IndexAny(path, "([\\^$+?{|*"); idx != -1 {
+		prefix := path[:idx]
+		if lastSlash := strings.LastIndex(prefix, "/"); lastSlash != -1 {
+			return prefix[:lastSlash+1]
+		}
+		return ""
+	}
+	return path
 }
 
 func populatePodInfo(un *unstructured.Unstructured, res *ResourceInfo) {
