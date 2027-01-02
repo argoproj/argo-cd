@@ -15,7 +15,7 @@ recent minor releases.
 |---:|:--------:|:----:|:------:|:---:|
 | [gitops-engine/go.mod](master/argocd-test.html) | 0 | 8 | 1 | 0 |
 | [go.mod](master/argocd-test.html) | 0 | 9 | 8 | 0 |
-| [ui/package.json](master/argocd-test.html) | 0 | 11 | 9 | 0 |
+| [ui/package.json](master/argocd-test.html) | 0 | 10 | 9 | 0 |
 | [ui/pnpm-lock.yaml](master/argocd-test.html) | 0 | 0 | 0 | 0 |
 | [dex:v2.46.1](master/ghcr.io_dexidp_dex_v2.46.1.html) | 0 | 2 | 0 | 19 |
 | [haproxy:3.0.8-alpine](master/public.ecr.aws_docker_library_haproxy_3.0.8-alpine.html) | 1 | 8 | 4 | 45 |
@@ -30,7 +30,7 @@ recent minor releases.
 |---:|:--------:|:----:|:------:|:---:|
 | [gitops-engine/go.mod](v3.7.0-rc1/argocd-test.html) | 0 | 8 | 1 | 0 |
 | [go.mod](v3.7.0-rc1/argocd-test.html) | 0 | 9 | 8 | 0 |
-| [ui/package.json](v3.7.0-rc1/argocd-test.html) | 0 | 11 | 9 | 0 |
+| [ui/package.json](v3.7.0-rc1/argocd-test.html) | 0 | 10 | 9 | 0 |
 | [ui/pnpm-lock.yaml](v3.7.0-rc1/argocd-test.html) | 0 | 0 | 0 | 0 |
 | [dex:v2.46.1](v3.7.0-rc1/ghcr.io_dexidp_dex_v2.46.1.html) | 0 | 2 | 0 | 19 |
 | [haproxy:3.0.8-alpine](v3.7.0-rc1/public.ecr.aws_docker_library_haproxy_3.0.8-alpine.html) | 1 | 8 | 4 | 45 |
@@ -45,7 +45,7 @@ recent minor releases.
 |---:|:--------:|:----:|:------:|:---:|
 | [gitops-engine/go.mod](v3.6.7/argocd-test.html) | 0 | 12 | 4 | 0 |
 | [go.mod](v3.6.7/argocd-test.html) | 0 | 9 | 13 | 0 |
-| [ui/package.json](v3.6.7/argocd-test.html) | 0 | 13 | 10 | 0 |
+| [ui/package.json](v3.6.7/argocd-test.html) | 0 | 12 | 10 | 0 |
 | [ui/pnpm-lock.yaml](v3.6.7/argocd-test.html) | 0 | 0 | 0 | 0 |
 | [dex:v2.46.0](v3.6.7/ghcr.io_dexidp_dex_v2.46.0.html) | 0 | 2 | 0 | 19 |
 | [haproxy:3.0.8-alpine](v3.6.7/public.ecr.aws_docker_library_haproxy_3.0.8-alpine.html) | 1 | 8 | 4 | 45 |

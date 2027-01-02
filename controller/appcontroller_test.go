@@ -4277,6 +4277,14 @@ func TestNeedRefreshAppStatusLogsEffectiveReconciledAt(t *testing.T) {
 		return app
 	}
 	inMemory := time.Now().Add(-30 * time.Minute)
+	findRefreshMessage := func(hook *logtest.Hook) string {
+		for _, entry := range hook.AllEntries() {
+			if strings.Contains(entry.Message, "Refreshing app status") {
+				return entry.Message
+			}
+		}
+		return ""
+	}
 
 	t.Run("heartbeat configured reports both times", func(t *testing.T) {
 		hook := logtest.NewGlobal()
@@ -4288,12 +4296,12 @@ func TestNeedRefreshAppStatusLogsEffectiveReconciledAt(t *testing.T) {
 		needRefresh, _, _ := ctrl.needRefreshAppStatus(app, 10*time.Minute, time.Hour)
 		require.True(t, needRefresh)
 
-		entry := hook.LastEntry()
-		require.NotNil(t, entry)
+		msg := findRefreshMessage(hook)
+		require.NotEmpty(t, msg)
 		effective := metav1.NewTime(inMemory)
-		assert.Contains(t, entry.Message, effective.String(),
+		assert.Contains(t, msg, effective.String(),
 			"the log must show the time the expiry decision was made against")
-		assert.Contains(t, entry.Message, "persisted: "+app.Status.ReconciledAt.String(),
+		assert.Contains(t, msg, "persisted: "+app.Status.ReconciledAt.String(),
 			"the lagging persisted value must be shown alongside it")
 	})
 
@@ -4306,10 +4314,10 @@ func TestNeedRefreshAppStatusLogsEffectiveReconciledAt(t *testing.T) {
 		needRefresh, _, _ := ctrl.needRefreshAppStatus(app, 10*time.Minute, time.Hour)
 		require.True(t, needRefresh)
 
-		entry := hook.LastEntry()
-		require.NotNil(t, entry)
-		assert.Contains(t, entry.Message, app.Status.ReconciledAt.String())
-		assert.NotContains(t, entry.Message, "persisted:", "there is nothing to disambiguate")
+		msg := findRefreshMessage(hook)
+		require.NotEmpty(t, msg)
+		assert.Contains(t, msg, app.Status.ReconciledAt.String())
+		assert.NotContains(t, msg, "persisted:", "there is nothing to disambiguate")
 	})
 }
 
