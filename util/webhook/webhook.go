@@ -127,6 +127,7 @@ func ArgoCDParserOptions() ParserOptions {
 		Harbor:    true,
 		GHCR:      true,
 		DockerHub: true,
+		GAR:       true,
 	}
 }
 
