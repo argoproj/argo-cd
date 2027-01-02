@@ -555,10 +555,9 @@ func (server *ArgoCDServer) Listen() (*Listeners, error) {
 	dOpts = append(dOpts, grpc.WithUserAgent(fmt.Sprintf("%s/%s", common.ArgoCDUserAgentName, common.GetVersion().Version)))
 	dOpts = append(dOpts, grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
 	if server.useTLS() {
-		// The following sets up the dial Options for grpc-gateway to talk to gRPC server over TLS.
-		// grpc-gateway is just translating HTTP/HTTPS requests as gRPC requests over localhost,
-		// so we need to supply the same certificates to establish the connections that a normal,
-		// external gRPC client would need.
+		// The following sets up the dial options for grpc-gateway to talk to the gRPC server over TLS.
+		// grpc-gateway translates HTTP/HTTPS requests to the local gRPC listener, so it needs the same
+		// certificates that an external gRPC client would use.
 		tlsConfig := server.settings.TLSConfig()
 		if server.TLSConfigCustomizer != nil {
 			server.TLSConfigCustomizer(tlsConfig)
@@ -570,7 +569,10 @@ func (server *ArgoCDServer) Listen() (*Listeners, error) {
 		dOpts = append(dOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
 
-	conn, err := grpc.NewClient(fmt.Sprintf("localhost:%d", server.ListenPort), dOpts...)
+	// gRPC skips HTTPS_PROXY only for loopback targets, not wildcard (0.0.0.0/::) or interface listen addresses.
+	dOpts = append(dOpts, grpc.WithNoProxy())
+	// Use an opaque passthrough target so grpc-go does not URL-decode "%" in an IPv6 zone.
+	conn, err := grpc.NewClient("passthrough:"+mainLn.Addr().String(), dOpts...)
 	if err != nil {
 		utilio.Close(mainLn)
 		utilio.Close(metricsLn)

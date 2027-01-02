@@ -160,12 +160,15 @@ type ClientOptions struct {
 	RedisCompression     string
 	RepoServerName       string
 	PromptsEnabled       bool
+	// NoProxy bypasses ALL_PROXY when dialing ServerAddr over gRPC, for listeners owned by this process.
+	NoProxy bool
 }
 
 type client struct {
 	ServerAddr      string
 	PlainText       bool
 	Insecure        bool
+	NoProxy         bool
 	CertPEMData     []byte
 	ClientCert      *tls.Certificate
 	AuthToken       string
@@ -278,12 +281,13 @@ func NewClientWithContext(ctx context.Context, opts *ClientOptions) (Client, err
 			opts.KubeOverrides = &clientcmd.ConfigOverrides{}
 		}
 		serverPodLabelSelector := common.LabelKeyAppName + "=" + opts.ServerName
-		port, err := kube.PortForward(8080, opts.PortForwardNamespace, opts.KubeOverrides, serverPodLabelSelector)
+		serverAddr, err := kube.PortForward(8080, opts.PortForwardNamespace, opts.KubeOverrides, serverPodLabelSelector)
 		if err != nil {
 			return nil, err
 		}
-		opts.ServerAddr = fmt.Sprintf("127.0.0.1:%d", port)
+		opts.ServerAddr = serverAddr
 		opts.Insecure = true
+		opts.NoProxy = true
 	}
 	if opts.ServerAddr != "" {
 		c.ServerAddr = opts.ServerAddr
@@ -341,6 +345,7 @@ func NewClientWithContext(ctx context.Context, opts *ClientOptions) (Client, err
 	if opts.GRPCWebRootPath != "" {
 		c.GRPCWebRootPath = opts.GRPCWebRootPath
 	}
+	c.NoProxy = opts.NoProxy
 	if _, err := parseHeaders(opts.Headers); err != nil {
 		return nil, err
 	}
@@ -684,7 +689,11 @@ func (c *client) newConn(ctx context.Context) (*grpc.ClientConn, io.Closer, erro
 	if c.UserAgent != "" {
 		dialOpts = append(dialOpts, grpc.WithUserAgent(c.UserAgent))
 	}
-	conn, e := grpc_util.BlockingNewClient(ctx, network, serverAddr, creds, dialOpts...)
+	newClient := grpc_util.BlockingNewClient
+	if c.NoProxy {
+		newClient = grpc_util.BlockingNewClientNoProxy
+	}
+	conn, e := newClient(ctx, network, serverAddr, creds, dialOpts...)
 	closers = append(closers, conn)
 	return conn, utilio.NewCloser(func() error {
 		var firstErr error

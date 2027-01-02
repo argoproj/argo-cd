@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -2364,4 +2365,42 @@ func TestUnauthenticatedEmptyMessagesDoNotCrashServer(t *testing.T) {
 	resp, err := grpc_health_v1.NewHealthClient(conn).Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
+}
+
+func TestGatewayReachesNonDefaultListenHost(t *testing.T) {
+	const listenHost = "127.0.0.2"
+	lc := net.ListenConfig{}
+	probe, err := lc.Listen(t.Context(), "tcp", net.JoinHostPort(listenHost, "0"))
+	if err != nil {
+		t.Skipf("cannot listen on %s: %v", listenHost, err)
+	}
+	require.NoError(t, probe.Close())
+
+	s, closer := fakeServer(t)
+	t.Cleanup(closer)
+	s.ListenHost = listenHost
+	t.Cleanup(test.StartInformer(s.projInformer))
+	t.Cleanup(test.StartInformer(s.appInformer))
+	t.Cleanup(test.StartInformer(s.appsetInformer))
+	t.Cleanup(test.StartInformer(s.clusterInformer))
+
+	lns, err := s.Listen()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lns.Close() })
+
+	runCtx, runCancel := context.WithCancel(t.Context())
+	var wg gosync.WaitGroup
+	wg.Go(func() { s.Run(runCtx, lns) })
+	t.Cleanup(func() {
+		runCancel()
+		wg.Wait()
+	})
+	require.Eventually(t, s.available.Load, 5*time.Second, 10*time.Millisecond)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://%s/api/version", lns.Main.Addr()), http.NoBody)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }

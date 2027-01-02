@@ -7,6 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +122,64 @@ func TestBlockingNewClient_CancelledContextAbortsDial(t *testing.T) {
 	cancel()
 	_, err := BlockingNewClient(ctx, "tcp", "10.255.255.1:443", nil)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestBlockingNewClientNoProxy(t *testing.T) {
+	if target := os.Getenv("TEST_BLOCKING_NEW_CLIENT_TARGET"); target != "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		conn, err := BlockingNewClient(ctx, "tcp", target, nil)
+		require.Error(t, err, "default dial should fail through the broken ALL_PROXY")
+		assert.Nil(t, conn)
+
+		conn, err = BlockingNewClientNoProxy(ctx, "tcp", target, nil)
+		require.NoError(t, err, "no-proxy dial should reach the listener directly")
+		require.NoError(t, conn.Close())
+		return
+	}
+
+	lc := &net.ListenConfig{}
+	grpcLn, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer()
+	go func() { _ = srv.Serve(grpcLn) }()
+	t.Cleanup(srv.Stop)
+
+	proxyLn, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = proxyLn.Close() })
+	var proxyHits atomic.Int32
+	go func() {
+		for {
+			conn, acceptErr := proxyLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			proxyHits.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	// x/net/proxy caches ALL_PROXY and NO_PROXY once per process via sync.Once, so run in a fresh subprocess.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestBlockingNewClientNoProxy$", "-test.count=1")
+	env := make([]string, 0, len(os.Environ())+3)
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(key) {
+		case "ALL_PROXY", "NO_PROXY":
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env,
+		"TEST_BLOCKING_NEW_CLIENT_TARGET="+grpcLn.Addr().String(),
+		"ALL_PROXY=socks5://"+proxyLn.Addr().String(),
+		"NO_PROXY=localhost",
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "subprocess output:\n%s", out)
+	assert.Equal(t, int32(1), proxyHits.Load(), "only BlockingNewClient should contact ALL_PROXY")
 }
 
 func TestTestTLS(t *testing.T) {
