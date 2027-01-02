@@ -88,6 +88,8 @@ func populateNodeInfo(un *unstructured.Unstructured, res *ResourceInfo, customLa
 			populateGatewayAPIRouteInfo(un, res)
 		case "Gateway":
 			populateGatewayInfo(un, res)
+		case "ListenerSet":
+			populateListenerSetInfo(un, res)
 		}
 	case "argoproj.io":
 		if gvk.Kind == "Application" {
@@ -244,19 +246,20 @@ func populateIngressInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 		urls = res.NetworkingInfo.ExternalURLs
 	}
 
-	enableDefaultExternalURLs := true
-	if ignoreVal, ok := un.GetAnnotations()[common.AnnotationKeyIgnoreDefaultLinks]; ok {
-		if ignoreDefaultLinks, err := strconv.ParseBool(ignoreVal); err == nil {
-			enableDefaultExternalURLs = !ignoreDefaultLinks
-		}
-	}
-	if enableDefaultExternalURLs {
+	if defaultLinksEnabled(un) {
 		for url := range urlsSet {
 			urls = append(urls, url)
 		}
 	}
 
 	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{TargetRefs: targets, Ingress: ingress, ExternalURLs: urls}
+}
+
+// defaultLinksEnabled reports whether links inferred from the resource spec should be added,
+// which is the case unless the resource opts out with the ignore-default-links annotation.
+func defaultLinksEnabled(un *unstructured.Unstructured) bool {
+	ignoreDefaultLinks, err := strconv.ParseBool(un.GetAnnotations()[common.AnnotationKeyIgnoreDefaultLinks])
+	return err != nil || !ignoreDefaultLinks
 }
 
 func populateIstioVirtualServiceInfo(un *unstructured.Unstructured, res *ResourceInfo) {
@@ -369,7 +372,7 @@ func generateGatewayURLs(un *unstructured.Unstructured, addresses []corev1.LoadB
 	listeners, ok, err := unstructured.NestedSlice(un.Object, "spec", "listeners")
 	if !ok || err != nil {
 		if err != nil {
-			log.Warnf("Failed to get listeners for Gateway %s/%s: %v", un.GetNamespace(), un.GetName(), err)
+			log.Warnf("Failed to get listeners for %s %s/%s: %v", un.GetKind(), un.GetNamespace(), un.GetName(), err)
 		}
 		return nil
 	}
@@ -382,11 +385,11 @@ func generateGatewayURLs(un *unstructured.Unstructured, addresses []corev1.LoadB
 
 		hostname, _, errHostname := unstructured.NestedString(listenerMap, "hostname")
 		if errHostname != nil {
-			log.Warnf("Failed to get hostname for Gateway %s/%s listener: %v", un.GetNamespace(), un.GetName(), errHostname)
+			log.Warnf("Failed to get hostname for %s %s/%s listener: %v", un.GetKind(), un.GetNamespace(), un.GetName(), errHostname)
 		}
 		protocol, _, errProtocol := unstructured.NestedString(listenerMap, "protocol")
 		if errProtocol != nil {
-			log.Warnf("Failed to get protocol for Gateway %s/%s listener: %v", un.GetNamespace(), un.GetName(), errProtocol)
+			log.Warnf("Failed to get protocol for %s %s/%s listener: %v", un.GetKind(), un.GetNamespace(), un.GetName(), errProtocol)
 		}
 
 		// Port can come as int64 or float64 depending on parsing
@@ -400,7 +403,7 @@ func generateGatewayURLs(un *unstructured.Unstructured, addresses []corev1.LoadB
 			case int:
 				port = int64(v)
 			default:
-				log.Warnf("Unsupported port type %T for Gateway %s/%s listener", portVal, un.GetNamespace(), un.GetName())
+				log.Warnf("Unsupported port type %T for %s %s/%s listener", portVal, un.GetKind(), un.GetNamespace(), un.GetName())
 			}
 		}
 
@@ -409,9 +412,9 @@ func generateGatewayURLs(un *unstructured.Unstructured, addresses []corev1.LoadB
 			scheme = "https"
 		}
 
-		// Use listener hostname if specified, otherwise use addresses
+		// Use listener hostname if it is a concrete one, otherwise use addresses
 		hosts := []string{}
-		if hostname != "" && hostname != "*" {
+		if hostname != "" && !strings.HasPrefix(hostname, "*") {
 			hosts = append(hosts, hostname)
 		} else {
 			for _, addr := range addresses {
@@ -426,11 +429,11 @@ func generateGatewayURLs(un *unstructured.Unstructured, addresses []corev1.LoadB
 		for _, host := range hosts {
 			urlStr := fmt.Sprintf("%s://%s", scheme, host)
 			// Add non-standard ports
-			if (scheme == "http" && port != 80) || (scheme == "https" && port != 443) {
+			if port != 0 && ((scheme == "http" && port != 80) || (scheme == "https" && port != 443)) {
 				urlStr = fmt.Sprintf("%s:%d", urlStr, port)
 			}
 			if err := settings.ValidateExternalURL(urlStr); err != nil {
-				log.Warnf("Invalid URL generated for Gateway %s/%s: %s", un.GetNamespace(), un.GetName(), urlStr)
+				log.Warnf("Invalid URL generated for %s %s/%s: %s", un.GetKind(), un.GetNamespace(), un.GetName(), urlStr)
 				continue
 			}
 			urlsSet[urlStr] = true
@@ -452,15 +455,7 @@ func populateGatewayInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 		urls = res.NetworkingInfo.ExternalURLs
 	}
 
-	// Check for ignore default links annotation
-	enableDefaultExternalURLs := true
-	if ignoreVal, ok := un.GetAnnotations()[common.AnnotationKeyIgnoreDefaultLinks]; ok {
-		if ignoreDefaultLinks, err := strconv.ParseBool(ignoreVal); err == nil {
-			enableDefaultExternalURLs = !ignoreDefaultLinks
-		}
-	}
-
-	if enableDefaultExternalURLs {
+	if defaultLinksEnabled(un) {
 		generatedURLs := generateGatewayURLs(un, ingress)
 		urls = append(urls, generatedURLs...)
 	}
@@ -469,6 +464,33 @@ func populateGatewayInfo(un *unstructured.Unstructured, res *ResourceInfo) {
 		Ingress:      ingress,
 		ExternalURLs: urls,
 	}
+}
+
+func populateListenerSetInfo(un *unstructured.Unstructured, res *ResourceInfo) {
+	var urls []string
+	if res.NetworkingInfo != nil {
+		urls = res.NetworkingInfo.ExternalURLs
+	}
+	if defaultLinksEnabled(un) {
+		// A ListenerSet has the listeners of a Gateway but no addresses of its own,
+		// so only listeners with a concrete hostname yield a link.
+		urls = append(urls, generateGatewayURLs(un, nil)...)
+	}
+
+	var targets []v1alpha1.ResourceRef
+	if name, _, _ := unstructured.NestedString(un.Object, "spec", "parentRef", "name"); name != "" {
+		group, _, _ := unstructured.NestedString(un.Object, "spec", "parentRef", "group")
+		kind, _, _ := unstructured.NestedString(un.Object, "spec", "parentRef", "kind")
+		namespace, _, _ := unstructured.NestedString(un.Object, "spec", "parentRef", "namespace")
+		targets = append(targets, v1alpha1.ResourceRef{
+			Group:     text.FirstNonEmpty(group, "gateway.networking.k8s.io"),
+			Kind:      text.FirstNonEmpty(kind, "Gateway"),
+			Namespace: text.FirstNonEmpty(namespace, un.GetNamespace()),
+			Name:      name,
+		})
+	}
+
+	res.NetworkingInfo = &v1alpha1.ResourceNetworkingInfo{TargetRefs: targets, ExternalURLs: urls}
 }
 
 func populateGatewayAPIRouteInfo(un *unstructured.Unstructured, res *ResourceInfo) {

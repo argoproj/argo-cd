@@ -1,7 +1,20 @@
 # External URL Links
 
 ArgoCD automatically generates clickable links to external pages that your application exposes.
-This is usually done via detecting hosts / URLs from your `Ingress` resources.
+This is usually done via detecting hosts / URLs from your `Ingress` resources or from your Gateway API
+`Gateway` and `ListenerSet` resources.
+
+## Gateway API
+
+| Resource      | Generated links                                                                                           |
+|---------------|-----------------------------------------------------------------------------------------------------------|
+| `Gateway`     | A link to the hostname of each listener. A listener with no hostname or a wildcard hostname gets a link to each address in the Gateway status instead. |
+| `ListenerSet` | A link to the hostname of each listener that has a concrete hostname. Listeners without a hostname or with a wildcard hostname get no link, because a `ListenerSet` has no addresses of its own. |
+
+For `Gateway` and `ListenerSet` the scheme and port come from the listener, and the port is only added when it is not
+the default for the scheme. Identical links are listed once. A wildcard hostname such as `*.example.com` is never
+used in a link. For example, an `HTTPS` listener on port `443` of a `Gateway`, with the hostname `*.example.com` and
+the status address `lb.example.com`, gets the link `https://lb.example.com`.
 
 ## Add external URL
 
@@ -54,7 +67,7 @@ kubectl get deployment,replicaset -n my-namespace -o yaml
 If an ingress object should be ignored by ArgoCD's autodetection of external URLs, such as a dummy ingress
 pointing to a 404 page, you can add the `argocd.argoproj.io/ignore-default-links: "true"` annotation. This will
 remove any links inferred from the ingress spec from the ArgoCD UI. Any links added by `link.argocd.argoproj.io`
-annotations are unchanged.
+annotations are unchanged. The annotation works the same way on `Gateway` and `ListenerSet` resources.
 
 Example:
 ```yaml
