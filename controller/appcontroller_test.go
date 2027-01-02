@@ -4786,6 +4786,62 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		"orphanedIndex must return destination namespace when project has OrphanedResources")
 }
 
+func TestProcessRequestedAppOperation_SyncWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		previousAutomated *bool
+		automated         bool
+		wantPhase         synccommon.OperationPhase
+	}{
+		{"automated after manual", new(false), true, synccommon.OperationRunning},
+		{"automated after automated", new(true), true, synccommon.OperationRunning},
+		{"manual after automated", new(true), false, synccommon.OperationSucceeded},
+		{"manual after manual", new(false), false, synccommon.OperationSucceeded},
+		{"first automated", nil, true, synccommon.OperationRunning},
+		{"first manual", nil, false, synccommon.OperationSucceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newFakeApp()
+			app.Operation = &v1alpha1.Operation{
+				Sync:        &v1alpha1.SyncOperation{},
+				InitiatedBy: v1alpha1.OperationInitiator{Automated: tc.automated},
+			}
+			if tc.previousAutomated == nil {
+				app.Status.OperationState = nil
+				app.Status.History = nil
+			} else {
+				app.Status.OperationState.Phase = synccommon.OperationSucceeded
+				app.Status.OperationState.Operation.InitiatedBy.Automated = *tc.previousAutomated
+			}
+			project := defaultProj.DeepCopy()
+			project.Spec.SyncWindows = v1alpha1.SyncWindows{{
+				Kind: "deny", Schedule: "* * * * *", Duration: "1h",
+				Applications: []string{"*"}, ManualSync: true, SyncOverrun: true,
+			}}
+			ctrl := newFakeController(t.Context(), &fakeData{
+				apps: []runtime.Object{app, project},
+				manifestResponse: &apiclient.ManifestResponse{
+					Namespace: test.FakeDestNamespace,
+					Server:    test.FakeClusterURL,
+					Revision:  "abc123",
+				},
+			}, nil)
+
+			ctrl.processRequestedAppOperation(app)
+
+			updated, err := ctrl.applicationClientset.ArgoprojV1alpha1().Applications(app.Namespace).Get(t.Context(), app.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			state := updated.Status.OperationState
+			require.NotNil(t, state)
+			assert.Equal(t, tc.automated, state.Operation.InitiatedBy.Automated)
+			assert.Equal(t, tc.wantPhase, state.Phase, state.Message)
+			if tc.wantPhase == synccommon.OperationRunning {
+				assert.Equal(t, "Sync operation blocked by sync window", state.Message)
+			}
+		})
+	}
+}
+
 func TestProcessRequestedAppOperation_FailedNoRetries(t *testing.T) {
 	app := newFakeApp()
 	app.Spec.Project = "default"

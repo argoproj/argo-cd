@@ -183,7 +183,7 @@ func (m *appStateManager) SyncAppState(ctx context.Context, app *v1alpha1.Applic
 	// A terminate request must not be blocked by a sync window. Otherwise an operation that is
 	// no longer allowed to sync by its window can never be terminated and stays in the
 	// terminating phase forever.
-	if isBlocked, err := syncWindowPreventsSync(app, project); isBlocked && state.Phase != common.OperationTerminating {
+	if isBlocked, err := syncWindowPreventsSync(app, project, state); isBlocked && state.Phase != common.OperationTerminating {
 		// If the operation is currently running, simply let the user know the sync is blocked by a current sync window
 		if state.Phase == common.OperationRunning {
 			state.Message = "Sync operation blocked by sync window"
@@ -725,16 +725,14 @@ func delayBetweenSyncWaves(_ common.SyncPhase, _ int, finalWave bool) error {
 	return nil
 }
 
-func syncWindowPreventsSync(app *v1alpha1.Application, proj *v1alpha1.AppProject) (bool, error) {
+// syncWindowPreventsSync requires the non-nil state of the current operation.
+// On the first reconcile, app.Status.OperationState may still describe the previous operation.
+func syncWindowPreventsSync(app *v1alpha1.Application, proj *v1alpha1.AppProject, state *v1alpha1.OperationState) (bool, error) {
 	window := proj.Spec.SyncWindows.Matches(app)
-	isManual := false
+	isManual := !state.Operation.InitiatedBy.Automated
 	var operationStartTime *time.Time
-	if app.Status.OperationState != nil {
-		isManual = !app.Status.OperationState.Operation.InitiatedBy.Automated
-		if !app.Status.OperationState.StartedAt.IsZero() {
-			t := app.Status.OperationState.StartedAt.Time
-			operationStartTime = &t
-		}
+	if startedAt := state.StartedAt.Time; !startedAt.IsZero() {
+		operationStartTime = &startedAt
 	}
 	canSync, err := window.CanSync(isManual, operationStartTime)
 	if err != nil {
