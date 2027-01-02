@@ -23,6 +23,8 @@ import (
 	"github.com/argoproj/argo-cd/gitops-engine/v3/pkg/utils/kube"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/semaphore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -634,6 +636,26 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
 
 	if c.clusterSharding == nil {
 		return nil, fmt.Errorf("unable to handle cluster %s: cluster sharding is not configured", cluster.Server)
+	}
+
+	// The cluster passed by the caller may be stale: an app refresh resolves its destination cluster
+	// before generating manifests and only asks for the cluster cache afterwards. If the cluster secret
+	// is deleted in between, creating the cache from that object would resurrect the deleted cluster
+	// with its old credentials. Because the cache is keyed by server URL, a cluster registered later
+	// with the same URL (e.g. a re-used API server address) would then keep using the old CA and
+	// credentials until the controller restarts. Re-resolve the cluster before creating a cache entry.
+	// The cluster informer read here is not ordered with the cluster watch that drives the event
+	// handlers below, so this narrows the window from the duration of a refresh to the lag between
+	// the two informers rather than closing it. Only a cluster that is no longer registered is
+	// rejected: on any other error the cluster passed by the caller is used, as before.
+	latest, err := c.db.GetCluster(context.Background(), cluster.Server)
+	switch {
+	case err == nil:
+		cluster = latest
+	case status.Code(err) == codes.NotFound:
+		return nil, fmt.Errorf("error getting cluster %s: %w", cluster.Server, err)
+	default:
+		log.Warnf("Failed to re-resolve cluster %s, using the cluster passed by the caller: %v", cluster.Server, err)
 	}
 
 	if !c.canHandleCluster(cluster) {
