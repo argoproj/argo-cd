@@ -23,6 +23,7 @@ import {ResourcesTable} from './resources-table';
 import {RESOURCE_SORT_OPTIONS, RESOURCES_LIST_SORT_KEY} from './resources-sort';
 import {ResourcesStatusBar} from './resources-status-bar';
 import {ResourcesDetailsPanel} from './resources-details-panel';
+import {ResourcesSyncPanel} from './resources-sync-panel';
 import {openResourceDetails} from '../utils';
 
 const EVENTS_BUFFER_TIMEOUT = 500;
@@ -32,8 +33,9 @@ const WATCH_RETRY_TIMEOUT = 500;
 // Make sure to register any new fields in the `appFields` map of `pkg/apiclient/application/forwarder_overwrite.go`.
 // The Resources view only renders the `status.resources` of each application, decorated with the
 // app's name/namespace (for the owning-app link), destination cluster (`spec.destination`) and
-// project (`spec.project`), both used by filters.
-const APP_FIELDS = ['metadata.name', 'metadata.namespace', 'spec.destination', 'spec.project', 'status.resources'];
+// project (`spec.project`), both used by filters, and sync policy (`spec.syncPolicy`), whose
+// manualDefaults the bulk sync panel applies to the flags the user leaves untouched.
+const APP_FIELDS = ['metadata.name', 'metadata.namespace', 'spec.destination', 'spec.project', 'spec.syncPolicy', 'status.resources'];
 const APP_LIST_FIELDS = ['metadata.resourceVersion', ...APP_FIELDS.map(field => `items.${field}`)];
 const APP_WATCH_FIELDS = ['result.type', ...APP_FIELDS.map(field => `result.application.${field}`)];
 
@@ -316,6 +318,15 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                         toolbar={{
                                                             tools: <ResourcesToolbar pref={pref} ctx={ctx} healthBarPrefs={healthBarPrefs} />,
                                                             options: <ResourcesViewTypeSwitcher pref={pref} ctx={ctx} />,
+                                                            actionMenu: {
+                                                                items: [
+                                                                    {
+                                                                        title: 'Sync Resources',
+                                                                        iconClassName: 'fa fa-sync',
+                                                                        action: () => ctx.navigation.goto('.', {syncResources: true}, {replace: true})
+                                                                    }
+                                                                ]
+                                                            },
                                                             addAuth: true
                                                         }}
                                                     />
@@ -380,6 +391,12 @@ export const ResourcesList = (props: RouteComponentProps<{}>) => {
                                                         )}
                                                     </div>
                                                     <Query>{q => <ResourcesDetailsPanel node={q.get('node')} detailsApp={q.get('detailsApp')} />}</Query>
+                                                    <ResourcesSyncPanel
+                                                        show={query.get('syncResources') === 'true'}
+                                                        hide={() => ctx.navigation.goto('.', {syncResources: null}, {replace: true})}
+                                                        resources={sortedResources}
+                                                        apps={applications}
+                                                    />
                                                 </React.Fragment>
                                             );
                                         }}

@@ -9,6 +9,7 @@ import {ResourcesToolbar} from './resources-list';
 
 // The toolbar does not use these panels; mocking them keeps their heavy import chains out of the test.
 jest.mock('./resources-details-panel', () => ({ResourcesDetailsPanel: (): null => null}));
+jest.mock('./resources-sync-panel', () => ({ResourcesSyncPanel: (): null => null}));
 jest.mock('./resources-table', () => ({ResourcesTable: (): null => null}));
 
 jest.mock('../../../shared/services', () => ({
