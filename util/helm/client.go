@@ -1,7 +1,9 @@
 package helm
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -243,9 +245,9 @@ func (c *nativeHelmChart) CleanChartCache(chart string, version string) error {
 	return nil
 }
 
-func untarChart(ctx context.Context, tempDir string, cachedChartPath string, manifestMaxExtractedSize int64, disableManifestMaxExtractedSize bool) error {
+func untarChart(ctx context.Context, tempDir string, archivePath string, manifestMaxExtractedSize int64, disableManifestMaxExtractedSize bool) error {
 	if disableManifestMaxExtractedSize {
-		cmd := exec.CommandContext(ctx, "tar", "-zxvf", cachedChartPath)
+		cmd := exec.CommandContext(ctx, "tar", "-zxvf", archivePath)
 		cmd.Dir = tempDir
 		_, err := executil.Run(cmd)
 		if err != nil {
@@ -253,11 +255,205 @@ func untarChart(ctx context.Context, tempDir string, cachedChartPath string, man
 		}
 		return nil
 	}
-	reader, err := os.Open(cachedChartPath)
+	reader, err := os.Open(archivePath)
 	if err != nil {
-		return fmt.Errorf("error opening cached chart path %s: %w", cachedChartPath, err)
+		return fmt.Errorf("error opening chart archive %s: %w", archivePath, err)
 	}
+	defer func() { _ = reader.Close() }()
 	return files.Untgz(tempDir, reader, manifestMaxExtractedSize, false)
+}
+
+// chartArchiveValidity is the outcome of checkChartArchive. The
+// inconclusive outcome matters: validation that was interrupted (cancelled
+// context) or stopped by its size budget says nothing about whether the
+// archive is corrupt, so it must not be treated as corruption.
+type chartArchiveValidity int
+
+const (
+	chartArchiveValid chartArchiveValidity = iota
+	chartArchiveInvalid
+	chartArchiveInconclusive
+)
+
+// checkChartArchive reports whether the file at archivePath is a readable
+// gzip-compressed tar archive. It only reads the archive; it does not extract
+// it, so a conclusive failure means the archive itself is corrupt (empty, not
+// gzip, truncated, ...), as opposed to an extraction failure caused by
+// something external such as a transient write error, the extracted-size
+// limit or a cancelled context. It works the same for the GNU tar extraction
+// path, whose errors do not distinguish those cases.
+//
+// Validation is bounded so that checking an archive extraction already
+// rejected cannot decompress without limit: ctx cancellation stops it, and
+// when maxExtractedSize is positive at most that many decompressed bytes are
+// read (the same budget extraction was given; a non-positive value means the
+// size limit is disabled, as it is for extraction). Exceeding the budget is
+// inconclusive, not corruption: a valid chart larger than the limit is
+// exactly the case that must not be evicted from the cache.
+var errChartArchiveValidationBudget = errors.New("chart archive validation budget exceeded")
+
+// boundedArchiveReader stops validation when ctx is cancelled or more than
+// the budgeted number of decompressed bytes would be read. When limited is
+// false there is no size bound (the extracted-size limit is disabled), but
+// ctx is still honoured. Exceeding the budget is sticky: tar readers may
+// discard the error from a read that filled their buffer (io.ReadFull does),
+// so callers must also check exceeded, and later reads keep failing instead
+// of silently becoming unlimited.
+type boundedArchiveReader struct {
+	ctx      context.Context
+	r        io.Reader
+	budget   int64
+	limited  bool
+	exceeded bool
+}
+
+func (b *boundedArchiveReader) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if b.exceeded {
+		return 0, errChartArchiveValidationBudget
+	}
+	if b.limited && b.budget < int64(len(p)) {
+		// Read one byte past the budget so an archive that ends exactly at
+		// the budget still validates conclusively. Comparing before adding
+		// keeps a math.MaxInt64 budget from overflowing.
+		p = p[:b.budget+1]
+	}
+	n, err := b.r.Read(p)
+	if b.limited {
+		if int64(n) > b.budget {
+			b.exceeded = true
+			b.budget = 0
+			return n, errChartArchiveValidationBudget
+		}
+		b.budget -= int64(n)
+	}
+	return n, err
+}
+
+// unsafeChartEntry reports whether a tar entry would be rejected by the
+// extractor for escaping the destination: an absolute or parent-escaping
+// entry name, or a symlink/hardlink target that is absolute or resolves
+// outside the archive root.
+func unsafeChartEntry(header *tar.Header) bool {
+	escapes := func(name string) bool {
+		cleaned := path.Clean(name)
+		return path.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../")
+	}
+	if escapes(header.Name) {
+		return true
+	}
+	if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
+		if path.IsAbs(header.Linkname) {
+			return true
+		}
+		return escapes(path.Join(path.Dir(header.Name), header.Linkname))
+	}
+	return false
+}
+
+func checkChartArchive(ctx context.Context, archivePath string, maxExtractedSize int64) chartArchiveValidity {
+	archive, err := os.Open(archivePath)
+	if err != nil {
+		// A local failure to open the file (descriptor exhaustion, a
+		// permission change, ...) says nothing about the archive contents,
+		// so it must not be treated as corruption and evict a valid chart.
+		return chartArchiveInconclusive
+	}
+	defer func() { _ = archive.Close() }()
+
+	gzReader, err := gzip.NewReader(archive)
+	if err != nil {
+		var pathErr *fs.PathError
+		if ctx.Err() != nil || errors.As(err, &pathErr) {
+			// Cancellation or a local read failure says nothing about the
+			// archive contents.
+			return chartArchiveInconclusive
+		}
+		if errors.Is(err, gzip.ErrHeader) {
+			// Go rejects a gzip FNAME of 512 bytes or more that GNU tar
+			// accepts, so a header error on a file that at least carries
+			// the gzip magic may be a usable archive the configured
+			// extractor handles; do not evict it on this evidence. A
+			// non-gzip body (an HTML error page, say) has no magic and
+			// stays conclusively invalid below.
+			if _, seekErr := archive.Seek(0, io.SeekStart); seekErr == nil {
+				magic := make([]byte, 2)
+				if _, readErr := io.ReadFull(archive, magic); readErr == nil &&
+					magic[0] == 0x1f && magic[1] == 0x8b {
+					return chartArchiveInconclusive
+				}
+			}
+		}
+		return chartArchiveInvalid
+	}
+	defer func() { _ = gzReader.Close() }()
+
+	bounded := &boundedArchiveReader{ctx: ctx, r: gzReader, budget: maxExtractedSize, limited: maxExtractedSize > 0}
+	classify := func(err error) chartArchiveValidity {
+		var pathErr *fs.PathError
+		if bounded.exceeded || errors.Is(err, errChartArchiveValidationBudget) ||
+			ctx.Err() != nil || errors.As(err, &pathErr) {
+			// A local read failure (EIO, descriptor exhaustion, ...) is
+			// returned unchanged through gzip and tar; it is not evidence
+			// the archive is corrupt. Malformed data has no *fs.PathError.
+			return chartArchiveInconclusive
+		}
+		return chartArchiveInvalid
+	}
+
+	tarReader := tar.NewReader(bounded)
+	// Logical entry sizes are budgeted separately from the decompressed
+	// stream above: tar.Reader generates sparse-file holes above the
+	// bounded reader, so draining an entry can do work proportional to
+	// its logical size without touching that reader. Checking the header
+	// size up front and draining in chunks keeps both the budget and
+	// cancellation effective.
+	logicalRemaining := maxExtractedSize
+	drain := make([]byte, 32*1024)
+	for {
+		header, err := tarReader.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return classify(err)
+		}
+		if unsafeChartEntry(header) {
+			// Extraction rejects escaping names and links, so an archive
+			// carrying one can never be used; caching it would keep
+			// serving the rejection after the repository fixes it.
+			return chartArchiveInvalid
+		}
+		if maxExtractedSize > 0 {
+			if header.Size > logicalRemaining {
+				return chartArchiveInconclusive
+			}
+			logicalRemaining -= header.Size
+		}
+		for {
+			if ctx.Err() != nil {
+				return chartArchiveInconclusive
+			}
+			_, err := tarReader.Read(drain)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return classify(err)
+			}
+		}
+	}
+	// Read the gzip trailer as well so a bad checksum or a truncated stream
+	// after the last tar entry is still caught.
+	if _, err := io.Copy(io.Discard, bounded); err != nil {
+		return classify(err)
+	}
+	if bounded.exceeded {
+		return chartArchiveInconclusive
+	}
+	return chartArchiveValid
 }
 
 func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, version string, passCredentials bool, manifestMaxExtractedSize int64, disableManifestMaxExtractedSize bool) (string, utilio.Closer, error) {
@@ -323,7 +519,6 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 	}
 
 	if !exists {
-		_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
 		// create empty temp directory to extract chart from the registry
 		tempDest, err := files.CreateTempDir(os.TempDir())
 		if err != nil {
@@ -363,44 +558,111 @@ func (c *nativeHelmChart) ExtractChart(ctx context.Context, chart string, versio
 			}
 		}
 
-		// 'helm pull/fetch' file downloads chart into the tgz file and we move that to where we want it
+		// 'helm pull/fetch' downloads the chart into a tgz file in tempDest. It is
+		// only moved to the cache once it is known to be usable (see below), so a
+		// bad download never replaces a valid cached archive.
 		infos, err := os.ReadDir(tempDest)
 		if err != nil {
 			return "", nil, fmt.Errorf("error reading directory %s: %w", tempDest, err)
 		}
 		var chartFiles []string
+		var provenanceFilePath string
 		for _, info := range infos {
 			if c.withProvenance && strings.HasSuffix(info.Name(), ProvenanceSuffix) {
-				err = os.Rename(filepath.Join(tempDest, info.Name()), cachedChartPath+ProvenanceSuffix)
-				if err != nil {
-					_ = os.RemoveAll(tempDir)
-					return "", nil, fmt.Errorf("error moving provenance file: %w", err)
-				}
+				provenanceFilePath = filepath.Join(tempDest, info.Name())
 				continue
 			}
 			chartFiles = append(chartFiles, info.Name())
 		}
 		if len(chartFiles) != 1 {
 			_ = os.RemoveAll(tempDir)
-			_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
 			return "", nil, fmt.Errorf("expected 1 file, found %v", len(chartFiles))
 		}
 
 		chartFilePath := filepath.Join(tempDest, chartFiles[0])
-
-		err = os.Rename(chartFilePath, cachedChartPath)
-		if err != nil {
-			_ = os.RemoveAll(tempDir)
+		cacheDownloadedChart := func() error {
+			// Drop any stale provenance before replacing the archive, so a
+			// failure part-way through cannot leave the new archive beside
+			// the previous chart's provenance.
 			_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
-			return "", nil, fmt.Errorf("error renaming file from %s to %s: %w", chartFilePath, cachedChartPath, err)
+			if err := os.Rename(chartFilePath, cachedChartPath); err != nil {
+				return fmt.Errorf("error renaming file from %s to %s: %w", chartFilePath, cachedChartPath, err)
+			}
+			if provenanceFilePath != "" {
+				if err := os.Rename(provenanceFilePath, cachedChartPath+ProvenanceSuffix); err != nil {
+					return fmt.Errorf("error moving provenance file: %w", err)
+				}
+			} else {
+				_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
+			}
+			return nil
 		}
-	}
 
-	err = untarChart(ctx, tempDir, cachedChartPath, manifestMaxExtractedSize, disableManifestMaxExtractedSize)
-	if err != nil {
+		// Extract the downloaded archive before caching it: an archive that
+		// cannot be extracted because it is corrupt (for example a repository
+		// briefly serving an empty file, which 'helm pull' accepts when the
+		// index entry has no digest) must not enter the cache, or later calls
+		// would keep failing on it until the cache expires even after the
+		// repository recovers.
+		if err := untarChart(ctx, tempDir, chartFilePath, manifestMaxExtractedSize, disableManifestMaxExtractedSize); err != nil {
+			validationBudget := manifestMaxExtractedSize
+			if disableManifestMaxExtractedSize {
+				validationBudget = 0
+			}
+			if checkChartArchive(ctx, chartFilePath, validationBudget) != chartArchiveInvalid {
+				// The archive is not conclusively corrupt; extraction failed for an
+				// external reason (extracted-size limit, transient write error,
+				// cancelled context), or validation itself stopped at the same
+				// extracted-size budget and could not decide. Cache it anyway so
+				// the chart is not downloaded again on every refresh; if it does
+				// turn out to be corrupt, the already-cached path evicts it on the
+				// next call.
+				if cacheErr := cacheDownloadedChart(); cacheErr != nil {
+					log.WithFields(log.Fields{
+						"chart":   chart,
+						"version": version,
+						"err":     cacheErr,
+					}).Warn("error caching downloaded Helm chart archive")
+				}
+			} else {
+				log.WithFields(log.Fields{
+					"chart":   chart,
+					"version": version,
+					"err":     err,
+				}).Warn("not caching invalid Helm chart archive")
+			}
+			_ = os.RemoveAll(tempDir)
+			return "", nil, fmt.Errorf("error untarring chart: %w", err)
+		}
+
+		if err := cacheDownloadedChart(); err != nil {
+			_ = os.RemoveAll(tempDir)
+			return "", nil, err
+		}
+	} else if err := untarChart(ctx, tempDir, cachedChartPath, manifestMaxExtractedSize, disableManifestMaxExtractedSize); err != nil {
+		// An already cached archive (cached before this check existed, or by an
+		// older version) is only evicted when the archive itself is corrupt.
+		// Extraction can also fail for external reasons -- a transient write
+		// error, the extracted-size limit, a cancelled context, including on
+		// the GNU tar path -- and a valid cached chart must survive those.
+		validationBudget := manifestMaxExtractedSize
+		if disableManifestMaxExtractedSize {
+			validationBudget = 0
+		}
+		if checkChartArchive(ctx, cachedChartPath, validationBudget) == chartArchiveInvalid {
+			log.WithFields(log.Fields{
+				"chart":   chart,
+				"version": version,
+				"path":    cachedChartPath,
+				"err":     err,
+			}).Warn("evicting invalid cached Helm chart archive")
+			_ = os.RemoveAll(cachedChartPath)
+			_ = os.RemoveAll(cachedChartPath + ProvenanceSuffix)
+		}
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("error untarring chart: %w", err)
 	}
+
 	extractedPath := path.Join(tempDir, normalizeChartName(chart))
 	if c.withProvenance {
 		// Saved while holding the cache lock, so they describe the archive that was just extracted

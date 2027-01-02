@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -897,6 +898,403 @@ entries:
 
 	require.Equal(t, "foo: second\n", extractValues())
 	requireChartRequests(2)
+}
+
+func Test_nativeHelmChart_ExtractChartEvictsUnextractableCachedArchive(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		// The repository first serves an empty archive, as it can during a brief outage:
+		// helm pull exits 0 for it when the index entry has no digest.
+		chartArchive []byte
+		server       *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			body := append([]byte(nil), chartArchive...)
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+
+	_, _, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.ErrorContains(t, err, "error untarring chart")
+
+	// The repository recovers and serves a valid archive. The empty archive must not be
+	// served from the cache until it expires: the next call downloads the chart again.
+	mu.Lock()
+	chartArchive = testHelmChartArchive(t, chartName, chartVersion, "foo: recovered\n")
+	mu.Unlock()
+
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: recovered\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 2, chartRequests)
+}
+
+func Test_nativeHelmChart_ExtractChartKeepsCachedArchiveOnCancelledContext(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(testHelmChartArchive(t, chartName, chartVersion, "foo: cached\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+
+	// Populate the cache with a valid archive. The size limit is disabled so
+	// extraction goes through exec.CommandContext, which a cancelled context
+	// fails even for a valid archive.
+	_, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, true)
+	require.NoError(t, err)
+	utilio.Close(closer)
+
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err = client.ExtractChart(cancelledCtx, chartName, chartVersion, false, math.MaxInt64, true)
+	require.ErrorContains(t, err, "error untarring chart")
+
+	// Cancellation is not evidence the archive is unusable: the next live
+	// request reuses the cached chart instead of downloading it again.
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, true)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: cached\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, chartRequests)
+}
+
+func Test_nativeHelmChart_ExtractChartKeepsCachedArchiveWhenSizeLimitExceeded(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(testHelmChartArchive(t, chartName, chartVersion, "foo: cached\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+
+	_, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	utilio.Close(closer)
+
+	// A specifically large chart hitting the extracted-size limit is not a
+	// corrupt archive: it must stay cached instead of being deleted and
+	// re-downloaded on every refresh.
+	_, _, err = client.ExtractChart(t.Context(), chartName, chartVersion, false, 1, false)
+	require.ErrorContains(t, err, "error untarring chart")
+
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: cached\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, chartRequests)
+}
+
+func Test_nativeHelmChart_ExtractChartCachesFirstDownloadWhenSizeLimitExceeded(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(testHelmChartArchive(t, chartName, chartVersion, "foo: cached\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+
+	// The chart is over the extracted-size limit from the very first
+	// download, so validation stops at the same budget and is inconclusive
+	// rather than invalid. It must still be cached: repeated calls fail on
+	// the limit without downloading the chart again.
+	for range 3 {
+		_, _, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, 1, false)
+		require.ErrorContains(t, err, "error untarring chart")
+	}
+
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: cached\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, chartRequests)
+}
+
+func Test_nativeHelmChart_ExtractChartEvictsCorruptAlreadyCachedArchive(t *testing.T) {
+	const (
+		chartName    = "test-chart"
+		chartVersion = "1.0.0"
+	)
+
+	var (
+		mu            sync.Mutex
+		chartRequests int
+		server        *httptest.Server
+	)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  %[1]s:
+  - apiVersion: v2
+    name: %[1]s
+    version: %[2]s
+    urls:
+    - %[3]s/%[1]s-%[2]s.tgz
+`, chartName, chartVersion, server.URL)
+		case "/" + chartName + "-" + chartVersion + ".tgz":
+			mu.Lock()
+			chartRequests++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(testHelmChartArchive(t, chartName, chartVersion, "foo: recovered\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, HelmCreds{}, false, "", "",
+		WithChartPaths(utilio.NewRandomizedTempPaths(t.TempDir())),
+		WithHelmChartCacheExpiration(24*time.Hour),
+	)
+	nativeClient, ok := client.(*nativeHelmChart)
+	require.True(t, ok)
+
+	_, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	utilio.Close(closer)
+
+	// Simulate an archive cached by an older version before downloads were
+	// validated: the cached file holds non-gzip bytes (an empty file would
+	// extract successfully under bsdtar). The size limit is disabled so
+	// extraction goes through GNU tar, whose errors do not say whether the
+	// archive itself is corrupt.
+	cachedChartPath, err := nativeClient.getCachedChartPath(chartName, chartVersion)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cachedChartPath, []byte("<html>not a chart</html>"), 0o644))
+
+	_, _, err = client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, true)
+	require.ErrorContains(t, err, "error untarring chart")
+
+	// The corrupt archive was evicted, so the next call downloads it again.
+	path, closer, err := client.ExtractChart(t.Context(), chartName, chartVersion, false, math.MaxInt64, false)
+	require.NoError(t, err)
+	defer utilio.Close(closer)
+
+	values, err := os.ReadFile(filepath.Join(path, "values.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "foo: recovered\n", string(values))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 2, chartRequests)
+}
+
+func Test_checkChartArchive(t *testing.T) {
+	validPath := filepath.Join(t.TempDir(), "valid.tgz")
+	require.NoError(t, os.WriteFile(validPath, testHelmChartArchive(t, "test-chart", "1.0.0", strings.Repeat("x", 4096)), 0o644))
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.tgz")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not gzip"), 0o644))
+
+	require.Equal(t, chartArchiveValid, checkChartArchive(t.Context(), validPath, math.MaxInt64))
+	require.Equal(t, chartArchiveValid, checkChartArchive(t.Context(), validPath, 0))
+	// Over the validation budget is inconclusive, not corruption, so a valid
+	// chart larger than the extracted-size limit is never evicted for it.
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), validPath, 1))
+	// A budget one byte short of a tar header must stay inconclusive: the
+	// header read fills its buffer, which can discard the budget error.
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), validPath, 511))
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), filepath.Join(t.TempDir(), "missing.tgz"), 0))
+	require.Equal(t, chartArchiveInvalid, checkChartArchive(t.Context(), corruptPath, math.MaxInt64))
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(cancelled, validPath, 0))
+
+	// An archive extraction rejects for an escaping symlink must not
+	// validate as cacheable, or the rejection is served from cache after
+	// the repository replaces it with a fixed archive.
+	unsafePath := filepath.Join(t.TempDir(), "unsafe.tgz")
+	var unsafeBuf bytes.Buffer
+	unsafeGz := gzip.NewWriter(&unsafeBuf)
+	unsafeTw := tar.NewWriter(unsafeGz)
+	require.NoError(t, unsafeTw.WriteHeader(&tar.Header{
+		Name: "test-chart/escape", Typeflag: tar.TypeSymlink, Linkname: "../../outside",
+	}))
+	require.NoError(t, unsafeTw.Close())
+	require.NoError(t, unsafeGz.Close())
+	require.NoError(t, os.WriteFile(unsafePath, unsafeBuf.Bytes(), 0o644))
+	require.Equal(t, chartArchiveInvalid, checkChartArchive(t.Context(), unsafePath, 0))
+
+	// Go rejects a gzip FNAME of 512 bytes or more that GNU tar accepts;
+	// that is not conclusive corruption, so the archive is not evicted.
+	longNamePath := filepath.Join(t.TempDir(), "long-name.tgz")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	gz.Name = strings.Repeat("n", 600)
+	tw := tar.NewWriter(gz)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "test-chart/Chart.yaml", Size: 2, Mode: 0o644}))
+	_, err := tw.Write([]byte("ok"))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	require.NoError(t, os.WriteFile(longNamePath, buf.Bytes(), 0o644))
+	require.Equal(t, chartArchiveInconclusive, checkChartArchive(t.Context(), longNamePath, 0))
 }
 
 // observingKeyLock wraps a sync.KeyLock so that tests can observe when a key lock is acquired
