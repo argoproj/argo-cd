@@ -18,8 +18,8 @@ FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a4
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# renovate: datasource=deb depName=git registryUrl=https://archive.ubuntu.com/ubuntu?suite=resolute&components=main,security&binaryArch=amd64
-ARG GIT_APT_VERSION=1:2.53.0-1ubuntu1
+# renovate: datasource=deb depName=git registryUrl=https://archive.ubuntu.com/ubuntu?suite=resolute-updates&components=main&binaryArch=amd64
+ARG GIT_APT_VERSION=1:2.53.0-1ubuntu1.2
 
 # NOTE: binutils-gold contains the gold linker, which was recently removed
 #       from binutils, but is still nesessary for building lint-tools on arm64 only
