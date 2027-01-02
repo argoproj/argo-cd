@@ -214,6 +214,18 @@ func TestParseDurationFromEnvEdgeCases(t *testing.T) {
 		name:     "Whitespace Duration should fail parsing and use the default value",
 		env:      "    ",
 		expected: def,
+	}, {
+		name:     "Duration overflowing int64 nanoseconds should use the default value",
+		env:      "18446744075s",
+		expected: def,
+	}, {
+		name:     "Huge day count that overflows should use the default value",
+		env:      "99999999999999999999d",
+		expected: def,
+	}, {
+		name:     "Huge number with a unit should not terminate the process",
+		env:      "99999999999999999999s",
+		expected: def,
 	}}
 
 	for _, tc := range testCases {
