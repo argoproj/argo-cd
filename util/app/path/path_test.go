@@ -289,3 +289,10 @@ func TestAppFilesHaveChanged_EmptyChangedFilesAssumesRefresh(t *testing.T) {
 	paths := []string{"app/testargo1"}
 	assert.True(t, AppFilesHaveChanged(paths, nil))
 }
+
+func TestAppFilesHaveChanged_NoChangedFiles(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, AppFilesHaveChanged([]string{"app/testargo1"}, []string{}))
+	assert.True(t, AppFilesHaveChanged(nil, []string{}), "apps without refresh paths must always refresh")
+}
