@@ -441,6 +441,33 @@ func TestRepositoryServer(t *testing.T) {
 		assert.Equal(t, appsv1.ConnectionStatusSuccessful, repo.ConnectionState.Status)
 	})
 
+	t.Run("Test_GetRepoChecksOnlyRequestedRepoConnection", func(t *testing.T) {
+		url := "https://test"
+		repoServerClient := mocks.NewRepoServerServiceClient(t)
+		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.MatchedBy(func(req *apiclient.TestRepositoryRequest) bool {
+			return req.Repo.Repo == url
+		})).Return(&apiclient.TestRepositoryResponse{VerifiedRepository: true}, nil).Once()
+		repoServerClientset := mocks.Clientset{RepoServerServiceClient: repoServerClient}
+
+		db := &dbmocks.ArgoDB{}
+		db.EXPECT().ListRepositories(mock.Anything).Return([]*appsv1.Repository{
+			{Repo: "https://other-1"},
+			{Repo: url},
+			{Repo: "https://other-2"},
+		}, nil)
+		db.EXPECT().GetRepository(mock.Anything, url, "").Return(&appsv1.Repository{Repo: url}, nil)
+		db.EXPECT().RepositoryExists(mock.Anything, url, "").Return(true, nil)
+
+		s := NewServer(&repoServerClientset, db, enforcer, newFixtures().Cache, appLister, projInformer, testNamespace, settingsMgr, false)
+		repo, err := s.Get(t.Context(), &repository.RepoQuery{
+			Repo:         url,
+			ForceRefresh: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, repo.ConnectionState)
+		assert.Equal(t, appsv1.ConnectionStatusSuccessful, repo.ConnectionState.Status)
+	})
+
 	t.Run("Test_CreateRepositoryWithoutUpsert", func(t *testing.T) {
 		repoServerClient := &mocks.RepoServerServiceClient{}
 		repoServerClient.EXPECT().TestRepository(mock.Anything, mock.Anything).Return(&apiclient.TestRepositoryResponse{}, nil)
