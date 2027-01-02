@@ -187,16 +187,20 @@ export const getHealthStatusColor = (status: appModels.HealthStatusCode): string
 export const HealthStatusIcon = ({state, noSpin}: {state: appModels.HealthStatus; noSpin?: boolean}) => {
     const color = getHealthStatusColor(state.status);
     let icon = 'fa-question-circle';
+    let heartPath: string | undefined;
 
+    // Heart shapes: Font Awesome Free 6.7.2, © 2024 Fonticons, Inc., CC BY 4.0 (https://fontawesome.com/license/free).
     switch (state.status) {
         case appModels.HealthStatuses.Healthy:
-            icon = 'fa-heart';
+            heartPath =
+                'M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z';
             break;
         case appModels.HealthStatuses.Suspended:
             icon = 'fa-pause-circle';
             break;
         case appModels.HealthStatuses.Degraded:
-            icon = 'fa-heart-broken';
+            heartPath =
+                'M119.4 44.1c23.3-3.9 46.8-1.9 68.6 5.3l49.8 77.5-75.4 75.4c-1.5 1.5-2.4 3.6-2.3 5.8s1 4.2 2.6 5.7l112 104c2.9 2.7 7.4 2.9 10.5 .3s3.8-7 1.7-10.4l-60.4-98.1 90.7-75.6c2.6-2.1 3.5-5.7 2.4-8.8L296.8 61.8c28.5-16.7 62.4-23.2 95.7-17.6C461.5 55.6 512 115.2 512 185.1l0 5.8c0 41.5-17.2 81.2-47.6 109.5L283.7 469.1c-7.5 7-17.4 10.9-27.7 10.9s-20.2-3.9-27.7-10.9L47.6 300.4C17.2 272.1 0 232.4 0 190.9l0-5.8c0-69.9 50.5-129.5 119.4-141z';
             break;
         case appModels.HealthStatuses.Progressing:
             icon = `fa fa-circle-notch ${noSpin ? '' : 'fa-spin'}`;
@@ -208,6 +212,15 @@ export const HealthStatusIcon = ({state, noSpin}: {state: appModels.HealthStatus
     let title: string = state.status;
     if (state.message) {
         title = `${state.status}: ${state.message}`;
+    }
+    if (heartPath) {
+        return (
+            <i qe-id='utils-health-status-title' title={title} className='utils-health-status-icon' style={{color}}>
+                <svg aria-hidden='true' viewBox='0 0 512 512' width='1em' height='1em' style={{verticalAlign: '-0.125em'}}>
+                    <path fill='currentColor' d={heartPath} />
+                </svg>
+            </i>
+        );
     }
     return icon.includes('fa-spin') ? (
         <SpinningIcon color={color} qeId='utils-health-status-title' title={title} />
