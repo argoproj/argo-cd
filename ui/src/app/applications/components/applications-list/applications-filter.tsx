@@ -13,6 +13,7 @@ import {
     SyncStatuses
 } from '../../../shared/models';
 import {AppsListPreferences, AppSetsListPreferences, services} from '../../../shared/services';
+import {useViewPreferences} from '../../../shared/hooks/use-view-preferences';
 import {Filter, FiltersGroup} from '../filter/filter';
 import {createMetadataSelector} from '../selectors';
 import {ComparisonStatusIcon, getAppAllSources, getAppSetHealthStatus, HealthStatusIcon, getOperationStateTitle, isFavorite} from '../utils';
@@ -145,7 +146,6 @@ export interface AppSetFilterProps {
     pref: AppSetsListPreferences;
     onChange: (newPrefs: AppSetsListPreferences) => void;
     children?: React.ReactNode;
-    collapsed?: boolean;
 }
 
 const getAppSetCounts = (apps: ApplicationSetFilteredApp[], filterType: keyof ApplicationSetFilterResult, filter: (app: ApplicationSet) => string, init?: string[]) => {
@@ -525,6 +525,7 @@ export const ApplicationsFilter = (props: AppFilterProps) => {
 };
 
 export const AppSetsFilter = (props: AppSetFilterProps) => {
+    const collapsed = useViewPreferences(pref => pref.hideSidebar);
     const labels = React.useMemo(() => collectMetadataValues(props.apps, 'labels'), [props.apps]);
     const appliedFilter = [...(props.pref.healthFilter || []), ...(props.pref.labelsFilter || []), ...(props.pref.showFavorites ? ['favorites'] : [])];
 
@@ -535,7 +536,7 @@ export const AppSetsFilter = (props: AppSetFilterProps) => {
     };
 
     return (
-        <FiltersGroup title='ApplicationSet filters' content={props.children} appliedFilter={appliedFilter} onClearFilter={onClearFilter} collapsed={props.collapsed}>
+        <FiltersGroup title='ApplicationSet filters' content={props.children} appliedFilter={appliedFilter} onClearFilter={onClearFilter} collapsed={collapsed}>
             <FavoriteFilter value={!!props.pref.showFavorites} onChange={val => props.onChange({...props.pref, showFavorites: val})} />
             <AppSetHealthFilter {...props} />
             <MetadataFilter label='LABELS' values={labels} selected={props.pref.labelsFilter} onChange={labelsFilter => props.onChange({...props.pref, labelsFilter})} />
