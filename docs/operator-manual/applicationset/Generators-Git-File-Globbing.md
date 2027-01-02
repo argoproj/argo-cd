@@ -1,85 +1,43 @@
 # Git File Generator Globbing
 
-## Problem Statement
+Starting in Argo CD 4.0, the ApplicationSet Git file generator uses doublestar for both generation and previews. A single `*` matches within one path segment. Use `**` as a complete path segment to match zero or more directories.
 
-The original and default implementation of the Git file generator does very greedy globbing. This can trigger errors or catch users off-guard. For example, consider the following repository layout:
+For example, given `apps/dev.yaml` and `apps/team/prod.yaml`, the legacy Git pathspec `apps/*.yaml` matches both files. With doublestar it matches only `apps/dev.yaml`. To include both, use `apps/**/*.yaml`.
 
-```
-└── cluster-charts/
-    ├── cluster1
-    │   ├── mychart/
-    │   │   ├── charts/
-    │   │   │    └── mysubchart/
-    │   │   │        ├── values.yaml
-    │   │   │        └── etc…
-    │   │   ├── values.yaml
-    │   │   └── etc…
-    │   └── myotherchart/
-    │       ├── values.yaml
-    │       └── etc…
-    └── cluster2
-        └── etc…
-```
+## Check before upgrading
 
-In `cluster1` we have two charts, one of them with a subchart.
+> [!WARNING]
+> A narrower include can remove a generated Application. A narrower exclusion can add one. Review both before upgrading, especially if the controller can delete Applications and their resources.
 
-Assuming we need the ApplicationSet to template values in the `values.yaml`, then we need to use a Git file generator instead of a directory generator. The value of the `path` key of the Git file generator should be set to:
+If both your ApplicationSet controller and API server already use doublestar, validate any patterns that match directories. Otherwise, list Git file generators, including those nested in Matrix or Merge generators. The following command requires `kubectl` and `jq`. Run it against each Argo CD control plane.
 
-```
-path: cluster-charts/*/*/values.yaml
+```bash
+kubectl get applicationsets.argoproj.io -A -o json | jq -c '
+  .items[] as $appset
+  | $appset.spec.generators[]
+  | recurse(.matrix.generators[]?, .merge.generators[]?)
+  | .git | select(.files | length > 0)
+  | {namespace: $appset.metadata.namespace, name: $appset.metadata.name,
+     repoURL, revision, files}'
 ```
 
-However, the default implementation will interpret the above pattern as:
+For each result, use a clean, trusted checkout of the generator repository at the exact commit being compared. The checker accepts only resolved, repository-relative patterns. Resolve templates first. Validate patterns starting with `/` separately in an isolated environment. Removing the leading slash changes the legacy Git pathspec. Build the checker from the Argo CD source tree with Go and Git installed. Feed it one generator’s `files` array at a time, including exclusions.
 
-```
-path: cluster-charts/**/values.yaml
-```
-
-Meaning, for `mychart` in `cluster1`, that it will pick up both the chart's `values.yaml` but also the one from its subchart. This will most likely fail, and even if it didn't it would be wrong.
-
-There are multiple other ways this undesirable globbing can fail. For example:
-
-```
-path: some-path/*.yaml
+```bash
+go build -o /tmp/check-git-file-globbing ./hack/check-git-file-globbing
+echo '[{"path":"apps/*.yaml"}]' | /tmp/check-git-file-globbing /path/to/checkout
 ```
 
-This will return all YAML files in any directory at any level under `some-path`, instead of only those directly under it.
+For the example above the checker prints `removed "apps/team/prod.yaml"`. It exits with 0 for identical file sets, 1 for differences, or 2 for errors. It compares paths, not rendered Applications. A file can generate multiple Applications, and other generators or selectors can change the result. The legacy matcher uses the Git index and doublestar reads the worktree. Untracked files, sparse checkouts, submodules and symlinks can affect the comparison.
 
-## Enabling the New Globbing
+Before upgrading, compare the generated Application names and destinations in an isolated environment at the same revisions. On 3.x, enable `applicationsetcontroller.enable.new.git.file.globbing: "true"` in `argocd-cmd-params-cm` for that environment, restart both the ApplicationSet controller and API server, and use a fresh repo-server cache. Check the result with `argocd appset generate appset.yaml -o json`. Review any unexpected removals before allowing reconciliation.
 
-Since some users may rely on the old behavior it was decided to make the fix optional and not enabled by default.
+Upgrade all repo-server replicas before switching the ApplicationSet controller and API server. The 4.0 repo-server caches doublestar results separately and skips directories. Older repo-servers can reuse cached results across matchers at the same revision or try to read a directory as a file. An ApplicationSet refresh alone does not bypass the Git file cache.
 
-It can be enabled in any of these ways:
-
-1. Pass `--enable-new-git-file-globbing` to the ApplicationSet controller args.
-1. Set `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_NEW_GIT_FILE_GLOBBING=true` in the ApplicationSet controller environment variables.
-1. Set `applicationsetcontroller.enable.new.git.file.globbing: "true"` in the `argocd-cmd-params-cm` ConfigMap.
-
-Note that the default may change in the future.
+Remove the controller flag `--enable-new-git-file-globbing`, the server flag `--appset-enable-new-git-file-globbing`, the environment variable `ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_NEW_GIT_FILE_GLOBBING` and the corresponding ConfigMap key from your 4.0 configuration.
 
 ## Usage
 
-The new Git file generator globbing uses the [doublestar package](https://github.com/bmatcuk/doublestar).
+The Git file generator uses [doublestar](https://github.com/bmatcuk/doublestar) and returns only files. For example, `apps/*` skips the `apps/team` directory, while `apps/**` finds files in that directory as well as in `apps`. Use `apps/**/config.yaml` to match files named `config.yaml` at any depth under `apps`.
 
-Below is a short excerpt from its documentation.
-
-doublestar patterns match files and directories recursively. For example, if
-you had the following directory structure:
-
-```bash
-grandparent
-`-- parent
-    |-- child1
-    `-- child2
-```
-
-You could find the children with patterns such as: `**/child*`,
-`grandparent/**/child?`, `**/parent/*`, or even just `**` by itself (which will
-return all files and directories recursively).
-
-Bash's globstar is doublestar's inspiration and, as such, works similarly.
-Note that the doublestar must appear as a path component by itself. A pattern
-such as `/path**` is invalid and will be treated the same as `/path*`, but
-`/path*/**` should achieve the desired result. Additionally, `/path/**` will
-match all directories and files under the path directory, but `/path/**/` will
-only match directories.
+Use `**` as a whole path segment. In a pattern such as `apps/team**`, the stars act like a single `*` and do not match across path separators.

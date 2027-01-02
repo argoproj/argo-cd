@@ -544,6 +544,37 @@ func TestListRevisions(t *testing.T) {
 	assert.NotContains(t, lsResult.Tags, testBranch)
 }
 
+func TestLsFilesWorktreeLinks(t *testing.T) {
+	root := t.TempDir()
+	client := &nativeGitClient{root: root}
+	for _, name := range []string{"apps/config.json", "apps/team/config.json", ".git/config.json", "apps/.git/HEAD", ".github/visible"} {
+		file := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte("{}"), 0o644))
+	}
+	require.NoError(t, os.Symlink(".", filepath.Join(root, "apps", "loop")))
+	require.NoError(t, os.Symlink("team", filepath.Join(root, "apps", "alias")))
+	require.NoError(t, os.Symlink("apps/config.json", filepath.Join(root, "linked.json")))
+	require.NoError(t, os.Symlink(".git/config.json", filepath.Join(root, "metadata.json")))
+
+	for pattern, want := range map[string][]string{
+		"apps/**/config.json": {"apps/config.json", "apps/team/config.json"},
+		"apps/*":              {"apps/config.json"},
+		"**":                  {"apps/config.json", "apps/team/config.json", "linked.json", ".github/visible"},
+		".git/config.json":    nil,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			files, err := client.LsFiles(t.Context(), pattern, true)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, want, files)
+			for _, file := range files {
+				_, err := os.ReadFile(filepath.Join(root, file))
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestLsFiles(t *testing.T) {
 	setupGitEnv(t)
 	tmpDir1 := t.TempDir()
@@ -668,6 +699,18 @@ func TestLsFilesForGitFileGeneratorGlobbingPatterns(t *testing.T) {
 		isNewGlobbingEnabled bool
 		expected             []string
 	}{
+		{
+			name:                 "recursive glob returns only files",
+			pattern:              "some-path/**",
+			isNewGlobbingEnabled: true,
+			expected:             []string{"some-path/values.yaml", "some-path/staging/values.yaml"},
+		},
+		{
+			name:                 "single star under a leading slash ignores nested directories",
+			pattern:              "/some-path/*",
+			isNewGlobbingEnabled: true,
+			expected:             []string{"some-path/values.yaml"},
+		},
 		{
 			name:                 "**/config.json (isNewGlobbingEnabled)",
 			pattern:              "**/config.json",

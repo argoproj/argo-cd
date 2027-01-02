@@ -349,7 +349,7 @@ In addition to the flattened key/value pairs from the configuration file, the fo
 > in a Matrix generator where both child generators are Git generators (to avoid conflicts when merging the child generators’ items).
 
 > [!NOTE]
-> The default behavior of the Git file generator is very greedy. 
+> In Git file patterns, use `*` for a single path segment and `**` for recursive matching.
 > Please see [Git File Generator Globbing](./Generators-Git-File-Globbing.md) for more information.
 
 ### Exclude files

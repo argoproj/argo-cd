@@ -972,46 +972,56 @@ func (m *nativeGitClient) FetchSparseBlobs(revision string, paths []string) erro
 	return nil
 }
 
-// LsFiles lists the local working tree, including only files that are under source control
+// LsFiles matches files in the working tree or, for legacy callers, the Git index.
 func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGitFileGlobbing bool) ([]string, error) {
 	if enableNewGitFileGlobbing {
-		// This is the new way with safer globbing
-
-		// evaluating the root path for symlinks
 		realRoot, err := filepath.EvalSymlinks(m.root)
 		if err != nil {
 			return nil, err
 		}
-		// searching for the pattern inside the root path
-		allFiles, err := doublestar.FilepathGlob(filepath.Join(realRoot, path))
+		// Keep the checkout root literal, even if it contains glob metacharacters.
+		// The repo-server reads every match as a file.
+		pattern := filepath.ToSlash(filepath.Clean(strings.TrimLeft(path, "/")))
+		allFiles, err := doublestar.Glob(os.DirFS(realRoot), pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 		if err != nil {
 			return nil, err
 		}
 		var files []string
-		for _, file := range allFiles {
+		for _, name := range allFiles {
+			if isGitMetadataPath(name) {
+				continue
+			}
+			file := filepath.Join(realRoot, name)
 			link, err := filepath.EvalSymlinks(file)
 			if err != nil {
 				return nil, err
 			}
-			absPath, err := filepath.Abs(link)
+			rel, err := filepath.Rel(realRoot, link)
 			if err != nil {
 				return nil, err
 			}
-
-			if strings.HasPrefix(absPath, realRoot) {
-				// removing the repository root prefix from the file path
-				relativeFile, err := filepath.Rel(realRoot, file)
+			if !filepath.IsLocal(rel) {
+				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
+				continue
+			}
+			// WithNoFollow prevents recursive cycles, but WithFilesOnly then
+			// includes directory symlinks. Keep links to regular files only.
+			if link != file {
+				if isGitMetadataPath(filepath.ToSlash(rel)) {
+					continue
+				}
+				info, err := os.Stat(link)
 				if err != nil {
 					return nil, err
 				}
-				files = append(files, relativeFile)
-			} else {
-				log.Warnf("Absolute path for %s is outside of repository, ignoring it", file)
+				if !info.Mode().IsRegular() {
+					continue
+				}
 			}
+			files = append(files, filepath.FromSlash(name))
 		}
 		return files, nil
 	}
-	// This is the old and default way
 	// -t tags each entry; "S" (skip-worktree) entries are outside the sparse cone
 	// and not on disk, so callers reading them would fail.
 	out, err := m.runCmd(ctx, "ls-files", "-t", "--full-name", "-z", "--", path)
@@ -1027,6 +1037,16 @@ func (m *nativeGitClient) LsFiles(ctx context.Context, path string, enableNewGit
 		files = append(files, file)
 	}
 	return files, nil
+}
+
+// isGitMetadataPath also covers nested repositories and submodule gitfiles.
+func isGitMetadataPath(name string) bool {
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".git" {
+			return true
+		}
+	}
+	return false
 }
 
 // lsLargeFiles lists all files that have references to LFS storage
