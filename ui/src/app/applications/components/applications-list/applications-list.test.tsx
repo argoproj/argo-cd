@@ -1,5 +1,5 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {NavigationManager} from 'argo-ui';
 import {createBrowserHistory, createMemoryHistory, MemoryHistory} from 'history';
@@ -32,10 +32,15 @@ jest.mock('../../../shared/components', () => ({
     FlexTopBar: ({toolbar}: {toolbar?: {tools?: React.ReactNode}}) => <>{toolbar?.tools}</>
 }));
 
-jest.mock('argo-ui', () => ({
-    ...jest.requireActual('argo-ui'),
-    Tooltip: ({children}: {children: React.ReactNode}) => <>{children}</>
-}));
+let mockUseRealTooltip = false;
+jest.mock('argo-ui', () => {
+    const actual = jest.requireActual('argo-ui');
+    const RealTooltip = actual.Tooltip;
+    return {
+        ...actual,
+        Tooltip: (props: {children?: React.ReactNode}) => (mockUseRealTooltip ? <RealTooltip {...(props as any)} /> : <>{props.children}</>)
+    };
+});
 
 jest.mock('../../../sidebar/sidebar', () => {
     const target = {current: document.createElement('div')};
@@ -197,4 +202,80 @@ test('the "/" search shortcut is off while the New App panel is open', async () 
     act(() => history.push('/applications?view=list&new=%7B%7D'));
     pressSlash();
     expect(input).not.toHaveFocus();
+});
+
+test('applications-list accordion button exposes an accessible name, aria-pressed state, and hides decorative icon', async () => {
+    renderAt('/applications?view=list');
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle health status bar'});
+
+    expect(accordionButton).toHaveClass('applications-list__accordion');
+    expect(accordionButton).toHaveAttribute('type', 'button');
+    expect(accordionButton).toHaveAttribute('aria-pressed', 'false');
+    expect(accordionButton).not.toHaveAttribute('aria-expanded');
+    expect(accordionButton.querySelector('i')).toHaveAttribute('aria-hidden', 'true');
+
+    fireEvent.click(accordionButton);
+    expect(services.viewPreferences.updatePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+            appList: expect.objectContaining({
+                statusBarView: expect.objectContaining({showHealthStatusBar: true})
+            })
+        })
+    );
+});
+
+test('applications-list accordion button reports aria-pressed="true" when health status bar preference is enabled', async () => {
+    const prefs = new BehaviorSubject({appList: {view: 'list', statusBarView: {showHealthStatusBar: true}}} as any);
+    jest.mocked(services.viewPreferences.getPreferences).mockReturnValue(prefs);
+    jest.mocked(services.viewPreferences.getCurrentPreferences).mockImplementation(() => prefs.getValue());
+
+    renderAt('/applications?view=list');
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle health status bar'});
+
+    expect(accordionButton).toHaveAttribute('aria-pressed', 'true');
+    expect(accordionButton).not.toHaveAttribute('aria-expanded');
+});
+
+test('applications-list accordion button keeps DOM node and keyboard focus when toggled', async () => {
+    const prefs = new BehaviorSubject({appList: {view: 'list', statusBarView: {showHealthStatusBar: false}}} as any);
+    jest.mocked(services.viewPreferences.getPreferences).mockReturnValue(prefs);
+    jest.mocked(services.viewPreferences.getCurrentPreferences).mockImplementation(() => prefs.getValue());
+    jest.mocked(services.viewPreferences.updatePreferences).mockImplementation(next => prefs.next({...prefs.getValue(), ...next}));
+
+    renderAt('/applications?view=list');
+    const accordionButton = await screen.findByRole('button', {name: 'Toggle health status bar'});
+    accordionButton.focus();
+    expect(accordionButton).toHaveFocus();
+
+    fireEvent.click(accordionButton);
+
+    const updatedButton = screen.getByRole('button', {name: 'Toggle health status bar'});
+    expect(updatedButton).toBe(accordionButton);
+    expect(updatedButton).toHaveAttribute('aria-pressed', 'true');
+    expect(updatedButton).toHaveFocus();
+});
+
+test('applications-list health status bar toggle keeps real tooltip interactive without aria-expanded on hover', async () => {
+    mockUseRealTooltip = true;
+    try {
+        await act(async () => {
+            renderAt('/applications?view=list');
+        });
+        const accordionButton = (await screen.findByRole('button', {name: 'Toggle health status bar'})) as HTMLElement & {
+            _tippy?: {props: {interactive: boolean}};
+        };
+
+        await waitFor(() => expect(accordionButton._tippy?.props.interactive).toBe(true));
+        await waitFor(() => expect(accordionButton).not.toHaveAttribute('aria-expanded'));
+
+        await act(async () => {
+            fireEvent.mouseEnter(accordionButton);
+        });
+        await waitFor(() => expect(accordionButton).not.toHaveAttribute('aria-expanded'));
+    } finally {
+        await act(async () => {
+            cleanup();
+        });
+        mockUseRealTooltip = false;
+    }
 });

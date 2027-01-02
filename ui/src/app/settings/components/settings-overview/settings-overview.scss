@@ -21,7 +21,15 @@
 
         &:hover {
             @include themify($themes) {
-                background-color: themed('light-argo-teal-1');                               
+                background-color: themed('light-argo-teal-1');
+            }
+
+            .theme-dark & {
+                background-color: $argo-color-gray-7;
+
+                .settings-overview__redirect-panel__title {
+                    color: $argo-color-teal-4;
+                }
             }
         }
 
@@ -42,7 +50,9 @@
 
         &__title {
             font-size: 1.2em;
-            color: $argo-color-teal-6;
+            @include themify($themes) {
+                color: themed('light-argo-teal-7');
+            }
         }
 
         &__description {
