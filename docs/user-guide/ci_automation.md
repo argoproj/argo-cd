@@ -43,7 +43,7 @@ Set `ARGOCD_AUTH_TOKEN` (or pass `--auth-token`) with a token obtained by one of
 
 - Project role token — `argocd proj role create-token`. Scoped to a single AppProject; no local user account needed.
 - Local user API token — `argocd account generate-token` on a [local user](../operator-manual/user-management/index.md#local-usersaccounts) with the `apiKey` capability. Simplest option if local service accounts are permitted.
-- Dex Token Exchange — your CI platform's OIDC token (GitHub Actions, GitLab CI, etc.) is exchanged for a Dex token with a single `curl` call. Works headlessly without requiring local accounts.
+- Dex Token Exchange — your CI platform's OIDC token (GitHub Actions, GitLab CI/CD, etc.) is exchanged for a Dex token with a single `curl` call. Works headlessly without requiring local accounts.
 - External OIDC ID token — when Argo CD uses an external OIDC provider (no Dex), pass the CI platform's ID token directly if the provider is the same one Argo CD is configured to use.
 - `--core` mode — `argocd login --core` bypasses Argo CD auth entirely and uses kubeconfig or in-cluster credentials instead. No `ARGOCD_AUTH_TOKEN` needed.
 
