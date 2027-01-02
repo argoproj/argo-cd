@@ -79,6 +79,10 @@ func ParseFloatFromEnv(env string, defaultValue, minimum, maximum float32) float
 		log.Warnf("Could not parse '%s' as a float32 from environment %s", str, env)
 		return defaultValue
 	}
+	if math.IsNaN(num) {
+		log.Warnf("Value in %s is %f, which is not a valid number", env, num)
+		return defaultValue
+	}
 	if float32(num) < minimum {
 		log.Warnf("Value in %s is %f, which is less than minimum %f allowed", env, num, minimum)
 		return defaultValue
@@ -102,6 +106,10 @@ func ParseFloat64FromEnv(env string, defaultValue, minimum, maximum float64) flo
 	num, err := strconv.ParseFloat(str, 64)
 	if err != nil {
 		log.Warnf("Could not parse '%s' as a float64 from environment %s", str, env)
+		return defaultValue
+	}
+	if math.IsNaN(num) {
+		log.Warnf("Value in %s is %f, which is not a valid number", env, num)
 		return defaultValue
 	}
 	if num < minimum {
