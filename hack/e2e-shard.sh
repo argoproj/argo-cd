@@ -6,17 +6,16 @@
 # Tests are packed by measured duration rather than by position: heaviest first, each
 # one going to the lightest shard so far (longest-processing-time bin packing). Position
 # based splitting leaves stragglers, because the slow tests cluster together in the same
-# file and so sit next to each other in `go test -list` order.
+# file and so sit next to each other in source order.
 #
 # Durations come from test/e2e/shard-weights.txt, refreshed from CI artifacts by the
 # e2e-shard-weights.yaml workflow. Tests missing from that file, including every test when the
 # file does not exist yet, get the mean weight, so the split stays sane between refreshes.
 #
-# Requires a running e2e environment. `go test -list` links and starts the test binary,
-# so test/e2e/fixture's init() runs: it builds clients from the kubeconfig with
-# NewForConfigOrDie and dials the API server via grpcutil.TestTLS. With no reachable
-# server this blocks for the 30s dial timeout and then exits rather than printing names.
-# In CI that is satisfied because the suite runs after `make start-e2e-local`.
+# Test names are read from the source, the same way hack/e2e-check-shard-coverage.sh reads
+# them, so the two always agree. `go test -list` would compile and link the whole e2e test
+# binary just to print the names, which took 25-35s in every CI shard, and it needs a running
+# e2e environment because test/e2e/fixture's init() dials the API server.
 #
 # Only top-level test names are matched. `go test` splits a -run pattern on "/" and
 # applies each element to one nesting level, so a pattern with no "/" filters top-level
@@ -36,8 +35,10 @@ if ! [[ "$shard" =~ ^[0-9]+$ ]] || ! [[ "$count" =~ ^[0-9]+$ ]] || [ "$count" -l
 	exit 1
 fi
 
-# `go test -list` emits the matching names followed by a trailing "ok <pkg> <time>" line.
-listed=$(go test -list '.*' "$pkg")
+# Any name up to the "(" is kept, so the check below can reject names no shard can select.
+# grep fails when nothing matches; `|| true` lets the empty check below report why instead.
+listed=$( { grep -hE '^func Test[^(]*\([A-Za-z_][A-Za-z0-9_]* \*testing\.T\)' "$pkg"/*_test.go 2>/dev/null || true; } \
+	| sed -E 's/^func (Test[^(]*)\(.*/\1/' | sort -u)
 names=$(echo "$listed" | grep -E '^Test[A-Za-z0-9_]*$' || true)
 
 # A test whose name the filter above rejects (Go identifiers may contain non-ASCII
