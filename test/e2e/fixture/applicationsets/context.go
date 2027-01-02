@@ -35,8 +35,8 @@ func (c *Context) When() *Actions {
 	return &Actions{context: c}
 }
 
-func (c *Context) Sleep(seconds time.Duration) *Context {
-	time.Sleep(seconds * time.Second)
+func (c *Context) Sleep(seconds int) *Context {
+	time.Sleep(time.Duration(seconds) * time.Second)
 	return c
 }
 

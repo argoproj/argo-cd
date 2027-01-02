@@ -12,8 +12,11 @@ import (
 	rgsatypes "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi/types"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/argoproj/argo-cd/v3/applicationset/services/scm_provider/mocks"
 	"github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -233,6 +236,40 @@ func TestAWSCodeCommitListRepos(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Not parallel: it replaces the hooks of the global logger.
+func TestAWSCodeCommitListReposLogsUnparsableARN(t *testing.T) {
+	const invalidARN = "not-an-arn"
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(make(log.LevelHooks)) })
+
+	taggingClient := mocks.NewAWSTaggingClient(t)
+	taggingClient.EXPECT().GetResources(mock.Anything, mock.Anything).
+		Return(&resourcegroupstaggingapi.GetResourcesOutput{
+			ResourceTagMappingList: []rgsatypes.ResourceTagMapping{{ResourceARN: aws.String(invalidARN)}},
+		}, nil).Once()
+
+	provider := &AWSCodeCommitProvider{
+		codeCommitClient: mocks.NewAWSCodeCommitClient(t),
+		taggingClient:    taggingClient,
+		tagFilters:       []*v1alpha1.TagFilter{{Key: "key1", Value: "value1"}},
+	}
+	repos, err := provider.ListRepos(t.Context(), "https")
+	require.NoError(t, err)
+	assert.Empty(t, repos)
+
+	_, parseErr := getCodeCommitRepoName(invalidARN)
+	require.Error(t, parseErr)
+	var warnings []string
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == log.WarnLevel {
+			warnings = append(warnings, entry.Message)
+		}
+	}
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], invalidARN)
+	assert.Contains(t, warnings[0], parseErr.Error())
 }
 
 func TestAWSCodeCommitRepoHasPath(t *testing.T) {
