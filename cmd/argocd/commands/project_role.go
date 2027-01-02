@@ -593,7 +593,7 @@ ID          ISSUED-AT                                  EXPIRES-AT
 			}
 			projName := args[0]
 			roleName := args[1]
-			conn, projIf := headless.NewClientOrDie(clientOpts, c).NewProjectClientOrDieWithContext(ctx)
+			conn, projIf := newProjectClient(clientOpts, c)
 			defer utilio.Close(conn)
 
 			proj, err := projIf.Get(ctx, &projectpkg.ProjectQuery{Name: projName})
@@ -602,23 +602,24 @@ ID          ISSUED-AT                                  EXPIRES-AT
 			role, _, err := proj.GetRoleByName(roleName)
 			errors.CheckError(err)
 
+			out := c.OutOrStdout()
 			printRoleFmtStr := "%-15s%s\n"
-			fmt.Printf(printRoleFmtStr, "Role Name:", roleName)
-			fmt.Printf(printRoleFmtStr, "Description:", role.Description)
-			fmt.Print("Policies:\n")
-			fmt.Printf("%s\n", proj.ProjectPoliciesString())
-			fmt.Print("Groups:\n")
+			fmt.Fprintf(out, printRoleFmtStr, "Role Name:", roleName)
+			fmt.Fprintf(out, printRoleFmtStr, "Description:", role.Description)
+			fmt.Fprint(out, "Policies:\n")
+			fmt.Fprintf(out, "%s\n", proj.RolePoliciesString(*role))
+			fmt.Fprint(out, "Groups:\n")
 			// if the group exists in the role
 			// range over each group and print it
 			if v1alpha1.RoleGroupExists(role) {
 				for _, group := range role.Groups {
-					fmt.Printf("  - %s\n", group)
+					fmt.Fprintf(out, "  - %s\n", group)
 				}
 			} else {
-				fmt.Println("<none>")
+				fmt.Fprintln(out, "<none>")
 			}
-			fmt.Print("JWT Tokens:\n")
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+			fmt.Fprint(out, "JWT Tokens:\n")
+			w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 			fmt.Fprint(w, "ID\tISSUED-AT\tEXPIRES-AT\n")
 			for _, token := range proj.Status.JWTTokensByRole[roleName].Items {
 				expiresAt := "<none>"
