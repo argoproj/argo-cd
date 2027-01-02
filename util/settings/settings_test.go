@@ -391,6 +391,59 @@ func TestGetResourceFilter(t *testing.T) {
 	}, filter)
 }
 
+func TestGetResourceFilterAdditionalExclusions(t *testing.T) {
+	exclusions := "\n  - apiGroups: [\"group1\"]\n    kinds: [\"kind1\"]\n    clusters: [\"cluster1\"]\n"
+	additionalExclusions := "\n  - apiGroups: [\"\"]\n    kinds: [\"Pod\"]\n    clusters: [\"*\"]\n"
+	excluded := FilteredResource{APIGroups: []string{"group1"}, Kinds: []string{"kind1"}, Clusters: []string{"cluster1"}}
+	additionallyExcluded := FilteredResource{APIGroups: []string{""}, Kinds: []string{"Pod"}, Clusters: []string{"*"}}
+
+	t.Run("appended after resource.exclusions", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"resource.exclusions":           exclusions,
+			"resource.additionalExclusions": additionalExclusions,
+		})
+		filter, err := settingsManager.GetResourcesFilter()
+		require.NoError(t, err)
+		assert.Equal(t, []FilteredResource{excluded, additionallyExcluded}, filter.ResourceExclusions)
+		assert.True(t, filter.IsExcludedResource("group1", "kind1", "cluster1"))
+		assert.True(t, filter.IsExcludedResource("", "Pod", "https://kubernetes.default.svc"))
+	})
+
+	t.Run("used alone when resource.exclusions is not set", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"resource.additionalExclusions": additionalExclusions,
+		})
+		filter, err := settingsManager.GetResourcesFilter()
+		require.NoError(t, err)
+		assert.Equal(t, []FilteredResource{additionallyExcluded}, filter.ResourceExclusions)
+	})
+
+	t.Run("no exclusions when neither key is set", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{})
+		filter, err := settingsManager.GetResourcesFilter()
+		require.NoError(t, err)
+		assert.Empty(t, filter.ResourceExclusions)
+	})
+
+	t.Run("null leaves resource.exclusions unchanged", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"resource.exclusions":           exclusions,
+			"resource.additionalExclusions": "null\n",
+		})
+		filter, err := settingsManager.GetResourcesFilter()
+		require.NoError(t, err)
+		assert.Equal(t, []FilteredResource{excluded}, filter.ResourceExclusions)
+	})
+
+	t.Run("invalid value returns an error", func(t *testing.T) {
+		_, settingsManager := fixtures(t.Context(), map[string]string{
+			"resource.additionalExclusions": "not a list",
+		})
+		_, err := settingsManager.GetResourcesFilter()
+		require.ErrorContains(t, err, "error unmarshalling additional excluded resources")
+	})
+}
+
 // the e2e fixture marshals an empty ResourceSelectors list into the config map, make sure it parses
 func TestGetResourceFilterNullSelectors(t *testing.T) {
 	data := map[string]string{
