@@ -242,16 +242,61 @@ func isRetriable(resp *http.Response) bool {
 }
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.maxRetries <= 0 {
+		return t.inner.RoundTrip(req)
+	}
 	var resp *http.Response
 	var err error
 	backoff := t.backoff
-	var bodyBytes []byte
-	if req.Body != nil {
-		bodyBytes, _ = io.ReadAll(req.Body)
+	hasReplayableBody := req.Body != nil && req.Body != http.NoBody
+	var (
+		getBody     func() (io.ReadCloser, error)
+		buffered    bool
+		bufferedLen int64
+	)
+	if hasReplayableBody {
+		if req.GetBody != nil {
+			getBody = req.GetBody
+		} else {
+			if ctxErr := req.Context().Err(); ctxErr != nil {
+				_ = req.Body.Close()
+				return nil, ctxErr
+			}
+			var bodyBytes []byte
+			bodyBytes, err = io.ReadAll(req.Body)
+			_ = req.Body.Close()
+			if err != nil {
+				return nil, fmt.Errorf("failed to read request body: %w", err)
+			}
+			buffered = true
+			bufferedLen = int64(len(bodyBytes))
+			getBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+			}
+		}
 	}
 	for i := 0; i <= int(t.maxRetries); i++ {
-		req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-		resp, err = t.inner.RoundTrip(req)
+		clonedReq := req.Clone(req.Context())
+		if hasReplayableBody {
+			if i == 0 && !buffered {
+				clonedReq.Body = req.Body
+				clonedReq.GetBody = getBody
+			} else {
+				body, getErr := getBody()
+				if getErr != nil {
+					return nil, fmt.Errorf("failed to get request body: %w", getErr)
+				}
+				clonedReq.Body = body
+				clonedReq.GetBody = getBody
+				if buffered {
+					clonedReq.ContentLength = bufferedLen
+				}
+			}
+		}
+		resp, err = t.inner.RoundTrip(clonedReq)
+		if i == 0 && hasReplayableBody && !buffered {
+			_ = req.Body.Close()
+		}
 		if i < int(t.maxRetries) && (err != nil || isRetriable(resp)) {
 			if resp != nil && resp.Body != nil {
 				drainBody(resp.Body)
