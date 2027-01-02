@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -31,13 +32,21 @@ type Provider interface {
 
 	ParseConfig() (*OIDCConfiguration, error)
 
+	EndSessionEndpoint() (string, error)
+
 	Verify(ctx context.Context, tokenString string, argoSettings *settings.ArgoCDSettings) (*gooidc.IDToken, error)
 }
 
+// logoutDiscoveryTimeout limits how long a provider that does not answer can hold up a logout that
+// needs discovery. It is shorter than common.TokenRevocationClientTimeout, so that the CLI still
+// gets an answer. Login has no such limit, because it cannot continue without the provider.
+const logoutDiscoveryTimeout = 10 * time.Second
+
 type providerImpl struct {
-	issuerURL      string
-	client         *http.Client
-	goOIDCProvider *gooidc.Provider
+	issuerURL              string
+	client                 *http.Client
+	logoutDiscoveryTimeout time.Duration
+	goOIDCProvider         *gooidc.Provider
 }
 
 var _ Provider = &providerImpl{}
@@ -45,17 +54,18 @@ var _ Provider = &providerImpl{}
 // NewOIDCProvider initializes an OIDC provider
 func NewOIDCProvider(issuerURL string, client *http.Client) Provider {
 	return &providerImpl{
-		issuerURL: issuerURL,
-		client:    client,
+		issuerURL:              issuerURL,
+		client:                 client,
+		logoutDiscoveryTimeout: logoutDiscoveryTimeout,
 	}
 }
 
 // oidcProvider lazily initializes, memoizes, and returns the OIDC provider.
-func (p *providerImpl) provider() (*gooidc.Provider, error) {
+func (p *providerImpl) provider(ctx context.Context) (*gooidc.Provider, error) {
 	if p.goOIDCProvider != nil {
 		return p.goOIDCProvider, nil
 	}
-	prov, err := p.newGoOIDCProvider()
+	prov, err := p.newGoOIDCProvider(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -65,15 +75,17 @@ func (p *providerImpl) provider() (*gooidc.Provider, error) {
 
 // newGoOIDCProvider creates a new instance of go-oidc.Provider querying the well known oidc
 // configuration path (http://example-argocd.com/api/dex/.well-known/openid-configuration)
-func (p *providerImpl) newGoOIDCProvider() (*gooidc.Provider, error) {
+func (p *providerImpl) newGoOIDCProvider(ctx context.Context) (*gooidc.Provider, error) {
 	log.Infof("Initializing OIDC provider (issuer: %s)", p.issuerURL)
-	ctx := gooidc.ClientContext(context.Background(), p.client)
-	prov, err := gooidc.NewProvider(ctx, p.issuerURL)
+	prov, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.client), p.issuerURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query provider %q: %w", p.issuerURL, err)
 	}
-	s, _ := ParseConfig(prov)
-	log.Infof("OIDC supported scopes: %v", s.ScopesSupported)
+	if s, err := ParseConfig(prov); err != nil {
+		log.Warnf("Failed to parse the OIDC provider configuration: %v", err)
+	} else {
+		log.Infof("OIDC supported scopes: %v", s.ScopesSupported)
+	}
 	return prov, nil
 }
 
@@ -162,7 +174,7 @@ func (p *providerImpl) verify(ctx context.Context, clientID, tokenString string,
 	var span trace.Span
 	ctx, span = tracer.Start(ctx, "oidc.providerImpl.verify")
 	defer span.End()
-	prov, err := p.provider()
+	prov, err := p.provider(context.Background())
 	if err != nil {
 		span.SetStatus(codes.Error, fmt.Sprintf("failed to query provider: %v", err))
 		return nil, err
@@ -182,7 +194,7 @@ func (p *providerImpl) verify(ctx context.Context, clientID, tokenString string,
 			span.SetStatus(codes.Error, fmt.Sprintf("error verifying token: %v", err))
 			return nil, err
 		}
-		newProvider, retryErr := p.newGoOIDCProvider()
+		newProvider, retryErr := p.newGoOIDCProvider(context.Background())
 		if retryErr != nil {
 			span.SetStatus(codes.Error, fmt.Sprintf("hack: error verifying token on retry: %v", err))
 			// return original error if we fail to re-initialize OIDC
@@ -203,7 +215,7 @@ func (p *providerImpl) verify(ctx context.Context, clientID, tokenString string,
 }
 
 func (p *providerImpl) Endpoint() (*oauth2.Endpoint, error) {
-	prov, err := p.provider()
+	prov, err := p.provider(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -213,11 +225,30 @@ func (p *providerImpl) Endpoint() (*oauth2.Endpoint, error) {
 
 // ParseConfig parses the OIDC Config into the concrete datastructure
 func (p *providerImpl) ParseConfig() (*OIDCConfiguration, error) {
-	prov, err := p.provider()
+	prov, err := p.provider(context.Background())
 	if err != nil {
 		return nil, err
 	}
 	return ParseConfig(prov)
+}
+
+// EndSessionEndpoint returns the end_session_endpoint from the discovery document, or an empty
+// string if there is none. It is not part of OIDCConfiguration, because login fails if that cannot
+// be parsed, and a malformed logout endpoint should not prevent users from logging in.
+func (p *providerImpl) EndSessionEndpoint() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), p.logoutDiscoveryTimeout)
+	defer cancel()
+	prov, err := p.provider(ctx)
+	if err != nil {
+		return "", err
+	}
+	var conf struct {
+		EndSessionEndpoint string `json:"end_session_endpoint"`
+	}
+	if err := prov.Claims(&conf); err != nil {
+		return "", err
+	}
+	return conf.EndSessionEndpoint, nil
 }
 
 // ParseConfig parses the OIDC Config into the concrete datastructure

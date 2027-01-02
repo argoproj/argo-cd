@@ -551,6 +551,29 @@ You are not required to specify a logoutRedirectURL as this is automatically gen
 > [!NOTE]
 > The post logout redirect URI may need to be whitelisted against your OIDC provider's client settings for ArgoCD.
 
+#### Using the provider's end_session_endpoint
+
+If your OIDC provider publishes an `end_session_endpoint` in its discovery document (`/.well-known/openid-configuration`),
+you can let Argo CD use it instead of setting `logoutURL`:
+
+```yaml
+  oidc.config: |
+    name: example-OIDC-provider
+    issuer: https://example-OIDC-provider.example.com
+    clientID: xxxxxxxxx
+    clientSecret: xxxxxxxxx
+    requestedScopes: ["openid", "profile", "email", "groups"]
+    enableLogoutDiscovery: true
+```
+
+On logout, Argo CD redirects the user to the `end_session_endpoint` with the `id_token_hint` and `post_logout_redirect_uri`
+parameters set, so the user comes back to Argo CD after signing out of the provider.
+
+> [!NOTE]
+> A configured `logoutURL` takes precedence over `enableLogoutDiscovery`. If the provider does not publish an
+> `end_session_endpoint`, only the Argo CD session is ended, as when neither option is set. The post logout redirect URI
+> must be allowed in your OIDC provider's client settings for Argo CD.
+
 ### Token Revocation and Session Management
 
 Argo CD implements server-side token revocation to enhance security when users log out. This is particularly important for SSO configurations using Dex or other OIDC providers.
@@ -583,7 +606,7 @@ This allows users to logout locally even if the server is down, though the token
 #### Security Best Practices
 
 1.**Use short-lived tokens**: Configure reasonable token expiration times in the OIDC provider to limit the window of exposure
-2.**Enable logout URLs**: Configure `logoutURL` in `oidc.config` for your OIDC provider to ensure SSO sessions are also terminated
+2.**Enable logout URLs**: Configure `logoutURL` (or `enableLogoutDiscovery`) in `oidc.config` for your OIDC provider to ensure SSO sessions are also terminated
 3.**Monitor token usage**: Use Argo CD's audit logging to track token creation and revocation events
 
 ### Configuring a custom root CA certificate for communicating with the OIDC provider

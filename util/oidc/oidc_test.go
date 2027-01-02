@@ -202,6 +202,10 @@ func (p *fakeProvider) Endpoint() (*oauth2.Endpoint, error) {
 	return &oauth2.Endpoint{}, nil
 }
 
+func (p *fakeProvider) EndSessionEndpoint() (string, error) {
+	return "", nil
+}
+
 func (p *fakeProvider) ParseConfig() (*OIDCConfiguration, error) {
 	return nil, nil
 }
@@ -2130,5 +2134,146 @@ requestedScopes: ["oidc"]`, oidcTestServer.URL),
 		assert.Equal(t, log.WarnLevel, entry.Level)
 		assert.Equal(t, "Login failed", entry.Message)
 		assert.NotEmpty(t, entry.Data["error"])
+	})
+}
+
+func TestClientApp_EndSessionEndpoint(t *testing.T) {
+	newApp := func(t *testing.T, issuerURL string) *ClientApp {
+		t.Helper()
+		cdSettings := &settings.ArgoCDSettings{
+			URL:                       "https://argocd.example.com",
+			OIDCTLSInsecureSkipVerify: true,
+			OIDCConfigRAW: fmt.Sprintf(`
+name: Test
+issuer: %s
+clientID: test-client-id
+clientSecret: test-client-secret`, issuerURL),
+		}
+		app, err := NewClientApp(cdSettings, "", nil, "https://argocd.example.com", cache.NewInMemoryCache(24*time.Hour))
+		require.NoError(t, err)
+		return app
+	}
+
+	t.Run("provider publishes end_session_endpoint", func(t *testing.T) {
+		ts := httptest.NewTLSServer(nil)
+		t.Cleanup(ts.Close)
+		ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/.well-known/openid-configuration" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, err := fmt.Fprintf(w, `{
+  "issuer": "%[1]s",
+  "authorization_endpoint": "%[1]s/auth",
+  "token_endpoint": "%[1]s/token",
+  "jwks_uri": "%[1]s/keys",
+  "end_session_endpoint": "%[1]s/logout"
+}`, ts.URL)
+			assert.NoError(t, err)
+		})
+
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
+		require.NoError(t, err)
+		assert.Equal(t, ts.URL+"/logout", endpoint)
+	})
+
+	t.Run("provider does not publish end_session_endpoint", func(t *testing.T) {
+		ts := test.GetOIDCTestServer(t, nil)
+		t.Cleanup(ts.Close)
+
+		endpoint, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
+		require.NoError(t, err)
+		assert.Empty(t, endpoint)
+	})
+
+	t.Run("malformed end_session_endpoint does not affect login", func(t *testing.T) {
+		ts := httptest.NewTLSServer(nil)
+		t.Cleanup(ts.Close)
+		ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, err := fmt.Fprintf(w, `{
+  "issuer": "%[1]s",
+  "authorization_endpoint": "%[1]s/auth",
+  "token_endpoint": "%[1]s/token",
+  "jwks_uri": "%[1]s/keys",
+  "end_session_endpoint": 123
+}`, ts.URL)
+			assert.NoError(t, err)
+		})
+		app := newApp(t, ts.URL)
+
+		_, err := app.EndSessionEndpoint(ts.URL)
+		require.Error(t, err)
+
+		w := httptest.NewRecorder()
+		app.HandleLogin(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://argocd.example.com/auth/login", http.NoBody))
+		assert.Equal(t, http.StatusSeeOther, w.Code)
+		assert.Contains(t, w.Header().Get("Location"), ts.URL+"/auth")
+	})
+
+	t.Run("discovery fails", func(t *testing.T) {
+		ts := httptest.NewTLSServer(http.NotFoundHandler())
+		t.Cleanup(ts.Close)
+
+		_, err := newApp(t, ts.URL).EndSessionEndpoint(ts.URL)
+		require.Error(t, err)
+	})
+
+	t.Run("issuer changed", func(t *testing.T) {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("the old provider should not be queried")
+		}))
+		t.Cleanup(ts.Close)
+
+		_, err := newApp(t, ts.URL).EndSessionEndpoint("https://new-issuer.example.com")
+		require.ErrorContains(t, err, "issuer changed")
+	})
+}
+
+func TestProvider_DiscoveryTimeout(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+
+	t.Run("logout does not wait for a provider that stalls", func(t *testing.T) {
+		release := make(chan struct{})
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// Stall in the middle of the body, after the client has received the headers.
+			_, err := w.Write([]byte(`{"issuer":`))
+			assert.NoError(t, err)
+			assert.NoError(t, http.NewResponseController(w).Flush())
+			<-release
+		}))
+		t.Cleanup(ts.Close)
+		t.Cleanup(func() { close(release) })
+
+		provider := &providerImpl{issuerURL: ts.URL, client: ts.Client(), logoutDiscoveryTimeout: timeout}
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := provider.EndSessionEndpoint()
+			errCh <- err
+		}()
+
+		select {
+		case err := <-errCh:
+			// go-oidc does not wrap the error, so ErrorIs cannot be used.
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error())
+		case <-time.After(10 * time.Second):
+			t.Fatal("discovery did not time out")
+		}
+	})
+
+	t.Run("login still works with a slow provider", func(t *testing.T) {
+		ts := httptest.NewServer(nil)
+		t.Cleanup(ts.Close)
+		ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(3 * timeout)
+			w.Header().Set("Content-Type", "application/json")
+			_, err := fmt.Fprintf(w, `{"issuer": "%s"}`, ts.URL)
+			assert.NoError(t, err)
+		})
+
+		provider := &providerImpl{issuerURL: ts.URL, client: ts.Client(), logoutDiscoveryTimeout: timeout}
+		_, err := provider.ParseConfig()
+		require.NoError(t, err)
 	})
 }
