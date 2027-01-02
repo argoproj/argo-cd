@@ -1,0 +1,8 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaRebalance
+metadata:
+  name: my-rebalance
+  namespace: kafka
+  generation: 1
+spec:
+  clusters: my-cluster

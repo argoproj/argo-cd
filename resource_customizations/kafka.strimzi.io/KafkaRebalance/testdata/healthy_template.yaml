@@ -1,0 +1,10 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaRebalance
+metadata:
+  name: my-rebalance-template
+  namespace: kafka
+  generation: 1
+  annotations:
+    strimzi.io/rebalance-template: "true"
+spec:
+  clusters: my-cluster
