@@ -1,6 +1,7 @@
 package password
 
 import (
+	"crypto/fips140"
 	"crypto/subtle"
 	"errors"
 
@@ -26,9 +27,20 @@ var (
 	_ PasswordHasher = BcryptPasswordHasher{0}
 )
 
-// PreferredHashers holds the list of preferred hashing algorithms, in order of most to least preferred.  Any password that does not validate with the primary algorithm will be considered "stale."  DO NOT ADD THE DUMMY HASHER FOR USE IN PRODUCTION.
-var preferredHashers = []PasswordHasher{
-	BcryptPasswordHasher{},
+// preferredHashers returns the preferred password hashing algorithms
+// based on whether FIPS 140 mode is enabled.
+func preferredHashers(fips bool) []PasswordHasher {
+	if fips {
+		return []PasswordHasher{
+			PBKDF2PasswordHasher{},
+			BcryptPasswordHasher{},
+		}
+	}
+
+	return []PasswordHasher{
+		BcryptPasswordHasher{},
+		PBKDF2PasswordHasher{},
+	}
 }
 
 // HashPasswordWithHashers hashes an entered password using the first hasher in the provided list of hashers.
@@ -64,12 +76,16 @@ func verifyPasswordWithHashers(password, hashedPassword string, hashers []Passwo
 
 // HashPassword hashes against the current preferred hasher.
 func HashPassword(password string) (string, error) {
-	return hashPasswordWithHashers(password, preferredHashers)
+	return hashPasswordWithHashers(password, preferredHashers(fips140.Enabled()))
 }
 
 // VerifyPassword verifies an entered password against a hashed password and returns whether the hash is "stale" (i.e., was verified using the FIRST preferred hasher above).
 func VerifyPassword(password, hashedPassword string) (valid, stale bool) {
-	valid, stale = verifyPasswordWithHashers(password, hashedPassword, preferredHashers)
+	valid, stale = verifyPasswordWithHashers(
+		password,
+		hashedPassword,
+		preferredHashers(fips140.Enabled()),
+	)
 	return valid, stale
 }
 

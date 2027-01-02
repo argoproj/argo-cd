@@ -40,6 +40,41 @@ func TestPromptPassword_Fallback(t *testing.T) {
 	require.Equal(t, pwd, password)
 }
 
+func TestPromptPassword_FallbackPreservesWhitespaceAndWritesPromptToStderr(t *testing.T) {
+	oldStdin, oldStderr := os.Stdin, os.Stderr
+	defer func() {
+		os.Stdin = oldStdin
+		os.Stderr = oldStderr
+	}()
+
+	stdinReader, stdinWriter, err := os.Pipe()
+	require.NoError(t, err)
+	defer stdinReader.Close()
+
+	_, err = stdinWriter.WriteString(" secret \n")
+	require.NoError(t, err)
+	require.NoError(t, stdinWriter.Close())
+
+	os.Stdin = stdinReader
+
+	stderrReader, stderrWriter, err := os.Pipe()
+	require.NoError(t, err)
+	defer stderrReader.Close()
+
+	os.Stderr = stderrWriter
+
+	password := PromptPassword("")
+
+	os.Stderr = oldStderr
+	require.NoError(t, stderrWriter.Close())
+
+	stderrOutput, err := io.ReadAll(stderrReader)
+	require.NoError(t, err)
+
+	assert.Equal(t, " secret ", password)
+	assert.Equal(t, "Password: ", string(stderrOutput))
+}
+
 func TestSetLogFormat(t *testing.T) {
 	tests := []struct {
 		name          string

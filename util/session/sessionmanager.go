@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -509,7 +510,7 @@ func (mgr *SessionManager) VerifyUsernamePassword(username string, password stri
 		return err
 	}
 
-	valid, _ := passwordutil.VerifyPassword(password, account.PasswordHash)
+	valid, stale := passwordutil.VerifyPassword(password, account.PasswordHash)
 	if !valid {
 		mgr.updateFailureCount(username, true)
 		return InvalidLoginErr
@@ -522,6 +523,14 @@ func (mgr *SessionManager) VerifyUsernamePassword(username string, password stri
 	if !account.HasCapability(settings.AccountCapabilityLogin) {
 		return status.Errorf(codes.Unauthenticated, userDoesNotHaveCapability, username, settings.AccountCapabilityLogin)
 	}
+
+	if stale && fips140.Enabled() {
+		log.Warnf(
+			"User %s authenticated with a bcrypt password hash while FIPS 140 mode is enabled. Run `argocd account update-password` to update the password hash to PBKDF2-SHA256.",
+			username,
+		)
+	}
+
 	mgr.updateFailureCount(username, false)
 	return nil
 }
