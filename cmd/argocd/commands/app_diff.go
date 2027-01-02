@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"sort"
@@ -64,9 +65,31 @@ type resourceInfoProvider struct {
 }
 
 // Infer if obj is namespaced or not from corresponding live objects list. If corresponding live object has namespace then target object is also namespaced.
-// If live object is missing then it does not matter if target is namespaced or not.
 func (p *resourceInfoProvider) IsNamespaced(gk schema.GroupKind) (bool, error) {
 	return p.namespacedByGk[gk], nil
+}
+
+// withTargetNamespaces returns a copy of the provider that also infers the
+// scope of kinds missing from live state from the target objects themselves:
+// an unknown kind is treated as namespaced when one of its target objects
+// carries a namespace. Without this, such objects are assumed cluster-scoped,
+// their namespaces are cleared during normalization, and same-named objects
+// from different namespaces collapse into one. Kinds known from live state
+// keep their inferred scope, so a known cluster-scoped kind still has a
+// stray namespace stripped.
+func (p *resourceInfoProvider) withTargetNamespaces(manifests []*unstructured.Unstructured) *resourceInfoProvider {
+	namespacedByGk := make(map[schema.GroupKind]bool, len(p.namespacedByGk))
+	maps.Copy(namespacedByGk, p.namespacedByGk)
+	for _, obj := range manifests {
+		if obj == nil || obj.GetNamespace() == "" {
+			continue
+		}
+		gk := obj.GroupVersionKind().GroupKind()
+		if _, known := namespacedByGk[gk]; !known {
+			namespacedByGk[gk] = true
+		}
+	}
+	return &resourceInfoProvider{namespacedByGk: namespacedByGk}
 }
 
 // getInfoProviderFromState builds a resourceInfoProvider from live state items
@@ -527,12 +550,20 @@ func newNormalizeTargetManifestsProvider(
 			return nil, err
 		}
 
+		// Kinds the Application does not manage yet are missing from the
+		// live-state provider; infer their scope from the target objects so
+		// their namespaces survive normalization.
+		effectiveInfoProvider := infoProvider
+		if rp, ok := infoProvider.(*resourceInfoProvider); ok {
+			effectiveInfoProvider = rp.withTargetNamespaces(manifests)
+		}
+
 		// Normalize target objects (namespace normalization, deduplication, and tracking re-application)
 		resourceTracking := argo.NewResourceTracking()
 		normalized, conditions, err := controller.NormalizeTargetObjects(
 			app.Spec.Destination.Namespace,
 			manifests,
-			infoProvider,
+			effectiveInfoProvider,
 			func(u *unstructured.Unstructured) error {
 				return resourceTracking.SetAppInstance(
 					u,
