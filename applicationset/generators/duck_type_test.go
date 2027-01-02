@@ -145,6 +145,23 @@ func TestGenerateParamsForDuckType(t *testing.T) {
 		},
 	}
 
+	duckTypeWithoutDecisions := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": resourceAPIVersion,
+			"kind":       "Duck",
+			"metadata": map[string]any{
+				"name":      resourceName,
+				"namespace": "namespace",
+				"labels":    map[string]any{"duck": "mallard"},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "PlacementSatisfied", "status": "False"},
+				},
+			},
+		},
+	}
+
 	configMap := &corev1.ConfigMap{
 		Name:      "my-configmap",
 		Namespace: "namespace",
@@ -224,6 +241,14 @@ func TestGenerateParamsForDuckType(t *testing.T) {
 			resource:      duckTypeEmpty,
 			values:        nil,
 			expected:      nil,
+			expectedError: nil,
+		},
+		{
+			name:          "duck type status without decisions",
+			resourceName:  resourceName,
+			resource:      duckTypeWithoutDecisions,
+			values:        nil,
+			expected:      []map[string]any{},
 			expectedError: nil,
 		},
 		{
@@ -635,4 +660,40 @@ func TestGenerateParamsForDuckTypeGoTemplate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildClusterDecisionsSkipsResourcesWithoutDecisionList(t *testing.T) {
+	duck := func(name string, status map[string]any) unstructured.Unstructured {
+		return unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": resourceAPIVersion,
+			"kind":       "Duck",
+			"metadata":   map[string]any{"name": name, "namespace": "namespace"},
+			"status":     status,
+		}}
+	}
+	ducks := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{
+		duck("no-decisions", map[string]any{"conditions": []any{map[string]any{"type": "PlacementSatisfied"}}}),
+		duck("decisions-not-a-list", map[string]any{"decisions": "staging-01"}),
+		duck("valid", map[string]any{"decisions": []any{map[string]any{"clusterName": "production-01"}}}),
+	}}
+
+	decisions := buildClusterDecisions(ducks, "decisions")
+
+	assert.Equal(t, []any{map[string]any{"clusterName": "production-01"}}, decisions)
+}
+
+func TestBuildClusterDecisionsSkipsDecisionsThatAreNotObjects(t *testing.T) {
+	ducks := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{{Object: map[string]any{
+		"apiVersion": resourceAPIVersion,
+		"kind":       "Duck",
+		"metadata":   map[string]any{"name": "mixed", "namespace": "namespace"},
+		"status": map[string]any{"decisions": []any{
+			"staging-01",
+			map[string]any{"clusterName": "production-01"},
+		}},
+	}}}}
+
+	decisions := buildClusterDecisions(ducks, "decisions")
+
+	assert.Equal(t, []any{map[string]any{"clusterName": "production-01"}}, decisions)
 }
