@@ -23,6 +23,7 @@ import (
 type Service interface {
 	GetCommitMetadata(ctx context.Context, repoURL string, commitSHA string, project string) (*shared.CommitMetadata, error)
 	GetAppDetails(ctx context.Context, app *v1alpha1.Application) (*shared.AppDetail, error)
+	GetOCIMetadata(ctx context.Context, repoURL string, revision string, project string) (*v1alpha1.OCIMetadata, error)
 	GetAppProject(ctx context.Context, projectName string) (*unstructured.Unstructured, error)
 	SetAppProjectInformer(informer cache.SharedIndexInformer)
 }
@@ -133,6 +134,18 @@ func (svc *argoCDService) GetAppDetails(ctx context.Context, app *v1alpha1.Appli
 		Kustomize: appDetail.Kustomize,
 		Directory: appDetail.Directory,
 	}, nil
+}
+
+func (svc *argoCDService) GetOCIMetadata(ctx context.Context, repoURL string, revision string, project string) (*v1alpha1.OCIMetadata, error) {
+	argocdDB := db.NewDB(svc.namespace, svc.settingsMgr, svc.clientset)
+	repo, err := argocdDB.GetRepository(ctx, repoURL, project)
+	if err != nil {
+		return nil, err
+	}
+	return svc.repoServerClient.GetOCIMetadata(ctx, &apiclient.RepoServerRevisionChartDetailsRequest{
+		Repo:     repo,
+		Revision: revision,
+	})
 }
 
 func (svc *argoCDService) GetAppProject(ctx context.Context, projectName string) (*unstructured.Unstructured, error) {

@@ -266,6 +266,86 @@ func (_c *Service_GetCommitMetadata_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
+// GetOCIMetadata provides a mock function for the type Service
+func (_mock *Service) GetOCIMetadata(ctx context.Context, repoURL string, revision string, project string) (*v1alpha1.OCIMetadata, error) {
+	ret := _mock.Called(ctx, repoURL, revision, project)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetOCIMetadata")
+	}
+
+	var r0 *v1alpha1.OCIMetadata
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string) (*v1alpha1.OCIMetadata, error)); ok {
+		return returnFunc(ctx, repoURL, revision, project)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string) *v1alpha1.OCIMetadata); ok {
+		r0 = returnFunc(ctx, repoURL, revision, project)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v1alpha1.OCIMetadata)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, string) error); ok {
+		r1 = returnFunc(ctx, repoURL, revision, project)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Service_GetOCIMetadata_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetOCIMetadata'
+type Service_GetOCIMetadata_Call struct {
+	*mock.Call
+}
+
+// GetOCIMetadata is a helper method to define mock.On call
+//   - ctx context.Context
+//   - repoURL string
+//   - revision string
+//   - project string
+func (_e *Service_Expecter) GetOCIMetadata(ctx any, repoURL any, revision any, project any) *Service_GetOCIMetadata_Call {
+	return &Service_GetOCIMetadata_Call{Call: _e.mock.On("GetOCIMetadata", ctx, repoURL, revision, project)}
+}
+
+func (_c *Service_GetOCIMetadata_Call) Run(run func(ctx context.Context, repoURL string, revision string, project string)) *Service_GetOCIMetadata_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *Service_GetOCIMetadata_Call) Return(oCIMetadata *v1alpha1.OCIMetadata, err error) *Service_GetOCIMetadata_Call {
+	_c.Call.Return(oCIMetadata, err)
+	return _c
+}
+
+func (_c *Service_GetOCIMetadata_Call) RunAndReturn(run func(ctx context.Context, repoURL string, revision string, project string) (*v1alpha1.OCIMetadata, error)) *Service_GetOCIMetadata_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SetAppProjectInformer provides a mock function for the type Service
 func (_mock *Service) SetAppProjectInformer(informer cache.SharedIndexInformer) {
 	_mock.Called(informer)
