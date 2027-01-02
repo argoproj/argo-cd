@@ -27,6 +27,7 @@ func (s *Server) ListTriggers(_ context.Context, _ *notification.TriggersListReq
 		if apierrors.IsNotFound(err) {
 			return &notification.TriggerList{}, nil
 		}
+		return nil, err
 	}
 	triggers := []*notification.Trigger{}
 	for trigger := range api.GetConfig().Triggers {
