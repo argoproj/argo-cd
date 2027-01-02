@@ -102,9 +102,9 @@ func (k *kustomize) getBinaryPath() string {
 
 // kustomize v3.8.5 patch release introduced a breaking change in "edit add <label/annotation>" commands:
 // https://github.com/kubernetes-sigs/kustomize/commit/b214fa7d5aa51d7c2ae306ec15115bf1c044fed8#diff-0328c59bcd29799e365ff0647653b886f17c8853df008cd54e7981db882c1b36
-func mapToEditAddArgs(ctx context.Context, val map[string]string) []string {
+func mapToEditAddArgs(ctx context.Context, k *kustomize, val map[string]string) []string {
 	var args []string
-	if getSemverSafe(ctx, &kustomize{}).LessThan(semver.MustParse("v3.8.5")) {
+	if getSemverSafe(ctx, k).LessThan(semver.MustParse("v3.8.5")) {
 		arg := ""
 		for labelName, labelValue := range val {
 			if arg != "" {
@@ -235,7 +235,7 @@ func (k *kustomize) Build(opts *v1alpha1.ApplicationSourceKustomize, kustomizeOp
 			for name, value := range opts.CommonLabels {
 				commonLabels[name] = envVars.Envsubst(value)
 			}
-			cmd := exec.CommandContext(ctx, k.getBinaryPath(), append(args, mapToEditAddArgs(ctx, commonLabels)...)...)
+			cmd := exec.CommandContext(ctx, k.getBinaryPath(), append(args, mapToEditAddArgs(ctx, k, commonLabels)...)...)
 			cmd.Dir = k.path
 			commands = append(commands, executil.GetCommandArgsToLog(cmd))
 			_, err := executil.Run(cmd)
@@ -259,7 +259,7 @@ func (k *kustomize) Build(opts *v1alpha1.ApplicationSourceKustomize, kustomizeOp
 			} else {
 				commonAnnotations = opts.CommonAnnotations
 			}
-			args = append(args, mapToEditAddArgs(ctx, commonAnnotations)...)
+			args = append(args, mapToEditAddArgs(ctx, k, commonAnnotations)...)
 			cmd := exec.CommandContext(ctx, k.getBinaryPath(), args...)
 			cmd.Dir = k.path
 			commands = append(commands, executil.GetCommandArgsToLog(cmd))
@@ -458,7 +458,7 @@ const semVerRegex string = `v?([0-9]+)(\.[0-9]+)?(\.[0-9]+)?` +
 var (
 	unknownVersion = semver.MustParse("v99.99.99")
 	semverRegex    = regexp.MustCompile(semVerRegex)
-	semVer         *semver.Version
+	semVers        = map[string]*semver.Version{}
 	semVerLock     sync.Mutex
 )
 
@@ -481,18 +481,30 @@ func getSemver(ctx context.Context, k *kustomize) (*semver.Version, error) {
 // if version cannot be parsed assumes that "kustomize version" output format changed again
 // and fallback to latest ( v99.99.99 )
 func getSemverSafe(ctx context.Context, k *kustomize) *semver.Version {
-	if semVer == nil {
-		semVerLock.Lock()
-		defer semVerLock.Unlock()
+	binaryPath := k.getBinaryPath()
 
-		if ver, err := getSemver(ctx, k); err != nil {
-			semVer = unknownVersion
-			log.Warnf("Failed to parse kustomize version: %v", err)
-		} else {
-			semVer = ver
-		}
+	semVerLock.Lock()
+	if ver, ok := semVers[binaryPath]; ok {
+		semVerLock.Unlock()
+		return ver
 	}
-	return semVer
+	semVerLock.Unlock()
+
+	// Run the binary without holding the lock so a slow kustomize does not
+	// block version lookups for other binaries.
+	ver, err := getSemver(ctx, k)
+	if err != nil {
+		ver = unknownVersion
+		log.Warnf("Failed to parse kustomize version: %v", err)
+	}
+
+	semVerLock.Lock()
+	defer semVerLock.Unlock()
+	if existing, ok := semVers[binaryPath]; ok {
+		return existing
+	}
+	semVers[binaryPath] = ver
+	return ver
 }
 
 func Version() (string, error) {
